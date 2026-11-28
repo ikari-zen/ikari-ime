@@ -415,6 +415,30 @@ pub unsafe extern "C" fn ikari_settings_core_export_file_name(
     IKARI_SETTINGS_CORE_OK
 }
 
+/// 「このソフトについて」欄に出す文（版名・辞書の出どころと日付。ADR 0080 §3.2・§7.2）。
+/// `session` が null、またはエンジンから `HelloReply` を取れないときは、版名だけ（通常版なら空文字）を返す。
+///
+/// # Safety
+/// `session` は null か開いたもの。`out` は null か書き込める `IkariSettingsBuf`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ikari_settings_core_about(
+    session: *const SettingsSession,
+    out: *mut IkariSettingsBuf,
+) -> i32 {
+    if out.is_null() {
+        return IKARI_SETTINGS_CORE_ERR_NULL;
+    }
+    // SAFETY: 呼び出しの約束（null か、開いたもの）
+    let session = unsafe { session.as_ref() };
+    guarded(AssertUnwindSafe(|| {
+        let edition = crate::edition_abi::current().edition;
+        let hello = session.and_then(|s| s.link.engine_hello(env!("CARGO_PKG_VERSION")).ok());
+        // SAFETY: `out` は書き込める
+        unsafe { write_text(out, &text::about_text(edition, hello.as_ref())) };
+        IKARI_SETTINGS_CORE_OK
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,5 +514,24 @@ mod tests {
         // SAFETY: `out` は書き込める
         unsafe { ikari_settings_core_export_file_name(2026, 11, 16, &mut out) };
         assert_eq!(take(out), "ikari-export-20261116.tsv");
+    }
+
+    #[test]
+    fn about_without_session_returns_edition_only_and_rejects_null_out() {
+        // SAFETY: null の out を渡したときの約束を確かめる
+        assert_eq!(
+            unsafe { ikari_settings_core_about(ptr::null(), ptr::null_mut()) },
+            IKARI_SETTINGS_CORE_ERR_NULL
+        );
+        let mut out = IkariSettingsBuf::EMPTY;
+        // SAFETY: null の session は約束のうち。`out` は書き込める
+        let code = unsafe { ikari_settings_core_about(ptr::null(), &mut out) };
+        assert_eq!(code, IKARI_SETTINGS_CORE_OK);
+        let expected = if cfg!(feature = "online") {
+            ""
+        } else {
+            "版: オフライン版"
+        };
+        assert_eq!(take(out), expected);
     }
 }
