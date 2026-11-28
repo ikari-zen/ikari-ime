@@ -73,6 +73,12 @@ pub fn from_conversion(value: u32) -> InputMode {
     }
 }
 
+/// OS の compartment のスナップショット（`[thread_open, thread_conversion, global_open, global_conversion]`）から
+/// 今のモードを読む（#371）。`OPENCLOSE` を優先する（スレッド → グローバル）。どちらも読めなければ `None`。
+pub fn observed_mode(values: [Option<i32>; 4]) -> Option<InputMode> {
+    values[0].or(values[2]).map(|v| from_open(v != 0))
+}
+
 /// 言語バーのボタンの文字。
 pub fn label(mode: InputMode) -> &'static str {
     match mode {
