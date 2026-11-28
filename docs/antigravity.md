@@ -108,7 +108,7 @@ git config user.name "Antigravity (<作業するモデルの名前>)"   # 例: A
 
 **共有資源の依頼**（Mac の評価の測定、smoke、install。VM と XCFramework のビルドは、条件を守れば自分で行ってよい）: `依頼: <何を、なぜ、いつまでに>`。リードが順番を決めて、結果をコメントで返す。
 
-**完了の報告**（`ag:done` を付ける）:
+**完了の報告**（リード確認待ちなら `ag:done` を付ける。セルフマージで issue を閉じた場合は `ag:wip` を外し、`Refs #番号` 等で開いたままの issue は残作業を明記して `ag:done` または `ag:wip` 解除を行う）:
 ```
 ## 完了
 - PR: #…
@@ -131,4 +131,4 @@ git config user.name "Antigravity (<作業するモデルの名前>)"   # 例: A
 
 - Antigravity と Gemini の利用規約（自動化、プログラムからのアクセス、ほかのサービスとの連携の条項）。
 - Antigravity が `AGENTS.md` と `GEMINI.md` のどちらを読み、どちらを優先するか。
-- Antigravity に、コマンドの自動実行の許可・拒否の設定があるか。**あるなら、自動実行を切り、`gh pr merge`、`gh api`、`gh secret`、`gh auth`、`install.sh`、`smoke`、`rm` の対象のパスを拒否に入れる。** ない場合は、この文書の約束だけが頼りになる。事故が出たら、write 権限のない別の GitHub アカウント（fork からの PR）か、別の macOS ユーザーに切り替える。
+- Antigravity に、コマンドの自動実行の許可・拒否の設定があるか。**あるなら、自動実行を切り、`gh api`、`gh secret`、`gh auth`、`install.sh`、`smoke`、`rm` の対象のパスを拒否に入れる（`gh pr merge` は §3 の条件つきセルフマージで使うため、自動実行は切りつつ都度確認とする）。** ない場合は、この文書の約束だけが頼りになる。事故が出たら、write 権限のない別の GitHub アカウント（fork からの PR）か、別の macOS ユーザーに切り替える。
