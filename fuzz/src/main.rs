@@ -163,10 +163,12 @@ fn fuzz_target(
     seed: u64,
     artifacts_dir: &Path,
 ) -> Result<u64, String> {
-    let mut corpus: Vec<Vec<u8>> = target.seeds.iter().map(|s| s.to_vec()).collect();
+    let mut corpus = (target.seeds)();
     if corpus.is_empty() {
         corpus.push(Vec::new());
     }
+    let fixed_seeds = corpus.len();
+    let max_corpus = fixed_seeds.saturating_add(64);
     let mut rng = Rng::new(seed);
     let mut iterations = 0u64;
 
@@ -183,9 +185,9 @@ fn fuzz_target(
         }
     }
 
-    let deadline = Instant::now() + duration;
+    let deadline = Instant::now().checked_add(duration);
     let mut buf = Vec::with_capacity(256);
-    while Instant::now() < deadline {
+    while deadline.is_none_or(|d| Instant::now() < d) {
         let base = &corpus[rng.next_usize(corpus.len())];
         buf.clear();
         buf.extend_from_slice(base);
@@ -201,10 +203,10 @@ fn fuzz_target(
         }
         // コーパスを一定数まで少しずつ入れ替えて探索の幅を広げる
         if iterations.is_multiple_of(512) && !buf.is_empty() {
-            if corpus.len() < 64 {
+            if corpus.len() < max_corpus {
                 corpus.push(buf.clone());
-            } else {
-                let slot = target.seeds.len() + rng.next_usize(corpus.len() - target.seeds.len());
+            } else if corpus.len() > fixed_seeds {
+                let slot = fixed_seeds + rng.next_usize(corpus.len() - fixed_seeds);
                 corpus[slot] = buf.clone();
             }
         }
@@ -341,7 +343,7 @@ mod tests {
             let runs = fuzz_target(target, Duration::from_millis(50), 1 + idx as u64, &dir)
                 .expect("fuzz target must not panic");
             assert!(
-                runs >= target.seeds.len() as u64,
+                runs >= (target.seeds)().len() as u64,
                 "target {} ran fewer than seed count",
                 target.name
             );
