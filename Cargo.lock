@@ -693,6 +693,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ikari-fuzz"
+version = "0.1.0"
+dependencies = [
+ "ikari-core",
+ "ikari-dict-format",
+ "ikari-input",
+ "ikari-lm",
+ "ikari-pipe",
+ "ikari-resource",
+ "ikari-shell-core",
+]
+
+[[package]]
 name = "ikari-import"
 version = "0.1.0"
 dependencies = [
