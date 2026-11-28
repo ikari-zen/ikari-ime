@@ -100,8 +100,18 @@ pub fn mode_icon(label: &str, theme: IconTheme) -> windows_core::Result<HICON> {
         )
     }?
     .into());
-    // SAFETY: 単色のビットマップを作るだけ（中身は 0）
-    let mask = Gdi(unsafe { CreateBitmap(size, size, 1, MASK_BITS_PER_PIXEL, None) }.into());
+    let mask_bits = vec![0u8; mask_buffer_len(size)];
+    // SAFETY: 単色のビットマップを作る。`mask_bits` は 16-bit 境界に揃えた `size`x`size` のゼロ埋めバッファで、呼び出しの間生きている
+    let mask = Gdi(unsafe {
+        CreateBitmap(
+            size,
+            size,
+            1,
+            MASK_BITS_PER_PIXEL,
+            Some(mask_bits.as_ptr().cast()),
+        )
+    }
+    .into());
     // SAFETY: 書体を作るだけ。名前は定数
     let font: HFONT = unsafe {
         CreateFontW(
@@ -248,6 +258,15 @@ impl Drop for Dc {
     }
 }
 
+/// 単色マスク（1bpp、`CreateBitmap` の各行は WORD (16-bit) 境界）の必要バイト数。
+fn mask_buffer_len(size: i32) -> usize {
+    let Ok(n) = usize::try_from(size) else {
+        return 0;
+    };
+    let row_bytes = n.div_ceil(16) * 2;
+    row_bytes * n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +283,15 @@ mod tests {
     fn taskbar_theme_follows_light_and_dark_taskbar() {
         assert_eq!(glyph_color(IconTheme::Taskbar, || true), DARK_GLYPH);
         assert_eq!(glyph_color(IconTheme::Taskbar, || false), LIGHT_GLYPH);
+    }
+
+    #[test]
+    fn mask_buffer_len_aligns_rows_to_word_boundary() {
+        assert_eq!(mask_buffer_len(0), 0);
+        assert_eq!(mask_buffer_len(-1), 0);
+        assert_eq!(mask_buffer_len(16), 32);
+        assert_eq!(mask_buffer_len(20), 80);
+        assert_eq!(mask_buffer_len(24), 96);
+        assert_eq!(mask_buffer_len(32), 128);
     }
 }
