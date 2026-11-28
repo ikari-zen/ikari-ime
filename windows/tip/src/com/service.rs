@@ -679,11 +679,34 @@ impl TextService_Impl {
         let Some(event) = keys::key_event(&press.raw()) else {
             return false;
         };
-        // 診断（#371）。入力モードの compartment の値が前回と違えば出す（通知が来ないまま値が変わったかを見る）
-        if let Ok(indicator) = self.indicator.try_borrow()
+        // OS 側の切り替え（半角/全角、IMC_SETOPENSTATUS）で OnChange が届かない／遅れることがある（#371）。
+        // 打鍵を shell-core へ渡す前に compartment の今の値を見て、食い違っていれば先に同期する。
+        let observed = if let Ok(indicator) = self.indicator.try_borrow()
             && let Some(indicator) = indicator.as_ref()
         {
-            log::mode_values(indicator.values());
+            let values = indicator.values();
+            log::mode_values(values);
+            mode::observed_mode(values)
+        } else {
+            None
+        };
+        if let Some(observed) = observed {
+            let current = self
+                .state
+                .try_borrow()
+                .ok()
+                .and_then(|s| s.shell.as_ref().map(|sh| sh.input_mode()));
+            if current.is_some_and(|c| c != observed) {
+                let _ = run_event(
+                    &this,
+                    Some(context),
+                    ShellEvent::InputModeChanged {
+                        mode_id: observed.mode_id().to_owned(),
+                        secure: None,
+                    },
+                    Mode::Sync,
+                );
+            }
         }
         let outcome = run_event(&this, Some(context), event, Mode::Sync);
         meter.finish(Kind::Key, stamp, outcome.is_some());

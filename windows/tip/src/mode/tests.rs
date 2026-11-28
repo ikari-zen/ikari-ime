@@ -197,3 +197,24 @@ fn an_os_side_change_reaches_the_shell() {
     );
     assert_eq!(shell.input_mode(), InputMode::English);
 }
+
+#[test]
+fn observed_mode_prefers_thread_open_then_global_open() {
+    assert_eq!(
+        observed_mode([Some(0), Some(0x19), Some(1), Some(0x19)]),
+        Some(InputMode::English)
+    );
+    assert_eq!(
+        observed_mode([Some(1), Some(0), Some(0), Some(0)]),
+        Some(InputMode::Japanese)
+    );
+    assert_eq!(
+        observed_mode([None, Some(0x19), Some(0), Some(0x19)]),
+        Some(InputMode::English)
+    );
+    assert_eq!(
+        observed_mode([None, Some(0), Some(1), Some(0)]),
+        Some(InputMode::Japanese)
+    );
+    assert_eq!(observed_mode([None, Some(0), None, Some(0x19)]), None);
+}
