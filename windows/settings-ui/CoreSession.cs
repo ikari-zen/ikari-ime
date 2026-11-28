@@ -54,6 +54,9 @@ internal sealed class CoreSession : IDisposable
         return (ViewRow.Parse(tsv), message);
     }
 
+    /// <summary>「このソフトについて」欄に出す文（版名・辞書の出どころと日付。未接続でも呼べる）</summary>
+    public Task<string> AboutAsync() => Run(s => CoreNative.About(s));
+
     public async Task<string> EditAsync(string key, int widget, long number, string choice)
     {
         var (code, message) = await Run(s => s == IntPtr.Zero ? (CoreNative.ErrDisconnected, StatusText) : CoreNative.Edit(s, key, widget, number, choice));

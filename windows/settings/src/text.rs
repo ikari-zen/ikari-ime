@@ -2,8 +2,12 @@
 //!
 //! 文に入れるのは、キーの名前、件数、理由の種類だけ。パスやファイルの中身は入れない。
 
-use ikari_proto::v1::{DataCounts, DataIssue, DataIssueKind, ErrorCode, ExportReply, ImportReply};
+use ikari_proto::v1::{
+    DataCounts, DataIssue, DataIssueKind, DictSource, ErrorCode, ExportReply, HelloReply,
+    ImportReply,
+};
 use ikari_shell_core::bridge::proto::BridgeErrorCode;
+use ikari_shell_core::edition::Edition;
 
 // 取得の文は共有の核にある（ADR 0079 §3.6）。核は通常版（feature `online`）だけ（ADR 0080 §7.1）
 #[cfg(feature = "online")]
@@ -131,6 +135,42 @@ pub fn updated(engine_restart: bool) -> &'static str {
     }
 }
 
+/// 版の名前（オフライン版のときだけ出す。macOS の `AboutModel.editionName` と同じ。ADR 0080 §7.2）
+pub fn edition_name(edition: Edition) -> Option<&'static str> {
+    match edition {
+        Edition::Normal => None,
+        Edition::Offline => Some("オフライン版"),
+    }
+}
+
+/// 辞書の出どころの文（「同梱の辞書（日付）」／「入れた辞書（日付）」。macOS の `AboutModel.dictSourceText` と同じ。ADR 0080 §3.2）
+pub fn dict_source_text(source: i32, date: &str) -> Option<String> {
+    let name = match DictSource::try_from(source).unwrap_or(DictSource::Unspecified) {
+        DictSource::Bundled => "同梱の辞書",
+        DictSource::User => "入れた辞書",
+        DictSource::Unspecified => return None,
+    };
+    if date.is_empty() {
+        Some(name.to_owned())
+    } else {
+        Some(format!("{name}（{date}）"))
+    }
+}
+
+/// 「このソフトについて」欄に出す文（改行区切り。出す項目がなければ空文字）。
+pub fn about_text(edition: Edition, hello: Option<&HelloReply>) -> String {
+    let mut lines = Vec::new();
+    if let Some(name) = edition_name(edition) {
+        lines.push(format!("版: {name}"));
+    }
+    if let Some(hello) = hello
+        && let Some(dict) = dict_source_text(hello.dict_source, &hello.dict_date)
+    {
+        lines.push(format!("辞書: {dict}"));
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,5 +216,39 @@ mod tests {
             imported(&bad, true),
             "3 行目を読めません。何も変更していません"
         );
+    }
+
+    #[test]
+    fn about_text_matches_macos_wording() {
+        assert_eq!(edition_name(Edition::Normal), None);
+        assert_eq!(edition_name(Edition::Offline), Some("オフライン版"));
+        assert_eq!(
+            dict_source_text(DictSource::Bundled as i32, "2026-11-22").as_deref(),
+            Some("同梱の辞書（2026-11-22）")
+        );
+        assert_eq!(
+            dict_source_text(DictSource::User as i32, "").as_deref(),
+            Some("入れた辞書")
+        );
+        assert_eq!(
+            dict_source_text(DictSource::Unspecified as i32, "2026-11-22"),
+            None
+        );
+
+        let reply = HelloReply {
+            dict_source: DictSource::Bundled as i32,
+            dict_date: "2026-11-22".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(
+            about_text(Edition::Normal, Some(&reply)),
+            "辞書: 同梱の辞書（2026-11-22）"
+        );
+        assert_eq!(
+            about_text(Edition::Offline, Some(&reply)),
+            "版: オフライン版\n辞書: 同梱の辞書（2026-11-22）"
+        );
+        assert_eq!(about_text(Edition::Offline, None), "版: オフライン版");
+        assert_eq!(about_text(Edition::Normal, None), "");
     }
 }

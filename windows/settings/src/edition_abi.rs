@@ -55,7 +55,7 @@ fn data_tool_present() -> bool {
 }
 
 /// このビルドと、この置き場所での値
-fn current() -> Capabilities {
+pub(crate) fn current() -> Capabilities {
     capabilities_for(EditionInputs {
         data_tool_present: data_tool_present(),
         ..EditionInputs::this_build()
