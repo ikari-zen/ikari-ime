@@ -22,6 +22,9 @@ pub(crate) struct DataWatch {
     /// `postal.tsv`。変わったら Stack を組み立て直す（表は Rewriter が持つ）
     postal_path: PathBuf,
     postal_known: Stamp,
+    /// `dict/` の組（`grammar.bin`, `system.dict`, `vectors.bin`）。外からの差し替え・削除を検出し再選択する
+    dict_paths: [PathBuf; 3],
+    dict_known: [Stamp; 3],
     pub(crate) last_check: Instant,
 }
 
@@ -32,6 +35,17 @@ impl DataWatch {
         let known = [stamp(&paths[0]), stamp(&paths[1])];
         let emoji_path = emoji_tsv_path_in(data_dir);
         let postal_path = postal_tsv_path_in(data_dir);
+        let dict_dir = user.dict_dir();
+        let dict_paths = [
+            dict_dir.join("grammar.bin"),
+            dict_dir.join("system.dict"),
+            dict_dir.join(ikari_core::VECTORS_FILE_NAME),
+        ];
+        let dict_known = [
+            stamp(&dict_paths[0]),
+            stamp(&dict_paths[1]),
+            stamp(&dict_paths[2]),
+        ];
         DataWatch {
             paths,
             known,
@@ -39,6 +53,8 @@ impl DataWatch {
             emoji_path,
             postal_known: stamp(&postal_path),
             postal_path,
+            dict_paths,
+            dict_known,
             last_check: Instant::now(),
         }
     }
@@ -46,6 +62,18 @@ impl DataWatch {
     /// 今のファイルの状態を「確認済み」にする（管理の要求が自分で書いたとき、二重に組み立て直さない）。
     pub(crate) fn resync(&mut self) {
         self.known = [stamp(&self.paths[0]), stamp(&self.paths[1])];
+        self.last_check = Instant::now();
+    }
+
+    /// `inbox` の入れ替え後、辞書と表のスタンプを更新して二重の組み立て直しを防ぐ
+    pub(crate) fn resync_dict_and_tables(&mut self) {
+        self.emoji_known = stamp(&self.emoji_path);
+        self.postal_known = stamp(&self.postal_path);
+        self.dict_known = [
+            stamp(&self.dict_paths[0]),
+            stamp(&self.dict_paths[1]),
+            stamp(&self.dict_paths[2]),
+        ];
         self.last_check = Instant::now();
     }
 
@@ -70,6 +98,18 @@ impl DataWatch {
         let now = stamp(&self.emoji_path);
         let changed = now != self.emoji_known;
         self.emoji_known = now;
+        changed
+    }
+
+    /// 辞書の組が前回と違えば true（確認した値を覚える）。
+    pub(crate) fn dict_changed(&mut self) -> bool {
+        let now = [
+            stamp(&self.dict_paths[0]),
+            stamp(&self.dict_paths[1]),
+            stamp(&self.dict_paths[2]),
+        ];
+        let changed = now != self.dict_known;
+        self.dict_known = now;
         changed
     }
 }
@@ -147,40 +187,38 @@ impl Inner {
             return;
         }
         watch.last_check = Instant::now();
+        let swapping = self.inbox_swapping.load(Ordering::Acquire);
         // 絵文字の表は辞書と別に読み直す（Stack は組み立て直さない）
-        if watch.emoji_changed() {
+        if !swapping && watch.emoji_changed() {
             // 利用者のデータの場所に無ければ同梱の場所の表（ADR 0080 §3.2）
             let reply = load_emoji_reply(Some(&self.emoji_table_path(&watch.emoji_path)));
             *self.emoji.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(reply);
         }
-        let Some(rebuild) = &self.rebuild else {
-            return;
-        };
-        // 両方の確認を済ませてから判断する（短絡で片方の「確認済み」が遅れないように）
-        let data_changed = watch.changed();
-        let postal_changed = watch.postal_changed();
-        if !data_changed && !postal_changed {
-            return;
+        if self.has_rebuilder() && !swapping {
+            // 確認をすべて済ませてから判断する（短絡で片方の「確認済み」が遅れないように）
+            let data_changed = watch.changed();
+            let postal_changed = watch.postal_changed();
+            let dict_changed = watch.dict_changed();
+            if data_changed || postal_changed || dict_changed {
+                let mut reuse = Reuse::from_stack(&self.stack());
+                if postal_changed {
+                    // 表のファイルが変わったときだけ読み直す（読み込みは数十 ms かかるので、ほかの理由の組み立て直しでは使い回す）
+                    reuse.postal = None;
+                }
+                drop(watch);
+                let _ = self.rebuild_current_stack(&reuse);
+            }
         }
-        let mut reuse = Reuse::from_stack(&self.stack());
-        if postal_changed {
-            // 表のファイルが変わったときだけ読み直す（読み込みは数十 ms かかるので、ほかの理由の組み立て直しでは使い回す）
-            reuse.postal = None;
-        }
-        let _ = self.rebuild_stack(rebuild, &reuse);
+        self.poll_inbox();
     }
 
     /// `reuse` を使い回して Stack を組み立て直し、差し替える。成功したら古い Stack の先行計算を捨てる。
     /// 管理の要求（`admin.rs`）も使う。
     pub(crate) fn rebuild_stack(&self, rebuild: &StackBuilder, reuse: &Reuse) -> bool {
+        let _swap = lock_mutex(&self.stack_swap);
         match rebuild(reuse) {
             Ok(next) => {
-                let old = self.stack();
-                self.note_stack_swap(&old, &next);
-                *self.stack.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
-                self.warm_dictionary();
-                self.discard_prefetched();
-                self.log.record("reload", 0, self.lm_state_name(), None);
+                self.install_swapped_stack(next, None);
                 true
             }
             Err(_) => {
