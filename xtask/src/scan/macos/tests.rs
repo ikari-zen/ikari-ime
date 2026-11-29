@@ -1,7 +1,12 @@
 //! `macos.rs` のテスト。偽の束（Mach-O の先頭を持つ小さなファイル、署名の代わりの `CodeResources`）で、
 //! 正しい束は通り、悪い束は理由の文つきで落ちることを確かめる
 
+use std::path::PathBuf;
+
+use ikari_resource::{ZENZ_SMALL_FILE_NAME, ZENZ_SMALL_SHA256};
+
 use super::*;
+use crate::data::sha256::sha256_file;
 
 /// 64 ビットの Mach-O の先頭
 const MACHO: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01];
