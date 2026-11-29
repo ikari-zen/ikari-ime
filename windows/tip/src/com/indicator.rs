@@ -441,18 +441,16 @@ impl Indicator {
         ]
     }
 
-    /// `scope` の compartment の今の値から読んだモード。値がなければ `None`
+    /// `scope` と `guid` の変更通知に対して、今の compartment のスナップショットから読んだモード
     pub fn read(&self, scope: Scope, guid: &GUID) -> Option<InputMode> {
-        let value = self.manager(scope).and_then(|m| read_i32(m, guid))?;
-        if *guid == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE {
-            Some(mode::from_open(value != 0))
+        let kind = if *guid == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE {
+            mode::CompartmentKind::OpenClose
         } else if *guid == GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION {
-            Some(mode::from_conversion(
-                u32::try_from(value).unwrap_or_default(),
-            ))
+            mode::CompartmentKind::Conversion
         } else {
-            None
-        }
+            return None;
+        };
+        mode::mode_for_compartment_change(matches!(scope, Scope::Global), kind, self.values())
     }
 }
 

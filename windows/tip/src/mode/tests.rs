@@ -218,3 +218,97 @@ fn observed_mode_prefers_thread_open_then_global_open() {
     );
     assert_eq!(observed_mode([None, Some(0), None, Some(0x19)]), None);
 }
+
+#[test]
+fn compartment_change_ignores_conversion_reset_while_openclose_is_present() {
+    // Edge 起動直後: OPENCLOSE=1 のまま CONVERSION=0 の通知が来るが、英語に切り替えない
+    assert_eq!(
+        mode_for_compartment_change(
+            false,
+            CompartmentKind::Conversion,
+            [Some(1), Some(0), Some(0), Some(0)],
+        ),
+        None
+    );
+    // OPENCLOSE=0 で CONVERSION=25 の変化も同様（OPENCLOSE が正）
+    assert_eq!(
+        mode_for_compartment_change(
+            false,
+            CompartmentKind::Conversion,
+            [Some(0), Some(0x19), Some(0), Some(0)],
+        ),
+        None
+    );
+    // スレッドの OPENCLOSE がまだ無ければ CONVERSION にフォールバックする
+    assert_eq!(
+        mode_for_compartment_change(
+            false,
+            CompartmentKind::Conversion,
+            [None, Some(0), Some(0), Some(0)],
+        ),
+        Some(InputMode::English)
+    );
+    assert_eq!(
+        mode_for_compartment_change(
+            false,
+            CompartmentKind::Conversion,
+            [None, Some(0x19), None, None],
+        ),
+        Some(InputMode::Japanese)
+    );
+}
+
+#[test]
+fn compartment_change_prefers_thread_openclose_over_global() {
+    assert_eq!(
+        mode_for_compartment_change(
+            false,
+            CompartmentKind::OpenClose,
+            [Some(1), Some(0), Some(0), Some(0)],
+        ),
+        Some(InputMode::Japanese)
+    );
+    assert_eq!(
+        mode_for_compartment_change(
+            false,
+            CompartmentKind::OpenClose,
+            [Some(0), Some(0x19), Some(1), Some(0x19)],
+        ),
+        Some(InputMode::English)
+    );
+    // スレッドに OPENCLOSE がある間は、グローバルの変化で上書きしない
+    assert_eq!(
+        mode_for_compartment_change(
+            true,
+            CompartmentKind::OpenClose,
+            [Some(1), Some(0x19), Some(0), Some(0)],
+        ),
+        None
+    );
+    // スレッドに OPENCLOSE が無ければグローバルの OPENCLOSE を使う
+    assert_eq!(
+        mode_for_compartment_change(
+            true,
+            CompartmentKind::OpenClose,
+            [None, None, Some(1), Some(0)],
+        ),
+        Some(InputMode::Japanese)
+    );
+    // グローバル CONVERSION も OPENCLOSE が無ければフォールバック
+    assert_eq!(
+        mode_for_compartment_change(
+            true,
+            CompartmentKind::Conversion,
+            [None, None, None, Some(0x19)],
+        ),
+        Some(InputMode::Japanese)
+    );
+    assert_eq!(
+        mode_for_compartment_change(
+            true,
+            CompartmentKind::Conversion,
+            [None, None, Some(1), Some(0)],
+        ),
+        None
+    );
+}
