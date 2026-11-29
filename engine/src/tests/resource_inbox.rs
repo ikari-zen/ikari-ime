@@ -75,9 +75,18 @@ fn copy_dir_files(src: &Path, dst: &Path) {
     for entry in std::fs::read_dir(src).unwrap() {
         let entry = entry.unwrap();
         if entry.file_type().unwrap().is_file() {
-            std::fs::copy(entry.path(), dst.join(entry.file_name())).unwrap();
+            // 稼働中の mmap（ikari-dict-warm 等）で SIGBUS しないよう既存 inode を truncate せず差し替える
+            let dest = dst.join(entry.file_name());
+            let _ = std::fs::remove_file(&dest);
+            std::fs::copy(entry.path(), dest).unwrap();
         }
     }
+}
+
+fn replace_file_without_truncating(path: &Path, bytes: &[u8]) {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).unwrap();
+    std::fs::rename(tmp, path).unwrap();
 }
 
 fn file_entry(dir: &Path, name: &str) -> FileEntry {
@@ -920,11 +929,11 @@ fn rebuild_reselects_dictionary_set_and_falls_back_to_bundled() {
     begin(&e, 1, false);
 
     // (a) user の辞書が壊れた状態で rebuild（user_dict.tsv 変更など）が走る → dict_reject を出し bundled に落ちる
-    std::fs::write(
-        UserDir::new(&user).dict_dir().join("system.dict"),
+    // Linux 等で稼働中の ikari-dict-warm が SIGBUS しないよう truncate せず rename で差し替える
+    replace_file_without_truncating(
+        &UserDir::new(&user).dict_dir().join("system.dict"),
         b"corrupted",
-    )
-    .unwrap();
+    );
     let mut udict = UserDictionary::default();
     udict
         .add(ikari_core::user::UserDictEntry {
@@ -980,11 +989,10 @@ fn rebuild_reselects_dictionary_set_and_falls_back_to_bundled() {
 
     // (d) ユーザー辞書への追加（admin 経由の rebuild）でも、壊れた user dict を避けて bundled で動く
     copy_dir_files(fixture_dict_dir(), &UserDir::new(&user).dict_dir());
-    std::fs::write(
-        UserDir::new(&user).dict_dir().join("vectors.bin"),
+    replace_file_without_truncating(
+        &UserDir::new(&user).dict_dir().join("vectors.bin"),
         b"bad vectors",
-    )
-    .unwrap();
+    );
     let reply = dict_add(&e, "あいう", "相生", "名詞");
     assert!(reply.issue.is_none(), "{:?}", reply.issue);
     assert_eq!(e.data_status().unwrap().dict, LocationKind::Bundled);
