@@ -238,7 +238,14 @@ fn run_event(
     let Some(context) = context else {
         return dispatch_and_run(this, None, event);
     };
-    let client_id = this.state.try_borrow().ok()?.client_id;
+    let (client_id, composition_empty) = {
+        let state = this.state.try_borrow().ok()?;
+        (state.client_id, state.composition.is_none())
+    };
+    // 合成中でない非キー通知（入力モード同期やタイマー）は文書に触れない。
+    // Edge 起動直後の読み取り専用コンテキスト（TS_E_READONLY）で落ちた場合も文書なしで通す（#373）
+    let fallback =
+        (!matches!(event, ShellEvent::Key(_)) && composition_empty).then(|| event.clone());
     let outcome = Rc::new(Cell::new(None));
     let body = {
         let this = this.clone();
@@ -254,6 +261,9 @@ fn run_event(
     match edit::request(context, client_id, flags, body) {
         Ok(_) => outcome.get(),
         Err(e) => {
+            if let Some(event) = fallback {
+                return dispatch_and_run(this, None, event);
+            }
             log::error("RequestEditSession failed", &e);
             None
         }
@@ -838,6 +848,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         _composition: Ref<ITfComposition>,
     ) -> windows_core::Result<()> {
         guard("panic in OnCompositionTerminated", Ok(()), || {
+            log::event("OnCompositionTerminated");
             // この TIP の合成は 1 つだけ。アプリ（または TSF）が終えたので、文字列は文書に残っている
             match self.state.try_borrow_mut() {
                 Ok(mut state) => {
@@ -873,18 +884,23 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             leave_client(&this);
             if focus.is_some() {
                 ensure_active(&this);
-                if self.initial_mode_pending.replace(false) {
-                    // `Shell` にも日本語を伝える（OS の表示だけ合わせても、`Shell` が英語のままだと打鍵が素通しになる）
-                    let context = focused_context(&this);
-                    run_event(
+                if self.initial_mode_pending.get() {
+                    log::event("OnSetFocus initial_mode_pending=true");
+                    // `Shell` にも日本語を伝える（OS の表示だけ合わせても、`Shell` が英語のままだと打鍵が素通しになる）。
+                    // `leave_client` で合成は空なので文書セッションは不要（Edge の初期 TS_E_READONLY で取りこぼさない。#373）
+                    if run_event(
                         &this,
-                        context.as_ref(),
+                        None,
                         ShellEvent::InputModeChanged {
                             mode_id: InputMode::Japanese.mode_id().to_owned(),
                             secure: None,
                         },
                         Mode::Async,
-                    );
+                    )
+                    .is_some()
+                    {
+                        self.initial_mode_pending.set(false);
+                    }
                 }
             }
             Ok(())
