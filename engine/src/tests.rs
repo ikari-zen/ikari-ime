@@ -948,5 +948,6 @@ mod model_check;
 mod postal;
 mod protocol;
 mod real;
+mod resource_inbox;
 mod segments;
 mod session;
