@@ -96,6 +96,10 @@ pub(crate) fn recover_journal(data_dir: &Path) -> Result<(), ResourceError> {
     Ok(())
 }
 
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
+}
+
 fn recover_loaded_journal(
     data_dir: &Path,
     inbox: &Path,
@@ -109,19 +113,19 @@ fn recover_loaded_journal(
     match (journal.component.as_str(), journal.op) {
         (COMPONENT_DICT, JournalOp::Install) => match journal.stage {
             JournalStage::Swapping | JournalStage::PrevRemoved => {
-                if !dict_dir.exists() && dict_new.exists() {
+                if !dict_dir.exists() && is_real_dir(&dict_new) {
                     fs::rename(&dict_new, &dict_dir).map_err(|e| io_err(&dict_dir, e))?;
                     finish_dict_manifest_from_bundle(&dict_dir, bundle_dir.as_deref());
                     cleanup_empty_or_installed_bundle(bundle_dir.as_deref());
                 } else {
-                    if let Some(bdir) = bundle_dir.as_deref().filter(|p| p.is_dir()) {
+                    if let Some(bdir) = bundle_dir.as_deref().filter(|p| is_real_dir(p)) {
                         restore_bundle_files_from_dir(&dict_new, bdir);
                     }
                     let _ = remove_dir_if_exists(&dict_new);
                 }
             }
             JournalStage::CurrentMovedToPrev => {
-                if !dict_dir.exists() && dict_new.exists() {
+                if !dict_dir.exists() && is_real_dir(&dict_new) {
                     fs::rename(&dict_new, &dict_dir).map_err(|e| io_err(&dict_dir, e))?;
                 }
                 finish_dict_manifest_from_bundle(&dict_dir, bundle_dir.as_deref());
@@ -136,9 +140,9 @@ fn recover_loaded_journal(
             }
         },
         (COMPONENT_DICT, JournalOp::Rollback) => {
-            if !dict_dir.exists() && dict_new.exists() {
+            if !dict_dir.exists() && is_real_dir(&dict_new) {
                 fs::rename(&dict_new, &dict_dir).map_err(|e| io_err(&dict_dir, e))?;
-            } else if dict_dir.exists() && dict_new.exists() && !dict_prev.exists() {
+            } else if is_real_dir(&dict_dir) && is_real_dir(&dict_new) && !dict_prev.exists() {
                 fs::rename(&dict_new, &dict_prev).map_err(|e| io_err(&dict_prev, e))?;
             } else if dict_dir.exists() && dict_new.exists() {
                 let _ = remove_dir_if_exists(&dict_new);
@@ -164,7 +168,7 @@ fn recover_loaded_journal(
         }
         (MODEL_COMPONENT, JournalOp::Install) => {
             let models_dir = data_dir.join(MODELS_DIR_NAME);
-            if let Some(bdir) = bundle_dir.as_deref()
+            if let Some(bdir) = bundle_dir.as_deref().filter(|p| is_real_dir(p))
                 && let Ok(m) = Manifest::read(&bdir.join(MANIFEST_FILE_NAME))
                 && let Some(comp) = m.components.get(MODEL_COMPONENT)
                 && let Some(file) = comp.files.first()
@@ -172,18 +176,32 @@ fn recover_loaded_journal(
                 let target_name = model_dest_name(comp, &file.name, &file.sha256);
                 let target = models_dir.join(&target_name);
                 let new_path = with_suffix(&target, NEW_SUFFIX);
+                let mut completed = journal.stage >= JournalStage::NewInPlace;
                 if !target.exists() && new_path.exists() {
                     fs::rename(&new_path, &target).map_err(|e| io_err(&target, e))?;
+                    completed = true;
                 } else if new_path.exists() {
-                    if journal.stage >= JournalStage::NewInPlace {
+                    if completed {
                         let _ = fs::remove_file(&new_path);
-                    } else if bdir.is_dir() {
-                        let _ = fs::rename(&new_path, bdir.join(&file.name));
                     } else {
-                        let _ = fs::remove_file(&new_path);
+                        let _ = fs::rename(&new_path, bdir.join(&file.name));
                     }
+                } else if target.exists() && !bdir.join(&file.name).exists() {
+                    // new_path -> target の rename 直後に落ちた
+                    completed = true;
                 }
-                if journal.stage >= JournalStage::NewInPlace {
+                if completed {
+                    if journal.stage < JournalStage::ManifestWritten {
+                        let formats = model_select::format_words();
+                        if let Ok(entry) = UserModelEntry::from_component(comp, &formats) {
+                            let mut list =
+                                ModelList::read(&models_dir, &formats).unwrap_or_default();
+                            list.upsert(entry);
+                            let _ = list.write(&models_dir, m.created.clone());
+                        } else {
+                            let _ = write_preset_model_manifest(&models_dir, &m, comp);
+                        }
+                    }
                     cleanup_empty_or_installed_bundle(Some(bdir));
                 }
             }
@@ -202,19 +220,27 @@ fn recover_single_dict_file(
 ) -> Result<(), ResourceError> {
     let target = dict_dir.join(file_name);
     let new_path = with_suffix(&target, NEW_SUFFIX);
+    let mut completed = stage >= JournalStage::NewInPlace;
     if !target.exists() && new_path.exists() {
         fs::rename(&new_path, &target).map_err(|e| io_err(&target, e))?;
+        completed = true;
     } else if new_path.exists() {
-        if stage >= JournalStage::NewInPlace {
+        if completed {
             let _ = fs::remove_file(&new_path);
-        } else if let Some(bdir) = bundle_dir.filter(|p| p.is_dir()) {
+        } else if let Some(bdir) = bundle_dir.filter(|p| is_real_dir(p)) {
             let _ = fs::rename(&new_path, bdir.join(file_name));
         } else {
             let _ = fs::remove_file(&new_path);
         }
+    } else if target.exists()
+        && let Some(bdir) = bundle_dir.filter(|p| is_real_dir(p))
+        && !bdir.join(file_name).exists()
+    {
+        // new_path -> target の直後に落ちたため、manifest 更新と束の後片付けまで進める
+        completed = true;
     }
-    if stage >= JournalStage::NewInPlace {
-        if let Some(bdir) = bundle_dir
+    if completed {
+        if let Some(bdir) = bundle_dir.filter(|p| is_real_dir(p))
             && let Ok(m) = Manifest::read(&bdir.join(MANIFEST_FILE_NAME))
             && let Some(comp) = m.components.get(component)
         {
@@ -361,11 +387,11 @@ impl Inner {
         if ready.is_empty() {
             return;
         }
+        let mut worker_slot = crate::cache::lock(&self.inbox_worker);
         if self.inbox_active.swap(true, Ordering::AcqRel) {
             return;
         }
-        let prev = crate::cache::lock(&self.inbox_worker).take();
-        if let Some(h) = prev {
+        if let Some(h) = worker_slot.take() {
             let _ = h.join();
         }
         let Some(inner_arc) = self.self_weak.upgrade() else {
@@ -379,7 +405,7 @@ impl Inner {
             });
         match spawned {
             Ok(handle) => {
-                *crate::cache::lock(&self.inbox_worker) = Some(handle);
+                *worker_slot = Some(handle);
             }
             Err(_) => {
                 self.inbox_active.store(false, Ordering::Release);
@@ -537,7 +563,7 @@ impl Inner {
             });
         }
 
-        let _swap_guard = crate::cache::lock(&self.stack_swap);
+        let swap_guard = crate::cache::lock(&self.stack_swap);
         self.inbox_swapping.store(true, Ordering::Release);
         struct SwappingReset<'a>(&'a std::sync::atomic::AtomicBool);
         impl Drop for SwappingReset<'_> {
@@ -567,6 +593,14 @@ impl Inner {
                 }
             };
 
+        if cfg!(windows) {
+            drop(trial_stack);
+            return Err(ResourceError::TrialFailed {
+                component: COMPONENT_DICT.into(),
+                reason: "windows requires restarting or versioned dirs to swap live dict".into(),
+            });
+        }
+
         if dict_dir.exists() {
             if let Err(e) = fs::rename(&dict_dir, &dict_prev) {
                 drop(trial_stack);
@@ -585,6 +619,7 @@ impl Inner {
         j.save(&inbox)?;
 
         self.install_swapped_stack(trial_stack, Some(LocationKind::User));
+        drop(swap_guard);
         if let Some(watch) = &self.watch {
             let mut w = crate::cache::lock(watch);
             w.resync_dict_and_tables();
@@ -680,25 +715,21 @@ fn try_process_bundle(
 
     let dict_dir = UserDir::new(ctx.data_dir).dict_dir();
     let models_dir = ctx.data_dir.join(MODELS_DIR_NAME);
-    let installed_manifest = read_combined_installed_manifest(&dict_dir, &models_dir);
     let format_words = model_select::format_words();
     let opts = VerifyOptions {
         formats: SupportedFormats::current(),
         known_models: KNOWN_MODELS,
         user_model_formats: &format_words,
-        installed: installed_manifest.as_ref(),
+        installed: None,
     };
 
-    // 先に manifest の部品構成を検証する（verify_bundle は未知の部品名・表ファイル名の照合までは見ないため）
+    // 先に manifest の部品構成を検証する（部品ごとの freshness は個別 manifest で比較する）
     let verified = verify_bundle(bundle_dir, &opts)?;
     validate_component_shapes(&verified.manifest)?;
     *components_out = verified.manifest.components.keys().cloned().collect();
 
-    // 個別部品の freshness も確認する（dict と model で別々の installed manifest の created を見たい場合のため）
-    check_component_freshness(&verified.manifest, &dict_dir, &models_dir)?;
-
-    let newer_keys: Vec<String> = verified
-        .freshness
+    let freshness = check_component_freshness(&verified.manifest, &dict_dir, &models_dir)?;
+    let newer_keys: Vec<String> = freshness
         .iter()
         .filter(|&(_, f)| *f == Freshness::Newer)
         .map(|(k, _)| k.clone())
@@ -777,36 +808,60 @@ fn try_process_bundle(
             }
             return Err(err);
         }
+        if has_model
+            && let Some(inner) = ctx.runtime_inner
+            && inner.lm_requested
+            && inner.stack().lm.is_none()
+        {
+            let reuse = Reuse::from_stack(&inner.stack());
+            let _ = inner.rebuild_current_stack(&reuse);
+        }
     } else {
         // 辞書を含まない束（postal / emoji / model の単独または組み合わせ）
-        if has_postal {
-            let comp = &verified.manifest.components[COMPONENT_POSTAL];
-            install_single_dict_table(
-                ctx,
-                bundle_dir,
-                bundle_name,
-                &verified.manifest,
-                COMPONENT_POSTAL,
-                POSTAL_TSV_FILE_NAME,
-                comp,
-                postal_table_valid,
-            )?;
-        }
-        if has_emoji {
-            let comp = &verified.manifest.components[COMPONENT_EMOJI];
-            install_single_dict_table(
-                ctx,
-                bundle_dir,
-                bundle_name,
-                &verified.manifest,
-                COMPONENT_EMOJI,
-                EMOJI_TSV_FILE_NAME,
-                comp,
-                emoji_table_valid,
-            )?;
-        }
-        if let Some(pm) = prepared_model {
-            commit_staged_model(ctx, &pm, &verified.manifest, &format_words)?;
+        let non_dict_res: Result<(), ResourceError> = (|| {
+            if has_postal {
+                let comp = &verified.manifest.components[COMPONENT_POSTAL];
+                install_single_dict_table(
+                    ctx,
+                    bundle_dir,
+                    bundle_name,
+                    &verified.manifest,
+                    COMPONENT_POSTAL,
+                    POSTAL_TSV_FILE_NAME,
+                    comp,
+                    postal_table_valid,
+                )?;
+            }
+            if has_emoji {
+                let comp = &verified.manifest.components[COMPONENT_EMOJI];
+                install_single_dict_table(
+                    ctx,
+                    bundle_dir,
+                    bundle_name,
+                    &verified.manifest,
+                    COMPONENT_EMOJI,
+                    EMOJI_TSV_FILE_NAME,
+                    comp,
+                    emoji_table_valid,
+                )?;
+            }
+            if let Some(pm) = &prepared_model {
+                commit_staged_model(
+                    ctx,
+                    pm,
+                    bundle_name,
+                    &verified.manifest,
+                    &format_words,
+                    true,
+                )?;
+            }
+            Ok(())
+        })();
+        if let Err(err) = non_dict_res {
+            if let Some(pm) = prepared_model {
+                restore_staged_model(&pm, bundle_dir);
+            }
+            return Err(err);
         }
         // 表やモデルの差し替えをランタイムのエンジンに反映
         if let Some(inner) = ctx.runtime_inner {
@@ -878,36 +933,25 @@ fn validate_component_shapes(manifest: &Manifest) -> Result<(), ResourceError> {
     Ok(())
 }
 
-fn read_combined_installed_manifest(dict_dir: &Path, models_dir: &Path) -> Option<Manifest> {
-    let dict_m = Manifest::read(&dict_dir.join(DICT_MANIFEST_FILE_NAME)).ok();
-    let model_m = Manifest::read(&models_dir.join(PRESET_MODEL_MANIFEST_FILE_NAME)).ok();
-    match (dict_m, model_m) {
-        (Some(mut d), Some(m)) => {
-            for (k, v) in m.components {
-                d.components.entry(k).or_insert(v);
-            }
-            Some(d)
-        }
-        (Some(d), None) => Some(d),
-        (None, Some(m)) => Some(m),
-        (None, None) => None,
-    }
-}
-
 fn check_component_freshness(
     manifest: &Manifest,
     dict_dir: &Path,
     models_dir: &Path,
-) -> Result<(), ResourceError> {
+) -> Result<BTreeMap<String, Freshness>, ResourceError> {
     let dict_m = Manifest::read(&dict_dir.join(DICT_MANIFEST_FILE_NAME)).ok();
     let model_m = Manifest::read(&models_dir.join(PRESET_MODEL_MANIFEST_FILE_NAME)).ok();
+    let mut out = BTreeMap::new();
     for name in manifest.components.keys() {
         let installed = match name.as_str() {
             MODEL_COMPONENT => model_m.as_ref(),
             _ => dict_m.as_ref(),
         };
-        if let Some(inst) = installed
-            && manifest.freshness_of(name, inst) == Freshness::Older
+        let f = match installed {
+            Some(inst) => manifest.freshness_of(name, inst),
+            None => Freshness::Newer,
+        };
+        if f == Freshness::Older
+            && let Some(inst) = installed
         {
             return Err(ResourceError::Stale {
                 component: name.clone(),
@@ -915,8 +959,9 @@ fn check_component_freshness(
                 installed_created: inst.created.as_str().to_owned(),
             });
         }
+        out.insert(name.clone(), f);
     }
-    Ok(())
+    Ok(out)
 }
 
 fn install_dict_bundle(
@@ -976,8 +1021,8 @@ fn install_dict_bundle(
         return Err(e);
     }
 
-    // ランタイム時は stack_swap ロックと inbox_swapping 印を取ってから試しの組み立てとスワップを行う
-    let _swap_guard = ctx
+    // ランタイム時は stack_swap ロックと inbox_swapping 印を取ってから最新の Reuse で試しの組み立てとスワップを行う
+    let swap_guard = ctx
         .runtime_inner
         .map(|inner| crate::cache::lock(&inner.stack_swap));
     struct SwappingReset<'a>(Option<&'a std::sync::atomic::AtomicBool>);
@@ -993,25 +1038,32 @@ fn install_dict_bundle(
     }
     let _swapping_reset = SwappingReset(ctx.runtime_inner.map(|i| &i.inbox_swapping));
 
-    // 2. 試しの Stack 組み立てと試しの変換
-    let mut trial_reuse = ctx.reuse.clone();
+    // 2. 試しの Stack 組み立てと試しの変換（最新の Stack から Reuse を取る）
+    let mut trial_reuse = match ctx.runtime_inner {
+        Some(inner) => Reuse::from_stack(&inner.stack()),
+        None => ctx.reuse.clone(),
+    };
     if has_postal {
         trial_reuse.postal = None;
     }
-    let trial_stack = match build_and_test_dict_stack(
+    let mut trial_stack = match build_and_test_dict_stack(
         &dict_new,
         ctx.template,
         ctx.locations,
         &trial_reuse,
         has_postal,
     ) {
-        Ok(stack) => stack,
+        Ok(stack) => Some(stack),
         Err(e) => {
             rollback_moved_files(&moved_from_bundle);
             let _ = remove_dir_if_exists(&dict_new);
             return Err(e);
         }
     };
+    // 起動時（または Windows）は rename の前に mmap ハンドルを解放する
+    if ctx.runtime_inner.is_none() || cfg!(windows) {
+        trial_stack.take();
+    }
 
     // 3. journal に「入れ替え中」を書く
     let mut journal = Journal::new(COMPONENT_DICT, JournalOp::Install, Some(bundle_name));
@@ -1070,24 +1122,38 @@ fn install_dict_bundle(
     // モデルも同じ束にあれば反映
     if let Some(pm) = prepared_model {
         let format_words = model_select::format_words();
-        commit_staged_model(ctx, pm, manifest, &format_words)?;
+        commit_staged_model(ctx, pm, bundle_name, manifest, &format_words, false)?;
     }
     journal.stage = JournalStage::ManifestWritten;
     journal.save(ctx.inbox)?;
 
-    // 6. Stack を切り替え、journal を消す
+    // 6. Stack を切り替え（watch ロックより先に stack_swap を解放する）、journal を消す
     if let Some(inner) = ctx.runtime_inner {
-        inner.install_swapped_stack(trial_stack, Some(LocationKind::User));
-        if has_emoji {
-            let watched = crate::dispatch::emoji_tsv_path_in(ctx.data_dir);
-            let reply = load_emoji_reply(Some(&inner.emoji_table_path(&watched)));
-            *inner.emoji.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(reply);
-        }
-        if let Some(watch) = &inner.watch {
-            crate::cache::lock(watch).resync_dict_and_tables();
+        if let Some(stack) = trial_stack.take() {
+            inner.install_swapped_stack(stack, Some(LocationKind::User));
+            if has_emoji {
+                let watched = crate::dispatch::emoji_tsv_path_in(ctx.data_dir);
+                let reply = load_emoji_reply(Some(&inner.emoji_table_path(&watched)));
+                *inner.emoji.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(reply);
+            }
+            drop(swap_guard);
+            if let Some(watch) = &inner.watch {
+                crate::cache::lock(watch).resync_dict_and_tables();
+            }
+        } else {
+            drop(swap_guard);
+            let _ = inner.rebuild_current_stack(&trial_reuse);
+            if has_emoji {
+                let watched = crate::dispatch::emoji_tsv_path_in(ctx.data_dir);
+                let reply = load_emoji_reply(Some(&inner.emoji_table_path(&watched)));
+                *inner.emoji.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(reply);
+            }
+            if let Some(watch) = &inner.watch {
+                crate::cache::lock(watch).resync_dict_and_tables();
+            }
         }
     } else {
-        drop(trial_stack);
+        drop(swap_guard);
     }
 
     Journal::clear(ctx.inbox)?;
@@ -1202,6 +1268,19 @@ fn install_single_dict_table(
         });
     }
 
+    struct SwappingReset<'a>(Option<&'a std::sync::atomic::AtomicBool>);
+    impl Drop for SwappingReset<'_> {
+        fn drop(&mut self) {
+            if let Some(flag) = self.0 {
+                flag.store(false, Ordering::Release);
+            }
+        }
+    }
+    if let Some(inner) = ctx.runtime_inner {
+        inner.inbox_swapping.store(true, Ordering::Release);
+    }
+    let _reset = SwappingReset(ctx.runtime_inner.map(|i| &i.inbox_swapping));
+
     let mut journal = Journal::new(component, JournalOp::Install, Some(bundle_name));
     if let Err(e) = journal.save(ctx.inbox) {
         let _ = fs::rename(&new_path, &src);
@@ -1283,10 +1362,15 @@ fn stage_model_to_new(
     let _ = fs::remove_file(&new_path);
     fs::rename(&src, &new_path).map_err(|e| io_err(&new_path, e))?;
 
-    // TOCTOU 対策: 移した先のファイルで sha256 とサイズを確かめ直す
-    let actual_size = fs::symlink_metadata(&new_path)
-        .map_err(|e| io_err(&new_path, e))?
-        .len();
+    // TOCTOU 対策: 移した先のファイルで通常のファイルであることも確かめ、sha256 とサイズを確かめ直す
+    let new_meta = fs::symlink_metadata(&new_path).map_err(|e| io_err(&new_path, e))?;
+    if new_meta.file_type().is_symlink() || !new_meta.is_file() {
+        let _ = fs::rename(&new_path, &src);
+        return Err(ResourceError::Symlink {
+            name: file.name.clone(),
+        });
+    }
+    let actual_size = new_meta.len();
     if actual_size != file.size {
         let _ = fs::rename(&new_path, &src);
         return Err(ResourceError::SizeMismatch {
@@ -1325,39 +1409,63 @@ fn restore_staged_model(pm: &PreparedModel, bundle_dir: &Path) {
     let _ = fs::rename(&pm.new_path, bundle_dir.join(&pm.src_file_name));
 }
 
+fn write_preset_model_manifest(
+    models_dir: &Path,
+    manifest: &Manifest,
+    comp: &Component,
+) -> Result<(), ResourceError> {
+    let mut components = BTreeMap::new();
+    components.insert(MODEL_COMPONENT.to_owned(), comp.clone());
+    let preset_manifest = Manifest {
+        schema: manifest.schema,
+        created: manifest.created.clone(),
+        origin: manifest.origin,
+        release: manifest.release.clone(),
+        components,
+        signature: None,
+    };
+    preset_manifest.write(&models_dir.join(PRESET_MODEL_MANIFEST_FILE_NAME))
+}
+
 fn commit_staged_model(
     ctx: &BundleExecContext<'_>,
     pm: &PreparedModel,
+    bundle_name: &str,
     manifest: &Manifest,
     formats: &[&str],
+    use_journal: bool,
 ) -> Result<(), ResourceError> {
     let models_dir = ctx.data_dir.join(MODELS_DIR_NAME);
     let prev_path = with_suffix(&pm.dest_path, PREV_SUFFIX);
+    let mut journal = if use_journal {
+        let j = Journal::new(MODEL_COMPONENT, JournalOp::Install, Some(bundle_name));
+        j.save(ctx.inbox)?;
+        Some(j)
+    } else {
+        None
+    };
+
     if pm.dest_path.exists() {
         let _ = fs::remove_file(&prev_path);
         fs::rename(&pm.dest_path, &prev_path).map_err(|e| io_err(&prev_path, e))?;
     }
     fs::rename(&pm.new_path, &pm.dest_path).map_err(|e| io_err(&pm.dest_path, e))?;
+    if let Some(j) = journal.as_mut() {
+        j.stage = JournalStage::NewInPlace;
+        j.save(ctx.inbox)?;
+    }
 
     if let Some(entry) = &pm.user_entry {
         let mut list = ModelList::read(&models_dir, formats).unwrap_or_default();
         list.upsert(entry.clone());
         list.write(&models_dir, manifest.created.clone())?;
     } else if pm.is_preset {
-        let mut components = BTreeMap::new();
-        components.insert(
-            MODEL_COMPONENT.to_owned(),
-            manifest.components[MODEL_COMPONENT].clone(),
-        );
-        let preset_manifest = Manifest {
-            schema: manifest.schema,
-            created: manifest.created.clone(),
-            origin: manifest.origin,
-            release: manifest.release.clone(),
-            components,
-            signature: None,
-        };
-        preset_manifest.write(&models_dir.join(PRESET_MODEL_MANIFEST_FILE_NAME))?;
+        write_preset_model_manifest(&models_dir, manifest, &manifest.components[MODEL_COMPONENT])?;
+    }
+    if let Some(j) = journal.as_mut() {
+        j.stage = JournalStage::ManifestWritten;
+        j.save(ctx.inbox)?;
+        Journal::clear(ctx.inbox)?;
     }
     let _ = &pm.dest_name;
     Ok(())

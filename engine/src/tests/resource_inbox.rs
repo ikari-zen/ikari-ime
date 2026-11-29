@@ -275,6 +275,7 @@ fn startup_rejects_broken_dict_bundle_and_moves_to_rejected() {
 
 // ---- 2. ランタイムの見回り・裏スレッドでの取り込み ----
 
+#[cfg(not(windows))] // Windows ではアクティブな mmap 中に dict/ を差し替えられない (ADR 0058 §14)
 #[test]
 fn runtime_inbox_imports_new_dict_without_restart_and_preserves_conversion() {
     let dir = temp_dir("inbox-runtime-dict");
@@ -795,18 +796,30 @@ fn journal_recovery_recovers_mid_swap_crashes_and_preserves_corrupt_journal() {
     assert_eq!(Journal::load(&inbox).unwrap(), None);
     let _ = std::fs::remove_dir_all(dir);
 
-    // (c) 壊れた .journal.json は消さず status.json に残し、bundled があれば起動する
+    // (c) 壊れた .journal.json は消さず status.json に残し、bundled があれば起動する（起動時取り込みは走らせず error を保持する）
     let dir = temp_dir("inbox-journal-corrupt");
     let bundled = temp_dir("inbox-journal-bundled");
     copy_dir_files(fixture_dict_dir(), &UserDir::new(&bundled).dict_dir());
     let inbox = dir.join(INBOX_DIR_NAME);
     std::fs::create_dir_all(&inbox).unwrap();
+    let pending = write_dict_bundle(
+        &inbox,
+        "pending-skipped",
+        fixture_dict_with_vectors(),
+        "2026-11-29T00:00:00Z",
+        None,
+        None,
+    );
     std::fs::write(Journal::path_in(&inbox), "{not json").unwrap();
 
     let e = Engine::open_in(&open_cfg(&dir), &LmHostChoice::InProcess, Some(&bundled)).unwrap();
     assert!(
         Journal::path_in(&inbox).exists(),
         "corrupt journal must be preserved"
+    );
+    assert!(
+        pending.exists(),
+        "startup inbox import must be skipped when journal recovery fails"
     );
     let status = InboxStatus::read(&inbox).unwrap();
     assert!(status.error.is_some());
@@ -821,6 +834,7 @@ fn journal_recovery_recovers_mid_swap_crashes_and_preserves_corrupt_journal() {
     let _ = std::fs::remove_dir_all(bundled);
 }
 
+#[cfg(not(windows))] // Windows ではアクティブな mmap 中に dict/ を差し替えられない (ADR 0058 §14)
 #[test]
 fn rollback_dict_switches_between_current_and_prev() {
     let dir = temp_dir("inbox-rollback");
@@ -882,6 +896,8 @@ fn rollback_dict_switches_between_current_and_prev() {
 
 // ---- 5. 組み立て直し（rebuild）経路での辞書再選択とフォールバック ----
 
+#[cfg(not(windows))]
+// Windows ではアクティブな mmap 中に user/dict/ を書き換えられない (ADR 0058 §14)
 #[test]
 fn rebuild_reselects_dictionary_set_and_falls_back_to_bundled() {
     let user = temp_dir("rebuild-reselect-user");

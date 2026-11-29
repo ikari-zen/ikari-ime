@@ -339,11 +339,12 @@ impl Engine {
             opts: base_opts.clone(),
             settings,
         };
-        // 利用できる辞書がどこにも無い（初めての導入など）ときだけ、起動時に inbox から取り込む（ADR 0058 §8.1）
+        // 利用できる辞書がどこにも無い（初めての導入など）ときだけ、起動時に inbox から取り込む（ADR 0058 §8.1）。
+        // ただし journal 復旧が失敗しているときは誤動作を防ぐため取り込みに進まない
         let has_any_dict = locations
             .iter()
             .any(|loc| check_dictionary_set(&loc.dict_dir()).is_ok());
-        let startup_inbox = if !has_any_dict {
+        let startup_inbox = if journal_recovery.is_ok() && !has_any_dict {
             resource_inbox::import_inbox_at_startup(&data_dir, &startup_template, &locations)
         } else {
             Vec::new()
