@@ -36,7 +36,7 @@
     <!-- 版は固定する（2026-11-16 に NuGet で確かめた安定版。Windows App SDK はスパイク #368 で動いた版） -->
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.5" />
     <PackageReference Include="Google.Protobuf" Version="3.36.2" />
-    <PackageReference Include="Grpc.Tools" Version="2.85.0" PrivateAssets="All" />
+    <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="All" />
   </ItemGroup>
   <ItemGroup>
     <!-- 型は核と同じ .proto から作る（二重に書かない。ADR 0062 §7.3）。サービスは作らない -->
