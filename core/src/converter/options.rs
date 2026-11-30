@@ -59,8 +59,6 @@ const DEFAULT_NUMERAL_COUNTER_KA_PENALTY: i32 = 8000;
 const DEFAULT_NUMERAL_COUNTER_ADDRESS_BONUS: i32 = 4000;
 /// か国 → 語 の辺から引く値（ADR 0019 §18。4500 までは足りず、5000〜20000 は同じ結果）
 const DEFAULT_NUMERAL_COUNTER_LANGUAGE_BONUS: i32 = 8000;
-// 「第」+ 数詞のあとの序数の助数詞（#240）。掃引（LM あり・なし、全評価セット）で 1 位が悪化せず 第5話 まで直る最小の値（7000 では 第5羽 が残る）
-const DEFAULT_NUMERAL_COUNTER_ORDINAL_BONUS: i32 = 8000;
 /// 上のうち、かな読みの数詞（さん → 三）からの辺の既定（ADR 0030 §13.5）
 const DEFAULT_NUMERAL_COUNTER_ADDRESS_KANA_BONUS: i32 = 6000;
 /// 仮名まじりの 1 語の複合名詞から引く値の既定。0 = 補正なし（ADR 0035 §12。掃引の結果をユーザーが見て決める。#2）
@@ -359,9 +357,6 @@ pub struct NumeralCounterRule {
     /// か国（読み かこく の 助数詞可能）→ 語 の辺から引く値。3かこくご が 3か国後 になる（後が語より安い）のを直す。
     /// 0 でこの種類だけ止まる（ADR 0019 §18。#222）
     pub language_bonus: i32,
-    /// 「だい」の直後の数詞 → 序数の助数詞（巻・回・章 など。lattice.rs の `ORDINAL_COUNTER_SURFACES`）の辺から引く値。
-    /// 第10かん が 第10缶 になるのを直す。0 でこの種類だけ止まる（#240）
-    pub ordinal_bonus: i32,
 }
 
 impl Default for NumeralCounterRule {
@@ -373,7 +368,6 @@ impl Default for NumeralCounterRule {
             address_bonus: DEFAULT_NUMERAL_COUNTER_ADDRESS_BONUS,
             address_kana_bonus: DEFAULT_NUMERAL_COUNTER_ADDRESS_KANA_BONUS,
             language_bonus: DEFAULT_NUMERAL_COUNTER_LANGUAGE_BONUS,
-            ordinal_bonus: DEFAULT_NUMERAL_COUNTER_ORDINAL_BONUS,
         }
     }
 }
@@ -381,14 +375,13 @@ impl Default for NumeralCounterRule {
 impl NumeralCounterRule {
     /// `--ranker-config` のキーの接頭辞
     pub const CONFIG_PREFIX: &'static str = "lattice.numeral_counter";
-    const CONFIG_KEYS: [&'static str; 7] = [
+    const CONFIG_KEYS: [&'static str; 6] = [
         "bonus",
         "suffix_bonus",
         "ka_penalty",
         "address_bonus",
         "address_kana_bonus",
         "language_bonus",
-        "ordinal_bonus",
     ];
 
     pub fn disabled() -> Self {
@@ -399,7 +392,6 @@ impl NumeralCounterRule {
             address_bonus: 0,
             address_kana_bonus: 0,
             language_bonus: 0,
-            ordinal_bonus: 0,
         }
     }
 
@@ -410,7 +402,6 @@ impl NumeralCounterRule {
             || self.address_bonus != 0
             || self.address_kana_bonus != 0
             || self.language_bonus != 0
-            || self.ordinal_bonus != 0
     }
 
     /// `lattice.numeral_counter.bonus` で `self` を上書きする（`VolitionalRule::with_kv` と同じ扱い）。
@@ -423,7 +414,6 @@ impl NumeralCounterRule {
             address_bonus: scope.get("address_bonus", self.address_bonus)?,
             address_kana_bonus: scope.get("address_kana_bonus", self.address_kana_bonus)?,
             language_bonus: scope.get("language_bonus", self.language_bonus)?,
-            ordinal_bonus: scope.get("ordinal_bonus", self.ordinal_bonus)?,
         })
     }
 }
@@ -756,7 +746,6 @@ mod tests {
         assert_eq!(base.address_bonus, 4000);
         assert_eq!(base.address_kana_bonus, 6000);
         assert_eq!(base.language_bonus, 8000);
-        assert_eq!(base.ordinal_bonus, 8000);
         assert!(!NumeralCounterRule::disabled().is_enabled());
         let r = base
             .with_kv(&kv(&[
@@ -766,7 +755,6 @@ mod tests {
                 ("lattice.numeral_counter.address_bonus", "0"),
                 ("lattice.numeral_counter.address_kana_bonus", "0"),
                 ("lattice.numeral_counter.language_bonus", "0"),
-                ("lattice.numeral_counter.ordinal_bonus", "0"),
                 ("lattice.volitional.bonus", "7"),
             ]))
             .unwrap();
@@ -783,6 +771,7 @@ mod tests {
             ("lattice.numeral_counter.suffix_bonus", "-1"),
             ("lattice.numeral_counter.ka_penalty", "x"),
             ("lattice.numeral_counter.cap", "1"),
+            ("lattice.numeral_counter.ordinal_bonus", "0"),
         ] {
             assert!(base.with_kv(&kv(&[bad])).is_err(), "{bad:?}");
         }
