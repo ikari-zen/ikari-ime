@@ -64,7 +64,7 @@ $TipResourcesDirName = 'resources'
 # Folder name of a version made by register.ps1: sortable time (sorting by name = sorting by age)
 $TipVersionFormat = 'yyyyMMdd-HHmmss-fff'
 $TipVersionPattern = '^\d{8}-\d{6}-\d{3}$'
-# Where register.ps1 put the DLL before ADR 0063 (one fixed path). Only shown by status.ps1; delete it by hand.
+# Where register.ps1 put the DLL before ADR 0063 (one fixed path). Shown by status.ps1 and removed by clean-tip.ps1.
 $LegacyTipDir = Join-Path $env:LOCALAPPDATA 'ikari-ime-dev\tip'
 
 # COM class of the TIP (windows/tip/src/com/guids.rs CLSID_TEXT_SERVICE)
@@ -97,17 +97,52 @@ function Confirm-Action([string]$Question, [bool]$Force) {
     return ($answer -eq 'y' -or $answer -eq 'Y')
 }
 
-# Engine processes started from OUR install copy or OUR build only (matched by full exe path). Never touches other
-# processes. The build paths stay in the list so that an engine started by an older start-engine.ps1 can be stopped.
+if (-not ('IkariDevPathHelper' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class IkariDevPathHelper {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetLongPathNameW(string shortPath, StringBuilder longPath, uint bufferLength);
+
+    public static string GetLongPath(string path) {
+        if (string.IsNullOrEmpty(path)) { return path; }
+        uint len = GetLongPathNameW(path, null, 0);
+        if (len == 0) { return path; }
+        var sb = new StringBuilder((int)len);
+        uint copied = GetLongPathNameW(path, sb, len);
+        if (copied == 0 || copied >= len) { return path; }
+        return sb.ToString();
+    }
+}
+'@
+}
+
+# Expands 8.3 short names (e.g. PROGRA~1, IKARI-~1.EXE) to full long paths when the file exists.
+function Resolve-LongPath([string]$Path) {
+    if ([string]::IsNullOrEmpty($Path)) { return $Path }
+    $full = [IO.Path]::GetFullPath($Path)
+    return [IkariDevPathHelper]::GetLongPath($full)
+}
+
+# Engine processes started from OUR install copy or OUR build only (matched by full long exe path, so 8.3 short names
+# still match). Never touches other processes. The build paths stay in the list so that an engine started by an older
+# start-engine.ps1 can be stopped.
 function Get-OurEngineProcesses {
+    $targets = @($DevEngineExe, $EngineExe, $EngineHiddenExe | ForEach-Object { Resolve-LongPath $_ })
     $found = @()
-    foreach ($exe in @($DevEngineExe, $EngineExe, $EngineHiddenExe)) {
-        $procName = [IO.Path]::GetFileNameWithoutExtension($exe)
-        foreach ($p in @(Get-Process -Name $procName -ErrorAction SilentlyContinue)) {
-            $path = $null
-            try { $path = $p.Path } catch { $path = $null }
-            if ($path -and ($path -ieq $exe) -and -not ($found | Where-Object { $_.Id -eq $p.Id })) { $found += $p }
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        $path = $null
+        try { $path = $p.Path } catch { $path = $null }
+        if (-not $path) { continue }
+        $longPath = Resolve-LongPath $path
+        $matched = $false
+        foreach ($target in $targets) {
+            if ($longPath -ieq $target) { $matched = $true; break }
         }
+        if ($matched -and -not ($found | Where-Object { $_.Id -eq $p.Id })) { $found += $p }
     }
     return $found
 }
