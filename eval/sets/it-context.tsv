@@ -25,12 +25,12 @@ it-en-19	カタカナ	it,en-mixed,katakana-rule		GitHub Actionsで	どっかー	
 it-en-20	否定	it,en-mixed,guard		GitHubのPRレビューはここまでと	しよう	しよう	英語まじり+否定ガード(左19字)。文法優先。誤変換例: 仕様/使用	dev	issue13-draft		
 it-nf-01	話題	it,no-field,ja-history			かいほう	解放	周辺テキストなし・日本語履歴(16字)。誤変換例: 開放/介抱	dev	issue13-draft	none	メモリリークの調査が終わったので
 it-nf-02	話題	it,no-field,ja-history			かいほう	開放	周辺テキストなし・日本語履歴(19字)。誤変換例: 解放/介抱	test	issue13-draft	none	ファイアウォールの設定を変えてポートを
-it-nf-03	話題	it,no-field,ja-history			かいとう	解凍	周辺テキストなし・日本語履歴(15字)。誤変換例: 回答/解答	dev	issue13-draft	none	圧縮された書庫を展開して中身を
+it-nf-03	話題	it,no-field,ja-history			かいとう	解凍	周辺テキストなし・日本語履歴(17字)。誤変換例: 回答/解答	dev	issue13-draft	none	圧縮された書庫を取得して作業領域に
 it-nf-04	話題	it,no-field,ja-history			かいとう	回答	周辺テキストなし・日本語履歴(13字)。誤変換例: 解凍/解答	dev	issue13-draft	none	問い合わせの課題に返信して
 it-nf-05	話題	it,no-field,ja-history			しゅうせい	修正	周辺テキストなし・日本語履歴(18字)。誤変換例: 習性/集成	dev	issue13-draft	none	設定ファイルの記述ミスを見つけたので
 it-nf-06	話題	it,no-field,ja-history			こうせい	構成	周辺テキストなし・日本語履歴(11字)。誤変換例: 校正/公正/更生	dev	issue13-draft	none	分散システムのノードの
 it-nf-07	話題	it,no-field,ja-history			こうせい	校正	周辺テキストなし・日本語履歴(17字)。誤変換例: 構成/公正/更生	test	issue13-draft	none	技術記事の下書きを読み直して誤字を
-it-nf-08	話題	it,no-field,ja-history			しょうかい	照会	周辺テキストなし・日本語履歴(17字)。誤変換例: 紹介	dev	issue13-draft	none	外部の連携先に仕様書を送って設計の
+it-nf-08	話題	it,no-field,ja-history			しょうかい	照会	周辺テキストなし・日本語履歴(16字)。誤変換例: 紹介	dev	issue13-draft	none	外部の連携先へ決済の現在の状態を
 it-nf-09	話題	it,no-field,ja-history			はかる	測る	周辺テキストなし・日本語履歴(16字)。誤変換例: 図る/計る/量る	test	issue13-draft	none	本番環境の障害対応で通信の遅延を
 it-nf-10	話題	it,no-field,ja-history			はかる	図る	周辺テキストなし・日本語履歴(18字)。誤変換例: 測る/計る/量る	dev	issue13-draft	none	ビルド時間を短くして開発効率の向上を
 it-nf-11	話題	it,no-field,ja-history			しよう	仕様	周辺テキストなし・日本語履歴(15字)。誤変換例: 使用/試用/しよう	dev	issue13-draft	none	不具合ではなく設計書のとおりの
@@ -39,7 +39,7 @@ it-nf-13	話題	it,no-field,en-history			しよう	仕様	周辺テキストな�
 it-nf-14	話題	it,no-field,en-history			しゅうせい	修正	周辺テキストなし・英語まじり履歴(20字)。ADR 0026想定。誤変換例: 習性/集成	test	issue13-draft	none	cargo testで落ちた箇所のバグを
 it-nf-15	話題	it,no-field,en-history			こうせい	構成	周辺テキストなし・英語まじり履歴(20字)。ADR 0026想定。誤変換例: 校正/公正	dev	issue13-draft	none	docker composeでコンテナの
 it-nf-16	話題	it,no-field,en-history			しょうかい	照会	周辺テキストなし・英語まじり履歴(18字)。ADR 0026想定。誤変換例: 紹介	dev	issue13-draft	none	kubectlでPodのステータスを
-it-nf-17	話題	it,no-field,en-history			かいとう	解凍	周辺テキストなし・英語まじり履歴(18字)。ADR 0026想定。誤変換例: 回答/解答	dev	issue13-draft	none	gzip形式のログファイルを展開して
+it-nf-17	話題	it,no-field,en-history			かいとう	解凍	周辺テキストなし・英語まじり履歴(19字)。ADR 0026想定。誤変換例: 回答/解答	dev	issue13-draft	none	gzip形式のログファイルを一時領域に
 it-nf-18	話題	it,no-field,en-history			かいほう	解放	周辺テキストなし・英語まじり履歴(19字)。ADR 0026想定。誤変換例: 開放/介抱	dev	issue13-draft	none	mallocで確保したバッファを最後に
 it-nf-19	否定	it,no-field,guard			しよう	しよう	周辺テキストなし・否定ガード(15字)。文法優先。誤変換例: 仕様/使用	test	issue13-draft	none	今日のデバッグ作業はここまでと
 it-nf-20	文法	it,no-field,guard			なった	なった	周辺テキストなし・文法ガード(14字)。文法優先。誤変換例: 鳴った	dev	issue13-draft	none	キャッシュを足して応答が速く
@@ -53,7 +53,7 @@ it-lg-07	話題	it,long-ctx,dist-16-40		公開前の技術ブログを最後ま�
 it-lg-08	話題	it,long-ctx,dist-16-40		クライアントから送られてきた圧縮アーカイブを保存し、一時領域に	かいとう	解凍	長い文脈(31字、40字以内)。錨: 圧縮アーカイブ。誤変換例: 回答/解答	dev	issue13-draft		
 it-lg-09	話題	it,long-ctx,dist-16-40		旧システムのデータベースから新しい基盤へデータを移す作業の	かてい	過程	長い文脈(29字、40字以内)。錨: データを移す作業。誤変換例: 仮定/家庭/課程	dev	issue13-draft		
 it-lg-10	話題	it,long-ctx,dist-16-40		障害報告のチケットに質問が来たので、再現手順を添えて早めに	かいとう	回答	長い文脈(29字、40字以内)。錨: チケット/質問。誤変換例: 解凍/解答	dev	issue13-draft		
-it-lg-11	話題	it,long-ctx,dist-41-80		形態素解析の辞書ツールを作っている。今朝は入力画面の配置を見直して、手順どおりに項目を順番へ並べ替えたところだ。最後に必要な	ひんし	品詞	長い文脈(62字、錨は40字超前: 形態素解析/辞書)。LM窓40vs80検証。誤変換例: 瀕死	dev	issue13-draft		
+it-lg-11	話題	it,long-ctx,dist-41-80		形態素解析の辞書ツールを作っている。今朝は入力画面の配置を見直して、手順どおりに項目を順番に並べ替えたところだ。最後に必要な	ひんし	品詞	長い文脈(62字、錨は40字超前: 形態素解析/辞書)。LM窓40vs80検証。誤変換例: 瀕死	dev	issue13-draft		
 it-lg-12	話題	it,long-ctx,dist-41-80		サーバーの圧縮ログを夜間バッチで集めた。容量がかなり大きいため、まずは空き領域の広い作業用の領域へコピーしてから順番に	かいとう	解凍	長い文脈(59字、錨は40字超前: 圧縮ログ)。LM窓40vs80検証。誤変換例: 回答/解答	dev	issue13-draft		
 it-lg-13	話題	it,long-ctx,dist-41-80		メモリリークの原因を昨日から追っていた。条件分岐の抜けが見つかったので、終了処理の中で不要になった領域を忘れずに	かいほう	解放	長い文脈(56字、錨は40字超前: メモリリーク)。LM窓40vs80検証。誤変換例: 開放	test	issue13-draft		
 it-lg-14	話題	it,long-ctx,dist-41-80		ファイアウォールの設定変更を申請した。承認が下りたので、手順書に従って作業用の端末から通信できるように一時的に	かいほう	開放	長い文脈(55字、錨は40字超前: ファイアウォール)。LM窓40vs80検証。誤変換例: 解放	dev	issue13-draft		
