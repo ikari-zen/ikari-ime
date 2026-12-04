@@ -123,8 +123,12 @@ public static class IkariDevPathHelper {
 # Expands 8.3 short names (e.g. PROGRA~1, IKARI-~1.EXE) to full long paths when the file exists.
 function Resolve-LongPath([string]$Path) {
     if ([string]::IsNullOrEmpty($Path)) { return $Path }
-    $full = [IO.Path]::GetFullPath($Path)
-    return [IkariDevPathHelper]::GetLongPath($full)
+    try {
+        $full = [IO.Path]::GetFullPath($Path)
+        return [IkariDevPathHelper]::GetLongPath($full)
+    } catch {
+        return $Path
+    }
 }
 
 # Engine processes started from OUR install copy or OUR build only (matched by full long exe path, so 8.3 short names

@@ -307,7 +307,28 @@ fn stalled_client_that_stops_reading_times_out_without_blocking_other_clients() 
     begin_session(&good, SESSION);
     assert!(!convert(&good, SESSION).candidates.is_empty());
 
-    // 受け口を閉じれば、詰まったクライアントがまだ開いたままでも serve は締め切りで抜ける
+    // 受け口を閉じる前に、詰まった接続がサーバー側の書きの締め切り（50ms）で自発的に切断されることを確かめる
+    let deadline = std::time::Instant::now() + ikari_testtime::scaled(Duration::from_secs(2));
+    let mut disconnected = false;
+    while std::time::Instant::now() < deadline {
+        match stalled_writer.write_all(&[0]) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                disconnected = true;
+                break;
+            }
+            Err(_) => {
+                disconnected = true;
+                break;
+            }
+            Ok(()) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert!(
+        disconnected,
+        "stalled client connection should be closed by server write deadline before shutdown"
+    );
+
+    // 受け口を閉じれば、詰まったクライアントがまだ開いたままでも serve は抜ける
     drop(good);
     drop(tx);
     host.join().unwrap();
