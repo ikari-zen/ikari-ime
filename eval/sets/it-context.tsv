@@ -1,0 +1,65 @@
+# it-context（issue #13 のドラフト評価セット。ADR 0015 Q8・Q9、ADR 0028 再開条件の検討用）
+# 期待表記はユーザーの確認待ち（docs/research/it-context-eval-set-2026-12.md §6 を参照）。
+# カテゴリ: (1) it-en-*: 英語まじりの左文脈（20件）、(2) it-nf-*: 周辺テキストなし・確定履歴のみ（field=none、20件）、(3) it-lg-*: 関係のある長い左文脈（16〜80字、20件）
+# split は FNV-1a64(id) % 5 == 0 なら test、それ以外は dev。
+id	kind	tags	profile	context	reading	expected	note	split	source	field	history
+it-en-01	話題	it,en-mixed,en-ja		REST APIのレスポンス	しよう	仕様	英語まじり(左14字)。誤変換例: 使用/試用/しよう	dev	issue13-draft		
+it-en-02	話題	it,en-mixed,en-ja		Dockerコンテナのネットワーク	こうせい	構成	英語まじり(左17字)。誤変換例: 校正/公正/更生	dev	issue13-draft		
+it-en-03	話題	it,en-mixed,en-ja		zipファイルをCLIで	かいとう	解凍	英語まじり(左12字)。誤変換例: 回答/解答	dev	issue13-draft		
+it-en-04	話題	it,en-mixed,en-ja		GitHubでPRのレビューを受け、コードを	しゅうせい	修正	英語まじり(左22字)。誤変換例: 習性/集成	dev	issue13-draft		
+it-en-05	話題	it,en-mixed,en-ja		Rustで確保したヒープメモリを	かいほう	解放	英語まじり(左16字)。誤変換例: 開放/介抱	dev	issue13-draft		
+it-en-06	話題	it,en-mixed,en-ja		Dockerの8080番ポートを外部に	かいほう	開放	英語まじり(左19字)。誤変換例: 解放/介抱	test	issue13-draft		
+it-en-07	話題	it,en-mixed,en-ja		HTTP/2のフロー制御	きこう	機構	英語まじり(左12字)。誤変換例: 気候/寄稿	dev	issue13-draft		
+it-en-08	話題	it,en-mixed,en-ja		Gitのdiffで比較	たいしょう	対象	英語まじり(左11字)。誤変換例: 対称/対照	dev	issue13-draft		
+it-en-09	話題	it,en-mixed,en-ja		AESは共通鍵を使う	たいしょう	対称	英語まじり(左10字)。誤変換例: 対象/対照	dev	issue13-draft		
+it-en-10	話題	it,en-mixed,en-ja		OAuthトークンの有効	きかん	期間	英語まじり(左12字)。誤変換例: 機関/基幹	test	issue13-draft		
+it-en-11	話題	it,en-mixed,en-ja		UTF-8からShift_JISへ文字コードを	へんかん	変換	英語まじり(左23字)。誤変換例: 返還	dev	issue13-draft		
+it-en-12	話題	it,en-mixed,en-ja		Webhookのイベントをサーバーで	じゅしん	受信	英語まじり(左18字)。誤変換例: 受診	dev	issue13-draft		
+it-en-13	話題	it,en-mixed,en-ja		CIのビルド	かてい	過程	英語まじり(左6字)。誤変換例: 仮定/家庭/課程	dev	issue13-draft		
+it-en-14	話題	it,en-mixed,en-ja		Rustの所有権を別の変数へ	いどう	移動	英語まじり(左14字)。誤変換例: 異動	dev	issue13-draft		
+it-en-15	話題	it,en-mixed,en-ja		JSONのAPIに注文履歴を	しょうかい	照会	英語まじり(左14字)。誤変換例: 紹介	test	issue13-draft		
+it-en-16	話題	it,en-mixed,en-ja		ベンチマークでHTTPの応答時間を	はかる	測る	英語まじり(左17字)。誤変換例: 図る/計る/量る	dev	issue13-draft		
+it-en-17	話題	it,en-mixed,en-only		Extract the zip archive and 	かいとう	解凍	英語のみ左文脈(左28字)。ADR 0015 §0.6相当。誤変換例: 回答/解答	dev	issue13-draft		
+it-en-18	話題	it,en-mixed,en-only		Check the REST API 	しよう	仕様	英語のみ左文脈(左19字)。ADR 0015 §0.6相当。誤変換例: 使用/しよう	dev	issue13-draft		
+it-en-19	カタカナ	it,en-mixed,katakana-rule		GitHub Actionsで	どっかー	ドッカー	英語まじり+ADR 0020確認(左15字)。カタカナ1位・英字2位。誤変換例: Docker	dev	issue13-draft		
+it-en-20	否定	it,en-mixed,guard		GitHubのPRレビューはここまでと	しよう	しよう	英語まじり+否定ガード(左19字)。文法優先。誤変換例: 仕様/使用	dev	issue13-draft		
+it-nf-01	話題	it,no-field,ja-history			かいほう	解放	周辺テキストなし・日本語履歴(16字)。誤変換例: 開放/介抱	dev	issue13-draft	none	メモリリークの調査が終わったので
+it-nf-02	話題	it,no-field,ja-history			かいほう	開放	周辺テキストなし・日本語履歴(19字)。誤変換例: 解放/介抱	test	issue13-draft	none	ファイアウォールの設定を変えてポートを
+it-nf-03	話題	it,no-field,ja-history			かいとう	解凍	周辺テキストなし・日本語履歴(17字)。誤変換例: 回答/解答	dev	issue13-draft	none	圧縮された書庫を取得して作業領域に
+it-nf-04	話題	it,no-field,ja-history			かいとう	回答	周辺テキストなし・日本語履歴(13字)。誤変換例: 解凍/解答	dev	issue13-draft	none	問い合わせの課題に返信して
+it-nf-05	話題	it,no-field,ja-history			しゅうせい	修正	周辺テキストなし・日本語履歴(18字)。誤変換例: 習性/集成	dev	issue13-draft	none	設定ファイルの記述ミスを見つけたので
+it-nf-06	話題	it,no-field,ja-history			こうせい	構成	周辺テキストなし・日本語履歴(11字)。誤変換例: 校正/公正/更生	dev	issue13-draft	none	分散システムのノードの
+it-nf-07	話題	it,no-field,ja-history			こうせい	校正	周辺テキストなし・日本語履歴(17字)。誤変換例: 構成/公正/更生	test	issue13-draft	none	技術記事の下書きを読み直して誤字を
+it-nf-08	話題	it,no-field,ja-history			しょうかい	照会	周辺テキストなし・日本語履歴(16字)。誤変換例: 紹介	dev	issue13-draft	none	外部の連携先へ決済の現在の状態を
+it-nf-09	話題	it,no-field,ja-history			はかる	測る	周辺テキストなし・日本語履歴(16字)。誤変換例: 図る/計る/量る	test	issue13-draft	none	本番環境の障害対応で通信の遅延を
+it-nf-10	話題	it,no-field,ja-history			はかる	図る	周辺テキストなし・日本語履歴(18字)。誤変換例: 測る/計る/量る	dev	issue13-draft	none	ビルド時間を短くして開発効率の向上を
+it-nf-11	話題	it,no-field,ja-history			しよう	仕様	周辺テキストなし・日本語履歴(15字)。誤変換例: 使用/試用/しよう	dev	issue13-draft	none	不具合ではなく設計書のとおりの
+it-nf-12	話題	it,no-field,ja-history			いこう	移行	周辺テキストなし・日本語履歴(18字)。誤変換例: 意向/以降	dev	issue13-draft	none	新しい認証基盤の検証が終わり、本番へ
+it-nf-13	話題	it,no-field,en-history			しよう	仕様	周辺テキストなし・英語まじり履歴(24字)。ADR 0026想定。誤変換例: 使用/しよう	test	issue13-draft	none	git commitのメッセージを書く。APIの
+it-nf-14	話題	it,no-field,en-history			しゅうせい	修正	周辺テキストなし・英語まじり履歴(20字)。ADR 0026想定。誤変換例: 習性/集成	test	issue13-draft	none	cargo testで落ちた箇所のバグを
+it-nf-15	話題	it,no-field,en-history			こうせい	構成	周辺テキストなし・英語まじり履歴(20字)。ADR 0026想定。誤変換例: 校正/公正	dev	issue13-draft	none	docker composeでコンテナの
+it-nf-16	話題	it,no-field,en-history			しょうかい	照会	周辺テキストなし・英語まじり履歴(18字)。ADR 0026想定。誤変換例: 紹介	dev	issue13-draft	none	kubectlでPodのステータスを
+it-nf-17	話題	it,no-field,en-history			かいとう	解凍	周辺テキストなし・英語まじり履歴(19字)。ADR 0026想定。誤変換例: 回答/解答	dev	issue13-draft	none	gzip形式のログファイルを一時領域に
+it-nf-18	話題	it,no-field,en-history			かいほう	解放	周辺テキストなし・英語まじり履歴(19字)。ADR 0026想定。誤変換例: 開放/介抱	dev	issue13-draft	none	mallocで確保したバッファを最後に
+it-nf-19	否定	it,no-field,guard			しよう	しよう	周辺テキストなし・否定ガード(15字)。文法優先。誤変換例: 仕様/使用	test	issue13-draft	none	今日のデバッグ作業はここまでと
+it-nf-20	文法	it,no-field,guard			なった	なった	周辺テキストなし・文法ガード(14字)。文法優先。誤変換例: 鳴った	dev	issue13-draft	none	キャッシュを足して応答が速く
+it-lg-01	話題	it,long-ctx,dist-16-40		形態素解析の辞書に新しい単語を登録する画面を開いた。表記と読みのほかに	ひんし	品詞	長い文脈(35字、40字以内)。錨: 形態素解析/辞書。誤変換例: 瀕死	test	issue13-draft		
+it-lg-02	話題	it,long-ctx,dist-16-40		外部連携のドキュメントを読み直したが、これはバグではなくもともとの	しよう	仕様	長い文脈(33字、40字以内)。錨: ドキュメント/バグ。誤変換例: 使用/試用	dev	issue13-draft		
+it-lg-03	話題	it,long-ctx,dist-16-40		障害調査でスレッドダンプを取った。確保したまま残っているメモリを	かいほう	解放	長い文脈(32字、40字以内)。錨: スレッドダンプ/メモリ。誤変換例: 開放	dev	issue13-draft		
+it-lg-04	話題	it,long-ctx,dist-16-40		検証環境から本番のデータベースへ接続するため、特定のポートを一時的に	かいほう	開放	長い文脈(34字、40字以内)。錨: ポート/データベース。誤変換例: 解放	dev	issue13-draft		
+it-lg-05	話題	it,long-ctx,dist-16-40		リリース手順書を書き換えて、ビルドから配布までの自動化と品質の向上を	はかる	図る	長い文脈(34字、40字以内)。錨: 品質の向上。誤変換例: 測る/計る	dev	issue13-draft		
+it-lg-06	話題	it,long-ctx,dist-16-40		マイクロサービスの通信経路を見直し、各ノードの役割とネットワークの	こうせい	構成	長い文脈(33字、40字以内)。錨: マイクロサービス/ノード。誤変換例: 校正/公正	test	issue13-draft		
+it-lg-07	話題	it,long-ctx,dist-16-40		公開前の技術ブログを最後まで読み通し、コード例の説明にある誤字を	こうせい	校正	長い文脈(32字、40字以内)。錨: 技術ブログ/誤字。誤変換例: 構成/公正	dev	issue13-draft		
+it-lg-08	話題	it,long-ctx,dist-16-40		クライアントから送られてきた圧縮アーカイブを保存し、一時領域に	かいとう	解凍	長い文脈(31字、40字以内)。錨: 圧縮アーカイブ。誤変換例: 回答/解答	dev	issue13-draft		
+it-lg-09	話題	it,long-ctx,dist-16-40		旧システムのデータベースから新しい基盤へデータを移す作業の	かてい	過程	長い文脈(29字、40字以内)。錨: データを移す作業。誤変換例: 仮定/家庭/課程	dev	issue13-draft		
+it-lg-10	話題	it,long-ctx,dist-16-40		障害報告のチケットに質問が来たので、再現手順を添えて早めに	かいとう	回答	長い文脈(29字、40字以内)。錨: チケット/質問。誤変換例: 解凍/解答	dev	issue13-draft		
+it-lg-11	話題	it,long-ctx,dist-41-80		形態素解析の辞書ツールを作っている。今朝は入力画面の配置を見直して、手順どおりに項目を順番に並べ替えたところだ。最後に必要な	ひんし	品詞	長い文脈(62字、錨は40字超前: 形態素解析/辞書)。LM窓40vs80検証。誤変換例: 瀕死	dev	issue13-draft		
+it-lg-12	話題	it,long-ctx,dist-41-80		サーバーの圧縮ログを夜間バッチで集めた。容量がかなり大きいため、まずは空き領域の広い作業用の領域へコピーしてから順番に	かいとう	解凍	長い文脈(59字、錨は40字超前: 圧縮ログ)。LM窓40vs80検証。誤変換例: 回答/解答	dev	issue13-draft		
+it-lg-13	話題	it,long-ctx,dist-41-80		メモリリークの原因を昨日から追っていた。条件分岐の抜けが見つかったので、終了処理の中で不要になった領域を忘れずに	かいほう	解放	長い文脈(56字、錨は40字超前: メモリリーク)。LM窓40vs80検証。誤変換例: 開放	test	issue13-draft		
+it-lg-14	話題	it,long-ctx,dist-41-80		ファイアウォールの設定変更を申請した。承認が下りたので、手順書に従って作業用の端末から通信できるように一時的に	かいほう	開放	長い文脈(55字、錨は40字超前: ファイアウォール)。LM窓40vs80検証。誤変換例: 解放	dev	issue13-draft		
+it-lg-15	話題	it,long-ctx,dist-41-80		技術書の原稿を出版社へ渡す締め切りが近い。図表の番号はすでに確認し終えたので、今夜は本文の言い回しと表記ゆれを丁寧に	こうせい	校正	長い文脈(58字、錨は40字超前: 技術書の原稿)。LM窓40vs80検証。誤変換例: 構成/公正	dev	issue13-draft		
+it-lg-16	話題	it,long-ctx,dist-41-80		クラウド上の分散基盤を新しく組み直した。障害が起きても止まらないように冗長化まで済ませたので、図にして全体の	こうせい	構成	長い文脈(54字、錨は40字超前: 分散基盤)。LM窓40vs80検証。誤変換例: 校正/公正	test	issue13-draft		
+it-lg-17	話題	it,long-ctx,dist-41-80		負荷試験でベンチマークを回している。環境によるぶれを抑えるため、同じ条件で三回ずつ実行して平均値を出してから正確に	はかる	測る	長い文脈(57字、錨は40字超前: 負荷試験/ベンチマーク)。LM窓40vs80検証。誤変換例: 図る/計る	dev	issue13-draft		
+it-lg-18	話題	it,long-ctx,dist-41-80		外部決済のAPIとつなぐ処理を書いている。タイムアウトが起きたときは二重に請求されないよう、必ず現在の状態を先方に	しょうかい	照会	長い文脈(57字、錨は40字超前: 外部決済のAPI)。LM窓40vs80検証。誤変換例: 紹介	test	issue13-draft		
+it-lg-19	話題	it,long-ctx,dist-41-80		文字コードの扱いを見直す作業を進めている。古いデータには別の符号化方式が混ざっているため、読み込み時に統一形式へ	へんかん	変換	長い文脈(56字、錨は40字超前: 文字コード/符号化方式)。LM窓40vs80検証。誤変換例: 返還	dev	issue13-draft		
+it-lg-20	話題	it,long-ctx,dist-41-80		旧バージョンの認証基盤は今年度で保守が終わる。利用者への影響を出さないように、段階的な切り替え計画を立てて安全に	いこう	移行	長い文脈(56字、錨は40字超前: 旧バージョンの認証基盤)。LM窓40vs80検証。誤変換例: 意向/以降	test	issue13-draft		
