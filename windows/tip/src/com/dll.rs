@@ -2,13 +2,13 @@
 //!
 //! - `DllMain`: 自分のモジュールのハンドルを覚える（登録でパスを書くため）。
 //! - `DllGetClassObject`: この TIP の CLSID のときだけ `IClassFactory` を返す。
-//! - `DllCanUnloadNow`: 生きているオブジェクトと `LockServer` がなければ外してよい。
+//! - `DllCanUnloadNow`: 常に `S_FALSE` を返す（`shell-core` の背景スレッドが残っている可能性があるため DLL を外させない）。
 //! - `DllRegisterServer` / `DllUnregisterServer`: `register` に任せる。
 //!
 //! すべて `guard` で包む（panic は失敗の HRESULT にする）。
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, E_POINTER, E_UNEXPECTED, HINSTANCE, HMODULE, S_FALSE, S_OK,
@@ -25,10 +25,6 @@ use super::{log, register};
 
 /// 自分のモジュールのハンドル（`DllMain` の `DLL_PROCESS_ATTACH` で入れる。0 はまだ）
 static MODULE: AtomicIsize = AtomicIsize::new(0);
-/// 生きている COM のオブジェクトの数（`DllRef` が数える）
-static LIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
-/// `IClassFactory::LockServer(TRUE)` の数
-static SERVER_LOCKS: AtomicUsize = AtomicUsize::new(0);
 
 /// 自分のモジュールのハンドル。`DllMain` の前（ありえない）は `None`。
 pub fn module() -> Option<HMODULE> {
@@ -38,31 +34,18 @@ pub fn module() -> Option<HMODULE> {
     }
 }
 
-/// COM のオブジェクトに持たせる印。生きている間、DLL を外させない。
+/// COM のオブジェクトに持たせる印。`DllCanUnloadNow` は常に `S_FALSE` を返すため、
+/// いまは参照カウントを持たない（呼び出し側の形を保つための型）。
 pub struct DllRef(());
 
 impl DllRef {
     pub fn new() -> Self {
-        LIVE_OBJECTS.fetch_add(1, Ordering::AcqRel);
         Self(())
     }
 }
 
-impl Drop for DllRef {
-    fn drop(&mut self) {
-        LIVE_OBJECTS.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// `LockServer` の数を増減する。
-pub fn lock_server(lock: bool) {
-    if lock {
-        SERVER_LOCKS.fetch_add(1, Ordering::AcqRel);
-    } else {
-        // 釣り合わない `LockServer(FALSE)` で下回らないようにする
-        let _ = SERVER_LOCKS.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
-    }
-}
+/// `IClassFactory::LockServer` の受け口。`DllCanUnloadNow` は常に `S_FALSE` を返すため何もしない。
+pub fn lock_server(_lock: bool) {}
 
 /// # Safety
 /// OS のローダーが呼ぶ。`module` は自分のモジュール。ローダーの錠の中なので、ほかの DLL を読む処理をしない。
@@ -109,13 +92,14 @@ pub unsafe extern "system" fn DllGetClassObject(
     })
 }
 
+/// 常に `S_FALSE` を返す（DLL をアンロードさせない）。
+///
+/// `shell-core` の背景スレッド（`Hello` 待ち・`Shutdown` 待ち等）が切り離しスレッドで
+/// 動き続けるため、COM オブジェクト数と `LockServer` 数だけでは安全にアンロードできない
+/// （アンロード後に背景スレッドが実行されるとホストアプリがクラッシュする）。
 #[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
-    guard("panic in DllCanUnloadNow", S_FALSE, || {
-        let idle =
-            LIVE_OBJECTS.load(Ordering::Acquire) == 0 && SERVER_LOCKS.load(Ordering::Acquire) == 0;
-        if idle { S_OK } else { S_FALSE }
-    })
+    S_FALSE
 }
 
 #[unsafe(no_mangle)]
