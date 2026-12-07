@@ -169,7 +169,7 @@
 
   - 試しのビルドでは `provenance` と `draft-release` はスキップされる。`verify-tag` のタグの検査（形、`main` に入っていること、`Cargo.toml` の版との一致）も流れない。
   - `build-windows` も流れる（版は `0.0.0`）。0.1.x のタグでは流れず配らないので、上の条件には入れていない。
-  - 成果物は artifact `release-macos-normal`・`release-macos-offline`（と `release-windows`）に 7 日残る。
+  - 成果物は artifact `release-macos-normal`・`release-macos-offline`（と `release-windows-normal`・`release-windows-offline`）に 7 日残る。
   - 記録: #661 の後の `main`（`8d6568a`）の試しのビルド（run `45304091723`）は全 job が成功した。#664 の後の `main` では**未確認**。
 
 ---
@@ -324,8 +324,8 @@
 
 以下は Windows 版を配り始める 0.2.0 向けの項目（macOS だけの 0.1.x の公開前には不要）。§4.1〜§4.8 の資産の一覧とコマンドも、0.2.0 の前に Windows の分を足して直す。
 
-- [ ] 0.2.0 のタグを打つ**前**に、Windows の成果物の残り（#585: オフライン版）が済んでいること（辞書とモデルの同梱は #663 で入った）。今の `release.yml` は、タグの版が 0.2.0 以上なら `include_windows` が `true` になり、`build-windows` の出力（`ikari-ime-<版>-windows-x64-setup.exe`。今は通常版だけで、辞書・モデルを含み、VC++ 再頒布パッケージは含まない。2026-11-26 の試しのビルド run `45752380961` でインストーラは約 499MB（498,592,550 バイト））を配る物に入れる。
-- [ ] Windows のオフライン版を足すときは、`provenance` の取り込みと期待するファイルの一覧、`draft-release` の期待するファイルの一覧（`files`）の両方を揃えて直すこと（#585）。
+- [ ] 0.2.0 のタグを打つ**前**に、Windows の成果物の準備が済んでいること（辞書とモデルの同梱は #663、通常版・オフライン版のビルド・検査・`provenance` / `draft-release` の 4 成果物化は #585 で入った。VC++ 再頒布パッケージは未実装）。今の `release.yml` は、タグの版が 0.2.0 以上なら `include_windows` が `true` になり、`build-windows` の 2 版の出力（`ikari-ime-<版>-windows-x64-setup.exe` と `-offline.exe`）を配る物に入れる。
+- [x] Windows のオフライン版（`release-windows-offline`）と `provenance` / `draft-release` の期待ファイル一覧（2 OS × 2 版 = 4 成果物）を揃えて直したこと（#585。タグからの実走確認は 0.2.0 以降）。
 - [ ] Windows の実機確認（[windows-real-device-check.md](windows-real-device-check.md) の該当項目）と、タグの前にリリースの workflow の試しのビルド（`workflow_dispatch`）で作った Windows インストーラの VM 確認（同 項目 47〜55）が済んでいること。
 - [x] インストーラの失敗時の手動の復旧手順（[windows-user-guide.md](windows-user-guide.md) の「インストールに失敗したとき」）が書かれ、VM で確かめられていること（実機確認の項目 79〜81。2026-11-23 に確認。画面の表示などの未確認は項目に書いた）。
 - [ ] インストーラの失敗時の自動の巻き戻しを作るか、ADR で決めたこと（#646）。

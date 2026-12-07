@@ -115,7 +115,7 @@ ikari-ime のセキュリティの設計を 1 か所から引けるようにし�
 ### 5.2 版を出す前（リリースの workflow と、作者の手作業）
 
 - 製品のビルドであること（開発用の口なし、Smoke なし）。macOS は、エンジンと LM の子の Sandbox の設定を照らす。
-- オフライン版の束・stage に `ikari-data` の実行ファイル、macOS の `network.*` entitlement、取得の印の文字列が無いこと（[ADR 0080](adr/0080-bundle-model-and-dictionary.md) §7.4。macOS の束は `build.sh` と `cargo xtask scan-product --macos-app` で検査する）。
+- オフライン版の束・stage に `ikari-data` の実行ファイル、macOS の `network.*` entitlement、取得の印の文字列が無いこと（[ADR 0080](adr/0080-bundle-model-and-dictionary.md) §7.4。macOS の束は `build.sh` と `cargo xtask scan-product --macos-app --edition`、Windows の stage は `cargo xtask scan-product --stage --edition` で検査する）。
 - インストール先の ACL、登録、規則、自動起動が、インストーラを VM で流したあとに期待どおりであること。
 - 送信の記録を取り、起動・入力・設定画面・更新の間に、ikari のプロセスからの送信が無いこと（L3。オフライン版はネットワークを切った VM での確認も行う）。
 - 利用者が書ける場所の入力を読むパーサに、でたらめな入力を流すテスト（fuzz）を、決めた時間だけ流す。PR ごとには流さない（時間がかかる）。
