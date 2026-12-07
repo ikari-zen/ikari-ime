@@ -69,6 +69,8 @@ int32_t ikari_settings_core_import_model(const IkariSettingsSession *session, co
 int32_t ikari_settings_core_custom_model_offered(const IkariSettingsSession *session);
 /* 書き出しの既定の名前（ikari-export-YYYYMMDD.tsv）。 */
 int32_t ikari_settings_core_export_file_name(uint32_t year, uint32_t month, uint32_t day, IkariSettingsBuf *out);
+/* 「このソフトについて」欄の文（版名・辞書の出どころと日付。ADR 0080 §3.2・§7.2）。session は NULL でよい。 */
+int32_t ikari_settings_core_about(const IkariSettingsSession *session, IkariSettingsBuf *out);
 
 /* ---- 取得（ikari-data.exe）の起動、進み具合、取り消し（src/fetch_abi.rs。ADR 0076）----
  * 画面はボタンで start、タイマーで poll、取り消しで cancel、終わったら free。文は核が作る。 */

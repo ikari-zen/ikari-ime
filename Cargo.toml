@@ -11,6 +11,8 @@ members = [
     # 測定ツール（ADR 0075 §4。製品には入らない。配る物の検査 `cargo xtask scan-product` が、製品の成果物に
     # この crate の印が無いことを見る）
     "tools/npu-probe",
+    # 版を出す前のパーサ fuzz ランナー（#673。外部依存ゼロ。通常テストは短時間のスモークのみ）
+    "fuzz",
 ]
 # default-members は置かない（refactor-plan-2026-10 §9 P4）。lm と engine-ffi も feature を付けなければ
 # llama.cpp をビルドしないので、`cargo test` が両 crate の単体テストを飛ばさない。

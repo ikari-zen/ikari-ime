@@ -331,3 +331,7 @@
 - [ ] インストーラの失敗時の自動の巻き戻しを作るか、ADR で決めたこと（#646）。
 - [ ] 通常版とオフライン版の 2 OS × 2 版（4 成果物。[ADR 0080](adr/0080-bundle-model-and-dictionary.md) §6・§7・§9。Windows の VC++ 再頒布パッケージとオフライン版は未完了。実データを同梱したインストーラを VM に入れて変換する確認も**未確認**）が揃っており、オフライン版に通信の部品（`ikari-data`、通信ライブラリ、`network.*` の entitlement、取得の印の文字列）が無いことを CI の検査とネットワークを切った VM で確かめたこと。
 - [ ] ウイルス対策ソフトの検査: 配る物（未署名）を、Windows の VM の Microsoft Defender（SmartScreen を含む）で検査し、検出や警告が出ないことを確かめる。出たら、結果を記録し、配るか決める。作者の環境の ESET では検知されなかった（2026-11-17。製品と版が限られた 1 件の参考値で、保証ではない）。守りを切る手順は書かない。
+- [ ] パーサの fuzz 検査（[security-design.md](security-design.md) §5.2、#673。0.1.0 では見送り済み、0.2.0 以降で実施）: タグを打つ前の `main` 先頭で、全対象ターゲット（設定・ユーザーデータ・辞書バイナリ・manifest・IPC・入力表）を各 60 秒以上流し、panic やクラッシュ成果物（`fuzz/artifacts/`）が 0 件であることを確かめたこと。詳細は [fuzz/README.md](../fuzz/README.md)。
+  ```sh
+  cargo run --release -p ikari-fuzz -- --seconds 60
+  ```
