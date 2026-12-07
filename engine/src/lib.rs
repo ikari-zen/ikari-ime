@@ -35,6 +35,7 @@ mod mock_seam;
 mod model_check;
 mod model_import;
 mod model_select;
+mod resource_inbox;
 mod rss;
 mod segments;
 mod session;
@@ -48,7 +49,7 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -281,10 +282,74 @@ impl Engine {
         let idle_unload_secs = settings.idle_unload_secs.unwrap_or(cfg.idle_unload_secs);
 
         let lock = EngineLock::acquire(&data_dir).map_err(|e| EngineError::Open(e.to_string()))?;
+        resource_inbox::ensure_inbox_dir(&data_dir);
+        // 落ちた途中の入れ替えがあれば先に復旧する（辞書を選ぶ前。ADR 0058 §7.2）
+        let journal_recovery = resource_inbox::recover_journal(&data_dir);
+        if let Err(ref err) = journal_recovery {
+            resource_inbox::record_journal_error(&data_dir, err);
+        }
         // inbox のモデルの束を取り込む（D-4 の条件 1。モデルのハンドルを開く前に、ここ 1 か所で）
         let imported = model_import::import_models(&data_dir, &model_select::format_words());
         // 別プロセスの子があれば、このビルドに llama.cpp が無くても LM を使える
         let lm_host = lm_host.resolve();
+        let lm_cage_slot = Arc::new(CageSlot::default());
+        // GPU のときだけ解放を遅くする対象か（Vulkan。Metal の挙動は変えない）。別プロセスのときは、
+        // このビルドの feature ではなく OS で見る（子が Vulkan のビルドかは、エンジンからは分からない。
+        // GPU に載らなければ、遅くする値は使われない）
+        let slow_gpu_unload = cfg!(feature = "lm-vulkan") || (cfg!(windows) && lm_host.is_some());
+        let lm_budget = LmBudget {
+            max: settings.lm_deadline_or_default(),
+            ..LmBudget::default()
+        };
+        let mut base_opts = stack_options(idle_unload_secs, lm_budget);
+        base_opts.lm.gpu = Some(settings.lm_gpu_or_default());
+        base_opts.lm_isolation = LmIsolation {
+            cage: ikari_stack::HostCage::Standard,
+            launcher: lm_cage::product_launcher(&lm_cage_slot),
+            model: None,
+        };
+        if slow_gpu_unload {
+            base_opts.lm.idle_unload_gpu_secs = Some(
+                settings
+                    .idle_unload_gpu_secs()
+                    .map_or(NEVER_UNLOAD_SECS, u64::from),
+            );
+        }
+        // 住所 ↔ 郵便番号の設定（表は <dict>/postal.tsv。ADR 0032）
+        base_opts.postal = PostalOptions {
+            japanese: settings.postal_japanese_or_default(),
+            te_prefix: settings.postal_te_prefix_or_default(),
+        };
+        base_opts.unicode = UnicodeOptions {
+            notation: settings.unicode_notation_or_default(),
+        };
+        base_opts.date = DateOptions {
+            weekday_dates: settings.date_weekday_dates_or_default(),
+        };
+        let base_paths = StackPaths {
+            dict_dir: locations.user().dict_dir(),
+            user_dir: Some(data_dir.clone()),
+            vectors: None,
+            lm_model: None,
+            lm_host: lm_host.clone(),
+            no_packs: settings.pack_it == Some(false),
+        };
+        let mut startup_template = resource_inbox::StackTemplate {
+            paths: base_paths.clone(),
+            opts: base_opts.clone(),
+            settings,
+        };
+        // 利用できる辞書がどこにも無い（初めての導入など）ときだけ、起動時に inbox から取り込む（ADR 0058 §8.1）。
+        // ただし journal 復旧が失敗しているときは誤動作を防ぐため取り込みに進まない
+        let has_any_dict = locations
+            .iter()
+            .any(|loc| check_dictionary_set(&loc.dict_dir()).is_ok());
+        let startup_inbox = if journal_recovery.is_ok() && !has_any_dict {
+            resource_inbox::import_inbox_at_startup(&data_dir, &startup_template, &locations)
+        } else {
+            Vec::new()
+        };
+
         // どのモデルを、どの檻の段で読むか（ADR 0060 §7、ADR 0072 §12.8 の 1。`model_select`）。
         // 自由指定は、段 2 のある構成でだけ読む（同じプロセスで動かすときは読まない）
         let resolved = model_select::resolve_model(
@@ -303,52 +368,20 @@ impl Engine {
             loading_mark.arm(&data_dir, id);
         }
         let lm_model = lm_handle.as_ref().map(|h| h.path().to_owned());
-        // 子の起動の口（ADR 0077。`lm_cage`）。檻役の口は、開いたあとに `attach_lm_cage` で入る
-        let lm_cage_slot = Arc::new(CageSlot::default());
         let lm_isolation = LmIsolation {
             cage: model_select::cage_for(resolved.origin),
             launcher: lm_cage::product_launcher(&lm_cage_slot),
             model: lm_handle,
         };
-        // GPU のときだけ解放を遅くする対象か（Vulkan。Metal の挙動は変えない）。別プロセスのときは、
-        // このビルドの feature ではなく OS で見る（子が Vulkan のビルドかは、エンジンからは分からない。
-        // GPU に載らなければ、遅くする値は使われない）
-        let slow_gpu_unload = cfg!(feature = "lm-vulkan") || (cfg!(windows) && lm_host.is_some());
         let dict = choose_dictionary_set(&locations);
-        let paths = StackPaths {
-            dict_dir: dict.dir.clone(),
-            user_dir: Some(data_dir.clone()),
-            vectors: None,
-            lm_model,
-            lm_host,
-            no_packs: settings.pack_it == Some(false),
-        };
-        let lm_budget = LmBudget {
-            max: settings.lm_deadline_or_default(),
-            ..LmBudget::default()
-        };
-        let mut opts = stack_options(idle_unload_secs, lm_budget);
-        opts.lm.gpu = Some(settings.lm_gpu_or_default());
+        let mut paths = base_paths;
+        paths.dict_dir = dict.dir.clone();
+        paths.lm_model = lm_model;
+        let mut opts = base_opts;
         opts.lm_isolation = lm_isolation;
         opts.lm_format = resolved.format;
-        if slow_gpu_unload {
-            opts.lm.idle_unload_gpu_secs = Some(
-                settings
-                    .idle_unload_gpu_secs()
-                    .map_or(NEVER_UNLOAD_SECS, u64::from),
-            );
-        }
-        // 住所 ↔ 郵便番号の設定（表は <dict>/postal.tsv。ADR 0032）
-        opts.postal = PostalOptions {
-            japanese: settings.postal_japanese_or_default(),
-            te_prefix: settings.postal_te_prefix_or_default(),
-        };
-        opts.unicode = UnicodeOptions {
-            notation: settings.unicode_notation_or_default(),
-        };
-        opts.date = DateOptions {
-            weekday_dates: settings.date_weekday_dates_or_default(),
-        };
+        startup_template.paths = paths.clone();
+        startup_template.opts = opts.clone();
         // 郵便番号の表も、上から順に置かれている最初の場所（§3.2）。組み立て直すたびに選び直す
         // （利用者が後から置いた・消した表に合わせる）
         let postal = locations.select_table(ikari_core::POSTAL_TSV_FILE_NAME, postal_table_valid);
@@ -356,6 +389,9 @@ impl Engine {
         let stack = build_stack(&paths, &opts).map_err(|e| EngineError::Open(e.to_string()))?;
         let rebuild_locations = locations.clone();
         let rebuild: StackBuilder = Box::new(move |reuse| {
+            let dict = choose_dictionary_set(&rebuild_locations);
+            let mut paths = paths.clone();
+            paths.dict_dir = dict.dir;
             let mut opts = opts.clone();
             opts.postal_tsv = Some(
                 rebuild_locations
@@ -381,8 +417,22 @@ impl Engine {
             None,
             lm_cage_slot,
             loading_mark,
-            Some(OpenedData { locations, status }),
+            Some(OpenedData {
+                locations,
+                status,
+                template: startup_template,
+            }),
         );
+        if journal_recovery.is_err() {
+            engine.inner.log.record_note(
+                "inbox_journal",
+                0,
+                engine.inner.lm_state_name(),
+                Some("journal_error"),
+                None,
+            );
+        }
+        engine.inner.record_startup_inbox_imports(&startup_inbox);
         engine
             .inner
             .record_table_rejects(ikari_core::POSTAL_TSV_FILE_NAME, &postal);
@@ -445,7 +495,10 @@ impl Engine {
             None => (None, None),
         };
         let watch = data_dir.as_deref().map(DataWatch::new).map(Mutex::new);
-        let (locations, data_status) = opened.map(|o| (o.locations, o.status)).unzip();
+        let (locations, data_status, stack_template) = match opened {
+            Some(o) => (Some(o.locations), Some(o.status), Some(o.template)),
+            None => (None, None, None),
+        };
         let emoji_choice = match &locations {
             Some(locations) => {
                 Some(locations.select_table(ikari_core::EMOJI_TSV_FILE_NAME, emoji_table_valid))
@@ -458,9 +511,12 @@ impl Engine {
         let emoji = load_emoji_reply(emoji_choice.as_ref().map(|c| c.path.as_path()));
         let admin_dir = data_dir.clone();
         let learning_quarantined = AtomicBool::new(stack.meta.learning_quarantined.is_some());
-        let inner = Arc::new(Inner {
+        let inner = Arc::new_cyclic(|self_weak| Inner {
+            self_weak: self_weak.clone(),
             stack: RwLock::new(Arc::new(stack)),
             rebuild,
+            stack_template,
+            stack_swap: Mutex::new(()),
             watch,
             emoji: RwLock::new(Arc::new(emoji)),
             sessions: Mutex::new(HashMap::new()),
@@ -491,7 +547,11 @@ impl Engine {
             lm_cage,
             loading_mark,
             locations,
-            data_status,
+            data_status: RwLock::new(data_status),
+            inbox_tracker: Mutex::new(ikari_resource::StabilityTracker::default()),
+            inbox_active: AtomicBool::new(false),
+            inbox_swapping: AtomicBool::new(false),
+            inbox_worker: Mutex::new(None),
         });
         diag::set_panic_log(&inner.log);
         // 前回の終わり方は、このエンジンの最初の行にする（ワーカーを起こす前に書く）
@@ -532,7 +592,11 @@ impl Engine {
 
     /// どちらの場所の辞書とモデルを使っているか（ADR 0080 §3.2 の状態）。`open` で開いたエンジンだけ Some
     pub fn data_status(&self) -> Option<DataStatus> {
-        self.inner.data_status
+        *self
+            .inner
+            .data_status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -540,6 +604,7 @@ impl Engine {
 struct OpenedData {
     locations: DataLocations,
     status: DataStatus,
+    template: resource_inbox::StackTemplate,
 }
 
 /// 選んだ辞書の組
@@ -634,6 +699,9 @@ impl Drop for Engine {
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
+        if let Some(inbox_worker) = lock_mutex(&self.inner.inbox_worker).take() {
+            let _ = inbox_worker.join();
+        }
         self.inner.save_now();
         self.inner.note_shutdown();
         // 学習の保存の行まで書いてから、ログのスレッドを止めて残りを flush する
@@ -698,8 +766,11 @@ const UNKNOWN_SESSION: Fail = Fail::new(ErrorCode::UnknownSession, "unknown sess
 const UNKNOWN_CONVERSION: Fail = Fail::new(ErrorCode::UnknownConversion, "unknown conversion");
 
 struct Inner {
+    self_weak: Weak<Inner>,
     stack: RwLock<Arc<Stack>>,
     rebuild: Option<StackBuilder>,
+    stack_template: Option<resource_inbox::StackTemplate>,
+    stack_swap: Mutex<()>,
     watch: Option<Mutex<DataWatch>>,
     /// 絵文字のショートコードの表（読み込み済みの返事。`emoji.tsv` の更新で入れ替える）
     emoji: RwLock<Arc<pb::EmojiTableReply>>,
@@ -743,7 +814,11 @@ struct Inner {
     /// 辞書と表を読む場所の候補（`open` のときだけ。ADR 0080 §3.2）。None なら利用者のデータの場所だけ
     locations: Option<DataLocations>,
     /// どちらの場所の辞書とモデルを使っているか（`open` のときだけ）
-    data_status: Option<DataStatus>,
+    data_status: RwLock<Option<DataStatus>>,
+    inbox_tracker: Mutex<ikari_resource::StabilityTracker>,
+    inbox_active: AtomicBool,
+    inbox_swapping: AtomicBool,
+    inbox_worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// 起動時にデータ用フォルダ（本体、backups、logs）を 0700、中のファイルを 0600 にする。
@@ -832,6 +907,114 @@ impl Inner {
             None,
             Some(&note),
         );
+    }
+
+    pub(crate) fn has_rebuilder(&self) -> bool {
+        self.stack_template.is_some() || self.rebuild.is_some()
+    }
+
+    pub(crate) fn rebuild_current_stack(&self, reuse: &Reuse) -> bool {
+        let Some(template) = self.stack_template.as_ref() else {
+            return self
+                .rebuild
+                .as_ref()
+                .is_some_and(|rebuild| self.rebuild_stack(rebuild, reuse));
+        };
+        let Some(locations) = self.locations.as_ref() else {
+            return self
+                .rebuild
+                .as_ref()
+                .is_some_and(|rebuild| self.rebuild_stack(rebuild, reuse));
+        };
+        let _swap = lock_mutex(&self.stack_swap);
+        let dict = choose_dictionary_set(locations);
+        for (kind, reason) in &dict.rejects {
+            self.record_dict_reject(*kind, *reason);
+        }
+        let postal = locations.select_table(ikari_core::POSTAL_TSV_FILE_NAME, postal_table_valid);
+        self.record_table_rejects(ikari_core::POSTAL_TSV_FILE_NAME, &postal);
+
+        let mut paths = template.paths.clone();
+        paths.dict_dir = dict.dir;
+        let mut opts = template.opts.clone();
+        opts.postal_tsv = Some(postal.path);
+
+        let mut new_model_loc: Option<Option<LocationKind>> = None;
+        if reuse.lm.is_none()
+            && self.lm_requested
+            && let Some(data_dir) = self.data_dir.as_deref()
+        {
+            let resolved = model_select::resolve_model(
+                true,
+                locations,
+                &template.settings,
+                model_select::user_models_offered(paths.lm_host.is_some()),
+            );
+            for (file_name, reason) in &resolved.rejects {
+                self.record_lm_reject(file_name, *reason);
+            }
+            let lm_handle = resolved
+                .model
+                .filter(|_| paths.lm_host.is_some() || cfg!(feature = "lm"));
+            if let Some(id) = resolved.loading.filter(|_| lm_handle.is_some()) {
+                self.loading_mark.arm(data_dir, id);
+            }
+            paths.lm_model = lm_handle.as_ref().map(|h| h.path().to_owned());
+            opts.lm_isolation.cage = model_select::cage_for(resolved.origin);
+            opts.lm_isolation.model = lm_handle;
+            opts.lm_format = resolved.format;
+            new_model_loc = Some(resolved.location);
+        }
+
+        match build_stack_with(&paths, &opts, reuse) {
+            Ok(next) => {
+                self.install_swapped_stack_with_status(next, Some(dict.kind), new_model_loc);
+                if new_model_loc.flatten().is_some() {
+                    self.ensure_warm();
+                }
+                true
+            }
+            Err(_) => {
+                self.log
+                    .record("reload", 0, self.lm_state_name(), Some("reload_failed"));
+                false
+            }
+        }
+    }
+
+    pub(crate) fn install_swapped_stack(&self, next: Stack, dict_kind: Option<LocationKind>) {
+        self.install_swapped_stack_with_status(next, dict_kind, None);
+    }
+
+    fn install_swapped_stack_with_status(
+        &self,
+        next: Stack,
+        dict_kind: Option<LocationKind>,
+        model_kind: Option<Option<LocationKind>>,
+    ) {
+        let old = self.stack();
+        self.note_stack_swap(&old, &next);
+        *self.stack.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
+        self.warm_dictionary();
+        self.discard_prefetched();
+        if dict_kind.is_some() || model_kind.is_some() {
+            let mut guard = self.data_status.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(status) = guard.as_mut() {
+                let prev = *status;
+                if let Some(d) = dict_kind {
+                    status.dict = d;
+                }
+                if let Some(m) = model_kind {
+                    status.model = m;
+                }
+                let updated = *status;
+                drop(guard);
+                if updated != prev {
+                    self.note_data_location(updated);
+                }
+            }
+        }
+        self.log.record("reload", 0, self.lm_state_name(), None);
     }
 
     fn limits(&self) -> ContextLimits {

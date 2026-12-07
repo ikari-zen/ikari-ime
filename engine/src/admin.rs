@@ -600,10 +600,10 @@ impl Inner {
     /// 組み立て直しの仕組みがなければ（`rebuild == None`）何もしないで true。失敗なら false
     /// （記録しないので、次の `refresh_data` がもう一度試す）。
     fn reload_after_write(&self, watch: Option<&mut DataWatch>, reuse: &Reuse) -> bool {
-        let Some(rebuild) = &self.rebuild else {
+        if !self.has_rebuilder() {
             return true;
-        };
-        let ok = self.rebuild_stack(rebuild, reuse);
+        }
+        let ok = self.rebuild_current_stack(reuse);
         if ok && let Some(watch) = watch {
             watch.resync();
         }
