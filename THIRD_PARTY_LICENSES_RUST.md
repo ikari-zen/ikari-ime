@@ -241,7 +241,7 @@ limitations under the License.
 - serde_derive 1.0.230（https://github.com/serde-rs/serde）
 - serde_json 1.0.157（https://github.com/serde-rs/json）
 - syn 2.0.119（https://github.com/dtolnay/syn）
-- syn 3.0.7（https://github.com/dtolnay/syn）
+- syn 3.0.10（https://github.com/dtolnay/syn）
 - thiserror 2.0.21（https://github.com/dtolnay/thiserror）
 - thiserror-impl 2.0.21（https://github.com/dtolnay/thiserror）
 - unicode-ident 1.0.26（https://github.com/dtolnay/unicode-ident）
@@ -330,7 +330,7 @@ limitations under the License.
 - crypto-common 0.2.2（https://github.com/RustCrypto/traits）
 - digest 0.11.3（https://github.com/RustCrypto/traits）
 - hybrid-array 0.4.15（https://github.com/RustCrypto/hybrid-array）
-- sha2 0.11.1（https://github.com/RustCrypto/hashes）
+- sha2 0.11.3（https://github.com/RustCrypto/hashes）
 
 ````text
                               Apache License
