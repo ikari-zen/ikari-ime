@@ -1,6 +1,6 @@
 # ikari-ime — エージェント向けの指示
 
-日本語IME。Rust のコア（変換、文脈、学習、LM）と常駐エンジン、macOS の InputMethodKit の殻（Swift）で作る。もともと作者が自分用に作り始めたが、ソースを公開していて、0.x の早いうちから、未署名のビルド済みの macOS 版も配る予定（#99。番号はセマンティックバージョニング、Windows 版が配れたら 1.0.0）。**ほかの人が使う前提で作る**。方針の決定は作者（以下「ユーザー」）が行うが、既定値、設定、配布、文書は、作者以外の多くの利用者が使うかもしれないものとして考える。
+日本語IME。Rust のコア（変換、文脈、学習、LM）と常駐エンジン、macOS の InputMethodKit の殻（Swift）で作る。もともと作者が自分用に作り始めたが、ソースを公開していて、0.x の早いうちから、未署名のビルド済みの macOS 版も配る予定（#99。番号はセマンティックバージョニング。Windows 版の同梱は 0.2.0、独自の AI モデルを macOS 版に組み込めたら 1.0.0）。**ほかの人が使う前提で作る**。方針の決定は作者（以下「ユーザー」）が行うが、既定値、設定、配布、文書は、作者以外の多くの利用者が使うかもしれないものとして考える。
 
 ## 最初に読むもの
 0. GitHub の issue / Project（今のタスク。`user-needed` はユーザーが要るもの、`agent-ok` は勝手に進められるもの）
@@ -9,11 +9,11 @@
 3. `docs/architecture.md`（今の構成）と `docs/adr/README.md`（設計の決定の索引）
 
 ## 役割: リードは Claude Code、Antigravity（Gemini）はレーン（2026-11-22 ユーザー決定）
-- 開発の主導権は Claude Code（リード）が持つ。Antigravity には、`antigravity` ラベルの issue を割り当てる。Antigravity の指示は [docs/antigravity.md](docs/antigravity.md)（入口は `GEMINI.md`）。
-- **この CLAUDE.md の「リード」「サブエージェント」の記述は、Claude Code への指示。** Antigravity は `docs/antigravity.md` の読み替えに従う（自分でマージしない、リードの作業コピーに触らない、**別の clone** で作業する、Mac の測定・smoke・VM は依頼する、`scripts/check.sh` は流さない）。
-- **Claude Code から Antigravity を自動で呼ばない**（プロンプトを送る、プロセスを起こす、など。2026-11-22 ユーザー決定）。利用規約に触れるおそれがあるため。規約の中身は未確認（ユーザーが確かめる）。つなぎ方は GitHub だけ: リードは issue に `antigravity` ラベルを付けて割り当て、ユーザーが Antigravity を起動すると、Antigravity が自分の担当の issue を進める。状態は `ag:wip`・`ag:question`・`ag:done` のラベルで見る。リードはセッションの始めに `gh issue list -l antigravity` と、`ag:question`・`ag:done` が付いたものを見る。
-- **Antigravity の PR は、マージの前に、リードが自分の作業コピーで先頭コミットの `scripts/check.sh`（フル）を流し直す**（Antigravity が `gh pr merge` をしないのは文書の約束だけで、技術的には止められない。リードの確認が実効の門になる）。
-- すり合わせは GitHub の issue と PR のコメントで行う（形式は `docs/antigravity.md` §5）。リードは、マージ、`scripts/check.sh`、共有資源（Mac の CPU、VM、smoke）の順番、ユーザーへの確認を持つ。割り当ての単位は issue。割り当てに向くのは、crate 単位で `cargo test -p` が完結する作業、文書、調査（向かないものは `docs/antigravity.md` §4）。
+- 開発の主導権は Claude Code（リード）が持つ。Antigravity には、`antigravity` ラベルの issue を割り当てる（または Antigravity が条件を満たす `agent-ok` issue を自己割り当てして進める。2026-11-29 ユーザー決定。`docs/antigravity.md` §3）。Antigravity の指示は [docs/antigravity.md](docs/antigravity.md)（入口は `GEMINI.md`）。
+- **この CLAUDE.md の「リード」「サブエージェント」の記述は、Claude Code への指示。** Antigravity は `docs/antigravity.md` の読み替えに従う（リードの作業コピーに触らない、**別の clone** で作業する、Mac の測定・smoke・install は依頼する（XCFramework のビルドと Windows の VM は、条件つきで自分で使ってよい。2026-11-24 ユーザー決定。`docs/antigravity.md` §4）、`scripts/check.sh` は流さない。セルフマージと統合ブランチは 2026-11-29 ユーザー決定の条件に従う（`docs/antigravity.md` §3））。
+- **Claude Code から Antigravity を自動で呼ばない**（プロンプトを送る、プロセスを起こす、など。2026-11-22 ユーザー決定）。利用規約に触れるおそれがあるため。規約の中身は未確認（ユーザーが確かめる）。つなぎ方は GitHub だけ: リードは issue に `antigravity` ラベルを付けて割り当て、ユーザーが Antigravity を起動すると、Antigravity が自分の担当の issue を進める（割り当てがないとき等は、条件を満たす `agent-ok` issue に自分で `antigravity` と `ag:wip` を付けて自己割り当てしてよい。2026-11-29 ユーザー決定）。状態は `ag:wip`・`ag:question`・`ag:done` のラベルで見る。リードはセッションの始めに `gh issue list -l antigravity` と、`ag:question`・`ag:done` が付いたものを見る。
+- **Antigravity の PR のマージ**: 2026-11-29 ユーザー決定により、決定済み ADR の範囲の実装・テスト/fuzz 追加・小規模バグ修正・通常文書は、**別エージェント（サブエージェント）によるレビュー通過＋GitHub Actions 全チェック緑**を条件に Antigravity がセルフマージしてよい（`docs/antigravity.md` §3）。それ以外（`.github/workflows/`、ADR 設計決定、契約変更、セキュリティ非公開指摘など）は、リードが自分の作業コピーで先頭コミットの `scripts/check.sh`（フル）を流し直してからマージする。
+- すり合わせは GitHub の issue と PR のコメントで行う（形式は `docs/antigravity.md` §5）。リードは、マージ（上の条件つきセルフマージを除く）、`scripts/check.sh`、共有資源（Mac の CPU、VM、smoke）の順番、ユーザーへの確認を持つ。割り当ての単位は issue。割り当てに向くのは、crate 単位で `cargo test -p` が完結する作業、文書、調査（向かないものは `docs/antigravity.md` §4）。
 
 ## 進め方: 必ずエージェントチームで動く
 - **リード**（ユーザーと話すエージェント）は、自分で大きな実装をしない。タスクを洗い出し、設計 → 契約 → 並行実装 → 統合の順に、サブエージェントを組んで進める。
@@ -44,8 +44,8 @@
 - **こまめにコミットする**。意味のある小さな単位ごとにコミットし、作業の終わりにまとめない。
 - **ブランチを切ったら、すぐにリモートにも作り（`git push -u origin <branch>`）、コミットのたびに push する**。リモートから進捗が分かるようにする。作業中の PR は draft にしてよい。
 - **マージは squash マージ**（`gh pr merge <番号> --squash --delete-branch`）。
-- **PR のマージはリードが行う**（2026-10-13 ユーザー決定。同日の「ユーザーが行う」を再び改めた）。条件は `scripts/check.sh` が通ること（macOS でしか流せない swift test が残るときは、`user-needed` の issue に確認を足す）。設計を変えるものや、ユーザーの決定が要るものは、マージの前にユーザーに聞く。
-- **1つのブランチ（PR）には1つのタスク**（2026-10-13 ユーザー決定）。issue ごとにブランチを分け、別の issue のブランチの上に積まない。PR の説明に `Closes #番号` を書く。
+- **PR のマージはリードが行う**（2026-10-13 ユーザー決定。同日の「ユーザーが行う」を再び改めた。例外: Antigravity の条件つきセルフマージは上の 2026-11-29 ユーザー決定に従う）。条件は `scripts/check.sh` が通ること（macOS でしか流せない swift test が残るときは、`user-needed` の issue に確認を足す）。設計を変えるものや、ユーザーの決定が要るものは、マージの前にユーザーに聞く。
+- **1つのブランチ（PR）には1つのタスク**（2026-10-13 ユーザー決定。ただし衝突しない複数タスクは統合ブランチ 1 本・1 回の CI にまとめてよい。2026-11-14 / 2026-11-29 ユーザー決定）。issue ごとにブランチを分け、別の issue のブランチの上に積まない。PR の説明に `Closes #番号` を書く。
 
 ## よく使うコマンド
 ```sh
@@ -77,7 +77,7 @@ cargo xtask perf alloc                   # ヒープ確保の回数とバイト�
 - 新機能は、共通シナリオ（`shell-core/scenarios/`）と Rust の実装を先に書く。Swift には入口（イベントの変換と動作の実行）しか書かない。
 
 ## 守る決定（詳細は ADR と user-feedback.md）
-- **方針の3本柱**（2026-10-20 ユーザー決定。詳細は spec「基本原則」）: (1) ユーザーの思考を止めない（こまめに確定する）。(2) ユーザーの意図に忠実（入力の補完をしない。必要のない機能、入力の結果を変える機能は既定でオフ。ユーザーが選ぶ候補は変換であって補完ではない）。(3) 速さは補完ではなく、入力配列（大西配列、薙刀式など）とショートカットで出す。
+- **方針の2本柱**（2026-10-20 ユーザー決定。2026-11-26 に 3 つ目を削除。詳細は spec「基本原則」）: (1) ユーザーの思考を止めない（こまめに確定する）。(2) ユーザーの意図に忠実（入力の補完をしない。予測変換・サジェストは取り入れない。必要のない機能、入力の結果を変える機能は既定でオフ。ユーザーが選ぶ候補は変換であって補完ではない）。
 - 候補は辞書から作り、LM は並べ替えにだけ使う。読みに対応しない文字を足す候補は出さない。LM は今は zenz-v3.2 small のみだが、**モデルを足す案を検討する余地は残す**（2026-10-16 ユーザー決定。英語まじりの文脈など。足す・替えるときは、ADR で実測して、ユーザーに聞いてから決める）。
 - こまめに確定するのがコンセプト。長文のために仕組みを複雑にしない。
 - 表記の既定は公用文の書き表し方。「英数」（全角・半角の英数を打つ変換）のモードは持たない。英語は ikari の英語のモード（打鍵をそのままアプリに渡す。ADR 0026。2026-10-18 ユーザー決定）か ABC。

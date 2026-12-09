@@ -1,6 +1,6 @@
 #!/bin/bash
-# 同梱のデータの封印の検査（lib-data.sh の bundled_data_seal_error。build.sh の verify_bundled_data が使う）と、
-# build.sh の引数の検査のテスト（#583、ADR 0080 §3.4、§7.3）。
+# 同梱のデータの封印の検査（lib-data.sh の bundled_data_seal_error。build.sh の verify_bundled_data が使う）、
+# build.sh の引数の検査、および make-dmg.sh の同梱物と引数の検査のテスト（#583、#698、ADR 0080 §3.4、§5、§7.3）。
 # 小さな偽の束（ad-hoc 署名）を作り、正しい束は通り、署名のあとの変更（1 バイトの書き換え、ファイルの追加・削除、
 # 署名し直したうえでの差し替え、モデルの sha256 の食い違い）はすべて落ちることを確かめる。本物のビルドはしない。
 # codesign が要るので macOS 以外では飛ばす。
@@ -16,7 +16,14 @@ if ! command -v codesign >/dev/null 2>&1; then
 fi
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+DMG_MNT=""
+cleanup() {
+  if [[ -n "$DMG_MNT" ]]; then
+    hdiutil detach "$DMG_MNT" -quiet >/dev/null 2>&1 || hdiutil detach "$DMG_MNT" -force -quiet >/dev/null 2>&1 || true
+  fi
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
 readonly TMP
 failures=0
 fail() { printf 'FAIL: %s\n' "$*" >&2; failures=$((failures + 1)); }
@@ -287,6 +294,61 @@ elif [[ "$out" == *"ikari-smoke があります"* && ! -e "$TMP/smoke.dmg" ]]; t
   echo "ok: Smoke を含む束は dmg にしない"
 else
   fail "Smoke を含む束の断り方が想定と違う: $out"
+fi
+
+# ---- make-dmg.sh の --install-guide 異常系（存在しない・空・シンボリックリンク・ディレクトリ）
+app="$(fresh dmg-bad-guide)"
+: >"$TMP/empty-guide.txt"
+ln -s "$IKARI_ROOT/docs/dist-dmg/INSTALL.txt" "$TMP/link-guide.txt"
+mkdir -p "$TMP/dir-guide"
+for bad_case in \
+  "missing:$TMP/no-such-guide.txt" \
+  "empty:$TMP/empty-guide.txt" \
+  "symlink:$TMP/link-guide.txt" \
+  "dir:$TMP/dir-guide"; do
+  case_name="${bad_case%%:*}"
+  bad_path="${bad_case#*:}"
+  bad_dmg="$TMP/bad-guide-${case_name}.dmg"
+  if out="$("$IKARI_SCRIPTS_DIR/make-dmg.sh" --app "$app" --out "$bad_dmg" --install-guide "$bad_path" 2>&1)"; then
+    fail "--install-guide (${case_name}) が通ってしまった"
+  elif [[ "$out" == *"--install-guide は空でない通常ファイル"* && ! -e "$bad_dmg" ]]; then
+    echo "ok: --install-guide (${case_name}) は落ち、dmg も作られない"
+  else
+    fail "--install-guide (${case_name}) の落ち方が想定と違う: $out"
+  fi
+done
+
+# ---- make-dmg.sh の正常系（ikari.app と INSTALL.txt のみ同梱し、readonly マウントで一致と署名を確かめる）
+if command -v hdiutil >/dev/null 2>&1; then
+  app="$(fresh dmg-ok)"
+  ok_dmg="$TMP/ok.dmg"
+  if out="$("$IKARI_SCRIPTS_DIR/make-dmg.sh" --app "$app" --out "$ok_dmg" 2>&1)" && [[ -s "$ok_dmg" ]]; then
+    DMG_MNT="$TMP/dmg-mnt"
+    mkdir -p "$DMG_MNT"
+    if hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$DMG_MNT" "$ok_dmg" >/dev/null; then
+      inside="$(ls -A "$DMG_MNT" | grep -v '^\.\(fseventsd\|Spotlight-V100\|Trashes\|DS_Store\)$' | LC_ALL=C sort || true)"
+      expected="$(printf 'INSTALL.txt\nikari.app')"
+      if [[ "$inside" != "$expected" ]]; then
+        fail "dmg 直下の中身が想定と違う: $(printf '%s' "$inside" | tr '\n' ' ')"
+      elif [[ ! -f "$DMG_MNT/INSTALL.txt" || -L "$DMG_MNT/INSTALL.txt" ]]; then
+        fail "dmg の INSTALL.txt が通常ファイルではない"
+      elif ! cmp -s "$IKARI_ROOT/docs/dist-dmg/INSTALL.txt" "$DMG_MNT/INSTALL.txt"; then
+        fail "dmg の INSTALL.txt が元ファイルと一致しない"
+      elif ! codesign --verify --deep --strict "$DMG_MNT/ikari.app" >/dev/null 2>&1; then
+        fail "dmg の ikari.app の署名検証が通らない"
+      else
+        echo "ok: make-dmg.sh 正常系（ikari.app と INSTALL.txt のみ、内容一致、署名通過）"
+      fi
+      hdiutil detach "$DMG_MNT" -quiet >/dev/null
+      DMG_MNT=""
+    else
+      fail "ok.dmg を読み取り専用でマウントできない"
+    fi
+  else
+    fail "make-dmg.sh 正常系が失敗した: $out"
+  fi
+else
+  echo "skip: hdiutil がありません（make-dmg.sh の dmg 作成テストを飛ばす）"
 fi
 
 # ---- build.sh の引数（ビルドの前に落ちる）

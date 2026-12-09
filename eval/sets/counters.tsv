@@ -93,14 +93,15 @@ guard-read-10-ko-iri	守る	adr0019			10こいりのはこ	10個入りの箱	個
 guard-read-2-ko-satsu	守る	adr0019			2さつ	2冊	冊 は 接尾辞,一般。助数詞の刷 に負けない（suffix_bonus を広げすぎると 2刷）	dev	adr0019-counters
 guard-read-3-ka-shou	守る	adr0019			3かしょ	3か所|3カ所	3日署 が 1位だった（#222）。そのあと 3箇所 が 1位だった。official_ka_counter で 3か所 が 1位（ADR 0019 §17）	dev	adr0019-counters
 guard-read-3-no-2	守る	adr0019			10の	10の	数字のあとの助詞（suffix_bonus を広げすぎると 10幅）	dev	adr0019-counters
-ord-dai10-kan	直る	adr0019			だい10かん	第10巻	第の次の巻。第10缶 は不自然（#240）	dev	adr0019-counters
-ord-dai3-kai	直る	adr0019			だい3かい	第3回	第3階 でなく 第3回（#240）	dev	adr0019-counters
-ord-daisan-kai	直る	adr0019			だいさんかい	第三回	かなの数詞でも同じ（#240）	dev	adr0019-counters
-ord-dai2-shou	直る	adr0019			だい2しょう	第2章	第2升・第2勝 でなく 章（#240）	test	adr0019-counters
-ord-dai5-wa	直る	adr0019			だい5わ	第5話	第5羽 でなく 話（#240）	dev	adr0019-counters
-ord-dai12-ki	直る	adr0019			だい12き	第12期	期（#240）	dev	adr0019-counters
-ord-dai3-jou	直る	adr0019			だい3じょう	第3条	条（#240）	dev	adr0019-counters
+ord-dai10-kan	残る	adr0019			だい10かん	第10巻	第の次の巻。#690 で ordinal_bonus を廃止しモデルに委ねる（LM ありで 1位）	dev	adr0019-counters
+ord-dai3-kai	残る	adr0019			だい3かい	第3回	第3階 でなく 第3回。#690 で ordinal_bonus を廃止しモデルに委ねる（LM ありで 1位）	dev	adr0019-counters
+ord-daisan-kai	残る	adr0019			だいさんかい	第三回	かなの数詞でも同じ。#690 で ordinal_bonus を廃止しモデルに委ねる（LM ありで 1位）	dev	adr0019-counters
+ord-dai2-shou	残る	adr0019			だい2しょう	第2章	第2升・第2勝 でなく 章。#690 で ordinal_bonus を廃止しモデルに委ねる（LM ありで 1位）	test	adr0019-counters
+ord-dai5-wa	残る	adr0019			だい5わ	第5話	第5羽 でなく 話。#690 で ordinal_bonus を廃止しモデルに委ねる（羽 に bonus が効くため LM ありでも残る）	dev	adr0019-counters
+ord-dai12-ki	残る	adr0019			だい12き	第12期	期。#690 で ordinal_bonus を廃止しモデルに委ねる（LM ありで 1位）	dev	adr0019-counters
+ord-dai3-jou	残る	adr0019			だい3じょう	第3条	条。#690 で ordinal_bonus を廃止しモデルに委ねる（LM ありで 1位）	dev	adr0019-counters
 ord-dai10-ban	守る	adr0019			だい10ばん	第10番	番は今も1位（#202 の address_bonus）。壊さない	dev	adr0019-counters
 ord-dai10-han	守る	adr0019			だい10はん	第10版	今も1位。壊さない	dev	adr0019-counters
 ord-10-kan	守る	adr0019			10かん	10缶|10巻	第 がなければ缶も巻も自然（文脈で決まる）。今の1位を壊さない	dev	adr0019-counters
 ord-3-kai	守る	adr0019			3かい	3階|3回	第 がなければ階も回も自然。壊さない	test	adr0019-counters
+guard-mondai-nanoka	守る	adr0019			もんだいなのか	問題なのか	問題七課 にならないこと（#690。ordinal_bonus の誤爆防止）	dev	issue690

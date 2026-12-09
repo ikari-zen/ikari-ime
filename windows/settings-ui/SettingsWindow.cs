@@ -27,12 +27,30 @@ internal sealed class SettingsWindow
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _result = new() { TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel _settings = new();
-    private readonly VersionPanel _version = new();
+    private readonly VersionPanel? _version;
+    private readonly TextBlock _aboutHeader = new()
+    {
+        Text = "このソフトについて",
+        FontSize = SectionFontDip,
+        Margin = new Thickness(0, SectionGapDip, 0, 0),
+        Visibility = Visibility.Collapsed,
+    };
+    private readonly TextBlock _about = new()
+    {
+        TextWrapping = TextWrapping.Wrap,
+        IsTextSelectionEnabled = true,
+        Visibility = Visibility.Collapsed,
+    };
     private bool _busy;
 
     public SettingsWindow(CoreSession core)
     {
         _core = core;
+        var capabilities = CoreNative.GetEditionCapabilities();
+        if (capabilities.VersionCheck != 0)
+        {
+            _version = new VersionPanel();
+        }
         var reconnect = new Button { Content = "つなぎ直す" };
         reconnect.Click += async (_, _) => await ConnectAndRefreshAsync();
         var export = new Button { Content = "学習を書き出す…" };
@@ -50,13 +68,18 @@ internal sealed class SettingsWindow
         root.Children.Add(_result);
         // 第 4 弾の契約: レーン D-4 はモデルの欄（取得、ファイルからの取り込み、自由指定の確認の窓）を ModelPanel.cs に作り、ここに 1 行で足す
         root.Children.Add(_settings);
-        root.Children.Add(_version.Element);
+        if (_version is not null)
+        {
+            root.Children.Add(_version.Element);
+        }
+        root.Children.Add(_aboutHeader);
+        root.Children.Add(_about);
         // 画面の入力欄で ikari を使えるかを VM で確かめるための欄（ADR 0071 §6。保存しない）
         root.Children.Add(new TextBox { Header = "入力の確認用（保存しない）", Margin = new Thickness(0, SectionGapDip, 0, 0) });
         _window = new Window { Title = WindowTitle, Content = new ScrollViewer { Content = root } };
         _window.Closed += (_, _) =>
         {
-            _version.Dispose();
+            _version?.Dispose();
             _core.Dispose();
         };
     }
@@ -76,11 +99,16 @@ internal sealed class SettingsWindow
     private async Task RefreshAsync()
     {
         var (rows, message) = await _core.ViewAsync();
+        string about = await _core.AboutAsync();
         _status.Text = _core.StatusText;
         if (message.Length > 0)
         {
             _result.Text = message;
         }
+        _about.Text = about;
+        var aboutVisibility = about.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _aboutHeader.Visibility = aboutVisibility;
+        _about.Visibility = aboutVisibility;
         Render(rows);
     }
 
