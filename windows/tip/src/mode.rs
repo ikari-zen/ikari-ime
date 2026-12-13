@@ -79,6 +79,53 @@ pub fn observed_mode(values: [Option<i32>; 4]) -> Option<InputMode> {
     values[0].or(values[2]).map(|v| from_open(v != 0))
 }
 
+/// 通知が来た compartment の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompartmentKind {
+    /// `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE`
+    OpenClose,
+    /// `GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION`
+    Conversion,
+}
+
+/// compartment の変更通知を受けたときに、`Shell` へ伝えるべきモードを返す（#373）。
+///
+/// `observed_mode` と基準を揃え、`OPENCLOSE` がある側では `CONVERSION` 単体の変化でモードを反転しない
+/// （Edge 起動直後に `OPENCLOSE=1` のまま `CONVERSION=0` が書き込まれて英語モードへ誤切替するのを防ぐ）。
+/// グローバルの通知も、スレッドの `OPENCLOSE` が既にあれば無視する。
+pub fn mode_for_compartment_change(
+    global: bool,
+    kind: CompartmentKind,
+    values: [Option<i32>; 4],
+) -> Option<InputMode> {
+    let [thread_open, thread_conv, global_open, global_conv] = values;
+    match (global, kind) {
+        (false, CompartmentKind::OpenClose) => thread_open.map(|v| from_open(v != 0)),
+        (false, CompartmentKind::Conversion) => {
+            if thread_open.is_some() {
+                return None;
+            }
+            thread_conv
+                .and_then(|v| u32::try_from(v).ok())
+                .map(from_conversion)
+        }
+        (true, CompartmentKind::OpenClose) => {
+            if thread_open.is_some() {
+                return None;
+            }
+            global_open.map(|v| from_open(v != 0))
+        }
+        (true, CompartmentKind::Conversion) => {
+            if thread_open.or(global_open).is_some() {
+                return None;
+            }
+            global_conv
+                .and_then(|v| u32::try_from(v).ok())
+                .map(from_conversion)
+        }
+    }
+}
+
 /// 言語バーのボタンの文字。
 pub fn label(mode: InputMode) -> &'static str {
     match mode {
