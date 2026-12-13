@@ -140,7 +140,7 @@ pub(crate) struct EdgeRules {
     noun_suru: NounSuruRule,
     noun_suffix: NounSuffixRule,
     numeral_cover: NumeralCoverRule,
-    /// pos_id -> 品詞が 名詞,数詞 か（規則 N が止まっていれば空）
+    /// pos_id -> 品詞が 名詞,数詞 か（規則 N と B25 がどちらも止まっていれば空）
     numeral_class: Arc<[bool]>,
     /// pos_id -> `SURU_*`（規則 S が止まっていれば空）
     suru_class: Arc<[u8]>,
@@ -259,7 +259,7 @@ impl EdgeRules {
             } else {
                 Arc::from([])
             };
-        let numeral_class: Arc<[bool]> = if numeral_cover.is_enabled() {
+        let numeral_class: Arc<[bool]> = if numeral_cover.is_enabled() || noun_suffix.is_enabled() {
             (0..=u16::MAX)
                 .map_while(|id| grammar.pos_name(id))
                 .map(|name| {
@@ -442,7 +442,7 @@ impl Lattice {
     /// サ変でない名詞＋する（ADR 0016 規則 S）: `prev` がサ変でない名詞、`next` がサ行変格・文語サ行変格の動詞か
     /// 文語下二段-サ行 の助動詞（どちらも辞書のノード）なら `noun_suru.penalty` を加算する。
     ///
-    /// 名詞＋接尾辞（ADR 0008 §13。B25）: `prev` が名詞、`next` が接尾辞（どちらも辞書のノード）で、
+    /// 名詞＋接尾辞（ADR 0008 §13。B25）: `prev` が名詞（名詞,数詞 は除く。§13.4）、`next` が接尾辞（どちらも辞書のノード）で、
     /// `prev` の開始位置から `next` の終了位置までをちょうど覆う名詞（コストが `noun_suffix.cover_max_cost` 以下）があれば
     /// `noun_suffix.penalty` を加算する。
     ///
@@ -576,6 +576,8 @@ impl Lattice {
         if !rule.is_enabled()
             || self.rules.class(next) != POS_SUFFIX
             || self.rules.class(prev) != POS_NOUN
+            // 数詞 → 接尾辞（二＋本、一＋人）は数え方で、覆う名詞（日本、一任）に負けさせない（#705）
+            || self.rules.is_numeral(prev)
         {
             return 0;
         }
@@ -1817,6 +1819,55 @@ mod tests {
             ),
             0
         );
+    }
+
+    /// 前が数詞（名詞,数詞）なら、接尾辞の品詞（助数詞・一般）によらず足さない（ADR 0008 §13.4。#705）
+    #[test]
+    fn numeral_then_suffix_is_not_penalized() {
+        let rule = SUFFIX_RULE;
+        // 二＋本（接尾辞,名詞的,助数詞）を 日本 が覆う
+        assert_eq!(
+            suffix_extra(NUMERAL_POS, COUNTER_SUFFIX_POS, 0, 2747, rule),
+            0
+        );
+        // 一＋人（接尾辞,名詞的,一般）を 一任 が覆う
+        assert_eq!(suffix_extra(NUMERAL_POS, SUFFIX_POS, 0, 4000, rule), 0);
+        // 従来どおり当たるもの（ADR 0008 §13.2 の 3 例）: 層＋等 → 相当、会＋等 → 回答、使用＋性 → 脂溶性
+        assert_eq!(
+            suffix_extra(GENERAL_NOUN, SUFFIX_POS, 0, 4000, rule),
+            rule.penalty
+        );
+        assert_eq!(
+            suffix_extra("名詞,普通名詞,サ変可能,*,*,*", SUFFIX_POS, 0, 4000, rule),
+            rule.penalty
+        );
+        // 数詞の表は規則 B25 だけが有効でも作る
+        let mut g = grammar();
+        let numeral = g.add_pos(NUMERAL_POS);
+        let r = suffix_rules(&g, rule);
+        assert!(r.numeral_class[usize::from(numeral)]);
+        assert!(!r.numeral_class[usize::from(POS_ID_NOUN)]);
+    }
+
+    /// にほんめ: 二＋本＋目 が、日本＋目 の覆いで沈まない（#705。コストは辞書の値に近い合成）
+    #[test]
+    fn nihonme_numeral_counter_path_keeps_its_cost() {
+        let mut g = grammar();
+        let numeral = g.add_pos(NUMERAL_POS);
+        let counter = g.add_pos(COUNTER_SUFFIX_POS);
+        let suffix = g.add_pos(SUFFIX_POS);
+        let mut d = TestDict::new(g.grammar_id());
+        d.add("に", "二", ID_NOUN, ID_NOUN, 3000, numeral);
+        d.add("ほん", "本", ID_NOUN, ID_NOUN, 3000, counter);
+        d.add("にほん", "日本", ID_NOUN, ID_NOUN, 2747, POS_ID_NOUN);
+        d.add("め", "目", ID_NOUN, ID_NOUN, 3000, suffix);
+        let r = suffix_rules(&g, SUFFIX_RULE);
+        let lat = build_r("にほんめ", &d, &g, &r);
+        let (ni, hon) = (word_node(&lat, 0, 1), word_node(&lat, 1, 3));
+        assert_eq!(lat.edge_extra(ni, hon), 0);
+        assert_eq!(hon.best, 3000 + 3000);
+        // 本 -> 目 の範囲（ほんめ）を覆う名詞はないので、こちらも足さない
+        assert_eq!(lat.edge_extra(hon, word_node(&lat, 3, 4)), 0);
     }
 
     #[test]
