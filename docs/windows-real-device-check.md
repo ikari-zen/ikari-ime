@@ -406,6 +406,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 - やること: エンジンを動かさないまま、サインアウトとサインインをする（自動起動の仕組みは、まだない。W5）。アプリを開いて、ikari で打つ。そのあと、エンジンを起動する。
 - 期待する結果: エンジンがない間は、エンジンなしの候補で動き、固まらない。エンジンを起動すると、変換が戻る（項目 24 と同じ）。
 - うまくいかないとき: サインイン直後に TIP が読み込まれるアプリ（エクスプローラー、スタートメニューなど）で、遅い、固まる、がないかを記録する。
+- 確認済みの結果（2026-11-29、#378、○）: Windows 11（`10.0.26300.0`）VM、CI `windows-artifact`（`4fde933`）、最小テスト辞書（`grammar.bin`・`system.dict`・`vectors.bin`、LM なし）で確認。TIP を登録し、ONLOGON タスク `ikari-engine-dev` に 2 分の起動遅延（`PT2M`）を付けて SSH から `shutdown /r /f /t 1` で再起動（自動ログオン、#375）。エンジン未起動・パイプなしの間（起動後 46〜130 秒）に、`explorer.exe`、`Notepad`、`WindowsTerminal`、WinForms 入力窓×9 の計 12 プロセスへ `ikari_tip.dll` が読み込まれ（`dbgcap` で全プロセス `process kind=normal`）、すべて応答ありでハングなし。未起動中の Notepad で `kyou` + Space + Enter → `きょう`、`kanji` + Space + Enter → `かんじ`（仕様どおりのエンジンなしかな候補フォールバック。2 重入力・取りこぼしなし）。2 分後に ONLOGON タスクで `ikari-engine-host.exe` がセッション 1 に自動起動したあと、アプリを開き直さずに同じ Notepad で `kyou` + Space + Enter → `今日`、同じ WinForms 入力窓で `hare` + Space + Enter → `晴れ` に変換・確定できた（`engine.log` に `fallback_convs=2 resync=1`、`hello` → `begin_session` → `convert` → `commit` を確認）。未確認: 実辞書（約 650MB）での読み込み時間、候補窓ありでの表示、スタートメニューでの直接打鍵、ONLOGON 遅延なしのブート直後数十秒間での手動打鍵。
 
 #### 項目 26: パイプが「ふさがっている」ときの引っかかり
 
