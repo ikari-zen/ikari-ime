@@ -137,6 +137,7 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
     supply::net_crates(root, supply::Edition::Offline)?;
     supply::actions_pinned(root)?;
     supply::nuget_locked(root)?;
+    supply::release_supply(root)?;
     product::crt_static(root)?;
     product::dev_knobs_wiring(root)?;
     product::startup_hook_off(root)?;

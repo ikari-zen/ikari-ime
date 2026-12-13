@@ -15,19 +15,13 @@
 //! `bundled_data_seal_error`（`build.sh` の中だけで使える。一覧は束の外に置く）。ここは、配る物（dmg の中の束）だけを見て、
 //! 「決まった物が、決まった名前で、署名に載っている」ことを独立に確かめる。名前の表は `lib-data.sh` と同じ物を持つ（テストで照らす）。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use ikari_resource::{ZENZ_SMALL_FILE_NAME, ZENZ_SMALL_SHA256};
-
-use super::{find_dev_strings, find_llama, find_probe};
-use crate::data::sha256::sha256_file;
-
-/// 版（ADR 0080 §7.3。`build.sh --edition` と同じ名前）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum Edition {
-    Normal,
-    Offline,
-}
+pub use super::{Edition, FETCH_MARKS, find_fetch_marks};
+use super::{
+    PINNED, Pinned, WalkEntry as Entry, WalkKind as Kind, at, check_bundled_data_dir, contains,
+    find_dev_strings, find_llama, find_probe, walk_entries as walk,
+};
 
 /// 開発用の確認の道具の名前（ファイルやフォルダの名前の一部。大文字小文字を区別しない）
 const SMOKE_NAME_PART: &str = "ikari-smoke";
@@ -44,18 +38,6 @@ const REQUIRED_EXECUTABLES: &[&str] = &[
     "Contents/XPCServices/IkariEngine.xpc/Contents/MacOS/IkariEngine",
     "Contents/Helpers/IkariSettings.app/Contents/MacOS/IkariSettings",
 ];
-
-/// 取得の印。取得のコード（`ikari-data` と、設定アプリがそれを起こす部分）にしか無い文字列（ASCII）。
-///   - `/releases/latest`: 版の確認の固定の URL（`fetch/src/version.rs`。`ikari-data` だけ）
-///   - `ureq`: 通信の crate の名前（`ikari-data` だけが依る。`xtask/src/check/supply.rs` の `net_crates`）
-///   - `HTTPS_PROXY`: プロキシの環境変数（`ikari-data` の通信の crate と、設定アプリが子に渡す環境の表
-///     `shell-ffi/src/fetch_launcher.rs` の `PROXY_VARS`。どちらも feature `online` か `ikari-data` だけ）
-///
-/// 2026-11-23 の実物の束（main 9a38399 + この変更）で測った: 通常版では 3 つとも `ikari-data` にだけあり、
-/// オフライン版のどの実行ファイルにも無い。今の macOS の設定アプリ（Swift）は取得の FFI を呼ばないので、
-/// 取得の核（`shell-core` の `settings::fetch`、`shell-ffi` の `fetch_launcher`）はリンクで落ち、通常版の設定アプリにも入っていない。
-/// 短い語（`version-check` など）は、命令の即値に埋められて文字列として残らないことがある（実物で見つからなかった）ので、印にしない
-pub const FETCH_MARKS: &[&str] = &["/releases/latest", "ureq", "HTTPS_PROXY"];
 
 /// OS の通信の部品の印（Swift や C から直接通信するコードの参照。クラスとシンボルの名前、リンクする framework の道）。
 /// 通常版の取得の部品（`ikari-data`）のほかは、どの版のどの実行ファイルにも無いこと（殻・設定アプリ・エンジンは通信しない。ADR 0066 §6.2）。
@@ -89,11 +71,6 @@ const SEAL_KEY_PREFIX: &str = "Resources/data/";
 /// 辞書（`lib-data.sh` の `BUNDLED_DICT_REQUIRED` と `BUNDLED_DICT_OPTIONAL`）
 pub const DICT_REQUIRED: &[&str] = &["grammar.bin", "system.dict", "vectors.bin"];
 pub const DICT_OPTIONAL: &[&str] = &["emoji.tsv", "postal.tsv", "BUILD_INFO"];
-const DICT_DIR: &str = "dict";
-const MODELS_DIR: &str = "models";
-/// データの場所の直下に置いてよいもの（`NOTICE.txt` と `licenses/` は `docs/dist-notices/` にあれば）
-const DATA_TOP_DIRS: &[&str] = &[DICT_DIR, MODELS_DIR, "licenses"];
-const DATA_TOP_FILES: &[&str] = &["NOTICE.txt"];
 
 /// Mach-O の先頭の 4 バイト（64 ビット、32 ビット、fat、fat 64）
 const MACHO_MAGICS: &[[u8; 4]] = &[
@@ -102,17 +79,6 @@ const MACHO_MAGICS: &[[u8; 4]] = &[
     [0xca, 0xfe, 0xba, 0xbe],
     [0xca, 0xfe, 0xba, 0xbf],
 ];
-
-/// プリセットのモデルの名前と sha256（表の値。テストでは差し替える）
-struct Pinned<'a> {
-    model_file: &'a str,
-    model_sha256: &'a str,
-}
-
-const PINNED: Pinned<'static> = Pinned {
-    model_file: ZENZ_SMALL_FILE_NAME,
-    model_sha256: ZENZ_SMALL_SHA256,
-};
 
 /// 束の問題の文を返す（空なら合格）。束として読めなければ Err
 pub fn check_macos_app(app: &Path, edition: Edition) -> Result<Vec<String>, String> {
@@ -136,59 +102,6 @@ fn check_with(app: &Path, edition: Edition, pinned: &Pinned) -> Result<Vec<Strin
 }
 
 /// 束の中の 1 項目（束からの相対パス。区切りは `/`）
-struct Entry {
-    rel: String,
-    path: PathBuf,
-    kind: Kind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    File,
-    Dir,
-    Symlink,
-}
-
-impl Entry {
-    fn name(&self) -> &str {
-        self.rel.rsplit('/').next().unwrap_or(&self.rel)
-    }
-}
-
-/// 束の下の全項目（シンボリックリンクはたどらない）。読めないところがあれば Err（通さない）
-fn walk(root: &Path) -> Result<Vec<Entry>, String> {
-    let mut entries = Vec::new();
-    let mut pending = vec![(root.to_path_buf(), String::new())];
-    while let Some((dir, prefix)) = pending.pop() {
-        let read =
-            std::fs::read_dir(&dir).map_err(|e| format!("{} を読めません: {e}", dir.display()))?;
-        for entry in read {
-            let entry = entry.map_err(|e| format!("{} を読めません: {e}", dir.display()))?;
-            let path = entry.path();
-            let meta = std::fs::symlink_metadata(&path)
-                .map_err(|e| format!("{} を読めません: {e}", path.display()))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let rel = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            let kind = if meta.file_type().is_symlink() {
-                Kind::Symlink
-            } else if meta.is_dir() {
-                pending.push((path.clone(), rel.clone()));
-                Kind::Dir
-            } else {
-                Kind::File
-            };
-            entries.push(Entry { rel, path, kind });
-        }
-    }
-    entries.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Ok(entries)
-}
-
-/// 束のどこにも Smoke が無い
 fn smoke_problems(entries: &[Entry]) -> Vec<String> {
     entries
         .iter()
@@ -329,51 +242,12 @@ pub fn find_os_network_marks(bytes: &[u8]) -> Vec<&'static str> {
         .collect()
 }
 
-/// 取得の印のうち、`bytes` に入っているもの
-pub fn find_fetch_marks(bytes: &[u8]) -> Vec<&'static str> {
-    FETCH_MARKS
-        .iter()
-        .copied()
-        .filter(|mark| contains(bytes, mark.as_bytes()))
-        .collect()
-}
-
 /// 同梱のデータ（ADR 0080 §3.1、§3.4）
-fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, String> {
+fn bundled_data_problems(app: &Path, pinned: &Pinned<'_>) -> Result<Vec<String>, String> {
     let data = at(app, DATA_REL);
+    let (mut problems, entries) = check_bundled_data_dir(&data, pinned, false)?;
     if !data.is_dir() {
-        return Ok(vec![format!(
-            "{}: 同梱のデータの場所がありません（配る物は辞書とモデルを同梱する。ADR 0080 §0）",
-            data.display()
-        )]);
-    }
-    let mut problems = Vec::new();
-    let entries = walk(&data)?;
-    for entry in &entries {
-        if let Some(problem) = data_entry_problem(entry, pinned) {
-            problems.push(format!("{}: {problem}", entry.path.display()));
-        }
-    }
-    for name in DICT_REQUIRED {
-        let rel = format!("{DICT_DIR}/{name}");
-        if !entries.iter().any(|e| e.rel == rel && e.kind == Kind::File) {
-            problems.push(format!("{}: 辞書がありません", at(&data, &rel).display()));
-        }
-    }
-    let model = at(&data, &format!("{MODELS_DIR}/{}", pinned.model_file));
-    match model.is_file() {
-        false => problems.push(format!("{}: モデルがありません", model.display())),
-        true => {
-            let got = sha256_file(&model)
-                .map_err(|e| format!("{} を読めません: {e}", model.display()))?;
-            if got != pinned.model_sha256 {
-                problems.push(format!(
-                    "{}: モデルの sha256 が表の値と違います（{got}。表は {}。resource/src/models.rs）",
-                    model.display(),
-                    pinned.model_sha256
-                ));
-            }
-        }
+        return Ok(problems);
     }
     // データの全ファイルが、エンジンの束の署名に載っている（封印から漏れていない）
     let resources = at(app, XPC_CODE_RESOURCES);
@@ -395,32 +269,6 @@ fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, Str
     Ok(problems)
 }
 
-/// データの場所の 1 項目が、置いてよい物か（よければ None）
-fn data_entry_problem(entry: &Entry, pinned: &Pinned) -> Option<String> {
-    if entry.kind == Kind::Symlink {
-        return Some("同梱のデータにシンボリックリンクを置かない".to_owned());
-    }
-    let parts: Vec<&str> = entry.rel.split('/').collect();
-    let allowed = match (parts.as_slice(), entry.kind) {
-        ([dir], Kind::Dir) => DATA_TOP_DIRS.contains(dir),
-        ([file], Kind::File) => DATA_TOP_FILES.contains(file),
-        ([DICT_DIR, file], Kind::File) => {
-            DICT_REQUIRED.contains(file) || DICT_OPTIONAL.contains(file)
-        }
-        ([MODELS_DIR, file], Kind::File) => *file == pinned.model_file,
-        (["licenses", ..], _) => true,
-        _ => false,
-    };
-    (!allowed).then(|| {
-        format!(
-            "同梱のデータに置く物ではありません（{DICT_DIR}/ の {}、{MODELS_DIR}/{}、{}、licenses/ だけ）",
-            DICT_REQUIRED.iter().chain(DICT_OPTIONAL).copied().collect::<Vec<_>>().join("・"),
-            pinned.model_file,
-            DATA_TOP_FILES.join("・")
-        )
-    })
-}
-
 /// Mach-O か（先頭の 4 バイト）。ファイルでなければ false。読めなければ Err（通さない）
 fn is_macho(path: &Path) -> Result<bool, String> {
     use std::io::Read;
@@ -440,18 +288,6 @@ fn is_macho(path: &Path) -> Result<bool, String> {
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
         Err(e) => Err(format!("{} を読めません: {e}", path.display())),
     }
-}
-
-/// 束の中の相対パス（区切りは `/`）を、OS のパスにする
-fn at(root: &Path, relative: &str) -> PathBuf {
-    relative
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .fold(root.to_path_buf(), |path, part| path.join(part))
-}
-
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    super::contains(haystack, needle)
 }
 
 #[cfg(test)]

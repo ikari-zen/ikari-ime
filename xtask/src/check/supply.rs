@@ -319,6 +319,116 @@ pub fn nuget_locked(root: &Path) -> Result<(), Failure> {
     )))
 }
 
+const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+const MACOS_BUILD_SCRIPT: &str = "macos/scripts/build.sh";
+
+/// `cargo build|rustc|run|install|deny` の呼び出しに `--locked` が付いているか（コメントと `cargo --version` は除く）。
+/// 複数行に折られた呼び出しは、末尾 `\` の次の行もつなげて見る
+fn unlocked_cargo_lines(text: &str) -> Vec<String> {
+    const SUBCMDS: &[&str] = &["build", "rustc", "run", "install", "deny"];
+    let raw_lines: Vec<&str> = text.lines().collect();
+    let mut joined = Vec::new();
+    let mut i = 0;
+    while i < raw_lines.len() {
+        let trimmed = raw_lines[i].trim();
+        if trimmed.starts_with('#')
+            || trimmed.starts_with("- name:")
+            || trimmed.starts_with("name:")
+        {
+            i += 1;
+            continue;
+        }
+        let mut combined = trimmed.to_string();
+        while combined.ends_with('\\') && i + 1 < raw_lines.len() {
+            combined.pop();
+            i += 1;
+            combined.push(' ');
+            combined.push_str(raw_lines[i].trim());
+        }
+        joined.push(combined);
+        i += 1;
+    }
+    joined
+        .into_iter()
+        .filter(|line| {
+            let Some(pos) = line.find("cargo ") else {
+                return false;
+            };
+            // 直前が単語の文字（例: `mycargo `）ではない
+            if pos > 0 && line.as_bytes()[pos - 1].is_ascii_alphanumeric() {
+                return false;
+            }
+            let after = line[pos + "cargo ".len()..].trim_start();
+            let sub = after.split_whitespace().next().unwrap_or("");
+            SUBCMDS.contains(&sub) && !after.split_whitespace().any(|tok| tok == "--locked")
+        })
+        .collect()
+}
+
+fn release_problems(workflow: &str, build_sh: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    for cache_mark in ["Swatinem/rust-cache", "actions/cache"] {
+        if workflow.contains(cache_mark) {
+            problems.push(format!(
+                "{RELEASE_WORKFLOW}: リリースのビルドはキャッシュを読まない（{cache_mark}。ADR 0069 §4.1）"
+            ));
+        }
+    }
+    for (file, text) in [(RELEASE_WORKFLOW, workflow), (MACOS_BUILD_SCRIPT, build_sh)] {
+        for line in unlocked_cargo_lines(text) {
+            problems.push(format!(
+                "{file}: cargo の呼び出しに `--locked` がありません（ADR 0069 §4.1）: {line}"
+            ));
+        }
+    }
+    for (needle, why) in [
+        (
+            "scan-product --stage $env:STAGE_DIR --edition $env:EDITION",
+            "Windows の stage 検査に `--edition` を渡す（ADR 0080 §7.4）",
+        ),
+        (
+            "scan-product --macos-app \"$mnt/ikari.app\" --edition \"$EDITION\"",
+            "macOS の束の検査に `--edition` を渡す（ADR 0080 §7.4）",
+        ),
+        (
+            "\"/DEdition=$env:EDITION\"",
+            "ISCC に `/DEdition` を渡す（ADR 0080 §7.3）",
+        ),
+        (
+            "release-windows-normal",
+            "provenance に Windows 通常版の取り込みが要る（ADR 0080 §9）",
+        ),
+        (
+            "release-windows-offline",
+            "provenance に Windows オフライン版の取り込みが要る（ADR 0080 §9）",
+        ),
+        (
+            "windows-x64-setup-offline.exe",
+            "期待成果物の一覧に Windows オフライン版が要る（ADR 0080 §9）",
+        ),
+    ] {
+        if !workflow.contains(needle) {
+            problems.push(format!("{RELEASE_WORKFLOW}: {why}（`{needle}` がない）"));
+        }
+    }
+    problems
+}
+
+/// リリースのビルド（`release.yml` と `macos/scripts/build.sh`）がキャッシュを読まず、`--locked` と版別の検査を通していること
+pub fn release_supply(root: &Path) -> Result<(), Failure> {
+    log("リリースのビルドの供給網と版の検査（release.yml、build.sh。ADR 0069 §4.1、0080 §7.4）");
+    let workflow = std::fs::read_to_string(root.join(RELEASE_WORKFLOW))
+        .map_err(|e| Failure::new(format!("{RELEASE_WORKFLOW} を読めません: {e}")))?;
+    let build_sh = std::fs::read_to_string(root.join(MACOS_BUILD_SCRIPT))
+        .map_err(|e| Failure::new(format!("{MACOS_BUILD_SCRIPT} を読めません: {e}")))?;
+    let problems = release_problems(&workflow, &build_sh);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::new(problems.join("\n")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,5 +544,42 @@ mod tests {
     fn short_sha_is_not_pinned() {
         assert!(!is_pinned("a/b@3d3c42e"));
         assert!(!is_pinned("a/b@zzzc42e5aac5ba805825da76410c181273ba90b1"));
+    }
+
+    #[test]
+    fn the_real_release_passes_supply_checks() {
+        let root = crate::data::run::repo_root();
+        release_supply(&root).unwrap_or_else(|e| panic!("{}", e.message));
+    }
+
+    #[test]
+    fn unlocked_cargo_and_cache_in_release_are_caught() {
+        let root = crate::data::run::repo_root();
+        let workflow = std::fs::read_to_string(root.join(RELEASE_WORKFLOW)).unwrap();
+        let build_sh = std::fs::read_to_string(root.join(MACOS_BUILD_SCRIPT)).unwrap();
+        assert!(release_problems(&workflow, &build_sh).is_empty());
+
+        let with_cache = format!("{workflow}\n- uses: Swatinem/rust-cache@deadbeef\n");
+        assert!(
+            release_problems(&with_cache, &build_sh)
+                .iter()
+                .any(|p| p.contains("キャッシュ"))
+        );
+
+        let unlocked_build_sh =
+            build_sh.replacen("cargo build --release --locked", "cargo build --release", 1);
+        assert_ne!(unlocked_build_sh, build_sh);
+        assert!(
+            release_problems(&workflow, &unlocked_build_sh)
+                .iter()
+                .any(|p| p.contains("--locked"))
+        );
+
+        let no_stage_edition = workflow.replacen(" --edition $env:EDITION", "", 1);
+        assert!(
+            release_problems(&no_stage_edition, &build_sh)
+                .iter()
+                .any(|p| p.contains("--edition"))
+        );
     }
 }

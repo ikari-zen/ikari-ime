@@ -13,9 +13,9 @@
 #   - リリースのビルドは、キャッシュを読まない（rust-cache などを使わない）。
 #   - cargo build --locked。ツールチェーンは rust-toolchain.toml の版。ビルド機のパスは --remap-path-prefix で成果物に残さない。
 #
-# 試しのビルド（workflow_dispatch）: タグを打たずに、ビルドの job だけを流す（辞書、Windows、macOS の 2 版。証明と下書きの Release は作らない）。
+# 試しのビルド（workflow_dispatch）: タグを打たずに、ビルドの job だけを流す（辞書、Windows の 2 版、macOS の 2 版。証明と下書きの Release は作らない）。
 #   Windows は 0.1.x のタグでは流さない（配るのは macOS だけ。0.2.0 から含める。verify-tag の include_windows）が、試しのビルドでは流す。
-#   成果物は artifact（release-windows、release-macos-normal、release-macos-offline、7 日）に残る。Windows のインストーラの版は
+#   成果物は artifact（release-windows-normal、release-windows-offline、release-macos-normal、release-macos-offline、7 日）に残る。Windows のインストーラの版は
 #   DRY_RUN_VERSION（0.0.0）。macOS の dmg の名前の版は Cargo.toml の版（build.sh が決める）。
 #   dispatch はリポジトリに書ける者だけが起こせる。ビルドの job の権限はタグのときと同じ（contents: read）。
 #
@@ -24,7 +24,6 @@
 #   元データの取得先が落ちていると、版を出せない（ADR 0080 §9 の 3）。ABR だけは、配信元が GitHub のランナーに 403 を返すので、リポジトリの Release の写しから取る。
 #
 # 未完了（この workflow の中身が、まだ仮の部分）:
-#   - Windows のオフライン版の成果物（ADR 0080 §7.3。#585）。今の Windows のインストーラは、通常版（辞書とモデルを同梱）だけ。
 #   - Windows の VC++ の再頒布パッケージ（LM の子が使う。ADR 0067 §4.5 の (a)）は、まだ同梱しない（インストーラの側が未実装）。
 #   - 版の付け方: Windows のインストーラの版は数字だけ（VersionInfoVersion と tip\<版>\）。プレリリースのタグ（v1.2.3-rc.1）は、
 #     付け方が決まるまで verify-tag で止める。セキュリティの修正の印（ikari.iss の SecurityUpdate）は、まだ渡す口が無い。
@@ -222,8 +221,8 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  # 配置の形（ADR 0067 §3.1）のフォルダを作り、検査して、Inno Setup でインストーラにする。手順の元は ci.yml の windows-artifact
-  # （から開発用のビルドとキャッシュを除いたもの）と windows/installer/README.md
+  # 配置の形（ADR 0067 §3.1）のフォルダを作り、検査して、Inno Setup で通常版・オフライン版（ADR 0080 §7.3）のインストーラにする。
+  # 手順の元は ci.yml の windows-artifact（から開発用のビルドとキャッシュを除いたもの）と windows/installer/README.md
   build-windows:
     needs: [verify-tag, source-checks, build-dict]
     # タグ（v0.1.x）のときは流さない（macOS だけを配る。上の include_windows）。試しのビルドでは流す
@@ -232,8 +231,17 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+    strategy:
+      matrix:
+        include:
+          - edition: normal
+            suffix: ""
+          - edition: offline
+            suffix: "-offline"
     env:
       APP_VERSION: ${{ needs.verify-tag.outputs.version }}
+      EDITION: ${{ matrix.edition }}
+      SUFFIX: ${{ matrix.suffix }}
       # LunarG の Vulkan SDK。版と sha256 は ci.yml の windows-artifact と同じにする（sha256 は LunarG が公開する値）
       VULKAN_SDK_VERSION: "1.4.363.1"
       VULKAN_SDK_SHA256: "c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a"
@@ -318,15 +326,20 @@ jobs:
             }
           }
       # 製品のビルド（dev-knobs なし）。エンジンは窓なし（hide-console。ログオンの Run で起動する。ADR 0067 §4.1）。
-      # 設定画面の核は通常版（online。取得の核を持つ。ADR 0080 §7.1。オフライン版の成果物はレーン 6）
+      # 設定画面の核は通常版だけ `online`（取得の核を持つ。ADR 0080 §7.1。オフライン版は付けない）
       - name: release ビルド（エンジン、TIP、候補窓と設定画面の核、helper。--locked）
         shell: pwsh
         run: |
-          cargo build --release --locked -p ikari-engine-host -p ikari-tip -p ikari-candidate -p ikari-settings-core -p ikari-setup-helper --features ikari-engine-host/hide-console,ikari-settings-core/online
+          $features = @('ikari-engine-host/hide-console')
+          if ($env:EDITION -eq 'normal') {
+            $features += 'ikari-settings-core/online'
+          }
+          cargo build --release --locked -p ikari-engine-host -p ikari-tip -p ikari-candidate -p ikari-settings-core -p ikari-setup-helper --features ($features -join ',')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      # 取得の子（ADR 0076。設定画面の取得のボタンが起動する）。通信の crate（ureq と OS の TLS）を持つのはこれだけなので、
+      # 取得の子（ADR 0076。設定画面の取得のボタンが起動する。通常版だけ。ADR 0080 §7.1）。通信の crate（ureq と OS の TLS）を持つのはこれだけなので、
       # ほかの製品と feature がまざらないよう、別の cargo の呼び出しにする（ci.yml の windows-artifact と同じ）
       - name: release ビルド（取得の子 ikari-data。--locked）
+        if: matrix.edition == 'normal'
         shell: pwsh
         run: |
           cargo build --release --locked -p ikari-data
@@ -376,7 +389,10 @@ jobs:
           $stage = Join-Path $PWD 'stage\ikari-ime'
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force $stage, "$stage\backends", "$stage\tip\resources\keymap" | Out-Null
-          Copy-Item "$rel\ikari-engine-host.exe", "$rel\ikari-lm-host.exe", "$rel\ikari-setup-helper.exe", "$rel\ikari-data.exe" $stage
+          Copy-Item "$rel\ikari-engine-host.exe", "$rel\ikari-lm-host.exe", "$rel\ikari-setup-helper.exe" $stage
+          if ($env:EDITION -eq 'normal') {
+            Copy-Item "$rel\ikari-data.exe" $stage
+          }
           # llama.cpp（Vulkan）の DLL: backends に ggml-vulkan を持つ OUT_DIR（ci.yml の windows-artifact と同じ探し方）
           $sysout = Get-ChildItem "$rel\build" -Directory -Filter 'llama-cpp-sys-2-*' |
             ForEach-Object { Join-Path $_.FullName 'out' } |
@@ -399,9 +415,9 @@ jobs:
             Pop-Location
             if ($code -ne 0) { exit $code }
           }
-          # 同梱のデータ（ADR 0080 §3.1・§6）。辞書は bundle-data の build\dict、モデルは raw\zenz、表示は docs\dist-notices
+          # 同梱のデータ（ADR 0080 §3.1・§6・§7.3）。辞書は bundle-data の build\dict、モデルは raw\zenz、表示は docs\dist-notices
           # （macos/scripts/lib-data.sh と同じ元）。入れるファイルの名前と必須かどうかは ikari.iss の [Files] が決める
-          # （xtask が表と照らす。必須が欠けると ISCC が止まる）。通常版だけを作る（オフライン版の成果物は #585）
+          # （xtask が表と照らす。必須が欠けると ISCC が止まる）。通常版もオフライン版も同じデータを入れる
           $bundle = Join-Path $env:RUNNER_TEMP 'bundle\data'
           New-Item -ItemType Directory -Force "$stage\data\dict", "$stage\data\models" | Out-Null
           Copy-Item "$bundle\build\dict\*" "$stage\data\dict"
@@ -412,12 +428,13 @@ jobs:
           # Windows の依存の一覧（cargo xtask licenses が作る）は、配置では THIRD_PARTY_LICENSES_RUST.md の名前で置く
           Copy-Item THIRD_PARTY_LICENSES_RUST_WINDOWS.md (Join-Path $stage 'THIRD_PARTY_LICENSES_RUST.md')
           "STAGE_DIR=$stage" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      # インストーラに入れる物の全部を、置き場所ごとの検査で見る（cargo xtask scan-product --stage。xtask/src/scan/stage.rs）:
-      # あるべき物、開発用の文字列と動的な C ランタイムが無いこと（ADR 0067 §4.4・§6）、開発用の exe や測定ツールが無いこと
+      # インストーラに入れる物の全部を、版と置き場所ごとの検査で見る（cargo xtask scan-product --stage --edition。xtask/src/scan/stage.rs）:
+      # あるべき物、開発用の文字列と動的な C ランタイムが無いこと（ADR 0067 §4.4・§6）、開発用の exe や測定ツールが無いこと、
+      # オフライン版に ikari-data.exe と取得の印が無いこと（ADR 0080 §7.4）、同梱のデータ
       - name: 製品のビルドの検査（インストーラに入れる物）
         shell: pwsh
         run: |
-          cargo run --locked --quiet --package xtask -- scan-product --stage $env:STAGE_DIR
+          cargo run --locked --quiet --package xtask -- scan-product --stage $env:STAGE_DIR --edition $env:EDITION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 配置の形の中身と大きさを表示する
         shell: pwsh
@@ -458,17 +475,18 @@ jobs:
           $sha = (Get-FileHash (Join-Path $env:STAGE_DIR 'tip\ikari_tip.dll') -Algorithm SHA256).Hash
           $out = Join-Path $PWD 'out'
           New-Item -ItemType Directory -Force $out | Out-Null
-          & $env:ISCC /Qp "/DAppVersion=$env:APP_VERSION" "/DStageDir=$env:STAGE_DIR" "/DTipSha256=$sha" "/O$out" windows\installer\ikari.iss
+          & $env:ISCC /Qp "/DAppVersion=$env:APP_VERSION" "/DStageDir=$env:STAGE_DIR" "/DTipSha256=$sha" "/DEdition=$env:EDITION" "/O$out" windows\installer\ikari.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setup = @(Get-ChildItem $out -File)
-          if ($setup.Count -ne 1 -or $setup[0].Name -ne "ikari-ime-$env:APP_VERSION-windows-x64-setup.exe") {
+          $expectedName = "ikari-ime-$env:APP_VERSION-windows-x64-setup$env:SUFFIX.exe"
+          if ($setup.Count -ne 1 -or $setup[0].Name -ne $expectedName) {
             throw "unexpected installer output: $($setup.Name -join ', ')"
           }
           "{0}`t{1}" -f $setup[0].Length, $setup[0].Name
       # actions/upload-artifact（コミットの SHA で固定）
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: release-windows
+          name: release-windows-${{ matrix.edition }}
           path: out
           if-no-files-found: error
           retention-days: 7
@@ -591,11 +609,16 @@ jobs:
         with:
           name: release-macos-offline
           path: dist
-      # Windows は 0.2.0 以降のタグだけ（レーン 5、#584 のあと。Windows の通常版・オフライン版が揃ってから）
+      # Windows は 0.2.0 以降のタグだけ（通常版・オフライン版の 2 つ。2 OS × 2 版 = 4 成果物）
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: needs.verify-tag.outputs.include_windows == 'true'
         with:
-          name: release-windows
+          name: release-windows-normal
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.verify-tag.outputs.include_windows == 'true'
+        with:
+          name: release-windows-offline
           path: dist
       - name: 取り込んだ成果物が期待のファイルだけであることを確かめる
         working-directory: dist
@@ -606,7 +629,7 @@ jobs:
           set -euo pipefail
           files=("ikari-${TAG#v}-macos-arm64-adhoc.dmg" "ikari-${TAG#v}-macos-arm64-adhoc-offline.dmg")
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
-            files+=("ikari-ime-${TAG#v}-windows-x64-setup.exe")
+            files+=("ikari-ime-${TAG#v}-windows-x64-setup.exe" "ikari-ime-${TAG#v}-windows-x64-setup-offline.exe")
           fi
           expected="$(printf '%s\n' "${files[@]}" | LC_ALL=C sort)"
           actual="$(ls -A | LC_ALL=C sort)"
@@ -659,7 +682,7 @@ jobs:
           set -euo pipefail
           files=("ikari-${TAG#v}-macos-arm64-adhoc.dmg" "ikari-${TAG#v}-macos-arm64-adhoc-offline.dmg")
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
-            files+=("ikari-ime-${TAG#v}-windows-x64-setup.exe")
+            files+=("ikari-ime-${TAG#v}-windows-x64-setup.exe" "ikari-ime-${TAG#v}-windows-x64-setup-offline.exe")
           fi
           others="$(find . -mindepth 1 ! -type f)"
           test -z "$others" || { printf 'not a regular file:\n%s\n' "$others" >&2; exit 1; }

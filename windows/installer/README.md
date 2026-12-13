@@ -27,7 +27,7 @@ Inno Setup のスクリプト（`ikari.iss`）と、インストーラが管理�
    <stage>\LICENSE、NOTICE、THIRD_PARTY_NOTICES.md、THIRD_PARTY_LICENSES_RUST.md（元は THIRD_PARTY_LICENSES_RUST_WINDOWS.md。cargo xtask licenses が作る）
    ```
 
-3. `cargo xtask scan-product --stage <stage>` で検査する（あるべき物、開発用の文字列、動的な C ランタイム、開発用の exe や測定ツールが無いこと。`xtask/src/scan/stage.rs`）。
+3. `cargo xtask scan-product --stage <stage> --edition normal|offline` で検査する（あるべき物、開発用の文字列、動的な C ランタイム、開発用の exe や測定ツールが無いこと、版に応じた取得の部品・印の有無、同梱のデータ。`xtask/src/scan/stage.rs`）。
 4. `ikari_tip.dll` の sha256 を取り、`ISCC` に渡す:
 
    ```powershell
