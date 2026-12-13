@@ -2,15 +2,19 @@
 
 mod common;
 
+use std::io::{self, Write};
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use common::*;
 use ikari_engine::Engine;
 use ikari_engine_host::serve;
 use ikari_engine_host::slot::EngineSlot;
 use ikari_pipe::mem;
-use ikari_pipe::{Client, ClientError};
+use ikari_pipe::{Client, ClientError, Duplex, Listener};
+use ikari_proto::SCHEMA_VERSION;
 use ikari_proto::v1 as pb;
 use ikari_proto::v1::{Envelope, envelope};
 use prost::Message;
@@ -178,5 +182,154 @@ fn admin_requests_are_refused_on_the_engine_pipe_and_the_connection_stays_usable
 
     drop(client);
     drop(connector);
+    host.join().unwrap();
+}
+
+#[test]
+fn older_shell_version_hello_succeeds_and_converts() {
+    let (engine, _data) = open_engine();
+    let (connector, host) = spawn_host(Arc::new(engine));
+    let client = Client::new(connector.connect().unwrap(), None);
+
+    // 同じ schema_version で shell_version が古い殻（ADR 0063 §3-6、ADR 0064）
+    let reply = call(
+        &client,
+        1,
+        envelope::Body::Hello(pb::Hello {
+            shell_version: "0.0.1-old".into(),
+        }),
+    );
+    let envelope::Body::HelloReply(hello) = reply else {
+        panic!("expected HelloReply, got {reply:?}");
+    };
+    assert!(!hello.engine_version.is_empty());
+
+    // そのまま変換も通る
+    begin_session(&client, SESSION);
+    assert!(!convert(&client, SESSION).candidates.is_empty());
+
+    drop(client);
+    drop(connector);
+    host.join().unwrap();
+}
+
+#[test]
+fn schema_version_mismatch_hello_returns_schema_mismatch_without_affecting_other_clients() {
+    let (engine, _data) = open_engine();
+    let (connector, host) = spawn_host(Arc::new(engine));
+    let skewed = Client::new(connector.connect().unwrap(), None);
+    let normal = Client::new(connector.connect().unwrap(), None);
+
+    let bad_hello = Envelope {
+        schema_version: SCHEMA_VERSION + 1,
+        request_id: 42,
+        body: Some(envelope::Body::Hello(pb::Hello {
+            shell_version: "99.0.0".into(),
+        })),
+    }
+    .encode_to_vec();
+    let raw = skewed.request(&bad_hello, long()).expect("error reply");
+    let reply = Envelope::decode(raw.as_slice()).expect("reply is an Envelope");
+    assert_eq!(reply.request_id, 42);
+    assert_eq!(
+        error_code(&reply.body.expect("reply body")),
+        pb::ErrorCode::SchemaMismatch
+    );
+
+    // 別の正規版クライアントは影響を受けずに変換できる
+    begin_session(&normal, SESSION);
+    assert!(!convert(&normal, SESSION).candidates.is_empty());
+
+    drop(skewed);
+    drop(normal);
+    drop(connector);
+    host.join().unwrap();
+}
+
+/// テスト用の `Listener`。任意の `MemDuplex`（上限付きを含む）を受け口に流せる。
+struct ChannelListener(mpsc::Receiver<mem::MemDuplex>);
+
+impl Listener for ChannelListener {
+    type Conn = mem::MemDuplex;
+
+    fn accept(&mut self) -> io::Result<Option<mem::MemDuplex>> {
+        Ok(self.0.recv().ok())
+    }
+}
+
+#[test]
+fn stalled_client_that_stops_reading_times_out_without_blocking_other_clients() {
+    let (engine, _data) = open_engine();
+    let (tx, rx) = mpsc::channel();
+    let slot = Arc::new(EngineSlot::opened(Arc::new(engine)));
+    let host = thread::spawn(move || serve(ChannelListener(rx), slot).expect("serve"));
+
+    // 返事を読まないクライアント。容量 64 バイト・書きの締め切り 50ms の上限付きパイプを使う
+    let (stalled_client, stalled_server) =
+        mem::duplex_pair_bounded(64, ikari_testtime::scaled(Duration::from_millis(50)));
+    tx.send(stalled_server).unwrap();
+    let (_stalled_reader, mut stalled_writer, _stalled_shutdown) = stalled_client.split();
+
+    // 返事（ConvertReply）が 64 バイトを超えるように複数回送り、クライアント側は一切読まない
+    let begin = envelope_bytes(
+        1,
+        envelope::Body::BeginSession(pb::BeginSession {
+            session_id: SESSION,
+            client_bundle_id: "stalled".into(),
+            secure: false,
+        }),
+    );
+    let conv = envelope_bytes(
+        2,
+        envelope::Body::Convert(pb::Convert {
+            session_id: SESSION,
+            reading: READING.into(),
+            context: None,
+            context_rev: 0,
+            page_size: 0,
+        }),
+    );
+    for (seq, body) in [(1u64, &begin), (2, &conv), (3, &conv)] {
+        let mut frame = Vec::with_capacity(13 + body.len());
+        frame.extend_from_slice(&((1 + 8 + body.len()) as u32).to_le_bytes());
+        frame.push(1); // FrameKind::Request
+        frame.extend_from_slice(&seq.to_le_bytes());
+        frame.extend_from_slice(body);
+        if stalled_writer.write_all(&frame).is_err() {
+            break;
+        }
+    }
+
+    // 別の正常なクライアントはハングせずに変換できる
+    let (good_client, good_server) = mem::duplex_pair();
+    tx.send(good_server).unwrap();
+    let good = Client::new(good_client, None);
+    begin_session(&good, SESSION);
+    assert!(!convert(&good, SESSION).candidates.is_empty());
+
+    // 受け口を閉じる前に、詰まった接続がサーバー側の書きの締め切り（50ms）で自発的に切断されることを確かめる
+    let deadline = std::time::Instant::now() + ikari_testtime::scaled(Duration::from_secs(2));
+    let mut disconnected = false;
+    while std::time::Instant::now() < deadline {
+        match stalled_writer.write_all(&[0]) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                disconnected = true;
+                break;
+            }
+            Err(_) => {
+                disconnected = true;
+                break;
+            }
+            Ok(()) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert!(
+        disconnected,
+        "stalled client connection should be closed by server write deadline before shutdown"
+    );
+
+    // 受け口を閉じれば、詰まったクライアントがまだ開いたままでも serve は抜ける
+    drop(good);
+    drop(tx);
     host.join().unwrap();
 }
