@@ -60,6 +60,12 @@ pub enum ResourceError {
         bundle_created: String,
         installed_created: String,
     },
+    /// ディスクの空き容量が足りない
+    InsufficientSpace { required: u64, available: u64 },
+    /// 部品の内容・ファイル構成が不正（空の束、知らない部品名、表の構文エラー等）
+    InvalidComponent { component: String, reason: String },
+    /// 試しの組み立て・変換に失敗した
+    TrialFailed { component: String, reason: String },
 }
 
 impl fmt::Display for ResourceError {
@@ -131,6 +137,22 @@ impl fmt::Display for ResourceError {
                 f,
                 "部品 {component} は今の版（{installed_created}）より古い束です（{bundle_created}）"
             ),
+            Self::InsufficientSpace {
+                required,
+                available,
+            } => write!(
+                f,
+                "ディスクの空きが足りません（必要 {required} バイト、空き {available} バイト）"
+            ),
+            Self::InvalidComponent { component, reason } => {
+                write!(f, "部品 {component} が不正です: {reason}")
+            }
+            Self::TrialFailed { component, reason } => {
+                write!(
+                    f,
+                    "部品 {component} の試しの読み込みに失敗しました: {reason}"
+                )
+            }
         }
     }
 }

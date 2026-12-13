@@ -422,6 +422,7 @@ const THREAD_WORDS: &[(&str, &str)] = &[
     ("ikari-prefetch", "prefetch"),
     ("ikari-lookahead", "lookahead"),
     ("ikari-janitor", "janitor"),
+    ("ikari-inbox", "inbox"),
 ];
 
 fn thread_word(name: &str) -> &'static str {

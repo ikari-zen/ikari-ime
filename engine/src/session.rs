@@ -22,7 +22,8 @@ fn history_chars(history: &[ikari_core::Commit]) -> usize {
 impl Inner {
     /// `HelloReply` の辞書の出どころと日付。`open` で開いていないエンジンは「分からない」（UNSPECIFIED、空）
     fn hello_dict_source(&self) -> (pb::DictSource, String) {
-        let (Some(status), Some(locations)) = (self.data_status, self.locations.as_ref()) else {
+        let status = *self.data_status.read().unwrap_or_else(|e| e.into_inner());
+        let (Some(status), Some(locations)) = (status, self.locations.as_ref()) else {
             return (pb::DictSource::Unspecified, String::new());
         };
         let location = match status.dict {
