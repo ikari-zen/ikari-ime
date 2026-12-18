@@ -1,0 +1,403 @@
+//! 強制アラインメント（開発用の口。feature `dev-knobs` のときだけ。ADR 0067 §6）。
+//!
+//! 辞書の識別学習のため、「読み」と「正解の表記」から、正解の表記に一致するラティスの経路のうち
+//! 最良のものを、動的計画法で返す（A* の打ち切りに依存しない）。あわせてラティスの 1 位（Viterbi）の
+//! 経路の内訳も返す。変換の結果は変えない（ラティスと辺のコストは `convert_until` と同じものを使う）。
+
+use std::collections::HashMap;
+
+use ikari_dict_format::reading::normalize_key;
+
+use super::conversion::adds_uninput_small_kana;
+use super::{Converter, sanitize_context};
+use crate::candidate::CandidateOrigin;
+use crate::context::Context;
+use crate::lattice::{self, Lattice, Node};
+use crate::nbest::NBest;
+
+/// DP の状態数の上限。ふつうは超えない
+const MAX_STATES: usize = 5_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignStatus {
+    /// 正解の表記に一致する経路が見つかった
+    Found,
+    /// ラティスに正解の表記に一致する経路がない（空の読み・空の正解を含む）
+    NoLatticePath,
+    /// 状態数の上限を超えた
+    Budget,
+}
+
+/// 選ばれた BOS（連接と追加コストの合計が最小のもの）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BosReport {
+    pub right_id: u16,
+    pub extra: i32,
+    pub connection: i32,
+}
+
+/// 辺の規則の加減点（0 でないものだけ）。
+/// `rule` は adverb_noun / noun_suru / noun_suffix / numeral_cover / volitional / numeral_counter
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdgeRuleReport {
+    pub rule: &'static str,
+    pub value: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WordReport {
+    /// 未知語は None
+    pub word_id: Option<u32>,
+    pub reading: String,
+    pub surface: String,
+    pub left_id: u16,
+    pub right_id: u16,
+    pub pos_id: u16,
+    /// 辞書の値。未知語は cost = unknown.cost_per_char、ほかは 0
+    pub cost: i32,
+    pub penalty: i32,
+    pub compound_bonus: i32,
+    /// ラティスのノードの cost（i16 に飽和した後）
+    pub node_cost: i32,
+    /// cost + penalty - compound_bonus が i16 に収まらず、node_cost と合わない
+    pub saturated: bool,
+    /// 直前（先頭は BOS）からの連接コスト
+    pub connection_in: i32,
+    /// 直前からの辺の規則の加減点（先頭は空）
+    pub edge_extra: Vec<EdgeRuleReport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathReport {
+    /// 各語の node_cost + connection_in + edge_extra の合計 + bos.extra + eos_connection
+    /// （`NBest` の `Path.cost` と一致する）
+    pub total: i32,
+    pub bos: BosReport,
+    pub words: Vec<WordReport>,
+    pub eos_connection: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlignReport {
+    pub status: AlignStatus,
+    /// `normalize_key` 後の読み
+    pub key: String,
+    /// ラティスの 1 位（`NBest::new` の最初の 1 本。LM・学習・Rewriter 抜き）
+    pub top1: Option<PathReport>,
+    /// `Found` のときだけ
+    pub gold: Option<PathReport>,
+    /// `gold.total - top1.total`
+    pub diff: Option<i32>,
+    /// `NoLatticePath` のとき、正解が通常の変換（LM なし）の候補に Dictionary 以外の origin で出るなら、その名前
+    pub non_lattice_origin: Option<String>,
+}
+
+/// DP の 1 状態。ノードを通って、正解の表記の `gend` 文字目まで進んだ最小コスト
+struct State {
+    gend: usize,
+    /// このノードの単語コストまで含む
+    cost: i32,
+    /// 前の（ノード id、そのノードの状態の添字）。先頭は None
+    prev: Option<(u32, usize)>,
+}
+
+impl Converter {
+    /// 強制アラインメント。`gold`（正解の表記）に一致するラティスの経路のうち最良のものと、ラティスの 1 位を返す。
+    /// `gold` は正規化せず、文字列のまま比べる。右文脈はラティスに入らないので受け取らない。
+    pub fn align(&self, reading: &str, ctx: &Context, gold: &str) -> AlignReport {
+        let key = normalize_key(reading);
+        let mut report = AlignReport {
+            status: AlignStatus::NoLatticePath,
+            key: key.clone(),
+            top1: None,
+            gold: None,
+            diff: None,
+            non_lattice_origin: None,
+        };
+        if key.is_empty() {
+            return report;
+        }
+        let sanitized = sanitize_context(ctx);
+        let analysis = self.analyze(&sanitized);
+        let starts = analysis.bos_options();
+        let lattice = lattice::build_with_starts(
+            &key,
+            &*self.dict,
+            &*self.grammar,
+            &starts,
+            &self.edge_rules,
+        );
+
+        let mut nbest = NBest::new(&lattice, &*self.grammar);
+        let mut pops = usize::MAX;
+        if let Some(path) = nbest.next(&lattice, &*self.grammar, &mut pops) {
+            let top1 = self.path_report(&lattice, &path.nodes, &starts);
+            debug_assert_eq!(top1.total, path.cost);
+            report.top1 = Some(top1);
+        }
+        if gold.is_empty() {
+            return report;
+        }
+
+        match self.best_gold_path(&lattice, &starts, gold) {
+            Err(()) => report.status = AlignStatus::Budget,
+            Ok(None) => {
+                report.non_lattice_origin = self.non_lattice_origin(reading, ctx, gold);
+            }
+            Ok(Some((cost, nodes))) => {
+                let gold_report = self.path_report(&lattice, &nodes, &starts);
+                debug_assert_eq!(gold_report.total, cost);
+                report.status = AlignStatus::Found;
+                report.diff = report.top1.as_ref().map(|t| gold_report.total - t.total);
+                report.gold = Some(gold_report);
+            }
+        }
+        report
+    }
+
+    /// 通常の変換（LM なし）の最初のプールに、`gold` が辞書以外の出どころで出るなら、その名前
+    fn non_lattice_origin(&self, reading: &str, ctx: &Context, gold: &str) -> Option<String> {
+        let conv = self.convert_until(reading, ctx, None);
+        conv.generated()
+            .iter()
+            .filter(|c| c.surface == gold)
+            .find_map(|c| match c.origin {
+                CandidateOrigin::Dictionary => None,
+                CandidateOrigin::Hiragana => Some("Hiragana".to_owned()),
+                CandidateOrigin::Katakana => Some("Katakana".to_owned()),
+                CandidateOrigin::Rewriter { name, .. } => Some(format!("Rewriter:{name}")),
+                CandidateOrigin::Literal => Some("Literal".to_owned()),
+            })
+    }
+
+    /// 先頭のノード（左ID `left`）への BOS の選び方。連接 + 追加コストが最小のもの（同点は先の方）
+    fn best_bos(&self, starts: &[(u16, i32)], left: u16) -> BosReport {
+        let default = [(self.grammar.bos_eos_id(), 0)];
+        let starts = if starts.is_empty() {
+            &default[..]
+        } else {
+            starts
+        };
+        let mut best: Option<(i32, BosReport)> = None;
+        for &(right_id, extra) in starts {
+            let connection = i32::from(self.grammar.connection_cost(right_id, left));
+            let sum = extra.saturating_add(connection);
+            if best.as_ref().is_none_or(|(b, _)| sum < *b) {
+                best = Some((
+                    sum,
+                    BosReport {
+                        right_id,
+                        extra,
+                        connection,
+                    },
+                ));
+            }
+        }
+        best.map(|(_, b)| b).unwrap_or(BosReport {
+            right_id: self.grammar.bos_eos_id(),
+            extra: 0,
+            connection: 0,
+        })
+    }
+
+    /// `gold` の表記に一致する経路のうち、コストが最小のもの（同点はノード id の小さい方）。
+    /// `Err(())` は状態数の上限超え、`Ok(None)` は経路なし
+    #[allow(clippy::result_unit_err)]
+    fn best_gold_path(
+        &self,
+        lattice: &Lattice,
+        starts: &[(u16, i32)],
+        gold: &str,
+    ) -> Result<Option<(i32, Vec<u32>)>, ()> {
+        // 文字位置 -> バイト位置（長さは文字数 + 1）
+        let gold_bytes: Vec<usize> = gold
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(gold.len()))
+            .collect();
+        let gold_len = gold_bytes.len() - 1;
+        let n = lattice.len_chars() as u32;
+        let bos_eos = self.grammar.bos_eos_id();
+
+        let mut states: HashMap<u32, Vec<State>> = HashMap::new();
+        let mut total_states = 0usize;
+        // 終了位置の昇順。前のノードは必ず小さい終了位置にあるので、前向きに確定できる
+        for pos in 1..=n {
+            for &id in lattice.ending_at(pos) {
+                let node = lattice.node(id);
+                let reading = lattice.slice(node);
+                let surface = match node.word {
+                    Some(word) => match self.dict.entry(word) {
+                        Some(e) => e.surface,
+                        None => continue,
+                    },
+                    None => reading,
+                };
+                if adds_uninput_small_kana(surface, reading) {
+                    continue;
+                }
+                let surface_chars = surface.chars().count();
+                let node_cost = i32::from(node.cost);
+                let matches_at = |g: usize| gold[gold_bytes[g]..].starts_with(surface);
+                let mut mine: Vec<State> = Vec::new();
+                let mut offer = |gend: usize, cost: i32, prev: Option<(u32, usize)>| match mine
+                    .iter_mut()
+                    .find(|s| s.gend == gend)
+                {
+                    Some(s) if cost < s.cost => {
+                        s.cost = cost;
+                        s.prev = prev;
+                    }
+                    Some(_) => {}
+                    None => {
+                        mine.push(State { gend, cost, prev });
+                        total_states += 1;
+                    }
+                };
+                if node.start == 0 {
+                    if matches_at(0) {
+                        let bos = self.best_bos(starts, node.left_id);
+                        let cost = bos.extra.saturating_add(bos.connection) + node_cost;
+                        offer(surface_chars, cost, None);
+                    }
+                } else {
+                    for &p in lattice.ending_at(node.start) {
+                        let Some(prev_states) = states.get(&p) else {
+                            continue;
+                        };
+                        let prev = lattice.node(p);
+                        let edge =
+                            i32::from(self.grammar.connection_cost(prev.right_id, node.left_id))
+                                + lattice.edge_extra(prev, node);
+                        for (si, st) in prev_states.iter().enumerate() {
+                            if st.gend + surface_chars > gold_len || !matches_at(st.gend) {
+                                continue;
+                            }
+                            offer(
+                                st.gend + surface_chars,
+                                st.cost + edge + node_cost,
+                                Some((p, si)),
+                            );
+                        }
+                    }
+                }
+                if total_states > MAX_STATES {
+                    return Err(());
+                }
+                if !mine.is_empty() {
+                    states.insert(id, mine);
+                }
+            }
+        }
+
+        let mut best: Option<(i32, u32, usize)> = None;
+        for &id in lattice.ending_at(n) {
+            let Some(list) = states.get(&id) else {
+                continue;
+            };
+            let right = lattice.node(id).right_id;
+            let eos = i32::from(self.grammar.connection_cost(right, bos_eos));
+            for (si, st) in list.iter().enumerate() {
+                if st.gend != gold_len {
+                    continue;
+                }
+                let total = st.cost + eos;
+                if best.is_none_or(|(b, _, _)| total < b) {
+                    best = Some((total, id, si));
+                }
+            }
+        }
+        let Some((total, last, last_si)) = best else {
+            return Ok(None);
+        };
+        let mut nodes = Vec::new();
+        let mut cur = Some((last, last_si));
+        while let Some((id, si)) = cur {
+            nodes.push(id);
+            cur = states[&id][si].prev;
+        }
+        nodes.reverse();
+        Ok(Some((total, nodes)))
+    }
+
+    /// 経路（ノード id の列。読みの先頭から順）の内訳を組み立てる。`top1` と `gold` で共通
+    fn path_report(&self, lattice: &Lattice, nodes: &[u32], starts: &[(u16, i32)]) -> PathReport {
+        let bos_eos = self.grammar.bos_eos_id();
+        let first_left = nodes
+            .first()
+            .map_or(bos_eos, |&id| lattice.node(id).left_id);
+        let bos = self.best_bos(starts, first_left);
+        let mut words = Vec::with_capacity(nodes.len());
+        let mut prev: Option<&Node> = None;
+        let mut total = bos.extra;
+        for &id in nodes {
+            let node = lattice.node(id);
+            let (connection_in, edge_extra) = match prev {
+                None => (bos.connection, Vec::new()),
+                Some(p) => (
+                    i32::from(self.grammar.connection_cost(p.right_id, node.left_id)),
+                    lattice
+                        .edge_extra_parts(p, node)
+                        .into_iter()
+                        .filter(|&(_, value)| value != 0)
+                        .map(|(rule, value)| EdgeRuleReport { rule, value })
+                        .collect(),
+                ),
+            };
+            let word = self.word_report(lattice, node, connection_in, edge_extra);
+            total += word.node_cost
+                + word.connection_in
+                + word.edge_extra.iter().map(|e| e.value).sum::<i32>();
+            words.push(word);
+            prev = Some(node);
+        }
+        let eos_connection = prev.map_or(0, |p| {
+            i32::from(self.grammar.connection_cost(p.right_id, bos_eos))
+        });
+        total += eos_connection;
+        PathReport {
+            total,
+            bos,
+            words,
+            eos_connection,
+        }
+    }
+
+    fn word_report(
+        &self,
+        lattice: &Lattice,
+        node: &Node,
+        connection_in: i32,
+        edge_extra: Vec<EdgeRuleReport>,
+    ) -> WordReport {
+        let reading = lattice.slice(node).to_owned();
+        let node_cost = i32::from(node.cost);
+        let entry = node.word.and_then(|w| self.dict.entry(w));
+        let (surface, cost, penalty, compound_bonus) = match &entry {
+            Some(e) => (
+                e.surface.to_owned(),
+                i32::from(e.cost),
+                i32::from(e.penalty),
+                lattice.compound_bonus_of(node, e.surface),
+            ),
+            None if node.word.is_none() => (reading.clone(), node_cost, 0, 0),
+            // 辞書から引けない語（ラティスの語は引けるはずなので、ふつうは来ない）
+            None => (String::new(), node_cost, 0, 0),
+        };
+        WordReport {
+            word_id: node.word.map(|w| w.index),
+            reading,
+            surface,
+            left_id: node.left_id,
+            right_id: node.right_id,
+            pos_id: node.pos_id,
+            cost,
+            penalty,
+            compound_bonus,
+            node_cost,
+            saturated: cost + penalty - compound_bonus != node_cost,
+            connection_in,
+            edge_extra,
+        }
+    }
+}

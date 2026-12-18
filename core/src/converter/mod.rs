@@ -15,6 +15,8 @@ use crate::nbest::NBest;
 use crate::ranker::{CostRanker, Ranker};
 use crate::rewriter::{Clock, Rewriter, SystemClock};
 
+#[cfg(feature = "dev-knobs")]
+mod align;
 mod conversion;
 mod katakana_like;
 mod options;
@@ -27,6 +29,8 @@ mod segment_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "dev-knobs")]
+pub use align::{AlignReport, AlignStatus, BosReport, EdgeRuleReport, PathReport, WordReport};
 pub use conversion::{CommitEvent, Conversion, Page};
 pub use katakana_like::KatakanaLikeRule;
 pub use options::{
