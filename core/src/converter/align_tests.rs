@@ -400,7 +400,7 @@ fn found_and_found_with_unknown_are_distinguished() {
     assert_eq!(r.status, AlignStatus::FoundWithUnknown);
     let gold = r.gold.unwrap();
     assert_eq!(gold.unknown_words, 2);
-    assert!(gold.words[0].unknown == false && gold.words[1].unknown);
+    assert!(!gold.words[0].unknown && gold.words[1].unknown);
     // 1 位と同じ表記なら 1 位の経路をそのまま使う
     let r = conv.align("そうじき", &ctx, "掃除機");
     assert_eq!(r.gold, r.top1);

@@ -16,7 +16,7 @@ use ikari_core::user::{RecentClock, today_unix_day};
 use ikari_core::{Grammar, Profile, open_dir};
 use ikari_eval::ab::{render_profile_ab, run_profile_ab};
 use ikari_eval::ajimee::load_ajimee;
-use ikari_eval::align::{align_lines, load_align_cases};
+use ikari_eval::align::{load_align_cases, write_align};
 use ikari_eval::boundary::{evaluate_boundaries, render_boundaries};
 use ikari_eval::compare::{compare_tables, load_table, render_comparison};
 use ikari_eval::gates::{
@@ -605,12 +605,22 @@ fn run_reading(args: ReadingArgs) -> Result<ExitCode, Box<dyn Error>> {
 /// 強制アラインメント。学習なし・ユーザー辞書なしの構成（`--user-dir` の扱いは他の評価と同じ）で、
 /// 1 件 1 行の JSON を標準出力に出す
 fn run_align(args: AlignArgs) -> Result<ExitCode, Box<dyn Error>> {
-    let cases = load_align_cases(&read_file(&args.tsv)?)
+    let input = load_align_cases(&read_file(&args.tsv)?)
         .map_err(|e| format!("{}: {e}", args.tsv.display()))?;
-    let setup = open_engine_setup(&args.engine)?;
-    for line in align_lines(&setup.converter, &cases) {
-        println!("{line}");
+    if input.skipped_comments > 0 {
+        eprintln!(
+            "note: skipped {} line(s) starting with `#` (ids must not start with `#`)",
+            input.skipped_comments
+        );
     }
+    let setup = open_engine_setup(&args.engine)?;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    write_align(
+        &setup.converter,
+        &setup.dict_sources,
+        &input.cases,
+        &mut out,
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
