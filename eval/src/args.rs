@@ -32,8 +32,20 @@ pub(crate) enum Command {
     Ops(OpsArgs),
     /// 再変換で推定した読みの一致率（既存のセットの表記と読みの組。ADR 0006 §7.1-5）
     Reading(ReadingArgs),
+    /// 強制アラインメント: 読みと正解の表記から、正解に一致するラティスの最良の経路と 1 位の内訳を JSON Lines で出す
+    Align(AlignArgs),
     /// 打鍵の間隔と Space までの間を再生して、LM が付く率を測る（ADR 0065 §3.4。実時間で流れる）
     Replay(ReplayArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct AlignArgs {
+    #[command(flatten)]
+    pub(crate) engine: EngineArgs,
+    /// 入力の TSV（ヘッダ行あり。`#` 始まりはコメント）。列: id, left, reading, right, gold。
+    /// right は 1 段目のコストに効かないので読むだけで使わない
+    #[arg(long)]
+    pub(crate) tsv: PathBuf,
 }
 
 #[derive(clap::Args, Debug)]

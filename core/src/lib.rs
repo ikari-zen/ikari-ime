@@ -33,6 +33,8 @@ pub use converter::{
     NumeralCounterRule, NumeralCoverRule, Page, SegmentChoice, SegmentCommit, SegmentError,
     SegmentLayout, SegmentSpan, Segmented, SegmentedOrigin, VolitionalRule,
 };
+#[cfg(feature = "dev-knobs")]
+pub use converter::{AlignReport, AlignStatus, BosReport, EdgeRuleReport, PathReport, WordReport};
 pub use dict::{
     ConjRule, DenseGrammar, DictError, Dictionary, DictionarySet, Grammar, GrammarFile,
     IME_EXCLUDED, InMemoryDictionary, Lemma, LoadedDict, PosInfo, SystemDictionary, UnknownParams,

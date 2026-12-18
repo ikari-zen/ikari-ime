@@ -6,6 +6,7 @@
 
 pub mod ab;
 pub mod ajimee;
+pub mod align;
 pub mod boundary;
 pub mod carry;
 pub mod compare;

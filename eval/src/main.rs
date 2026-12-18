@@ -16,6 +16,7 @@ use ikari_core::user::{RecentClock, today_unix_day};
 use ikari_core::{Grammar, Profile, open_dir};
 use ikari_eval::ab::{render_profile_ab, run_profile_ab};
 use ikari_eval::ajimee::load_ajimee;
+use ikari_eval::align::{load_align_cases, write_align};
 use ikari_eval::boundary::{evaluate_boundaries, render_boundaries};
 use ikari_eval::compare::{compare_tables, load_table, render_comparison};
 use ikari_eval::gates::{
@@ -40,8 +41,8 @@ use ikari_stack::RankerSet;
 mod args;
 
 use args::{
-    Cli, Command, EngineArgs, OpsArgs, ReachArgs, ReadingArgs, ReplayArgs, RunArgs, SegmentsArgs,
-    SetFormat, SplitArg,
+    AlignArgs, Cli, Command, EngineArgs, OpsArgs, ReachArgs, ReadingArgs, ReplayArgs, RunArgs,
+    SegmentsArgs, SetFormat, SplitArg,
 };
 
 const DICT_DIR_ENV: &str = "IKARI_DICT_DIR";
@@ -109,6 +110,7 @@ fn run_main() -> Result<ExitCode, Box<dyn Error>> {
         Some(Command::Segments(args)) => run_segments(args),
         Some(Command::Ops(args)) => run_ops(args),
         Some(Command::Reading(args)) => run_reading(args),
+        Some(Command::Align(args)) => run_align(args),
         Some(Command::Replay(args)) => run_replay_mode(args),
         None => run_eval(cli.run),
     }
@@ -597,6 +599,30 @@ fn run_reading(args: ReadingArgs) -> Result<ExitCode, Box<dyn Error>> {
     );
     let results = evaluate_readings(&engine, &pairs);
     print!("{}", render_readings(&results, args.list));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// 強制アラインメント。学習なし・ユーザー辞書なしの構成（`--user-dir` の扱いは他の評価と同じ）で、
+/// 1 件 1 行の JSON を標準出力に出す
+fn run_align(args: AlignArgs) -> Result<ExitCode, Box<dyn Error>> {
+    let input = load_align_cases(&read_file(&args.tsv)?)
+        .map_err(|e| format!("{}: {e}", args.tsv.display()))?;
+    if input.skipped_comments > 0 {
+        eprintln!(
+            "note: skipped {} line(s) starting with `#` (ids must not start with `#`)",
+            input.skipped_comments
+        );
+    }
+    let setup = open_engine_setup(&args.engine)?;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    write_align(
+        &setup.converter,
+        &setup.dict_sources,
+        setup.system_dict_id,
+        setup.grammar_id,
+        &input.cases,
+        &mut out,
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 

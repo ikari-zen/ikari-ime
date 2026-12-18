@@ -621,6 +621,26 @@ impl Lattice {
         }
     }
 
+    /// `edge_extra` の内訳（規則名と値）。和は `edge_extra` と一致する（強制アラインメントの報告用。dev-knobs のときだけ）
+    #[cfg(feature = "dev-knobs")]
+    pub(crate) fn edge_extra_parts(&self, prev: &Node, next: &Node) -> [(&'static str, i32); 6] {
+        [
+            ("adverb_noun", self.adverb_noun_extra(prev, next)),
+            ("noun_suru", self.noun_suru_extra(prev, next)),
+            ("noun_suffix", self.noun_suffix_extra(prev, next)),
+            ("numeral_cover", self.numeral_cover_extra(prev, next)),
+            ("volitional", self.volitional_extra(prev, next)),
+            ("numeral_counter", self.numeral_counter_extra(prev, next)),
+        ]
+    }
+
+    /// 辞書のノードに掛かった複合名詞の補正（引かれた値。dev-knobs のときだけ）
+    #[cfg(feature = "dev-knobs")]
+    pub(crate) fn compound_bonus_of(&self, node: &Node, surface: &str) -> i32 {
+        self.rules
+            .compound_word_bonus(node.pos_id, surface, (node.end - node.start) as usize)
+    }
+
     /// このラティスの辺の補正（同じ設定で別の読みのラティスを作るため）
     pub fn rules(&self) -> &EdgeRules {
         &self.rules
