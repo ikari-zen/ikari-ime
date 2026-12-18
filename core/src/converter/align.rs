@@ -48,8 +48,10 @@ pub struct BosReport {
     pub connection: i32,
 }
 
-/// 辺の規則の加減点（0 でないものだけ）。
-/// `rule` は adverb_noun / noun_suru / noun_suffix / numeral_cover / volitional / numeral_counter
+/// 辺の規則の加減点（0 でないものだけ）。`rule` と ADR の呼び名:
+/// adverb_noun = 副詞 → 名詞（ADR 0008）、noun_suru = 規則 S（ADR 0016 §2）、noun_suffix = 規則 B25（ADR 0008 §13）、
+/// numeral_cover = 規則 N（ADR 0019）、volitional = 規則 V（ADR 0016 §10）、numeral_counter = 数詞 → 助数詞（#219。ADR 0019 §15）。
+/// 未知語を含む gold は、未知語の部分を定数として扱えば、同じ経路の辞書の語は学習に使える（文ごと捨てる選択もある）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdgeRuleReport {
     pub rule: &'static str,
@@ -76,6 +78,8 @@ pub struct WordReport {
     pub penalty: i32,
     pub compound_bonus: i32,
     /// ラティスのノードの cost（i16 に飽和した後）
+    /// i16 に飽和した後の値。`saturated` が真の語は、cost や penalty を動かしても node_cost が動かない
+    /// （勾配が 0。書き戻す値は i16 に切る）
     pub node_cost: i32,
     /// cost + penalty - compound_bonus が i16 に収まらず、node_cost と合わない
     pub saturated: bool,
@@ -87,6 +91,8 @@ pub struct WordReport {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathReport {
+    /// 語の表記をつなげたもの
+    pub surface: String,
     /// 各語の node_cost + connection_in + edge_extra の合計 + bos.extra + eos_connection
     /// （`NBest` の `Path.cost` と一致する）
     pub total: i32,
@@ -109,7 +115,8 @@ pub struct AlignReport {
     pub top1_missing: Option<String>,
     /// `Found` / `FoundWithUnknown` のときだけ。1 位と表記が同じなら 1 位の経路をそのまま使う（差は 0）
     pub gold: Option<PathReport>,
-    /// `gold.total - top1.total`
+    /// `gold.total - top1.total`。常に 0 以上。0 で表記が違うときは同点（実際の順は A* の順で、どちらが先かは決めない）。
+    /// `top1_missing` のとき（top1 が None）は None
     pub diff: Option<i32>,
     /// `NoLatticePath` のとき、正解が通常の変換（LM なし）の候補に Dictionary 以外の origin で出るなら、その名前
     pub non_lattice_origin: Option<String>,
@@ -128,16 +135,18 @@ impl Converter {
     /// 強制アラインメント。`gold`（正解の表記）に一致するラティスの経路のうち最良のものと、ラティスの 1 位を返す。
     /// `gold` は正規化せず、文字列のまま比べる。右文脈はラティスに入らないので受け取らない。
     pub fn align(&self, reading: &str, ctx: &Context, gold: &str) -> AlignReport {
-        self.align_with_limit(reading, ctx, gold, MAX_STATES)
+        self.align_with_limit(reading, ctx, gold, MAX_STATES, TOP1_MAX_POPS)
     }
 
-    /// `align` の状態数の上限つき（テストで `Budget` を出すため）
+    /// `align` の上限つき（テストで `Budget` と `top1_missing` を出すため）。
+    /// `max_states` は DP の状態数、`top1_pops` は top1 を探す A* の展開数の上限
     pub(super) fn align_with_limit(
         &self,
         reading: &str,
         ctx: &Context,
         gold: &str,
         max_states: usize,
+        top1_pops: usize,
     ) -> AlignReport {
         let key = normalize_key(reading);
         let mut report = AlignReport {
@@ -164,9 +173,10 @@ impl Converter {
         );
 
         let mut nbest = NBest::new(&lattice, &*self.grammar);
-        let mut pops = TOP1_MAX_POPS;
+        let mut pops = top1_pops;
         loop {
             let Some(path) = nbest.next(&lattice, &*self.grammar, &mut pops) else {
+                // 未知語の経路はいつも候補にできるので、`no_candidate_path` はふつう起きない（防御の分岐）
                 report.top1_missing = Some(
                     if pops == 0 {
                         TOP1_MISSING_POPS_LIMIT
@@ -204,13 +214,11 @@ impl Converter {
                 // 1 位と表記が同じなら、区切りの違う同点の経路ではなく 1 位の経路を採る（内訳のノイズを避ける）
                 if let Some(t) = &report.top1
                     && t.total == gold_report.total
-                    && t.words
-                        .iter()
-                        .map(|w| w.surface.as_str())
-                        .collect::<String>()
-                        == gold
+                    && t.surface == gold
                 {
                     gold_report = t.clone();
+                    // 差し替えても合計は DP の最小のまま（表記が同じなのに合計が違う状態を黙って通さない）
+                    debug_assert_eq!(gold_report.total, cost);
                 }
                 report.status = if gold_report.unknown_words > 0 {
                     AlignStatus::FoundWithUnknown
@@ -281,6 +289,7 @@ impl Converter {
     }
 
     /// `gold` の表記に一致する経路のうち、コストが最小のもの（同点はノード id の小さい方）。
+    /// ただし `align` は、1 位と表記が同じときこの結果を 1 位の経路（A* の順）に差し替える（合計は同じ）。
     /// `Err(())` は状態数の上限超え、`Ok(None)` は経路なし
     #[allow(clippy::result_unit_err)]
     fn best_gold_path(
@@ -430,6 +439,7 @@ impl Converter {
         total += eos_connection;
         let unknown_words = words.iter().filter(|w| w.unknown).count();
         PathReport {
+            surface: words.iter().map(|w| w.surface.as_str()).collect(),
             total,
             bos,
             words,

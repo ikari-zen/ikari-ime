@@ -410,7 +410,7 @@ fn found_and_found_with_unknown_are_distinguished() {
 #[test]
 fn budget_is_reported_when_the_state_limit_is_exceeded() {
     let conv = fixture(None);
-    let r = conv.align_with_limit("そうじき", &Context::new(), "そう時期", 1);
+    let r = conv.align_with_limit("そうじき", &Context::new(), "そう時期", 1, 1_000_000);
     assert_eq!(r.status, AlignStatus::Budget);
     assert!(r.top1.is_some() && r.gold.is_none());
 }
@@ -440,14 +440,6 @@ fn small_kana_additions_are_excluded_and_top1_skips_them() {
     assert_eq!(r.status, AlignStatus::NoLatticePath);
     // A* の最初の経路は 目ぇ（安い）だが、候補にできないので 1 位は 目
     assert_eq!(r.top1.unwrap().words[0].surface, "目");
-}
-
-#[test]
-fn top1_missing_reason_when_no_path_can_be_a_candidate() {
-    // 全部の経路が除かれることは未知語があるのでふつうはない。上限 0 相当は定数のため、ここでは理由が空であることだけ見る
-    let conv = fixture(None);
-    let r = conv.align("そうじき", &Context::new(), "x");
-    assert!(r.top1.is_some() && r.top1_missing.is_none());
 }
 
 #[test]
@@ -495,10 +487,34 @@ fn ties_are_decided_by_the_smaller_node_id() {
     let g = grammar();
     let mut d = TestDict::new(g.grammar_id());
     d.add("じき", "時期", ID_NOUN, ID_NOUN, 1000, POS_ID_NOUN);
-    d.add("じき", "時期", ID_NOUN, ID_NOUN, 1000, POS_ID_NOUN);
+    d.add("じき", "次期", ID_NOUN, ID_NOUN, 1500, POS_ID_NOUN);
+    d.add("じき", "次期", ID_NOUN, ID_NOUN, 1500, POS_ID_NOUN);
     let conv = converter_of(d, g);
     for _ in 0..3 {
-        let r = conv.align("じき", &Context::new(), "時期");
-        assert_eq!(r.gold.unwrap().words[0].index, Some(0));
+        // 1 位は 時期。gold（次期）は 1 位と表記が違うので、DP の同点処理（id の小さい方）が決める
+        let r = conv.align("じき", &Context::new(), "次期");
+        assert_eq!(r.top1.as_ref().unwrap().surface, "時期");
+        assert_eq!(r.gold.unwrap().words[0].index, Some(1));
     }
+}
+
+#[test]
+fn top1_missing_is_pops_limit_when_the_search_runs_out_of_pops() {
+    let conv = fixture(None);
+    let r = conv.align_with_limit("へんかんする", &Context::new(), "変換する", 5_000_000, 1);
+    assert!(r.top1.is_none());
+    assert_eq!(r.top1_missing.as_deref(), Some("pops_limit"));
+    assert!(r.diff.is_none());
+
+    // 最初に来る経路（目ぇ）が候補にできず、次を探す前に上限に届く
+    let g = grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    d.add("め", "目", ID_NOUN, ID_NOUN, 3000, POS_ID_NOUN);
+    d.add("め", "目ぇ", ID_NOUN, ID_NOUN, 100, POS_ID_NOUN);
+    let conv = converter_of(d, g);
+    let r = conv.align_with_limit("め", &Context::new(), "目", 5_000_000, 1);
+    assert_eq!(r.top1_missing.as_deref(), Some("pops_limit"));
+    let r = conv.align_with_limit("め", &Context::new(), "目", 5_000_000, 100);
+    assert!(r.top1_missing.is_none());
+    assert_eq!(r.top1.unwrap().surface, "目");
 }
