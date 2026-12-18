@@ -2,11 +2,22 @@
 //!
 //! 入力は TSV（ヘッダ行あり、`#` 始まりはコメント）。列は `id`、`left`、`reading`、`right`、`gold`。
 //! `right`（右文脈）は 1 段目のコストに効かないので読むだけで使わない。
-//! 出力は、1 行目がメタ行（`{"meta": {"dicts": [{"dict": 0, "source": "system"}, ...]}}`。辞書番号と出どころの対応）、
-//! 2 行目からが 1 件 1 行の JSON（`ikari_core::AlignReport` のフィールド名に `id` を足したもの）。
+//! 出力は、1 行目がメタ行（辞書番号と出どころの対応と、書き戻し先が同じビルドかを確かめる印）、2 行目からが 1 件 1 行の JSON（`ikari_core::AlignReport` のフィールド名に `id` を足したもの）。
 //!
 //! 語は `"word": {"dict": d, "index": i}`（未知語は null。`"unknown": true`）。書き戻せるのはシステム辞書
 //! （source が system）だけで、それ以外の語は学習しない。未知語の cost は unknown.cost_per_char であって辞書の cost ではない。
+//! メタ行: `{"meta": {"dicts": [{"dict": 0, "source": "system"}, {"dict": 1, "source": "packs:<id>"}, ...],
+//! "system_dict_id": "0x…", "grammar_id": "0x…"}}`。source は system / `packs:<語彙集の id>` / user（ユーザー辞書は id を持たない）。
+//! `system_dict_id` はシステム辞書のビルドごとの識別子（`Dictionary::dict_id`。取れない辞書では null）、`grammar_id` は連接表の識別子。
+//! 語彙集の中身の版やユーザー辞書の中身を表す値は取れない。どちらも 16 進の文字列（u64 を JSON の数にすると桁が落ちるため）。
+//!
+//! `diff` は gold − top1 で常に 0 以上。0 なのに表記が違うときは同点（実際の順は A* の順）。`top1_missing` のとき diff は null。
+//! `node_cost` は i16 に飽和した後の値で、`saturated` が真の語は勾配が 0（書き戻す値は i16 に切る）。
+//! 辺の規則名と ADR の呼び名: adverb_noun = 副詞 → 名詞（ADR 0008）、noun_suru = 規則 S（ADR 0016 §2）、
+//! noun_suffix = 規則 B25（ADR 0008 §13）、numeral_cover = 規則 N（ADR 0019）、volitional = 規則 V（ADR 0016 §10）、
+//! numeral_counter = 数詞 → 助数詞（#219。ADR 0019 §15）。
+//! 未知語を含む gold は、未知語の部分を定数として扱えば、同じ経路の辞書の語は学習に使える（文ごと捨てる選択もある）。
+//!
 //! `top1` はラティスの 1 位（候補にできる経路の最小。Ranker・LM・Rewriter の前。画面の 1 位ではない）。
 //! `bos` に connection は出さない（`words[0].connection_in` が BOS からの連接コストで、total には 1 回だけ入る）。
 
@@ -135,6 +146,7 @@ fn status_name(s: AlignStatus) -> &'static str {
 
 fn path_json(p: &PathReport) -> Value {
     json!({
+        "surface": p.surface,
         "total": p.total,
         "bos": {
             "right_id": p.bos.right_id,
@@ -178,20 +190,34 @@ pub fn report_json(id: &str, r: &AlignReport) -> Value {
 }
 
 /// メタ行（辞書番号と出どころの対応）
-pub fn meta_json(dict_sources: &[(u8, &str)]) -> Value {
-    json!({"meta": {"dicts": dict_sources.iter()
-        .map(|&(dict, source)| json!({"dict": dict, "source": source}))
-        .collect::<Vec<_>>()}})
+pub fn meta_json(
+    dict_sources: &[(u8, String)],
+    system_dict_id: Option<u64>,
+    grammar_id: u64,
+) -> Value {
+    json!({"meta": {
+        "dicts": dict_sources.iter()
+            .map(|(dict, source)| json!({"dict": dict, "source": source}))
+            .collect::<Vec<_>>(),
+        "system_dict_id": system_dict_id.map(|v| format!("{v:#018x}")),
+        "grammar_id": format!("{grammar_id:#018x}"),
+    }})
 }
 
 /// メタ行のあと、1 件ずつ書く（全件を溜めない。順序は入力のまま）。学習なし。`left` だけを左文脈にする
 pub fn write_align<W: Write>(
     converter: &Converter,
-    dict_sources: &[(u8, &str)],
+    dict_sources: &[(u8, String)],
+    system_dict_id: Option<u64>,
+    grammar_id: u64,
     cases: &[AlignCase],
     out: &mut W,
 ) -> io::Result<()> {
-    writeln!(out, "{}", meta_json(dict_sources))?;
+    writeln!(
+        out,
+        "{}",
+        meta_json(dict_sources, system_dict_id, grammar_id)
+    )?;
     for c in cases {
         let ctx = Context::new().with_left_text(c.left.clone());
         let report = converter.align(&c.reading, &ctx, &c.gold);
@@ -270,7 +296,14 @@ mod tests {
         let v = report_json("x", &r);
         assert_eq!(v["status"], "found_with_unknown");
         assert_eq!(v["top1_missing"], "pops_limit");
-        let m = meta_json(&[(0, "system"), (1, "packs")]);
-        assert_eq!(m["meta"]["dicts"][1]["source"], "packs");
+        let m = meta_json(
+            &[(0, "system".to_owned()), (1, "packs:it".to_owned())],
+            Some(0xab),
+            0x12,
+        );
+        assert_eq!(m["meta"]["dicts"][1]["source"], "packs:it");
+        assert_eq!(m["meta"]["system_dict_id"], "0x00000000000000ab");
+        assert_eq!(m["meta"]["grammar_id"], "0x0000000000000012");
+        assert!(meta_json(&[], None, 0)["meta"]["system_dict_id"].is_null());
     }
 }

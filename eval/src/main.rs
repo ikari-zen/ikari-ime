@@ -618,6 +618,8 @@ fn run_align(args: AlignArgs) -> Result<ExitCode, Box<dyn Error>> {
     write_align(
         &setup.converter,
         &setup.dict_sources,
+        setup.system_dict_id,
+        setup.grammar_id,
         &input.cases,
         &mut out,
     )?;
