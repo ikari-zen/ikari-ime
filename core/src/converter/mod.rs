@@ -17,6 +17,8 @@ use crate::rewriter::{Clock, Rewriter, SystemClock};
 
 #[cfg(feature = "dev-knobs")]
 mod align;
+#[cfg(all(test, feature = "dev-knobs"))]
+mod align_tests;
 mod conversion;
 mod katakana_like;
 mod options;
