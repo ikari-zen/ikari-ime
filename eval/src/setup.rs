@@ -118,6 +118,8 @@ pub type LmReporter = Arc<dyn Fn() -> LmReport + Send + Sync>;
 pub type LmTimingReporter = Arc<dyn Fn() -> String + Send + Sync>;
 
 pub struct Setup {
+    /// 辞書番号（`WordId.dict`）と出どころ（"system" / "packs" / "user"）の対応
+    pub dict_sources: Vec<(u8, &'static str)>,
     pub converter: Arc<Converter>,
     /// 構成の1行（レポートに出す）
     pub description: String,
@@ -230,6 +232,8 @@ pub fn build(
     for w in &warnings {
         eprintln!("warning: {w}");
     }
+    let layered_packs = layered.packs.clone();
+    let layered_has_user_dict = layered.has_user_dict;
     let mut inputs = StackInputs::new(layered.dict, grammar);
     inputs.has_user_dict = layered.has_user_dict;
     inputs.default_vectors = opts.default_vectors.clone();
@@ -258,7 +262,16 @@ pub fn build(
         })
     });
     let ranker_name = set.as_str();
+    // `layer_dictionaries` の重ね順: システム辞書、語彙集（読めたものだけ）、ユーザー辞書
+    let mut dict_sources = vec![(0u8, "system")];
+    for _ in &layered_packs {
+        dict_sources.push((dict_sources.len() as u8, "packs"));
+    }
+    if layered_has_user_dict {
+        dict_sources.push((dict_sources.len() as u8, "user"));
+    }
     Ok(Setup {
+        dict_sources,
         converter: stack.converter,
         description: stack.meta.description,
         ranker_name: ranker_name.into(),

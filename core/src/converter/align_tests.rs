@@ -172,8 +172,15 @@ fn dp_matches_exhaustive_search_for_every_surface() {
             assert!(!all.is_empty(), "{reading}");
             for (surface, best) in &all {
                 let r = conv.align(reading, &ctx, surface);
-                assert_eq!(r.status, AlignStatus::Found, "{reading} {surface}");
+                assert!(
+                    matches!(r.status, AlignStatus::Found | AlignStatus::FoundWithUnknown),
+                    "{reading} {surface}"
+                );
                 let gold = r.gold.as_ref().unwrap();
+                assert_eq!(
+                    r.status == AlignStatus::FoundWithUnknown,
+                    gold.unknown_words > 0
+                );
                 assert_eq!(gold.total, *best, "{reading} {surface}");
                 assert_sum(gold);
                 let joined: String = gold.words.iter().map(|w| w.surface.as_str()).collect();
@@ -218,7 +225,7 @@ fn top1_total_equals_the_first_nbest_path() {
             let top1 = r.top1.unwrap();
             assert_eq!(top1.total, path.cost);
             assert_sum(&top1);
-            let ids: Vec<Option<u32>> = top1.words.iter().map(|w| w.word_id).collect();
+            let ids: Vec<Option<u32>> = top1.words.iter().map(|w| w.index).collect();
             let want: Vec<Option<u32>> = path
                 .nodes
                 .iter()
@@ -284,11 +291,11 @@ fn word_report_shows_dictionary_values() {
         (3000, 0, 0, 3000)
     );
     assert!(!w.saturated);
-    assert!(w.word_id.is_some());
+    assert_eq!((w.dict, w.index, w.unknown), (Some(0), Some(4), false));
     // 未知語は cost_per_char
     let r = conv.align("あ", &Context::new(), "あ");
     let w = &r.gold.unwrap().words[0];
-    assert_eq!(w.word_id, None);
+    assert_eq!((w.dict, w.index, w.unknown), (None, None, true));
     assert_eq!(
         (w.cost, w.node_cost),
         (i32::from(UNK_COST), i32::from(UNK_COST))
@@ -311,7 +318,8 @@ fn no_lattice_path_reports_the_origin_outside_the_lattice() {
 
     // 読みと同じひらがなは、未知語だけの経路でラティスに入る
     let r = conv.align("ていすう", &ctx, "ていすう");
-    assert_eq!(r.status, AlignStatus::Found);
+    assert_eq!(r.status, AlignStatus::FoundWithUnknown);
+    assert_eq!(r.gold.as_ref().unwrap().unknown_words, 4);
     assert!(r.non_lattice_origin.is_none());
 }
 
@@ -372,4 +380,125 @@ fn several_bos_options_pick_the_cheapest_first_connection() {
     );
     assert_eq!(gold.total, r.top1.unwrap().total);
     assert_eq!(r.diff, Some(0));
+}
+
+fn converter_of(d: impl crate::dict::Dictionary + 'static, g: DenseGrammar) -> Converter {
+    Converter::builder(Arc::new(d), Arc::new(g))
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn found_and_found_with_unknown_are_distinguished() {
+    let conv = fixture(None);
+    let ctx = Context::new();
+    let r = conv.align("そうじき", &ctx, "掃除機");
+    assert_eq!(r.status, AlignStatus::Found);
+    assert_eq!(r.gold.unwrap().unknown_words, 0);
+    // 辞書の語と未知語の混ざり（てい は辞書、す・う は未知語）
+    let r = conv.align("ていすう", &ctx, "低すう");
+    assert_eq!(r.status, AlignStatus::FoundWithUnknown);
+    let gold = r.gold.unwrap();
+    assert_eq!(gold.unknown_words, 2);
+    assert!(gold.words[0].unknown == false && gold.words[1].unknown);
+    // 1 位と同じ表記なら 1 位の経路をそのまま使う
+    let r = conv.align("そうじき", &ctx, "掃除機");
+    assert_eq!(r.gold, r.top1);
+    assert_eq!(r.diff, Some(0));
+}
+
+#[test]
+fn budget_is_reported_when_the_state_limit_is_exceeded() {
+    let conv = fixture(None);
+    let r = conv.align_with_limit("そうじき", &Context::new(), "そう時期", 1);
+    assert_eq!(r.status, AlignStatus::Budget);
+    assert!(r.top1.is_some() && r.gold.is_none());
+}
+
+#[test]
+fn saturated_is_true_when_the_node_cost_does_not_fit_in_i16() {
+    let g = grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    let id = d.add("あ", "亜", ID_NOUN, ID_NOUN, i16::MAX - 10, POS_ID_NOUN);
+    d.set_penalty(id, 100);
+    let conv = converter_of(d, g);
+    let r = conv.align("あ", &Context::new(), "亜");
+    let w = &r.gold.unwrap().words[0];
+    assert!(w.saturated);
+    assert_eq!(w.node_cost, i32::from(i16::MAX));
+    assert_eq!((w.cost, w.penalty), (i32::from(i16::MAX) - 10, 100));
+}
+
+#[test]
+fn small_kana_additions_are_excluded_and_top1_skips_them() {
+    let g = grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    d.add("め", "目", ID_NOUN, ID_NOUN, 3000, POS_ID_NOUN);
+    d.add("め", "目ぇ", ID_NOUN, ID_NOUN, 100, POS_ID_NOUN);
+    let conv = converter_of(d, g);
+    let r = conv.align("め", &Context::new(), "目ぇ");
+    assert_eq!(r.status, AlignStatus::NoLatticePath);
+    // A* の最初の経路は 目ぇ（安い）だが、候補にできないので 1 位は 目
+    assert_eq!(r.top1.unwrap().words[0].surface, "目");
+}
+
+#[test]
+fn top1_missing_reason_when_no_path_can_be_a_candidate() {
+    // 全部の経路が除かれることは未知語があるのでふつうはない。上限 0 相当は定数のため、ここでは理由が空であることだけ見る
+    let conv = fixture(None);
+    let r = conv.align("そうじき", &Context::new(), "x");
+    assert!(r.top1.is_some() && r.top1_missing.is_none());
+}
+
+#[test]
+fn dictionary_set_indices_are_told_apart_by_dict() {
+    use crate::dict::DictionarySet;
+    let g = grammar();
+    let mut a = TestDict::new(g.grammar_id());
+    a.add("あ", "亜", ID_NOUN, ID_NOUN, 1000, POS_ID_NOUN);
+    let mut b = TestDict::new(g.grammar_id());
+    b.add("あ", "阿", ID_NOUN, ID_NOUN, 1000, POS_ID_NOUN);
+    let mut set = DictionarySet::new();
+    set.push(Arc::new(a)).unwrap();
+    set.push(Arc::new(b)).unwrap();
+    let conv = converter_of(set, g);
+    let first = conv.align("あ", &Context::new(), "亜").gold.unwrap();
+    let second = conv.align("あ", &Context::new(), "阿").gold.unwrap();
+    assert_eq!(
+        (first.words[0].dict, first.words[0].index),
+        (Some(0), Some(0))
+    );
+    assert_eq!(
+        (second.words[0].dict, second.words[0].index),
+        (Some(1), Some(0))
+    );
+}
+
+#[test]
+fn fullwidth_digits_become_unknown_words_and_align() {
+    let conv = fixture(None);
+    let key = normalize_key("１２");
+    let r = conv.align("１２", &Context::new(), &key);
+    assert_eq!(r.status, AlignStatus::FoundWithUnknown);
+    let joined: String = r
+        .gold
+        .unwrap()
+        .words
+        .iter()
+        .map(|w| w.surface.as_str())
+        .collect();
+    assert_eq!(joined, key);
+}
+
+#[test]
+fn ties_are_decided_by_the_smaller_node_id() {
+    let g = grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    d.add("じき", "時期", ID_NOUN, ID_NOUN, 1000, POS_ID_NOUN);
+    d.add("じき", "時期", ID_NOUN, ID_NOUN, 1000, POS_ID_NOUN);
+    let conv = converter_of(d, g);
+    for _ in 0..3 {
+        let r = conv.align("じき", &Context::new(), "時期");
+        assert_eq!(r.gold.unwrap().words[0].index, Some(0));
+    }
 }
