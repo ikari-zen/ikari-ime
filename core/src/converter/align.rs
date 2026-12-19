@@ -127,8 +127,17 @@ pub struct AlignReport {
     ///
     /// 将来の拡張（N 本）: DP ではなく A*（`NBest`）で、表記の重複なしに取る。
     /// 展開数（pops）の上限は呼ぶ側が決める。N 本に届かないまま上限に来たときは budget として扱う。
+    ///
+    /// 同点のとき、`competitor.surface` が `top1.surface` と一致するとは限らない（top1 は A* の順、competitor は DP の処理順）。
+    /// 一致が保証されるのは、gold がラティスの最良と違うときの total だけ。
     pub competitor: Option<PathReport>,
+    /// `competitor` が None の理由のうち、対抗の DP が状態数の上限を超えたとき `"budget"`（`top1_missing` と同じ形。
+    /// status・gold・diff には触らない）。gold の DP が先に上限を超えた（status が Budget）ときは、対抗の DP は走らせず None
+    pub competitor_missing: Option<String>,
 }
+
+/// `competitor_missing` の理由
+pub const COMPETITOR_MISSING_BUDGET: &str = "budget";
 
 /// 対抗の DP で、表記が正解の接頭辞から外れた状態の印
 const DIVERGED: usize = usize::MAX;
@@ -169,6 +178,7 @@ impl Converter {
             diff: None,
             non_lattice_origin: None,
             competitor: None,
+            competitor_missing: None,
         };
         if key.is_empty() {
             return report;
@@ -244,9 +254,7 @@ impl Converter {
         if report.status != AlignStatus::Budget {
             match self.best_competitor_path(&lattice, &starts, gold, max_states) {
                 Err(()) => {
-                    report.status = AlignStatus::Budget;
-                    report.gold = None;
-                    report.diff = None;
+                    report.competitor_missing = Some(COMPETITOR_MISSING_BUDGET.to_owned());
                 }
                 Ok(None) => {}
                 Ok(Some((cost, nodes))) => {

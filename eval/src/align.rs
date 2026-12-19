@@ -19,8 +19,12 @@
 //! 未知語を含む gold は、未知語の部分を定数として扱えば、同じ経路の辞書の語は学習に使える（文ごと捨てる選択もある）。
 //!
 //! `competitor` は、表記が `gold` と違う経路のうち、ラティスで最良のもの（候補にできる経路だけ。内訳は `top1`・`gold` と同じ形）。
-//! 1 位の表記が `gold` と同じとき、比べる相手になる。`gold` が空のとき、と、`gold` と違う表記の経路がないときは null。
+//! 1 位の表記が `gold` と同じとき、比べる相手になる。キーは常にあり、null になるのは次の場合:
+//! `gold` と違う表記の経路がない / `gold` が空 / status が budget（gold の DP が上限超過で、対抗は探さない）/
+//! 対抗の DP だけが上限を超えた（`competitor_missing` が `"budget"`。status・gold・diff は変わらない）。
 //! 表記が同じで分割だけ違う経路は `gold` と同じ表記なので対抗にならない。
+//! 同点のとき `competitor` の表記が `top1` の表記と一致するとは限らない（top1 は A* の順、competitor は DP の処理順）。
+//! 一致が保証されるのは、gold がラティスの最良と違うときの total だけ。
 //!
 //! `top1` はラティスの 1 位（候補にできる経路の最小。Ranker・LM・Rewriter の前。画面の 1 位ではない）。
 //! `bos` に connection は出さない（`words[0].connection_in` が BOS からの連接コストで、total には 1 回だけ入る）。
@@ -191,6 +195,7 @@ pub fn report_json(id: &str, r: &AlignReport) -> Value {
         "diff": r.diff,
         "non_lattice_origin": r.non_lattice_origin,
         "competitor": r.competitor.as_ref().map(path_json),
+        "competitor_missing": r.competitor_missing,
     })
 }
 
@@ -278,6 +283,7 @@ mod tests {
             diff: None,
             non_lattice_origin: Some("Katakana".to_owned()),
             competitor: None,
+            competitor_missing: None,
         };
         let v = report_json("id-1", &r);
         assert_eq!(v["id"], "id-1");
@@ -286,7 +292,8 @@ mod tests {
         assert!(v["top1"].is_null() && v["gold"].is_null() && v["diff"].is_null());
         assert_eq!(v["non_lattice_origin"], "Katakana");
         assert!(v["top1_missing"].is_null());
-        assert!(v["competitor"].is_null());
+        assert!(v.get("competitor").is_some() && v["competitor"].is_null());
+        assert!(v.get("competitor_missing").is_some() && v["competitor_missing"].is_null());
     }
 
     #[test]
@@ -300,6 +307,7 @@ mod tests {
             diff: None,
             non_lattice_origin: None,
             competitor: None,
+            competitor_missing: None,
         };
         let v = report_json("x", &r);
         assert_eq!(v["status"], "found_with_unknown");

@@ -599,7 +599,9 @@ fn competitor_ignores_same_surface_paths_with_a_different_split() {
     // AB は 1 語でも A + B でも書ける（どちらも gold と同じ表記）。対抗は別表記（未知語まじりなど）
     assert_eq!(r.gold.as_ref().unwrap().words.len(), 2);
     let c = r.competitor.unwrap();
-    assert_ne!(c.surface, "AB");
+    // gold は A + B（100 + 100）。対抗は 未知語 あ + B（UNK_COST + 100 + 連接）で、1 語の AB（3000）より安い別表記
+    assert_eq!((c.surface.as_str(), c.total), ("あB", 5100));
+    assert_eq!(r.gold.unwrap().total, 200);
 }
 
 #[test]
@@ -645,22 +647,31 @@ fn competitor_ties_are_decided_by_the_smaller_node_id() {
 }
 
 #[test]
-fn competitor_state_budget_is_reported_as_budget() {
-    // 目的: 対抗の DP も状態数の上限を超えたら Budget
+fn competitor_budget_is_reported_separately_from_the_gold_status() {
+    // 目的: gold の DP は収まるが対抗の DP だけ上限を超える範囲があり、そのとき
+    // status は Found のまま、gold・diff もそのままで、competitor は None・competitor_missing は "budget"
     let conv = fixture(None);
-    // 上限を増やしていくと、gold の DP は収まるが対抗の DP が超える範囲がある
+    let ctx = Context::new();
     let mut found = false;
-    for limit in 1..200 {
-        let r = conv.align_with_limit("そうじき", &Context::new(), "掃除機", limit, 1_000_000);
-        if r.status == AlignStatus::Budget {
-            assert!(r.gold.is_none() && r.competitor.is_none() && r.diff.is_none());
+    for limit in 1..500 {
+        let r = conv.align_with_limit("そうじき", &ctx, "掃除機", limit, 1_000_000);
+        if r.status == AlignStatus::Found && r.competitor.is_none() {
+            assert_eq!(r.competitor_missing.as_deref(), Some("budget"));
+            assert!(r.gold.is_some() && r.diff.is_some());
             found = true;
-        } else {
-            assert!(r.competitor.is_some());
             break;
         }
     }
-    assert!(found);
+    assert!(found, "対抗だけが上限を超える limit が見つからない");
+}
+
+#[test]
+fn gold_budget_skips_the_competitor_search() {
+    // 目的: gold の DP が先に Budget なら、対抗の DP は走らせず competitor は None・competitor_missing も None
+    let conv = fixture(None);
+    let r = conv.align_with_limit("そうじき", &Context::new(), "そう時期", 1, 1_000_000);
+    assert_eq!(r.status, AlignStatus::Budget);
+    assert!(r.competitor.is_none() && r.competitor_missing.is_none());
 }
 
 /// 負の node_cost を持つ語がある辞書（cost + penalty が負）
