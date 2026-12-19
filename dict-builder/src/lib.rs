@@ -24,6 +24,8 @@ mod lex;
 mod matrix;
 mod numeral;
 mod policy;
+#[cfg(feature = "dev-knobs")]
+mod total_overrides;
 mod town;
 mod vectors;
 mod verify;
@@ -37,6 +39,11 @@ pub use policy::{
     ChiveVocab, ConnectionDeltas, DEFAULT_POLICY_TEXT, HomophoneInfo, NotcoreInfo, PREDICATES,
     Policy, PolicyRow, PolicyStats, Verdict, is_homophone_peer, is_kanji_peer, is_kanji_place_peer,
     is_noun_peer,
+};
+#[cfg(feature = "dev-knobs")]
+pub use total_overrides::{
+    TotalOverrideRow, TotalOverrideTable, TotalOverridesBuild, TotalOverridesReport,
+    build_with_total_overrides,
 };
 pub use town::{
     ChainConfig, DEFAULT_CHAIN_COST, DEFAULT_MUNICIPALITY_CHAIN_COST, DEFAULT_TOWN_COST,
@@ -651,6 +658,49 @@ pub fn build(cfg: &BuildConfig) -> Result<BuildReport, BuildError> {
 }
 
 pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport, BuildError> {
+    build_impl(cfg, opts, NO_TOTAL_OVERRIDES).map(|(report, _)| report)
+}
+
+/// 総額の上書きの入力。feature `dev-knobs` がないときは型だけ空にして、`build_impl` の形は変えない（ADR 0087 §3.1）
+#[cfg(feature = "dev-knobs")]
+type TotalOverridesArg<'a> = Option<&'a total_overrides::TotalOverrideTable>;
+#[cfg(not(feature = "dev-knobs"))]
+type TotalOverridesArg<'a> = ();
+/// `build_impl` が返す、上書きの記録（feature がなければ空）
+#[cfg(feature = "dev-knobs")]
+type TotalOverridesOut = Option<total_overrides::TotalOverridesReport>;
+#[cfg(not(feature = "dev-knobs"))]
+type TotalOverridesOut = ();
+
+#[cfg(feature = "dev-knobs")]
+const NO_TOTAL_OVERRIDES: TotalOverridesArg<'static> = None;
+#[cfg(not(feature = "dev-knobs"))]
+const NO_TOTAL_OVERRIDES: TotalOverridesArg<'static> = ();
+
+/// `lexicon.rows` と `penalties`（同じ並び）から、辞書のエントリを作る
+fn dict_entries<'a>(lexicon: &'a lex::Lexicon, penalties: &[i16]) -> Vec<DictEntryInput<'a>> {
+    lexicon
+        .rows
+        .iter()
+        .zip(penalties)
+        .map(|((row, pos_id), &penalty)| DictEntryInput {
+            reading: &row.reading,
+            surface: &row.surface,
+            left_id: row.left_id,
+            right_id: row.right_id,
+            cost: row.cost,
+            pos_id: *pos_id,
+            ime_penalty: penalty,
+            lemma: &row.lemma,
+        })
+        .collect()
+}
+
+fn build_impl(
+    cfg: &BuildConfig,
+    opts: &BuildOptions,
+    total_overrides: TotalOverridesArg<'_>,
+) -> Result<(BuildReport, TotalOverridesOut), BuildError> {
     if cfg.lex.is_empty() {
         return Err(BuildError::Config(
             "at least one lex file is required".into(),
@@ -833,23 +883,42 @@ pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport,
         conj: &conj_records,
     })?;
     let grammar_id = parse_grammar_layout(&grammar_bytes)?.grammar_id;
+
+    // 総額の上書き（ADR 0087 §3.3）。ポリシーの値がすべて出そろい、件の付け替えが済んだあと、`entries` を作る前に 1 段だけ置く。
+    // 連接表の再計算（件の閾値）に要るので、`matrix` を手放す前に行う
+    #[cfg(feature = "dev-knobs")]
+    let total_report = match total_overrides {
+        Some(table) => {
+            let outcome = total_overrides::apply(
+                table,
+                &lexicon,
+                &matrix,
+                connection.as_ref(),
+                &penalties,
+                // 上書きなしで作ったときの dict_id（ベースの印との照合用。meta は dict_id に入らない）
+                &mut |penalties| {
+                    let entries = dict_entries(&lexicon, penalties);
+                    let bytes = encode_dict(&DictSpec {
+                        grammar_id,
+                        kind: DICT_KIND_SYSTEM,
+                        entries: &entries,
+                        meta: "",
+                    })?;
+                    Ok(ikari_dict_format::parse_dict_layout(&bytes)?.dict_id)
+                },
+            )?;
+            penalties = outcome.penalties;
+            Some(outcome.report)
+        }
+        None => None,
+    };
+    // feature がないときは、どちらも `()`（形をそろえるだけ）
+    #[cfg(not(feature = "dev-knobs"))]
+    #[allow(clippy::let_unit_value)]
+    let total_report = total_overrides;
     drop(matrix);
 
-    let entries: Vec<DictEntryInput<'_>> = lexicon
-        .rows
-        .iter()
-        .zip(&penalties)
-        .map(|((row, pos_id), &penalty)| DictEntryInput {
-            reading: &row.reading,
-            surface: &row.surface,
-            left_id: row.left_id,
-            right_id: row.right_id,
-            cost: row.cost,
-            pos_id: *pos_id,
-            ime_penalty: penalty,
-            lemma: &row.lemma,
-        })
-        .collect();
+    let entries = dict_entries(&lexicon, &penalties);
     // lexicon.rows は読みで整列済み
     let readings = entries
         .iter()
@@ -877,7 +946,12 @@ pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport,
         dict_bytes: 0,
     };
     drop(lemma_set);
-    let meta = make_meta(cfg, opts, &report);
+    #[allow(unused_mut)]
+    let mut meta = make_meta(cfg, opts, &report);
+    #[cfg(feature = "dev-knobs")]
+    if let Some(total) = &total_report {
+        meta.push_str(&format!("total_overrides={}\n", total.meta_value()));
+    }
     let dict_bytes = encode_dict(&DictSpec {
         grammar_id,
         kind: DICT_KIND_SYSTEM,
@@ -894,7 +968,7 @@ pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport,
             (SYSTEM_DICT_FILE_NAME, &dict_bytes),
         ],
     )?;
-    Ok(report)
+    Ok((report, total_report))
 }
 
 /// `key=value\n` のメタ情報。日時は入れない（出力を決定的にするため）。
