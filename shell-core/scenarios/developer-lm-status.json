@@ -116,7 +116,7 @@
       "steps": [
         {"type_text": "hi", "expect": [{"text": "h", "type": "set_marked_text"}, {"highlighted_length": 1, "text": "ひ", "type": "set_marked_text"}], "engine": [{"context": {"available": true, "left": "これは", "right": ""}, "reading": "ひ", "type": "prefetch"}]},
         {"press": "space", "expect": [{"highlighted_length": 2, "text": "a1", "type": "set_marked_text"}], "engine": [{"context": {"available": true, "left": "これは", "right": ""}, "page_size": 9, "reading": "ひ", "timeout_ms": 70, "type": "convert"}]},
-        {"press": "space", "expect": [{"candidates": [{"surface": "a1"}, {"surface": "a2"}, {"surface": "a3"}], "developer_note": "LM 間に合った 42ms / 締め切り 300ms（推論 38ms） GPU", "reserved_rows": 3, "selected": 0, "type": "show_candidates"}], "engine": []}
+        {"press": "space", "expect": [{"highlighted_length": 2, "text": "a2", "type": "set_marked_text"}, {"candidates": [{"surface": "a1"}, {"surface": "a2"}, {"surface": "a3"}], "developer_note": "LM 間に合った 42ms / 締め切り 300ms（推論 38ms） GPU", "reserved_rows": 3, "selected": 1, "type": "show_candidates"}], "engine": []}
       ]
     },
     {
