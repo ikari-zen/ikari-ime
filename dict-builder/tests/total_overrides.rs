@@ -114,6 +114,10 @@ impl Fixture {
 
     /// 入力を書いて、(設定, オプション) を返す。出力先は `out/<name>`
     fn inputs(&self, name: &str, delta: i32, with_peers: bool) -> (BuildConfig, BuildOptions) {
+        self.inputs_with_policy(name, &policy_text(delta, with_peers))
+    }
+
+    fn inputs_with_policy(&self, name: &str, policy: &str) -> (BuildConfig, BuildOptions) {
         let core_rows = vec![
             // 取る系は dict_form が入力の行番号（先頭の 3 行）
             verb("取る", 7000, "トル", 0),
@@ -174,7 +178,7 @@ impl Fixture {
             label: "test".to_string(),
         };
         let opts = BuildOptions {
-            policy: Policy::parse(&policy_text(delta, with_peers)).unwrap(),
+            policy: Policy::parse(policy).unwrap(),
             chive_vocab: Some(vocab()),
             notcore_lex: vec![notcore],
             chain_lex: vec![chain],
@@ -559,6 +563,13 @@ fn table_errors_against_the_dictionary_stop_and_write_nothing() {
             4,
             "does not fit",
         ),
+        // 目標は i16 の範囲内だが、penalty（目標 − cost = −30000 − 7401）が i16 に収まらない
+        (
+            "penalty_range",
+            table_text(base_id, &[(&kanshu, -30_000)]),
+            4,
+            "does not fit",
+        ),
         (
             "range_lo",
             table_text(base_id, &[(&go, -32_769)]),
@@ -617,4 +628,41 @@ fn a_correction_that_stops_working_is_reported_not_rejected() {
         Some(threshold())
     );
     assert!(built.overrides.connection[0].effective);
+}
+
+#[test]
+fn both_connection_sides_are_replayed_with_the_builders_threshold() {
+    // 「の」の直後と連体詞の直後の両方を補正する。競合に触れない上書きでは、再計算した閾値がビルドの閾値と一致する
+    // （一致しないと、閾値の式の写しがずれたとして止まる）
+    let fx = Fixture::new();
+    let text = format!(
+        "{}matter_ken_after_rentai\t5000\n",
+        policy_text(delta(), false)
+    );
+    let (cfg, opts) = fx.inputs_with_policy("base", &text);
+    let base_report = build_with(&cfg, &opts).unwrap();
+    let base = read_entries(&cfg.out_dir);
+    let base_id = dict_id(&cfg.out_dir);
+    let connection = base_report.connection.as_ref().unwrap();
+    assert!(connection.after_no.is_some() && connection.after_rentai.is_some());
+
+    let go = find(&base, "ご", "語").clone();
+    let (cfg, opts) = fx.inputs_with_policy("over", &text);
+    let built =
+        build_with_total_overrides(&cfg, &opts, &table(&table_text(base_id, &[(&go, 5)]))).unwrap();
+    let sides: Vec<_> = built
+        .overrides
+        .connection
+        .iter()
+        .map(|c| (c.side, c.threshold_policy, c.threshold_after, c.effective))
+        .collect();
+    let no = connection.after_no.as_ref().unwrap().threshold;
+    let rentai = connection.after_rentai.as_ref().unwrap().threshold;
+    assert_eq!(
+        sides,
+        vec![
+            ("after_no", no, no, true),
+            ("after_rentai", rentai, rentai, true)
+        ]
+    );
 }

@@ -13,7 +13,7 @@ use ikari_core::{
     AlignReport, Context, ConvertOptions, Converter, CostRanker, PathReport, WordKey, open_dir,
 };
 use ikari_dict_builder::{
-    BuildConfig, BuildOptions, TotalOverrideTable, build_with, build_with_total_overrides,
+    BuildConfig, BuildOptions, Policy, TotalOverrideTable, build_with, build_with_total_overrides,
 };
 use ikari_dict_format::{SYSTEM_DICT_FILE_NAME, parse_dict_layout};
 use ikari_eval::align::build_overrides;
@@ -21,20 +21,32 @@ use ikari_eval::resolve_keys::load_key_rows;
 
 const NOUN: &str = "名詞,普通名詞,一般,*,*,*";
 const PARTICLE: &str = "助詞,格助詞,*,*,*,*";
-const MATRIX: &str = "2 2\n0 0 0\n0 1 0\n1 0 0\n1 1 0\n";
+/// ID 0 が BOS/EOS、1 が名詞、2 が格助詞「の」（連接コストはすべて 0）
+const MATRIX: &str = "3 3\n0 0 0\n0 1 0\n0 2 0\n1 0 0\n1 1 0\n1 2 0\n2 0 0\n2 1 0\n2 2 0\n";
+const COUNTER_NOUN: &str = "名詞,普通名詞,助数詞可能,*,*,*";
+const NO_ID: u16 = 2;
+/// 件の補正（ADR 0054）の δ。閾値 T = 件 − 県 = 3000 を超える
+const KEN_DELTA: i32 = 6000;
 const TABLE_NAME: &str = "learned.tsv";
 const TABLE_HEADER: &str = "reading\tsurface\tleft_id\tright_id\tpos_id\ttarget_total";
 /// (読み, 正解の表記)。1 語の同音語と、助詞をはさむ複数語
-const CASES: [(&str, &str); 5] = [
+const CASES: [(&str, &str); 7] = [
     ("はし", "箸"),
     ("はし", "橋"),
     ("かわのはし", "川の端"),
     ("かわのはし", "河の橋"),
     ("はしのかわ", "橋の川"),
+    // 件は、補正で左 ID が付け替わる行（align が報告する付け替え後の ID で表を作る）
+    ("かわのけん", "川の件"),
+    ("かわのけん", "川の県"),
 ];
 
 fn row(surface: &str, cost: i32, pos: &str, reading: &str) -> String {
-    format!("{surface},1,1,{cost},{surface},{pos},{reading},{surface},*,A,*,*,*,*")
+    row_with_id(surface, 1, cost, pos, reading)
+}
+
+fn row_with_id(surface: &str, id: u16, cost: i32, pos: &str, reading: &str) -> String {
+    format!("{surface},{id},{id},{cost},{surface},{pos},{reading},{surface},*,A,*,*,*,*")
 }
 
 fn config(dir: &Path, name: &str) -> BuildConfig {
@@ -45,7 +57,9 @@ fn config(dir: &Path, name: &str) -> BuildConfig {
         row("端", 4000, NOUN, "ハシ"),
         row("川", 2000, NOUN, "カワ"),
         row("河", 3000, NOUN, "カワ"),
-        row("の", 500, PARTICLE, "ノ"),
+        row_with_id("の", NO_ID, 500, PARTICLE, "ノ"),
+        row("県", 1000, NOUN, "ケン"),
+        row("件", 4000, COUNTER_NOUN, "ケン"),
     ];
     fs::write(&lex, lines.join("\n") + "\n").unwrap();
     let matrix = dir.join("matrix.def");
@@ -101,7 +115,10 @@ fn target_for(index: usize, cost: i32) -> i32 {
 fn rebuilt_dictionary_and_the_override_layer_agree_on_every_total() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_a = config(tmp.path(), "a");
-    let opts = BuildOptions::default();
+    let opts = BuildOptions {
+        policy: Policy::parse(&format!("matter_ken_after_no\t{KEN_DELTA}\n")).unwrap(),
+        ..BuildOptions::default()
+    };
     build_with(&cfg_a, &opts).unwrap();
     let a = converter(&cfg_a.out_dir);
     let base_id = parse_dict_layout(&fs::read(cfg_a.out_dir.join(SYSTEM_DICT_FILE_NAME)).unwrap())
@@ -122,6 +139,12 @@ fn rebuilt_dictionary_and_the_override_layer_agree_on_every_total() {
             }
         }
     }
+    // 件の行は、補正で付け替わった左 ID（連接表の元の ID 1 ではない）で報告される
+    assert!(
+        keys.keys()
+            .any(|(_, surface, left, ..)| surface == "件" && *left != 1),
+        "the ken row should be reached with its new left id: {keys:?}"
+    );
     assert!(
         keys.len() >= 5,
         "fixture should reach several rows: {keys:?}"
@@ -187,4 +210,46 @@ fn totals(reports: &[AlignReport]) -> Vec<[Option<i32>; 3]> {
         .iter()
         .map(|r| paths(r).map(|p| p.map(|p| p.total)))
         .collect()
+}
+
+/// 表の形の揺れ（列の順、CRLF、空行、コメント行）を、2 つの解析器が同じに読むこと（行番号、キー、目標を要素ごとに比べる）
+#[test]
+fn both_table_parsers_read_the_same_rows_from_a_messy_table() {
+    let text = "#! base_system_dict_id=0x00000000000000ab\r\n\
+                \r\n\
+                # a comment\r\n\
+                target_total\tpos_id\treading\tright_id\tsurface\tleft_id\r\n\
+                \r\n\
+                -2000\t3\tはし\t1\t橋\t1\r\n\
+                # between rows\r\n\
+                32766\t0\tかわ\t2\t川\t4\r\n";
+    let eval_rows = load_key_rows(text, true).unwrap();
+    let builder_rows = TotalOverrideTable::parse(text, TABLE_NAME).unwrap().rows;
+    assert_eq!(eval_rows.len(), builder_rows.len());
+    assert_eq!(eval_rows.len(), 2);
+    for (e, b) in eval_rows.iter().zip(&builder_rows) {
+        assert_eq!(e.line, b.line);
+        assert_eq!(
+            (
+                e.key.reading.as_str(),
+                e.key.surface.as_str(),
+                e.key.left_id,
+                e.key.right_id,
+                e.key.pos_id
+            ),
+            (
+                b.reading.as_str(),
+                b.surface.as_str(),
+                b.left_id,
+                b.right_id,
+                b.pos_id
+            )
+        );
+        assert_eq!(e.target_total, Some(b.target_total));
+    }
+    assert_eq!(
+        (eval_rows[0].line, eval_rows[1].line),
+        (6, 8),
+        "lines count comments and blank lines"
+    );
 }

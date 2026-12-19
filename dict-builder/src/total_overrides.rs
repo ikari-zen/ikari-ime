@@ -500,9 +500,10 @@ pub(crate) fn apply(
     largest.sort_by_key(|c| (std::cmp::Reverse(c.diff().unsigned_abs()), c.line));
     largest.truncate(LARGEST_CHANGES);
 
-    let connection = connection
-        .map(|c| recheck_connection(lexicon, matrix, c, &penalties))
-        .unwrap_or_default();
+    let connection = match connection {
+        Some(c) => recheck_connection(lexicon, matrix, c, policy_penalties, &penalties, source)?,
+        None => Vec::new(),
+    };
 
     let report = TotalOverridesReport {
         source: source.to_owned(),
@@ -529,28 +530,31 @@ fn pos1(pos: &str) -> &str {
 }
 
 /// 件の補正の閾値を、上書き後の penalty で計算し直す。`connection.rs` の `threshold` と同じ式
-/// （件の経路は、付け替え前の列で測る。ビルドの検査は元の連接表で測っているため）
+/// （件の経路は、付け替え前の列で測る。ビルドの検査は元の連接表で測っているため）。
+/// 式の写しがずれていないことを、ポリシーの値で計算し直してビルドが出した閾値と比べて確かめる（合わなければ内部の誤りとして止める）
 fn recheck_connection(
     lexicon: &Lexicon,
     matrix: &Matrix,
     connection: &ConnectionReport,
+    policy_penalties: &[i16],
     penalties: &[i16],
-) -> Vec<ConnectionRecheck> {
+    source: &str,
+) -> Result<Vec<ConnectionRecheck>, BuildError> {
     let Some(ken) = lexicon.rows.iter().position(|(row, _)| {
         row.left_id == connection.ken_left_after
             && row.surface == KEN_SURFACE
             && row.reading == KEN_READING
     }) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let path_cost = |r: u16, left: u16, i: usize| {
-        let row = &lexicon.rows[i].0;
-        i32::from(matrix.cost(r, left))
-            + i32::from(row.cost)
-            + i32::from(penalties[i])
-            + i32::from(matrix.cost(row.right_id, BOS_EOS_ID))
-    };
-    let threshold_after = |side: &SideReport| -> Option<i32> {
+    let threshold_with = |side: &SideReport, penalties: &[i16]| -> Option<i32> {
+        let path_cost = |r: u16, left: u16, i: usize| {
+            let row = &lexicon.rows[i].0;
+            i32::from(matrix.cost(r, left))
+                + i32::from(row.cost)
+                + i32::from(penalties[i])
+                + i32::from(matrix.cost(row.right_id, BOS_EOS_ID))
+        };
         side.rights
             .iter()
             .filter_map(|&r| {
@@ -578,14 +582,86 @@ fn recheck_connection(
     .into_iter()
     .filter_map(|(name, side)| side.as_ref().map(|s| (name, s)))
     .map(|(side_name, side)| {
-        let after = threshold_after(side);
-        ConnectionRecheck {
+        let replay = threshold_with(side, policy_penalties);
+        if replay != side.threshold {
+            return Err(input_error(
+                source,
+                0,
+                format!(
+                    "internal error: 閾値の式の写しがずれた（{side_name}: ポリシーの値での再計算 {replay:?}、ビルドの閾値 {:?}）。connection.rs の threshold と total_overrides.rs の再計算をそろえること",
+                    side.threshold
+                ),
+            ));
+        }
+        let after = threshold_with(side, penalties);
+        Ok(ConnectionRecheck {
             side: side_name,
             delta: side.delta,
             threshold_policy: side.threshold,
             threshold_after: after,
             effective: after.is_none_or(|t| side.delta > t),
-        }
+        })
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::lex::{PosEntry, RawRow};
+
+    fn raw_row() -> RawRow {
+        RawRow {
+            reading: "あ".to_owned(),
+            surface: "亜".to_owned(),
+            left_id: 1,
+            right_id: 1,
+            cost: 100,
+            pos_tmp: 0,
+            lemma: "亜".to_owned(),
+            dict_form: None,
+            notcore: false,
+            priority: false,
+            replaced_core_cost: None,
+        }
+    }
+
+    /// キーが複数の行に当たる誤りは、辞書を作る経路（重複除去のあと）では起きない（ADR 0087 §1.3）。
+    /// 同じキーの行を 2 つ持つ `Lexicon` を手で作って、黙って 1 つを選ばず行番号つきで止まることを確かめる
+    #[test]
+    fn a_key_matching_two_rows_stops_with_the_table_line() {
+        let lexicon = Lexicon {
+            rows_read: 2,
+            skipped: BTreeMap::new(),
+            pos: vec![PosEntry {
+                name: "名詞,普通名詞,一般,*,*,*".to_owned(),
+                rep_left_id: 1,
+                rep_right_id: 1,
+            }],
+            rows: vec![(raw_row(), 0), (raw_row(), 0)],
+            inflect: Vec::new(),
+            pos_final: vec![0],
+        };
+        let matrix = Matrix {
+            prev_right_size: 2,
+            next_left_size: 2,
+            costs: vec![0; 4],
+        };
+        let text = "#! base_system_dict_id=0x0000000000000001\n\
+                    reading\tsurface\tleft_id\tright_id\tpos_id\ttarget_total\n\
+                    あ\t亜\t1\t1\t0\t50\n";
+        let table = TotalOverrideTable::parse(text, "t.tsv").unwrap();
+        let err = apply(&table, &lexicon, &matrix, None, &[0, 0], &mut |_| Ok(1))
+            .err()
+            .expect("ambiguous key must fail");
+        match err {
+            BuildError::Input { line, message, .. } => {
+                assert_eq!(line, 3);
+                assert!(message.contains("matches 2 rows"), "{message}");
+            }
+            other => panic!("unexpected: {other}"),
+        }
+    }
 }
