@@ -18,6 +18,10 @@
 //! numeral_counter = 数詞 → 助数詞（#219。ADR 0019 §15）。
 //! 未知語を含む gold は、未知語の部分を定数として扱えば、同じ経路の辞書の語は学習に使える（文ごと捨てる選択もある）。
 //!
+//! `competitor` は、表記が `gold` と違う経路のうち、ラティスで最良のもの（候補にできる経路だけ。内訳は `top1`・`gold` と同じ形）。
+//! 1 位の表記が `gold` と同じとき、比べる相手になる。`gold` が空のとき、と、`gold` と違う表記の経路がないときは null。
+//! 表記が同じで分割だけ違う経路は `gold` と同じ表記なので対抗にならない。
+//!
 //! `top1` はラティスの 1 位（候補にできる経路の最小。Ranker・LM・Rewriter の前。画面の 1 位ではない）。
 //! `bos` に connection は出さない（`words[0].connection_in` が BOS からの連接コストで、total には 1 回だけ入る）。
 
@@ -186,6 +190,7 @@ pub fn report_json(id: &str, r: &AlignReport) -> Value {
         "gold": r.gold.as_ref().map(path_json),
         "diff": r.diff,
         "non_lattice_origin": r.non_lattice_origin,
+        "competitor": r.competitor.as_ref().map(path_json),
     })
 }
 
@@ -272,6 +277,7 @@ mod tests {
             gold: None,
             diff: None,
             non_lattice_origin: Some("Katakana".to_owned()),
+            competitor: None,
         };
         let v = report_json("id-1", &r);
         assert_eq!(v["id"], "id-1");
@@ -280,6 +286,7 @@ mod tests {
         assert!(v["top1"].is_null() && v["gold"].is_null() && v["diff"].is_null());
         assert_eq!(v["non_lattice_origin"], "Katakana");
         assert!(v["top1_missing"].is_null());
+        assert!(v["competitor"].is_null());
     }
 
     #[test]
@@ -292,6 +299,7 @@ mod tests {
             gold: None,
             diff: None,
             non_lattice_origin: None,
+            competitor: None,
         };
         let v = report_json("x", &r);
         assert_eq!(v["status"], "found_with_unknown");

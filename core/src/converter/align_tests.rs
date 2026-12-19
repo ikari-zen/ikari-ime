@@ -518,3 +518,196 @@ fn top1_missing_is_pops_limit_when_the_search_runs_out_of_pops() {
     assert!(r.top1_missing.is_none());
     assert_eq!(r.top1.unwrap().surface, "目");
 }
+
+/// 全経路の最小コスト（表記を問わない）と、`gold` と表記が違う経路の最小コスト
+fn brute_min(all: &BTreeMap<String, i32>, exclude: Option<&str>) -> Option<i32> {
+    all.iter()
+        .filter(|(s, _)| Some(s.as_str()) != exclude)
+        .map(|(_, &c)| c)
+        .min()
+}
+
+#[test]
+fn competitor_is_the_best_path_with_a_different_surface() {
+    // 目的: 対抗が gold と表記が違い、内訳が total と合い、ブルートフォースの
+    // 「gold 以外の最良」と一致する（gold がラティスの最良のときも、そうでないときも）
+    let mut gold_was_best = 0;
+    let mut gold_was_not_best = 0;
+    for (conv, ctx) in all_converters() {
+        for reading in READINGS {
+            let (lat, starts) = lattice_of(&conv, reading, &ctx);
+            let all = brute_force(&conv, &lat, &starts);
+            let lattice_best = brute_min(&all, None).unwrap();
+            let golds = all
+                .keys()
+                .map(String::as_str)
+                .chain(["存在しない表記"])
+                .collect::<Vec<_>>();
+            for gold in golds {
+                let r = conv.align(reading, &ctx, gold);
+                let want = brute_min(&all, Some(gold));
+                let Some(c) = &r.competitor else {
+                    // gold 以外の表記の経路がない
+                    assert_eq!(want, None, "{reading} {gold}");
+                    continue;
+                };
+                assert_ne!(c.surface, gold, "{reading} {gold}");
+                assert_sum(c);
+                assert_eq!(Some(c.total), want, "{reading} {gold}");
+                assert_eq!(all[&c.surface], c.total, "{reading} {gold}");
+                if all.get(gold).is_some_and(|&g| g != lattice_best) || !all.contains_key(gold) {
+                    // gold が最良でない: 対抗はラティスの最良
+                    gold_was_not_best += 1;
+                    assert_eq!(c.total, lattice_best, "{reading} {gold}");
+                } else {
+                    gold_was_best += 1;
+                }
+                // 既存の出力は変わらない
+                assert_eq!(r.top1.as_ref().unwrap().total, lattice_best);
+                if let Some(g) = &r.gold {
+                    assert_eq!(g.total, all[gold]);
+                }
+            }
+        }
+    }
+    assert!(gold_was_best > 0 && gold_was_not_best > 0);
+}
+
+#[test]
+fn competitor_is_the_runner_up_when_top1_has_the_gold_surface() {
+    // 目的: 1 位の表記が gold と同じとき、対抗が 2 位相当の別表記になる
+    let conv = fixture(None);
+    let r = conv.align("じき", &Context::new(), "時期");
+    assert_eq!(r.top1.as_ref().unwrap().surface, "時期");
+    let c = r.competitor.unwrap();
+    assert_eq!(c.surface, "次期");
+    // 次期 は 時期 と同点（1000 + EOS への連接 70）。同じ表記の別経路（分割違い）ではなく別表記を選ぶ
+    assert_eq!(c.total, r.top1.unwrap().total);
+    assert_eq!(r.gold.unwrap().surface, "時期");
+}
+
+#[test]
+fn competitor_ignores_same_surface_paths_with_a_different_split() {
+    // 目的: 表記が同じで分割だけ違う経路は gold と同じ表記なので対抗にならない
+    let g = grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    d.add("あい", "AB", ID_NOUN, ID_NOUN, 3000, POS_ID_NOUN);
+    d.add("あ", "A", ID_NOUN, ID_NOUN, 100, POS_ID_NOUN);
+    d.add("い", "B", ID_NOUN, ID_NOUN, 100, POS_ID_NOUN);
+    let conv = converter_of(d, g);
+    let r = conv.align("あい", &Context::new(), "AB");
+    // AB は 1 語でも A + B でも書ける（どちらも gold と同じ表記）。対抗は別表記（未知語まじりなど）
+    assert_eq!(r.gold.as_ref().unwrap().words.len(), 2);
+    let c = r.competitor.unwrap();
+    assert_ne!(c.surface, "AB");
+}
+
+#[test]
+fn competitor_is_none_when_every_path_has_the_gold_surface() {
+    // 目的: gold と異なる表記の経路がないとき None。空の gold でも None
+    let g = grammar();
+    let d = TestDict::new(g.grammar_id());
+    let conv = converter_of(d, g);
+    let r = conv.align("あ", &Context::new(), "あ");
+    assert_eq!(r.status, AlignStatus::FoundWithUnknown);
+    assert!(r.competitor.is_none());
+    let r = conv.align("あ", &Context::new(), "");
+    assert!(r.competitor.is_none());
+}
+
+#[test]
+fn competitor_skips_paths_that_add_uninput_small_kana() {
+    // 目的: 候補にできない経路（読みにない小書き母音かなを足す）は対抗にしない
+    let g = grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    d.add("め", "目", ID_NOUN, ID_NOUN, 3000, POS_ID_NOUN);
+    d.add("め", "目ぇ", ID_NOUN, ID_NOUN, 100, POS_ID_NOUN);
+    let conv = converter_of(d, g);
+    let r = conv.align("め", &Context::new(), "目");
+    let c = r.competitor.unwrap();
+    // 目ぇ（安い）は除外され、未知語の め が対抗
+    assert_eq!(c.surface, "め");
+}
+
+#[test]
+fn competitor_ties_are_decided_by_the_smaller_node_id() {
+    // 目的: 同点の対抗が毎回同じ（ノード id の小さい方）
+    let g = grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    d.add("じき", "時期", ID_NOUN, ID_NOUN, 1000, POS_ID_NOUN);
+    d.add("じき", "次期", ID_NOUN, ID_NOUN, 1500, POS_ID_NOUN);
+    d.add("じき", "時機", ID_NOUN, ID_NOUN, 1500, POS_ID_NOUN);
+    let conv = converter_of(d, g);
+    for _ in 0..3 {
+        let r = conv.align("じき", &Context::new(), "時期");
+        assert_eq!(r.competitor.unwrap().words[0].index, Some(1));
+    }
+}
+
+#[test]
+fn competitor_state_budget_is_reported_as_budget() {
+    // 目的: 対抗の DP も状態数の上限を超えたら Budget
+    let conv = fixture(None);
+    // 上限を増やしていくと、gold の DP は収まるが対抗の DP が超える範囲がある
+    let mut found = false;
+    for limit in 1..200 {
+        let r = conv.align_with_limit("そうじき", &Context::new(), "掃除機", limit, 1_000_000);
+        if r.status == AlignStatus::Budget {
+            assert!(r.gold.is_none() && r.competitor.is_none() && r.diff.is_none());
+            found = true;
+        } else {
+            assert!(r.competitor.is_some());
+            break;
+        }
+    }
+    assert!(found);
+}
+
+/// 負の node_cost を持つ語がある辞書（cost + penalty が負）
+fn negative_cost_converter() -> Converter {
+    let (g, _, _) = fixture_grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    let id = d.add("じき", "時期", ID_NOUN, ID_NOUN, 1000, POS_ID_NOUN);
+    d.set_penalty(id, -3000);
+    d.add("じき", "次期", ID_NOUN, ID_NOUN, 1000, POS_ID_NOUN);
+    let id = d.add("へん", "変", ID_NOUN, ID_NOUN, 500, POS_ID_NOUN);
+    d.set_penalty(id, -2500);
+    let id = d.add("かん", "缶", ID_NOUN, ID_NOUN, 500, POS_ID_NOUN);
+    d.set_penalty(id, -2500);
+    d.add("へんかん", "変換", ID_NOUN, ID_NOUN, 1000, POS_ID_NOUN);
+    converter_of(d, g)
+}
+
+#[test]
+fn negative_total_nodes_agree_between_astar_and_align() {
+    // 目的: cost + penalty が負のノードがあっても、A*（top1）と DP（gold・competitor）が
+    // ブルートフォースと同じ合計を返す
+    let conv = negative_cost_converter();
+    let ctx = Context::new();
+    let mut saw_negative_total = false;
+    for reading in ["じき", "へんかん"] {
+        let (lat, starts) = lattice_of(&conv, reading, &ctx);
+        assert!(
+            (0..lat.node_count() as u32)
+                .any(|i| lat.node(i).word.is_some() && lat.node(i).cost < 0)
+        );
+        let all = brute_force(&conv, &lat, &starts);
+        let best = brute_min(&all, None).unwrap();
+        saw_negative_total |= best < 0;
+        let mut nb = NBest::new(&lat, &*conv.grammar);
+        let mut pops = usize::MAX;
+        let first = nb.next(&lat, &*conv.grammar, &mut pops).unwrap();
+        assert_eq!(first.cost, best, "{reading}");
+        for (surface, cost) in &all {
+            let r = conv.align(reading, &ctx, surface);
+            assert_eq!(r.top1.as_ref().unwrap().total, best, "{reading}");
+            assert_eq!(r.gold.as_ref().unwrap().total, *cost, "{reading} {surface}");
+            assert_sum(r.gold.as_ref().unwrap());
+            if let Some(c) = &r.competitor {
+                assert_eq!(Some(c.total), brute_min(&all, Some(surface)));
+                assert_sum(c);
+            }
+        }
+    }
+    assert!(saw_negative_total);
+}
