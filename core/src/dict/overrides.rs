@@ -9,8 +9,8 @@
 //!
 //! 総額から penalty を決める純関数は `ikari-dict-format`（`penalty_for_target_total`）にあり、ここから再公開する。
 //!
-//! 将来: dict-builder の書き戻し（項目 2）ができたら、同じ総額で再ビルドした辞書の align の total と、
-//! この層を被せた align の total を突き合わせるテストを足す。
+//! 確かめ済み: dict-builder の書き戻し（項目 2）で同じ総額から再ビルドした辞書の align の total と、この層を被せた align の total の
+//! 突き合わせは、`eval/tests/total_overrides_match.rs`（`rebuilt_dictionary_and_the_override_layer_agree_on_every_total`。ADR 0087 §3.6 の 3）で行う。
 
 use std::borrow::Cow;
 use std::collections::HashMap;

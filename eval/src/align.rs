@@ -43,7 +43,8 @@
 //!
 //! `reading` は正規化せずに辞書の読みと照合する。`align` の出力の reading をそのまま使う（手書きのカタカナなどは not found になる）。
 //!
-//! TODO（項目 2: dict-builder の書き戻しのあと）: 同じ総額で再ビルドした辞書との突き合わせテストを足す。
+//! 同じ総額で再ビルドした辞書（dict-builder の `--total-overrides`）との突き合わせは、ADR 0087 §3.6 の 3 で確かめた
+//! （`eval/tests/total_overrides_match.rs` の `rebuilt_dictionary_and_the_override_layer_agree_on_every_total`）。
 //!
 //! `top1` はラティスの 1 位（候補にできる経路の最小。Ranker・LM・Rewriter の前。画面の 1 位ではない）。
 //! `bos` に connection は出さない（`words[0].connection_in` が BOS からの連接コストで、total には 1 回だけ入る）。
