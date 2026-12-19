@@ -16,7 +16,7 @@ use ikari_core::user::{RecentClock, today_unix_day};
 use ikari_core::{Grammar, Profile, open_dir};
 use ikari_eval::ab::{render_profile_ab, run_profile_ab};
 use ikari_eval::ajimee::load_ajimee;
-use ikari_eval::align::{load_align_cases, write_align};
+use ikari_eval::align::{build_overrides, load_align_cases, write_align};
 use ikari_eval::boundary::{evaluate_boundaries, render_boundaries};
 use ikari_eval::compare::{compare_tables, load_table, render_comparison};
 use ikari_eval::gates::{
@@ -26,7 +26,7 @@ use ikari_eval::holdout::{DEFAULT_CONTEXT_CHARS, holdout_cases, read_holdout};
 use ikari_eval::ops::{OpsCase, OpsConfig, evaluate_ops, load_ops_cases, render_ops, worse_cases};
 use ikari_eval::reach::{mark_unreachable, unreachable_ids};
 use ikari_eval::reading::{evaluate_readings, pairs_from_cases, render_readings};
-use ikari_eval::resolve_keys::{load_keys, write_resolve_keys};
+use ikari_eval::resolve_keys::{load_key_rows, load_keys, write_resolve_keys};
 use ikari_eval::scenario::{ConverterHost, load_scenario, render_scenario, run_scenario};
 use ikari_eval::segment_engine::CoreSegmentEngine;
 use ikari_eval::setup::{
@@ -616,13 +616,28 @@ fn run_align(args: AlignArgs) -> Result<ExitCode, Box<dyn Error>> {
         );
     }
     let setup = open_engine_setup(&args.engine)?;
+    let overridden = match &args.overrides {
+        None => None,
+        Some(path) => {
+            let rows = load_key_rows(&read_file(path)?, true)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let (overrides, summary) = build_overrides(&setup.converter, &rows)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            Some((setup.converter.with_penalty_overrides(overrides), summary))
+        }
+    };
+    let (converter, summary) = match &overridden {
+        Some((c, s)) => (c, Some(s)),
+        None => (&*setup.converter, None),
+    };
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     write_align(
-        &setup.converter,
+        converter,
         &setup.dict_sources,
         setup.system_dict_id,
         setup.grammar_id,
         &input.cases,
+        summary,
         &mut out,
     )?;
     Ok(ExitCode::SUCCESS)

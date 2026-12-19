@@ -48,6 +48,10 @@ pub(crate) struct AlignArgs {
     /// right は 1 段目のコストに効かないので読むだけで使わない
     #[arg(long)]
     pub(crate) tsv: PathBuf,
+    /// 辞書を作り直さずに、行ごとの総額（cost + penalty）を上書きして align する TSV（ヘッダ行あり）。
+    /// 列: reading, surface, left_id, right_id, pos_id, target_total。解決できない・曖昧・範囲外・除外済みは行番号つきで止める
+    #[arg(long)]
+    pub(crate) overrides: Option<PathBuf>,
 }
 
 #[derive(clap::Args, Debug)]

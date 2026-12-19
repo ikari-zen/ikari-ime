@@ -5,6 +5,8 @@ use std::fmt;
 
 mod grammar_file;
 mod memory;
+#[cfg(feature = "dev-knobs")]
+mod overrides;
 mod set;
 mod system;
 #[cfg(feature = "dev-knobs")]
@@ -12,6 +14,10 @@ mod word_key;
 
 pub use grammar_file::GrammarFile;
 pub use memory::{DenseGrammar, InMemoryDictionary};
+#[cfg(feature = "dev-knobs")]
+pub(crate) use overrides::OverridingDictionary;
+#[cfg(feature = "dev-knobs")]
+pub use overrides::{PenaltyOverrides, TargetError, penalty_for_target_total};
 pub use set::DictionarySet;
 pub(crate) use set::SYSTEM_SLOT;
 pub use system::{LoadedDict, SystemDictionary, open_dir};

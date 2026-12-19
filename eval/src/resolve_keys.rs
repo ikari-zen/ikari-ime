@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::align::meta_json;
 
-pub(crate) const COMMENT_PREFIX: char = '#';
+const COMMENT_PREFIX: char = '#';
 const CELL_SEPARATOR: char = '\t';
 const COL_READING: &str = "reading";
 const COL_SURFACE: &str = "surface";
@@ -59,7 +59,7 @@ pub struct KeyRow {
 }
 
 /// キーの列（必須）と、`with_target` のとき `target_total` 列を読む。列の順は問わない
-pub(crate) fn load_key_rows(tsv: &str, with_target: bool) -> Result<Vec<KeyRow>, KeyInputError> {
+pub fn load_key_rows(tsv: &str, with_target: bool) -> Result<Vec<KeyRow>, KeyInputError> {
     let mut header: Option<HashMap<String, usize>> = None;
     let mut out = Vec::new();
     for (i, raw) in tsv.lines().enumerate() {

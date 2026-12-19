@@ -26,6 +26,10 @@ mod keys;
 #[cfg(all(test, feature = "dev-knobs"))]
 mod keys_tests;
 mod options;
+#[cfg(feature = "dev-knobs")]
+mod overrides;
+#[cfg(all(test, feature = "dev-knobs"))]
+mod overrides_tests;
 mod reconvert;
 #[cfg(test)]
 mod reconvert_tests;
@@ -43,6 +47,9 @@ pub use options::{
     AdverbNounRule, CompoundWordRule, ConvertOptions, LmBudget, NounSuffixRule, NounSuruRule,
     NumeralCounterRule, NumeralCoverRule, VolitionalRule,
 };
+#[cfg(feature = "dev-knobs")]
+#[cfg(feature = "dev-knobs")]
+pub use overrides::OverrideError;
 pub use segment::{
     SegmentChoice, SegmentCommit, SegmentError, SegmentLayout, SegmentSpan, Segmented,
     SegmentedOrigin,

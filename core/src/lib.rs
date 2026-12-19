@@ -34,14 +34,19 @@ pub use converter::{
     SegmentLayout, SegmentSpan, Segmented, SegmentedOrigin, VolitionalRule,
 };
 #[cfg(feature = "dev-knobs")]
-pub use converter::{AlignReport, AlignStatus, BosReport, EdgeRuleReport, PathReport, WordReport};
+pub use converter::{
+    AlignReport, AlignStatus, BosReport, EdgeRuleReport, OverrideError, PathReport, WordReport,
+};
 pub use dict::{
     ConjRule, DenseGrammar, DictError, Dictionary, DictionarySet, Grammar, GrammarFile,
     IME_EXCLUDED, InMemoryDictionary, Lemma, LoadedDict, PosInfo, SystemDictionary, UnknownParams,
     VECTORS_FILE_NAME, WordEntry, WordId, open_dir,
 };
 #[cfg(feature = "dev-knobs")]
-pub use dict::{HintOutcome, KeyLookup, KeyResolution, WordKey};
+pub use dict::{
+    HintOutcome, KeyLookup, KeyResolution, PenaltyOverrides, TargetError, WordKey,
+    penalty_for_target_total,
+};
 pub use emoji::{EMOJI_TSV_FILE_NAME, EmojiError, EmojiTable};
 pub use postal::{POSTAL_TSV_FILE_NAME, PostalError, PostalMatch, PostalTable};
 pub use ranker::{
