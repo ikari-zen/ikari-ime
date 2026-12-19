@@ -246,6 +246,7 @@ fn rust_base(root: &Path) -> Result<(), Failure> {
     exec(cargo(root).args(["test", "--workspace", "--features", supply::ONLINE_FEATURES]))?;
     offline_edition(root)?;
     product_build(root)?;
+    dict_builder_plain(root)?;
     windows_check(root)
 }
 
@@ -321,6 +322,23 @@ fn product_build(root: &Path) -> Result<(), Failure> {
     }
     clippy.args(["--", "-D", "warnings"]);
     exec(&mut clippy)
+}
+
+/// dict-builder を `dev-knobs` なしで clippy と test する（ADR 0087 §8 の 4）。`--workspace` では eval の dev-dependency が
+/// dict-builder の `dev-knobs`（総額の書き戻しの口）を有効にするので、製品の辞書を作る形（feature なし）が検査から漏れる。
+/// `-p` で単独に調べる
+fn dict_builder_plain(root: &Path) -> Result<(), Failure> {
+    log("dict-builder（dev-knobs なし）の cargo clippy と cargo test（製品の辞書を作る形）");
+    exec(cargo(root).args([
+        "clippy",
+        "-p",
+        "ikari-dict-builder",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]))?;
+    exec(cargo(root).args(["test", "-p", "ikari-dict-builder"]))
 }
 
 /// `rustup target add` したか（標準ライブラリの置き場所があるか）
