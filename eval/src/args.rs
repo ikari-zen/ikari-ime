@@ -52,6 +52,9 @@ pub(crate) struct AlignArgs {
     /// 列: reading, surface, left_id, right_id, pos_id, target_total。解決できない・曖昧・範囲外・除外済みは行番号つきで止める
     #[arg(long)]
     pub(crate) overrides: Option<PathBuf>,
+    /// 各行に `elapsed_us`（`Converter::align` 1 回の壁時計。マイクロ秒）、メタ行に `"timing": true` を足す
+    #[arg(long)]
+    pub(crate) timing: bool,
 }
 
 #[derive(clap::Args, Debug)]

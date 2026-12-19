@@ -31,6 +31,9 @@
 //! 除外済みの行、キーが見つからない・複数に当たる、同じ行が 2 回、は行番号つきで止める）。上書きは `cost`・文脈解析に影響しない。
 //! 上書きがあるときだけ、メタ行に `"overrides": {"file"（basename）, "content_fnv1a64"（ファイル内容の FNV-1a 64。16 進）, "rows", "penalty_positive", "penalty_negative", "penalty_zero"}` が付く。
 //! 上書きなしの出力は従来と完全に同じ。
+//!
+//! `--timing`: 各行に `"elapsed_us"`（`Converter::align` 1 回の壁時計、マイクロ秒）、メタ行に `"timing": true` を足す。
+//! TSV の読み込み・JSON の組み立て・出力の時間は含めない。なしの出力は従来と完全に同じ。
 //! `reading` は正規化せずに辞書の読みと照合する。`align` の出力の reading をそのまま使う（手書きのカタカナなどは not found になる）。
 //! TODO（項目 2: dict-builder の書き戻しのあと）: 同じ総額で再ビルドした辞書との突き合わせテストを足す。
 //!
@@ -41,6 +44,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::Instant;
 
 use ikari_core::{
     AlignReport, AlignStatus, Context, Converter, PathReport, PenaltyOverrides, WordKey,
@@ -319,6 +323,7 @@ pub fn meta_json(
 }
 
 /// メタ行のあと、1 件ずつ書く（全件を溜めない。順序は入力のまま）。学習なし。`left` だけを左文脈にする
+#[allow(clippy::too_many_arguments)]
 pub fn write_align<W: Write>(
     converter: &Converter,
     dict_sources: &[(u8, String)],
@@ -326,17 +331,28 @@ pub fn write_align<W: Write>(
     grammar_id: u64,
     cases: &[AlignCase],
     overrides: Option<&OverrideSummary>,
+    timing: bool,
     out: &mut W,
 ) -> io::Result<()> {
     let mut meta = meta_json(dict_sources, system_dict_id, grammar_id);
     if let Some(s) = overrides {
         meta["meta"]["overrides"] = overrides_json(s);
     }
+    if timing {
+        meta["meta"]["timing"] = json!(true);
+    }
     writeln!(out, "{meta}")?;
     for c in cases {
         let ctx = Context::new().with_left_text(c.left.clone());
+        let started = Instant::now();
         let report = converter.align(&c.reading, &ctx, &c.gold);
-        writeln!(out, "{}", report_json(&c.id, &report))?;
+        let elapsed_us = started.elapsed().as_micros();
+        let mut line = report_json(&c.id, &report);
+        if timing {
+            // u128 は serde_json の数にできないので u64 に収める（飽和）
+            line["elapsed_us"] = json!(u64::try_from(elapsed_us).unwrap_or(u64::MAX));
+        }
+        writeln!(out, "{line}")?;
     }
     out.flush()
 }
@@ -435,6 +451,14 @@ mod tests {
     }
 
     fn run_align(conv: &Converter, summary: Option<&OverrideSummary>) -> Vec<Value> {
+        run_align_timing(conv, summary, false)
+    }
+
+    fn run_align_timing(
+        conv: &Converter,
+        summary: Option<&OverrideSummary>,
+        timing: bool,
+    ) -> Vec<Value> {
         let cases = [AlignCase {
             id: "a".to_owned(),
             left: String::new(),
@@ -450,6 +474,7 @@ mod tests {
             2,
             &cases,
             summary,
+            timing,
             &mut buf,
         )
         .unwrap();
@@ -505,6 +530,26 @@ mod tests {
             (&w["cost"], &w["penalty"], &w["node_cost"]),
             (&json!(200), &json!(-250), &json!(-50))
         );
+    }
+
+    #[test]
+    fn timing_adds_elapsed_us_and_meta_flag_only_when_asked() {
+        let conv = crate::testutil::mock_converter();
+        let plain = run_align(&conv, None);
+        let timed = run_align_timing(&conv, None, true);
+        assert_eq!(plain.len(), timed.len());
+        assert!(plain[0]["meta"].get("timing").is_none());
+        assert_eq!(timed[0]["meta"]["timing"], true);
+        for (p, t) in plain.iter().zip(&timed).skip(1) {
+            assert!(p.get("elapsed_us").is_none());
+            assert!(t["elapsed_us"].is_u64());
+            let mut t = t.clone();
+            t.as_object_mut().unwrap().remove("elapsed_us");
+            assert_eq!(p, &t);
+        }
+        let mut t_meta = timed[0].clone();
+        t_meta["meta"].as_object_mut().unwrap().remove("timing");
+        assert_eq!(plain[0], t_meta);
     }
 
     #[test]
