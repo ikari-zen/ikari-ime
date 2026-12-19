@@ -1457,6 +1457,47 @@ mod tests {
     }
 
     #[test]
+    fn negative_cost_noun_still_covers_for_every_rule() {
+        // 目的: cost + penalty が負の名詞も「覆う名詞」になる（`cost <= cover_cap` で比べるので、
+        // 負の総額が除外されない）。3 つの規則（副詞→名詞、名詞→接尾辞、数詞「数」）の補正が実際に出る
+        // 副詞 → 名詞
+        let (g, adverb) = grammar_with_adverb();
+        let r = EdgeRules::new(
+            &g,
+            RULE,
+            NounSuruRule::disabled(),
+            NounSuffixRule::disabled(),
+            NumeralCoverRule::disabled(),
+        );
+        let mut d = adverb_dict(&g, adverb, 100, POS_ID_NOUN);
+        d.set_penalty(2, -3000);
+        let lat = build_r("そうじき", &d, &g, &r);
+        let cover = word_node(&lat, 0, 4);
+        assert!(cover.cost < 0);
+        assert_eq!(
+            lat.edge_extra(word_node(&lat, 0, 2), word_node(&lat, 2, 4)),
+            6000
+        );
+        // 名詞 → 接尾辞
+        assert_eq!(
+            suffix_extra(GENERAL_NOUN, SUFFIX_POS, 0, -500, SUFFIX_RULE),
+            SUFFIX_RULE.penalty
+        );
+        // 前の語 → 数詞「数」
+        assert_eq!(
+            numeral_extra(
+                GENERAL_NOUN,
+                NUMERAL_POS,
+                "すう",
+                POS_ID_NOUN,
+                -500,
+                NUMERAL_RULE
+            ),
+            NUMERAL_RULE.penalty
+        );
+    }
+
+    #[test]
     fn covering_word_must_be_a_noun_within_the_cost_cap() {
         let (g, adverb) = grammar_with_adverb();
         let r = EdgeRules::new(

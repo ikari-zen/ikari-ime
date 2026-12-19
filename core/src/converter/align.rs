@@ -12,6 +12,7 @@ use super::conversion::adds_uninput_small_kana;
 use super::{Converter, sanitize_context};
 use crate::candidate::CandidateOrigin;
 use crate::context::Context;
+use crate::dict::WordKey;
 use crate::lattice::{self, Lattice, Node};
 use crate::nbest::NBest;
 
@@ -89,6 +90,19 @@ pub struct WordReport {
     pub edge_extra: Vec<EdgeRuleReport>,
 }
 
+impl WordReport {
+    /// 書き戻しのキー（`resolve_key` に渡す）。未知語は None（辞書の行ではない）
+    pub fn key(&self) -> Option<WordKey> {
+        (!self.unknown).then(|| WordKey {
+            reading: self.reading.clone(),
+            surface: self.surface.clone(),
+            left_id: self.left_id,
+            right_id: self.right_id,
+            pos_id: self.pos_id,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathReport {
     /// 語の表記をつなげたもの
@@ -120,7 +134,27 @@ pub struct AlignReport {
     pub diff: Option<i32>,
     /// `NoLatticePath` のとき、正解が通常の変換（LM なし）の候補に Dictionary 以外の origin で出るなら、その名前
     pub non_lattice_origin: Option<String>,
+    /// 表記が `gold` と違う経路のうち、ラティスで最良のもの（候補にできる経路だけ）。`gold` を探した（空でない）ときだけ。
+    /// 1 位の表記が `gold` と同じとき、比べる相手になる。`gold` が `NoLatticePath` のときも、`gold` 以外の最良として入る。
+    /// 表記が同じで分割だけ違う経路は、どれも「`gold` と同じ表記」なので対抗にならない。
+    /// 同点は DP の処理順（ノード id の小さい方）で決める。`gold` と違う表記の経路がなければ None。
+    ///
+    /// 将来の拡張（N 本）: DP ではなく A*（`NBest`）で、表記の重複なしに取る。
+    /// 展開数（pops）の上限は呼ぶ側が決める。N 本に届かないまま上限に来たときは budget として扱う。
+    ///
+    /// 同点のとき、`competitor.surface` が `top1.surface` と一致するとは限らない（top1 は A* の順、competitor は DP の処理順）。
+    /// 一致が保証されるのは、gold がラティスの最良と違うときの total だけ。
+    pub competitor: Option<PathReport>,
+    /// `competitor` が None の理由のうち、対抗の DP が状態数の上限を超えたとき `"budget"`（`top1_missing` と同じ形。
+    /// status・gold・diff には触らない）。gold の DP が先に上限を超えた（status が Budget）ときは、対抗の DP は走らせず None
+    pub competitor_missing: Option<String>,
 }
+
+/// `competitor_missing` の理由
+pub const COMPETITOR_MISSING_BUDGET: &str = "budget";
+
+/// 対抗の DP で、表記が正解の接頭辞から外れた状態の印
+const DIVERGED: usize = usize::MAX;
 
 /// DP の 1 状態。ノードを通って、正解の表記の `gend` 文字目まで進んだ最小コスト
 struct State {
@@ -157,6 +191,8 @@ impl Converter {
             gold: None,
             diff: None,
             non_lattice_origin: None,
+            competitor: None,
+            competitor_missing: None,
         };
         if key.is_empty() {
             return report;
@@ -227,6 +263,20 @@ impl Converter {
                 };
                 report.diff = report.top1.as_ref().map(|t| gold_report.total - t.total);
                 report.gold = Some(gold_report);
+            }
+        }
+        if report.status != AlignStatus::Budget {
+            match self.best_competitor_path(&lattice, &starts, gold, max_states) {
+                Err(()) => {
+                    report.competitor_missing = Some(COMPETITOR_MISSING_BUDGET.to_owned());
+                }
+                Ok(None) => {}
+                Ok(Some((cost, nodes))) => {
+                    let competitor = self.path_report(&lattice, &nodes, &starts);
+                    debug_assert_eq!(competitor.total, cost);
+                    debug_assert_ne!(competitor.surface, gold);
+                    report.competitor = Some(competitor);
+                }
             }
         }
         report
@@ -381,6 +431,123 @@ impl Converter {
             let eos = i32::from(self.grammar.connection_cost(right, bos_eos));
             for (si, st) in list.iter().enumerate() {
                 if st.gend != gold_len {
+                    continue;
+                }
+                let total = st.cost + eos;
+                if best.is_none_or(|(b, _, _)| total < b) {
+                    best = Some((total, id, si));
+                }
+            }
+        }
+        let Some((total, last, last_si)) = best else {
+            return Ok(None);
+        };
+        let mut nodes = Vec::new();
+        let mut cur = Some((last, last_si));
+        while let Some((id, si)) = cur {
+            nodes.push(id);
+            cur = states[&id][si].prev;
+        }
+        nodes.reverse();
+        Ok(Some((total, nodes)))
+    }
+
+    /// 表記が `gold` と違う経路のうち、コストが最小のもの（同点はノード id の小さい方）。
+    /// DP の状態は（ノード、ここまでの表記が `gold` の接頭辞として何文字目まで一致しているか）に、
+    /// 「一致から外れた」状態（`DIVERGED`）を足したもの。一致から外れたら、あとは `gold` と同じ表記にならない。
+    /// 終端では `DIVERGED` と、`gold` の途中までで終わった状態（`gend != gold_len`）を対象にする。
+    /// `Err(())` は状態数の上限超え、`Ok(None)` は経路なし
+    #[allow(clippy::result_unit_err)]
+    fn best_competitor_path(
+        &self,
+        lattice: &Lattice,
+        starts: &[(u16, i32)],
+        gold: &str,
+        max_states: usize,
+    ) -> Result<Option<(i32, Vec<u32>)>, ()> {
+        let gold_bytes: Vec<usize> = gold
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(gold.len()))
+            .collect();
+        let gold_len = gold_bytes.len() - 1;
+        let n = lattice.len_chars() as u32;
+        let bos_eos = self.grammar.bos_eos_id();
+
+        // 一致を続けているときの次の状態（`surface` を足して gold の先頭 gend 文字からの続きが一致するか）
+        let next_gend = |gend: usize, surface: &str, chars: usize| {
+            if gend != DIVERGED && gold[gold_bytes[gend]..].starts_with(surface) {
+                gend + chars
+            } else {
+                DIVERGED
+            }
+        };
+
+        let mut states: HashMap<u32, Vec<State>> = HashMap::new();
+        let mut total_states = 0usize;
+        for pos in 1..=n {
+            for &id in lattice.ending_at(pos) {
+                let node = lattice.node(id);
+                let Some(surface) = self.node_surface(lattice, node) else {
+                    continue;
+                };
+                let surface_chars = surface.chars().count();
+                let node_cost = i32::from(node.cost);
+                let mut mine: Vec<State> = Vec::new();
+                let mut offer = |gend: usize, cost: i32, prev: Option<(u32, usize)>| match mine
+                    .iter_mut()
+                    .find(|s| s.gend == gend)
+                {
+                    Some(s) if cost < s.cost => {
+                        s.cost = cost;
+                        s.prev = prev;
+                    }
+                    Some(_) => {}
+                    None => {
+                        mine.push(State { gend, cost, prev });
+                        total_states += 1;
+                    }
+                };
+                if node.start == 0 {
+                    let bos = self.best_bos(starts, node.left_id);
+                    let cost = bos.extra.saturating_add(bos.connection) + node_cost;
+                    offer(next_gend(0, surface, surface_chars), cost, None);
+                } else {
+                    for &p in lattice.ending_at(node.start) {
+                        let Some(prev_states) = states.get(&p) else {
+                            continue;
+                        };
+                        let prev = lattice.node(p);
+                        let edge =
+                            i32::from(self.grammar.connection_cost(prev.right_id, node.left_id))
+                                + lattice.edge_extra(prev, node);
+                        for (si, st) in prev_states.iter().enumerate() {
+                            offer(
+                                next_gend(st.gend, surface, surface_chars),
+                                st.cost + edge + node_cost,
+                                Some((p, si)),
+                            );
+                        }
+                    }
+                }
+                if total_states > max_states {
+                    return Err(());
+                }
+                if !mine.is_empty() {
+                    states.insert(id, mine);
+                }
+            }
+        }
+
+        let mut best: Option<(i32, u32, usize)> = None;
+        for &id in lattice.ending_at(n) {
+            let Some(list) = states.get(&id) else {
+                continue;
+            };
+            let right = lattice.node(id).right_id;
+            let eos = i32::from(self.grammar.connection_cost(right, bos_eos));
+            for (si, st) in list.iter().enumerate() {
+                if st.gend == gold_len {
                     continue;
                 }
                 let total = st.cost + eos;

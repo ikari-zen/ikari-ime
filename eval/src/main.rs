@@ -16,7 +16,7 @@ use ikari_core::user::{RecentClock, today_unix_day};
 use ikari_core::{Grammar, Profile, open_dir};
 use ikari_eval::ab::{render_profile_ab, run_profile_ab};
 use ikari_eval::ajimee::load_ajimee;
-use ikari_eval::align::{load_align_cases, write_align};
+use ikari_eval::align::{build_overrides, load_align_cases, write_align};
 use ikari_eval::boundary::{evaluate_boundaries, render_boundaries};
 use ikari_eval::compare::{compare_tables, load_table, render_comparison};
 use ikari_eval::gates::{
@@ -26,6 +26,7 @@ use ikari_eval::holdout::{DEFAULT_CONTEXT_CHARS, holdout_cases, read_holdout};
 use ikari_eval::ops::{OpsCase, OpsConfig, evaluate_ops, load_ops_cases, render_ops, worse_cases};
 use ikari_eval::reach::{mark_unreachable, unreachable_ids};
 use ikari_eval::reading::{evaluate_readings, pairs_from_cases, render_readings};
+use ikari_eval::resolve_keys::{load_key_rows, load_keys, write_resolve_keys};
 use ikari_eval::scenario::{ConverterHost, load_scenario, render_scenario, run_scenario};
 use ikari_eval::segment_engine::CoreSegmentEngine;
 use ikari_eval::setup::{
@@ -41,8 +42,8 @@ use ikari_stack::RankerSet;
 mod args;
 
 use args::{
-    AlignArgs, Cli, Command, EngineArgs, OpsArgs, ReachArgs, ReadingArgs, ReplayArgs, RunArgs,
-    SegmentsArgs, SetFormat, SplitArg,
+    AlignArgs, Cli, Command, EngineArgs, OpsArgs, ReachArgs, ReadingArgs, ReplayArgs,
+    ResolveKeysArgs, RunArgs, SegmentsArgs, SetFormat, SplitArg,
 };
 
 const DICT_DIR_ENV: &str = "IKARI_DICT_DIR";
@@ -111,6 +112,7 @@ fn run_main() -> Result<ExitCode, Box<dyn Error>> {
         Some(Command::Ops(args)) => run_ops(args),
         Some(Command::Reading(args)) => run_reading(args),
         Some(Command::Align(args)) => run_align(args),
+        Some(Command::ResolveKeys(args)) => run_resolve_keys(args),
         Some(Command::Replay(args)) => run_replay_mode(args),
         None => run_eval(cli.run),
     }
@@ -614,13 +616,46 @@ fn run_align(args: AlignArgs) -> Result<ExitCode, Box<dyn Error>> {
         );
     }
     let setup = open_engine_setup(&args.engine)?;
+    let overridden = match &args.overrides {
+        None => None,
+        Some(path) => {
+            let content = read_file(path)?;
+            let rows =
+                load_key_rows(&content, true).map_err(|e| format!("{}: {e}", path.display()))?;
+            let (overrides, summary) = build_overrides(&setup.converter, &rows, path, &content)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            Some((setup.converter.with_penalty_overrides(overrides), summary))
+        }
+    };
+    let (converter, summary) = match &overridden {
+        Some((c, s)) => (c, Some(s)),
+        None => (&*setup.converter, None),
+    };
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     write_align(
-        &setup.converter,
+        converter,
         &setup.dict_sources,
         setup.system_dict_id,
         setup.grammar_id,
         &input.cases,
+        summary,
+        &mut out,
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// 書き戻しのキーの解決。`align` と同じ構成で辞書を開き、1 行 1 件の JSON を標準出力に出す
+fn run_resolve_keys(args: ResolveKeysArgs) -> Result<ExitCode, Box<dyn Error>> {
+    let rows =
+        load_keys(&read_file(&args.tsv)?).map_err(|e| format!("{}: {e}", args.tsv.display()))?;
+    let setup = open_engine_setup(&args.engine)?;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    write_resolve_keys(
+        &setup.converter,
+        &setup.dict_sources,
+        setup.system_dict_id,
+        setup.grammar_id,
+        &rows,
         &mut out,
     )?;
     Ok(ExitCode::SUCCESS)

@@ -34,6 +34,8 @@ pub(crate) enum Command {
     Reading(ReadingArgs),
     /// 強制アラインメント: 読みと正解の表記から、正解に一致するラティスの最良の経路と 1 位の内訳を JSON Lines で出す
     Align(AlignArgs),
+    /// 書き戻しのキー（reading, surface, left_id, right_id, pos_id）をシステム辞書の行に解決し、JSON Lines で出す
+    ResolveKeys(ResolveKeysArgs),
     /// 打鍵の間隔と Space までの間を再生して、LM が付く率を測る（ADR 0065 §3.4。実時間で流れる）
     Replay(ReplayArgs),
 }
@@ -44,6 +46,19 @@ pub(crate) struct AlignArgs {
     pub(crate) engine: EngineArgs,
     /// 入力の TSV（ヘッダ行あり。`#` 始まりはコメント）。列: id, left, reading, right, gold。
     /// right は 1 段目のコストに効かないので読むだけで使わない
+    #[arg(long)]
+    pub(crate) tsv: PathBuf,
+    /// 辞書を作り直さずに、行ごとの総額（cost + penalty）を上書きして align する TSV（ヘッダ行あり）。
+    /// 列: reading, surface, left_id, right_id, pos_id, target_total。解決できない・曖昧・範囲外・除外済みは行番号つきで止める
+    #[arg(long)]
+    pub(crate) overrides: Option<PathBuf>,
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct ResolveKeysArgs {
+    #[command(flatten)]
+    pub(crate) engine: EngineArgs,
+    /// 入力の TSV（ヘッダ行あり。`#` 始まりはコメント）。列: reading, surface, left_id, right_id, pos_id
     #[arg(long)]
     pub(crate) tsv: PathBuf,
 }
