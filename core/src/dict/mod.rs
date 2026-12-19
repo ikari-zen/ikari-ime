@@ -7,12 +7,18 @@ mod grammar_file;
 mod memory;
 mod set;
 mod system;
+#[cfg(feature = "dev-knobs")]
+mod word_key;
 
 pub use grammar_file::GrammarFile;
 pub use memory::{DenseGrammar, InMemoryDictionary};
 pub use set::DictionarySet;
 pub(crate) use set::SYSTEM_SLOT;
 pub use system::{LoadedDict, SystemDictionary, open_dir};
+#[cfg(feature = "dev-knobs")]
+pub use word_key::{HintOutcome, KeyLookup, KeyResolution, WordKey};
+#[cfg(feature = "dev-knobs")]
+pub(crate) use word_key::{resolve_key, resolve_with_hint};
 
 /// `ime_penalty` がこの値のエントリは変換では使わない（解析には使う）。ラティスはノードにしない。
 pub use ikari_dict_format::{IME_EXCLUDED, VECTORS_FILE_NAME};

@@ -21,6 +21,10 @@ mod align;
 mod align_tests;
 mod conversion;
 mod katakana_like;
+#[cfg(feature = "dev-knobs")]
+mod keys;
+#[cfg(all(test, feature = "dev-knobs"))]
+mod keys_tests;
 mod options;
 mod reconvert;
 #[cfg(test)]

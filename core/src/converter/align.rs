@@ -12,6 +12,7 @@ use super::conversion::adds_uninput_small_kana;
 use super::{Converter, sanitize_context};
 use crate::candidate::CandidateOrigin;
 use crate::context::Context;
+use crate::dict::WordKey;
 use crate::lattice::{self, Lattice, Node};
 use crate::nbest::NBest;
 
@@ -87,6 +88,19 @@ pub struct WordReport {
     pub connection_in: i32,
     /// 直前からの辺の規則の加減点（先頭は空）
     pub edge_extra: Vec<EdgeRuleReport>,
+}
+
+impl WordReport {
+    /// 書き戻しのキー（`resolve_key` に渡す）。未知語は None（辞書の行ではない）
+    pub fn key(&self) -> Option<WordKey> {
+        (!self.unknown).then(|| WordKey {
+            reading: self.reading.clone(),
+            surface: self.surface.clone(),
+            left_id: self.left_id,
+            right_id: self.right_id,
+            pos_id: self.pos_id,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

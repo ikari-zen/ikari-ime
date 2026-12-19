@@ -40,6 +40,8 @@ pub use dict::{
     IME_EXCLUDED, InMemoryDictionary, Lemma, LoadedDict, PosInfo, SystemDictionary, UnknownParams,
     VECTORS_FILE_NAME, WordEntry, WordId, open_dir,
 };
+#[cfg(feature = "dev-knobs")]
+pub use dict::{HintOutcome, KeyLookup, KeyResolution, WordKey};
 pub use emoji::{EMOJI_TSV_FILE_NAME, EmojiError, EmojiTable};
 pub use postal::{POSTAL_TSV_FILE_NAME, PostalError, PostalMatch, PostalTable};
 pub use ranker::{
