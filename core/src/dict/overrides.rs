@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use super::{Dictionary, IME_EXCLUDED, Lemma, WordEntry, WordId};
+use super::{Dictionary, IME_EXCLUDED, Lemma, SYSTEM_SLOT, WordEntry, WordId};
 
 /// 目標の総額（cost + penalty）から penalty を決められないとき
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,8 +45,15 @@ impl fmt::Display for TargetError {
 impl std::error::Error for TargetError {}
 
 /// 総額（cost + penalty）が `target` になる penalty。純関数（dict-builder の書き戻しも同じ計算を使う）。
-/// 負の penalty はそのまま通す。i16 に収まらないとき、または `IME_EXCLUDED` と同じ値になるときはエラー
+/// 総額 = cost + penalty（飽和前）。複合語加点と辺の規則は含まない。
+/// ラティスのノードの cost は `cost.saturating_add(penalty)` で i16 に飽和するので、`target` 自体も i16 の範囲に限る
+/// （届かない総額を通さない）。負の penalty はそのまま通す。
+/// 目標が i16 の範囲外、または penalty が i16 に収まらないときは `OutOfRange`、penalty が `IME_EXCLUDED` と同じ値になるときは
+/// `ExcludedMarker`（目標 32767 は、cost が 0 なら penalty が 32767 になるので `ExcludedMarker`、それ以外は penalty の規則で決まる）
 pub fn penalty_for_target_total(cost: i16, target: i32) -> Result<i16, TargetError> {
+    if i16::try_from(target).is_err() {
+        return Err(TargetError::OutOfRange { cost, target });
+    }
     let penalty = target
         .checked_sub(i32::from(cost))
         .and_then(|p| i16::try_from(p).ok())
@@ -57,7 +64,19 @@ pub fn penalty_for_target_total(cost: i16, target: i32) -> Result<i16, TargetErr
     Ok(penalty)
 }
 
-/// 語ID → 上書きする penalty
+/// 上書きの対象がシステム辞書（slot 0）でない
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotSystemSlot(pub WordId);
+
+impl fmt::Display for NotSystemSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} is not in the system dictionary (dict 0)", self.0)
+    }
+}
+
+impl std::error::Error for NotSystemSlot {}
+
+/// 語ID → 上書きする penalty（システム辞書の語だけ）
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PenaltyOverrides {
     map: HashMap<WordId, i16>,
@@ -68,9 +87,14 @@ impl PenaltyOverrides {
         Self::default()
     }
 
-    /// 上書きを足す。同じ語が既にあれば、前の penalty を返す（呼び出し側が重複を検出できる）
-    pub fn insert(&mut self, id: WordId, penalty: i16) -> Option<i16> {
-        self.map.insert(id, penalty)
+    /// 上書きを足す。書き戻せるのはシステム辞書（slot 0）だけなので、`id.dict` が 0 でなければ Err。
+    /// 同じ語が既にあれば、前の penalty を `Ok(Some(..))` で返す（呼び出し側が重複を検出できる）。
+    /// 通常は `Converter::penalty_override_for` の結果を入れる
+    pub fn insert(&mut self, id: WordId, penalty: i16) -> Result<Option<i16>, NotSystemSlot> {
+        if id.dict != SYSTEM_SLOT {
+            return Err(NotSystemSlot(id));
+        }
+        Ok(self.map.insert(id, penalty))
     }
 
     pub fn get(&self, id: WordId) -> Option<i16> {
@@ -195,6 +219,30 @@ mod tests {
         assert!(matches!(
             penalty_for_target_total(i16::MAX, i32::MIN),
             Err(TargetError::OutOfRange { .. })
+        ));
+    }
+
+    #[test]
+    fn target_itself_must_fit_in_i16() {
+        // cost 10000・目標 40000: penalty 30000 は収まるが、総額が i16 に届かない
+        assert!(matches!(
+            penalty_for_target_total(10000, 40000),
+            Err(TargetError::OutOfRange { .. })
+        ));
+        assert!(matches!(
+            penalty_for_target_total(-10000, -40000),
+            Err(TargetError::OutOfRange { .. })
+        ));
+        // 目標 32767 は penalty の規則で決まる
+        assert_eq!(penalty_for_target_total(10000, 32767), Ok(22767));
+        assert!(matches!(
+            penalty_for_target_total(0, 32767),
+            Err(TargetError::ExcludedMarker { .. })
+        ));
+        // cost が負で penalty が 32767 になる
+        assert!(matches!(
+            penalty_for_target_total(-1000, 31767),
+            Err(TargetError::ExcludedMarker { .. })
         ));
     }
 

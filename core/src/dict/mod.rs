@@ -17,7 +17,7 @@ pub use memory::{DenseGrammar, InMemoryDictionary};
 #[cfg(feature = "dev-knobs")]
 pub(crate) use overrides::OverridingDictionary;
 #[cfg(feature = "dev-knobs")]
-pub use overrides::{PenaltyOverrides, TargetError, penalty_for_target_total};
+pub use overrides::{NotSystemSlot, PenaltyOverrides, TargetError, penalty_for_target_total};
 pub use set::DictionarySet;
 pub(crate) use set::SYSTEM_SLOT;
 pub use system::{LoadedDict, SystemDictionary, open_dir};

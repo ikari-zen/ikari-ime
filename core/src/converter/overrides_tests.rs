@@ -91,7 +91,7 @@ fn overrides_of(conv: &Converter, items: &[(WordKey, i32)]) -> PenaltyOverrides 
     let mut o = PenaltyOverrides::new();
     for (k, t) in items {
         let (id, p) = conv.penalty_override_for(k, *t).unwrap();
-        assert_eq!(o.insert(id, p), None);
+        assert_eq!(o.insert(id, p), Ok(None));
     }
     o
 }
@@ -215,7 +215,7 @@ fn context_analysis_does_not_see_the_overrides() {
     let conv = converter_over(Arc::clone(&plain));
     let mut o = PenaltyOverrides::new();
     for row in [4, 1, 0, 11] {
-        o.insert(id(row), 20000);
+        o.insert(id(row), 20000).unwrap();
     }
     let over_dict: Arc<dyn Dictionary> =
         Arc::new(OverridingDictionary::new(Arc::clone(&plain), o.clone()));
@@ -271,10 +271,10 @@ fn bad_targets_and_keys_are_errors() {
             Err(OverrideError::Target(_, TargetError::OutOfRange { .. }))
         ));
     }
-    // 除外の印と同じ penalty（3000 + 32767）
+    // 目標そのものが i16 の範囲外（penalty が収まっても、ラティスの cost が飽和して届かない）
     assert!(matches!(
-        conv.penalty_override_for(&k, 3000 + i32::from(IME_EXCLUDED)),
-        Err(OverrideError::Target(_, TargetError::ExcludedMarker { .. }))
+        conv.penalty_override_for(&key("てい", "低", POS_ID_NOUN), 32768),
+        Err(OverrideError::Target(_, TargetError::OutOfRange { .. }))
     ));
     // 端は通る
     assert_eq!(
@@ -296,4 +296,54 @@ fn bad_targets_and_keys_are_errors() {
         conv.penalty_override_for(&key("ほし", "存在しない", POS_ID_NOUN), 100),
         Err(OverrideError::NotFound)
     );
+}
+
+#[test]
+fn only_system_slot_words_can_be_overridden() {
+    let mut o = PenaltyOverrides::new();
+    let other = WordId { dict: 1, index: 0 };
+    assert!(o.insert(other, 10).is_err());
+    assert!(o.is_empty());
+    assert_eq!(o.insert(id(0), 10), Ok(None));
+    assert_eq!(o.insert(id(0), 20), Ok(Some(10)));
+}
+
+#[test]
+fn bos_from_a_lattice_analyzer_is_unchanged_by_overrides() {
+    // 解析器（LatticeContextAnalyzer）つきの Converter に上書きを当てても、左文脈つき align の bos は変わらない
+    let g = Arc::new(grammar_for_test());
+    let plain: Arc<dyn Dictionary> = Arc::new(dict_with(&[]));
+    let conv = Converter::builder(Arc::clone(&plain), g.clone())
+        .analyzer(Arc::new(LatticeContextAnalyzer::new(
+            Arc::clone(&plain),
+            g.clone(),
+        )))
+        .build()
+        .unwrap();
+    // 左文脈に出る語（そう・時期・掃除機・定数）を大きく動かし、読みの側の語にも当てる
+    let mut o = PenaltyOverrides::new();
+    for row in [0, 1, 4, 11] {
+        o.insert(id(row), 20000).unwrap();
+    }
+    let over = conv.with_penalty_overrides(o);
+    let mut checked = 0;
+    for left in ["そうじき", "そう時期", "ていすう", "定数", "へんかんする"] {
+        let ctx = Context::new().with_left_text(left);
+        for (reading, golds) in CASES {
+            for gold in golds {
+                let (a, b) = (
+                    conv.align(reading, &ctx, gold),
+                    over.align(reading, &ctx, gold),
+                );
+                for (x, y) in [(&a.top1, &b.top1), (&a.gold, &b.gold)] {
+                    if let (Some(x), Some(y)) = (x, y) {
+                        assert_eq!(x.bos.right_id, y.bos.right_id, "{left} {reading} {gold}");
+                        assert_eq!(x.bos.extra, y.bos.extra, "{left} {reading} {gold}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 0);
 }

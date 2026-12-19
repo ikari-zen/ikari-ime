@@ -48,7 +48,6 @@ pub use options::{
     NumeralCounterRule, NumeralCoverRule, VolitionalRule,
 };
 #[cfg(feature = "dev-knobs")]
-#[cfg(feature = "dev-knobs")]
 pub use overrides::OverrideError;
 pub use segment::{
     SegmentChoice, SegmentCommit, SegmentError, SegmentLayout, SegmentSpan, Segmented,

@@ -6,6 +6,8 @@
 //! `{"line": n, "reading", "surface", "left_id", "right_id", "pos_id", "status": "unique" | "not_found" | "ambiguous",
 //! "dict", "index", "excluded", "candidates": [{"dict", "index"}]}`。
 //! `dict` と `index` は unique のときだけ（それ以外は null）、`candidates` は ambiguous のときだけ（それ以外は空）。
+//! `reading` は正規化せずに辞書の読みと照合する。`ikari-eval align` の出力の reading をそのまま使う
+//! （手書きのカタカナなどは not_found になる）。
 //! `excluded` が真の行は除外済み（`IME_EXCLUDED`）で、学習の対象外。解決するのはシステム辞書（slot 0）の行だけ。
 
 use std::collections::HashMap;

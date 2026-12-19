@@ -44,7 +44,7 @@ pub use dict::{
 };
 #[cfg(feature = "dev-knobs")]
 pub use dict::{
-    HintOutcome, KeyLookup, KeyResolution, PenaltyOverrides, TargetError, WordKey,
+    HintOutcome, KeyLookup, KeyResolution, NotSystemSlot, PenaltyOverrides, TargetError, WordKey,
     penalty_for_target_total,
 };
 pub use emoji::{EMOJI_TSV_FILE_NAME, EmojiError, EmojiTable};

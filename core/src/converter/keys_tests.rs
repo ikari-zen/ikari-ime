@@ -169,6 +169,12 @@ fn duplicate_key_is_ambiguous_and_never_picks_one() {
     let l = conv.resolve_key(&k);
     assert_eq!(l.resolution, KeyResolution::Ambiguous(vec![id(3), id(4)]));
     assert!(!l.excluded);
+    // 同じキーの行を指す正しいヒントでも、黙って Unique にしない
+    for hint in [3, 4] {
+        let l = conv.resolve_with_hint(&k, Some((0, hint)), true);
+        assert_eq!(l.resolution, KeyResolution::Ambiguous(vec![id(3), id(4)]));
+        assert_eq!(l.hint, HintOutcome::Rejected);
+    }
     // ヒントが外れていても同じ
     let l = conv.resolve_with_hint(&k, Some((0, 5)), true);
     assert_eq!(l.resolution, KeyResolution::Ambiguous(vec![id(3), id(4)]));

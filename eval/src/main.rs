@@ -619,9 +619,10 @@ fn run_align(args: AlignArgs) -> Result<ExitCode, Box<dyn Error>> {
     let overridden = match &args.overrides {
         None => None,
         Some(path) => {
-            let rows = load_key_rows(&read_file(path)?, true)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            let (overrides, summary) = build_overrides(&setup.converter, &rows)
+            let content = read_file(path)?;
+            let rows =
+                load_key_rows(&content, true).map_err(|e| format!("{}: {e}", path.display()))?;
+            let (overrides, summary) = build_overrides(&setup.converter, &rows, path, &content)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             Some((setup.converter.with_penalty_overrides(overrides), summary))
         }

@@ -26,7 +26,10 @@ pub enum OverrideError {
 impl fmt::Display for OverrideError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OverrideError::NotFound => write!(f, "key not found in the system dictionary"),
+            OverrideError::NotFound => write!(
+                f,
+                "key not found in the system dictionary (reading is matched as is: use the reading from the align output)"
+            ),
             OverrideError::Ambiguous(ids) => {
                 write!(f, "key matches {} rows: {ids:?}", ids.len())
             }

@@ -29,8 +29,9 @@
 //! `--overrides <tsv>`（列: reading, surface, left_id, right_id, pos_id, target_total）: 辞書を作り直さずに、行ごとの総額
 //! （cost + penalty）を上書きして align する。penalty = target_total − cost（負も可。i16 に収まらない、除外の印と同じ値になる、
 //! 除外済みの行、キーが見つからない・複数に当たる、同じ行が 2 回、は行番号つきで止める）。上書きは `cost`・文脈解析に影響しない。
-//! 上書きがあるときだけ、メタ行に `"overrides": {"rows", "applied", "penalty_positive", "penalty_negative", "penalty_zero"}` が付く。
+//! 上書きがあるときだけ、メタ行に `"overrides": {"file"（basename）, "content_fnv1a64"（ファイル内容の FNV-1a 64。16 進）, "rows", "penalty_positive", "penalty_negative", "penalty_zero"}` が付く。
 //! 上書きなしの出力は従来と完全に同じ。
+//! `reading` は正規化せずに辞書の読みと照合する。`align` の出力の reading をそのまま使う（手書きのカタカナなどは not found になる）。
 //! TODO（項目 2: dict-builder の書き戻しのあと）: 同じ総額で再ビルドした辞書との突き合わせテストを足す。
 //!
 //! `top1` はラティスの 1 位（候補にできる経路の最小。Ranker・LM・Rewriter の前。画面の 1 位ではない）。
@@ -39,10 +40,12 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Write};
+use std::path::Path;
 
 use ikari_core::{
     AlignReport, AlignStatus, Context, Converter, PathReport, PenaltyOverrides, WordKey,
 };
+use ikari_dict_format::Fnv1a64;
 use serde_json::{Value, json};
 
 use crate::resolve_keys::KeyRow;
@@ -210,13 +213,15 @@ pub fn report_json(id: &str, r: &AlignReport) -> Value {
     })
 }
 
-/// `--overrides` の読み込みの結果の件数（メタ行に出す）
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// `--overrides` の読み込みの結果（メタ行に出す）
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OverrideSummary {
-    /// 入力の行数（コメントと空行を除く）
+    /// 上書きファイルのファイル名（basename のみ。フルパスは書かない）
+    pub file: String,
+    /// 上書きファイルの内容の FNV-1a 64
+    pub content_fnv1a64: u64,
+    /// 上書きした語の数 = 入力の行数（コメントと空行を除く。重複は止めるので同じ）
     pub rows: usize,
-    /// 上書きした語の数（重複は止めるので `rows` と同じ）
-    pub applied: usize,
     pub penalty_positive: usize,
     pub penalty_negative: usize,
     pub penalty_zero: usize,
@@ -239,12 +244,23 @@ impl fmt::Display for OverrideLineError {
 impl std::error::Error for OverrideLineError {}
 
 /// 入力の各行（キーと目標の総額）を、システム辞書の行の penalty の上書きにする。1 行でも失敗したら止める
+/// `path` はメタ行に basename だけを出し、`content`（ファイルの内容）の FNV-1a 64 を印にする
 pub fn build_overrides(
     converter: &Converter,
     rows: &[KeyRow],
+    path: &Path,
+    content: &str,
 ) -> Result<(PenaltyOverrides, OverrideSummary), OverrideLineError> {
     let mut overrides = PenaltyOverrides::new();
-    let mut summary = OverrideSummary::default();
+    let mut hasher = Fnv1a64::new();
+    hasher.update(content.as_bytes());
+    let mut summary = OverrideSummary {
+        file: path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        content_fnv1a64: hasher.finish(),
+        ..OverrideSummary::default()
+    };
     let mut first_line: HashMap<WordKey, usize> = HashMap::new();
     for row in rows {
         let fail = |message: String| OverrideLineError {
@@ -260,11 +276,12 @@ pub fn build_overrides(
         if let Some(prev) = first_line.insert(row.key.clone(), row.line) {
             return Err(fail(format!("same key as line {prev}")));
         }
-        if overrides.insert(id, penalty).is_some() {
-            return Err(fail(format!("row {id:?} is overridden twice")));
+        match overrides.insert(id, penalty) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(fail(format!("row {id:?} is overridden twice"))),
+            Err(e) => return Err(fail(e.to_string())),
         }
         summary.rows += 1;
-        summary.applied += 1;
         match penalty.cmp(&0) {
             std::cmp::Ordering::Greater => summary.penalty_positive += 1,
             std::cmp::Ordering::Less => summary.penalty_negative += 1,
@@ -277,8 +294,9 @@ pub fn build_overrides(
 /// メタ行に付ける、上書きの件数
 pub fn overrides_json(s: &OverrideSummary) -> Value {
     json!({
+        "file": s.file,
+        "content_fnv1a64": format!("{:#018x}", s.content_fnv1a64),
         "rows": s.rows,
-        "applied": s.applied,
         "penalty_positive": s.penalty_positive,
         "penalty_negative": s.penalty_negative,
         "penalty_zero": s.penalty_zero,
@@ -453,12 +471,18 @@ mod tests {
 
         // 瀕死を総額 -50 にする（負の総額。penalty -250）、品詞は総額 100 のまま（penalty 0）
         let rows = rows_of("ひんし\t瀕死\t1\t1\t0\t-50\nひんし\t品詞\t1\t1\t0\t100\n");
-        let (o, summary) = build_overrides(&conv, &rows).unwrap();
+        let body = "ひんし\t瀕死\t1\t1\t0\t-50\nひんし\t品詞\t1\t1\t0\t100\n";
+        let content = format!("{OVERRIDE_HEADER}\n{body}");
+        let (o, summary) =
+            build_overrides(&conv, &rows, Path::new("/some/dir/ov.tsv"), &content).unwrap();
+        let mut h = Fnv1a64::new();
+        h.update(content.as_bytes());
         assert_eq!(
             summary,
             OverrideSummary {
+                file: "ov.tsv".to_owned(),
+                content_fnv1a64: h.finish(),
                 rows: 2,
-                applied: 2,
                 penalty_positive: 0,
                 penalty_negative: 1,
                 penalty_zero: 1
@@ -467,6 +491,12 @@ mod tests {
         let over = conv.with_penalty_overrides(o);
         let out = run_align(&over, Some(&summary));
         assert_eq!(out[0]["meta"]["overrides"]["rows"], 2);
+        assert_eq!(out[0]["meta"]["overrides"]["file"], "ov.tsv");
+        assert_eq!(
+            out[0]["meta"]["overrides"]["content_fnv1a64"],
+            format!("{:#018x}", h.finish())
+        );
+        assert!(out[0]["meta"]["overrides"].get("applied").is_none());
         assert_eq!(out[0]["meta"]["overrides"]["penalty_negative"], 1);
         assert_eq!(out[1]["top1"]["surface"], "瀕死");
         assert_eq!(out[1]["diff"], 0);
@@ -495,7 +525,7 @@ mod tests {
         for (body, line, word) in cases {
             // 1 行目はヘッダ、2 行目は成功する行
             let rows = rows_of(&format!("ひんし\t瀕死\t1\t1\t0\t10\n{body}"));
-            let e = build_overrides(&conv, &rows).unwrap_err();
+            let e = build_overrides(&conv, &rows, Path::new("x.tsv"), "").unwrap_err();
             assert_eq!(e.line, line, "{body}");
             assert!(e.message.contains(word), "{}", e.message);
         }

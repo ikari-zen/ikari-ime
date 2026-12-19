@@ -10,7 +10,8 @@
 
 use super::{Dictionary, IME_EXCLUDED, SYSTEM_SLOT, WordEntry, WordId};
 
-/// 辞書の行を値で決めるキー。`reading` は辞書の読み（正規化済みのひらがな。ラティスのノードの読みと同じ）
+/// 辞書の行を値で決めるキー。`reading` は辞書の読み（正規化済みのひらがな。ラティスのノードの読みと同じ）。
+/// 正規化はしないので、`align` の出力の reading をそのまま使う（手書きのカタカナなどは `NotFound` になる）
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WordKey {
     pub reading: String,
@@ -96,7 +97,8 @@ pub(crate) fn resolve_key(dict: &dyn Dictionary, key: &WordKey) -> KeyLookup {
 }
 
 /// `hint`（`(dict, index)`）を近道に使って引く。近道が使えるのは、`system_dict_id_matches`（system_dict_id が一致）で、
-/// `hint.0` がシステム辞書の slot で、その index の行のキーが一致するときだけ。そうでなければキーで引き直す
+/// `hint.0` がシステム辞書の slot で、その index の行のキーが一致し、かつキーに当たる行がその 1 つだけのときだけ。
+/// そうでなければキーで引き直す（同じキーの行が複数あれば `Ambiguous`）
 pub(crate) fn resolve_with_hint(
     dict: &dyn Dictionary,
     key: &WordKey,
@@ -111,10 +113,17 @@ pub(crate) fn resolve_with_hint(
             dict: hint_dict,
             index: hint_index,
         };
-        // 読みは entry から取れないので、同じ読みの行の中にあるかで確かめる
+        // 読みは entry から取れないので、同じ読みの行の中にあるかで確かめる。
+        // 同じキーの行が 2 つ以上あるときは、ヒントが指していても Ambiguous にする（黙って Unique にしない）
         let mut same_reading = false;
-        dict.lookup_exact(&key.reading, &mut |e| same_reading |= e.id == id);
-        if same_reading && dict.entry(id).is_some_and(|e| key.matches_entry(&e)) {
+        let mut matching = 0usize;
+        dict.lookup_exact(&key.reading, &mut |e| {
+            same_reading |= e.id == id;
+            if e.id.dict == SYSTEM_SLOT && key.matches_entry(&e) {
+                matching += 1;
+            }
+        });
+        if same_reading && matching == 1 && dict.entry(id).is_some_and(|e| key.matches_entry(&e)) {
             return unique(dict, id, HintOutcome::Used);
         }
     }
