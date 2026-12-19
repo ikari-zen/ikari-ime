@@ -41,16 +41,16 @@ const ABR_MIRROR_BASE: &str =
 const ZENZ_URL: &str =
     "https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/main/ggml-model-Q5_K_M.gguf";
 
-// sha256（ダウンロードしたファイルと、展開したあとのファイル。2026-10-12 に手元の data/raw/ から取った）
-const SHA_SMALL_LEX_ZIP: &str = "b578ac9545899783d5d7e30d5d78d5d9dcf40b36965d4af0663ec2eb041c1093";
-const SHA_CORE_LEX_ZIP: &str = "a2b39e1572adab08a649b1390b134517adc55f1d733c59358b113298788bf31c";
+// sha256（ダウンロードしたファイルと、展開したあとのファイル。small / core / notcore は 20261015 を 2026-12-19 に取得して測った。matrix は 2026-10-12 に手元の data/raw/ から取った（20261015 の matrix.def もバイト単位で同一））
+const SHA_SMALL_LEX_ZIP: &str = "e14eb78decd7b059218735738a626c618388da3f1faedb62e5509a1ca1657041";
+const SHA_CORE_LEX_ZIP: &str = "32c1dc51db66218fdd68975ec3ecbd806628bc1f027ba4834baabd548fae2bae";
 const SHA_NOTCORE_LEX_ZIP: &str =
-    "a15edc5193b42acfebdc220825d8c7edf0059bf950169d09bcdf6c426a81ecd1";
+    "b9e980a75a7d6500782bddd5ed661c389ed9ac165c582fb16d1b0bafcae0d53b";
 const SHA_MATRIX_ZIP: &str = "3ccaed582481b31be170c7200cf1cb2856f2d14c2fa601b3692d97dbad5a3bd1";
-const SHA_SMALL_LEX_CSV: &str = "6cc54808a2359b48fe15105814ca3352dceb4c25305f6956b7a104f7f6611f00";
-const SHA_CORE_LEX_CSV: &str = "3a3c4b68cf0b64893dff6cc14ba690d79a99fefe1564dd751a418317db2e148d";
+const SHA_SMALL_LEX_CSV: &str = "dfe6480f7264bf8a9810aeec29d0e7da571e46316532526e24e80970c71314fd";
+const SHA_CORE_LEX_CSV: &str = "2363bc166a99b6bba726f235ef947469ae840912721c9a15e0019fb8ed7730b6";
 const SHA_NOTCORE_LEX_CSV: &str =
-    "6237df5751fea79e638dba54d088520ec3e2386209971e737c6ecc5d69f24950";
+    "1a5a87ec05d2839aaef91b52b16ed7006423990ed42f23305817391813ec6857";
 const SHA_MATRIX_DEF: &str = "b20e0da1ed5472e0be2e5cb3c716672fd788e1701e08d54624b58ba52d73d927";
 const SHA_CHIVE_TAR: &str = "885c7db3b8cd8ad1311ac32eafc874007f45010791b3c1f1e934a2aa0c7d22b0";
 const SHA_CHIVE_TXT: &str = "bd1807016d6bf1813021bc9f12b32e71a2ff1121b1fefe0b1b55ddab345503e0";

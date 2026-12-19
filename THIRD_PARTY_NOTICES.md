@@ -8,9 +8,9 @@
 
 - **ライセンス**: Apache License 2.0
 - **著作権**: Copyright (c) 2017-2023 Works Applications Co., Ltd.
-- **説明**: 日本語形態素解析器Sudachi用の辞書。このプロジェクトでは、バージョン 20260723 のSmall Lex、Core Lex、NotCore Lex（Full。ADR 0012）を使用しています。
+- **説明**: 日本語形態素解析器Sudachi用の辞書。このプロジェクトでは、バージョン 20261015 のSmall Lex、Core Lex、NotCore Lex（Full。ADR 0012）を使用しています。
 - **出典**: http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw/
-- **使用方法**: リポジトリには元データ（`small_lex.csv`、`core_lex.csv`、`notcore_lex.csv`、`matrix.def`）およびビルド済み辞書を含めません。開発時は `scripts/fetch-data.sh` で `data/raw/sudachi-20260723/` に配置し、`dict-builder` で `grammar.bin` と `system.dict` を生成します。ビルド済み配布物（通常版・オフライン版。ADR 0080。パッケージ組み込みと版分けの UI はレーン 3〜6 未実装のため詳細は**未定**）では、ビルド済みの `grammar.bin` と `system.dict` をアプリ内の同梱場所（そばに `NOTICE.txt` と `licenses/` を配置。元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）に同梱する方針です。なお `system.dict` は Wikipedia 日本語版由来の一覧（`webwords`、CC BY-SA 4.0）を組み込んでいるため、`system.dict` ファイル単体は CC BY-SA 4.0（および SudachiDict・chiVe・ABR の各表示）に従います（ikari-ime 本体 Apache License 2.0 とは別ファイルであり、本体には及びません）。
+- **使用方法**: リポジトリには元データ（`small_lex.csv`、`core_lex.csv`、`notcore_lex.csv`、`matrix.def`）およびビルド済み辞書を含めません。開発時は `scripts/fetch-data.sh` で `data/raw/sudachi-20261015/` に配置し、`dict-builder` で `grammar.bin` と `system.dict` を生成します。ビルド済み配布物（通常版・オフライン版。ADR 0080。パッケージ組み込みと版分けの UI はレーン 3〜6 未実装のため詳細は**未定**）では、ビルド済みの `grammar.bin` と `system.dict` をアプリ内の同梱場所（そばに `NOTICE.txt` と `licenses/` を配置。元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）に同梱する方針です。なお `system.dict` は Wikipedia 日本語版由来の一覧（`webwords`、CC BY-SA 4.0）を組み込んでいるため、`system.dict` ファイル単体は CC BY-SA 4.0（および SudachiDict・chiVe・ABR の各表示）に従います（ikari-ime 本体 Apache License 2.0 とは別ファイルであり、本体には及びません）。
 
 詳細は [testdata/sudachi-mini/README.md](testdata/sudachi-mini/README.md) をご覧ください。
 

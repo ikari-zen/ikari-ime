@@ -7,7 +7,7 @@ IKARI_ROOT="$(cd "$IKARI_SCRIPTS_DIR/.." && pwd)"
 
 # ---- データの定数（取得、辞書のビルド、配置の各スクリプトが同じ値を使う） ----
 # モデルのファイル名は engine/src/lib.rs の MODEL_FILE_NAME と一致させる（scripts/check.sh が grep で確かめる）
-readonly SUDACHI_VERSION="20260723"
+readonly SUDACHI_VERSION="20261015"
 readonly SUDACHI_DIR_NAME="sudachi-$SUDACHI_VERSION"
 readonly CHIVE_NAME="chive-1.3-mc90"
 readonly ZENZ_MODEL_FILE="zenz-v3.2-small-Q5_K_M.gguf"

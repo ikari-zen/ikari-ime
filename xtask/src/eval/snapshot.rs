@@ -62,7 +62,7 @@ const SCENARIOS: [&str; 7] = [
     "it-pack",
 ];
 const CHIVE_TXT: &str = "data/raw/chive/chive-1.3-mc90/chive-1.3-mc90.txt";
-const SUDACHI_DIR: &str = "data/raw/sudachi-20260723";
+const SUDACHI_DIR: &str = "data/raw/sudachi-20261015";
 const CHIVE_POLICY: &str = "dict-builder/policy/chive.tsv";
 /// `cut -f` の指定（id kind context reading expected top1 rank）
 const CASE_COLUMNS: usize = 7;
