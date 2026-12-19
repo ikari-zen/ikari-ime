@@ -968,7 +968,7 @@ impl InputStateMachine {
                 if input.modifiers.shift {
                     self.previous_candidate()
                 } else {
-                    self.next_candidate()
+                    self.next_candidate_from_space()
                 }
             }
             KeyKind::Enter => self.commit_display(),
@@ -1072,6 +1072,34 @@ impl InputStateMachine {
             current,
             &self.settings,
         ))])
+    }
+
+    /// Space の次候補。一覧を隠している（確信が高い）ときは、一覧を出すと同時に 2 位へ進める。
+    /// 2 位がなければ、一覧だけを出す（1 位のまま）。↓ ↑ や数字キーは `reveal_candidates_if_hidden` のまま動かさない
+    fn next_candidate_from_space(&mut self) -> Vec<ShellAction> {
+        let hidden = self
+            .converting()
+            .is_some_and(|current| current.candidates_hidden);
+        if !hidden {
+            return self.next_candidate();
+        }
+        let has_second = self
+            .converting()
+            .is_some_and(|current| current.visible_count(self.page_size()) > 1);
+        if !has_second {
+            return self.reveal_candidates_if_hidden().unwrap_or_default();
+        }
+        if let InputState::Converting(current) = &mut self.state {
+            current.candidates_hidden = false;
+        }
+        let mut actions = self.select(1);
+        // 窓が閉じていたので、移動ではなく表示として出す
+        for action in &mut actions {
+            if let ShellAction::MoveSelection(model) = action {
+                *action = ShellAction::ShowCandidates(model.clone());
+            }
+        }
+        actions
     }
 
     fn next_candidate(&mut self) -> Vec<ShellAction> {
