@@ -13,11 +13,13 @@ mod system;
 mod word_key;
 
 pub use grammar_file::GrammarFile;
+#[cfg(feature = "dev-knobs")]
+pub use ikari_dict_format::{TargetError, penalty_for_target_total};
 pub use memory::{DenseGrammar, InMemoryDictionary};
 #[cfg(feature = "dev-knobs")]
 pub(crate) use overrides::OverridingDictionary;
 #[cfg(feature = "dev-knobs")]
-pub use overrides::{NotSystemSlot, PenaltyOverrides, TargetError, penalty_for_target_total};
+pub use overrides::{NotSystemSlot, PenaltyOverrides};
 pub use set::DictionarySet;
 pub(crate) use set::SYSTEM_SLOT;
 pub use system::{LoadedDict, SystemDictionary, open_dir};
