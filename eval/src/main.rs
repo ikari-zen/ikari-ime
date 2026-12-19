@@ -639,6 +639,7 @@ fn run_align(args: AlignArgs) -> Result<ExitCode, Box<dyn Error>> {
         setup.grammar_id,
         &input.cases,
         summary,
+        args.timing,
         &mut out,
     )?;
     Ok(ExitCode::SUCCESS)
