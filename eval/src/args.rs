@@ -52,7 +52,9 @@ pub(crate) struct AlignArgs {
     /// 列: reading, surface, left_id, right_id, pos_id, target_total。解決できない・曖昧・範囲外・除外済みは行番号つきで止める
     #[arg(long)]
     pub(crate) overrides: Option<PathBuf>,
-    /// 各行に `elapsed_us`（`Converter::align` 1 回の壁時計。マイクロ秒）、メタ行に `"timing": true` を足す
+    /// 各行に `elapsed_ns`（`Converter::align` 1 回の壁時計。ナノ秒）、メタ行に `"timing": true` を足す。
+    /// elapsed は align 全体（ラティス構築・analyze・top1 の A*・gold と competitor の DP。gold がラティスにないときは通常変換がもう 1 回入る）の合計なので、status 別に集計する。
+    /// 壁時計なので最初の数件（mmap のページフォルト）は捨てる。並列は TSV を分けた複数プロセスで測る
     #[arg(long)]
     pub(crate) timing: bool,
 }
