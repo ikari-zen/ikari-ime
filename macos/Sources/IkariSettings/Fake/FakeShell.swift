@@ -253,7 +253,7 @@ final class FakeShell: @unchecked Sendable {
             return wrap {
                 var reply = Ikari_Engine_V1_HelloReply()
                 reply.engineVersion = shellVersion
-                reply.dictLabel = "SudachiDict Core 20260723 (fake)"
+                reply.dictLabel = "SudachiDict Core 20261015 (fake)"
                 reply.lm = state.settings["engine.lm"] == "off" ? .lmDisabled : .lmReady
                 reply.lmDevice = state.lmDevice
                 reply.dictSource = state.dictSource

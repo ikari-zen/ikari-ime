@@ -16,7 +16,7 @@ use ikari_dict_format::VECTORS_FILE_NAME;
 
 const DEFAULT_UNK_POS: &str = "名詞,普通名詞,一般,*,*,*";
 const DEFAULT_UNK_COST: &str = "10000";
-const DEFAULT_LABEL: &str = "sudachi-core-20260723";
+const DEFAULT_LABEL: &str = "sudachi-core-20261015";
 
 /// SudachiDict の CSV から ikari-ime の辞書（grammar.bin と system.dict）を作る。
 #[derive(Parser, Debug)]
