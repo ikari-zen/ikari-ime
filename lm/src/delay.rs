@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::cancel::CancelToken;
 use crate::error::LmError;
-use crate::scorer::{LmDevice, LmLoader, LmScorer};
+use crate::scorer::{LmDevice, LmLoader, LmScorer, NormalizedRaw};
 
 /// 足した待ちを分ける区切りの数。decode の数（プロンプト 1 回 + 候補のバッチ 1 回。ADR 0074 §8.1）に合わせる
 pub const DELAY_STEPS: u32 = 2;
@@ -69,6 +69,18 @@ impl DelayedScorer {
         DelayedScorer { inner, delay }
     }
 
+    /// 実際にかかった時間 `actual` に応じて待つ。区切りの間で取り消しの印を見る
+    fn wait_after(&self, actual: Duration, cancel: &CancelToken) -> Result<(), LmError> {
+        let step = self.delay.added(actual) / DELAY_STEPS;
+        for _ in 0..DELAY_STEPS {
+            if cancel.is_cancelled() {
+                return Err(LmError::Cancelled);
+            }
+            std::thread::sleep(step);
+        }
+        Ok(())
+    }
+
     /// `loader` が返す scorer を包む loader
     pub fn wrap_loader(loader: LmLoader, delay: DebugInfer) -> LmLoader {
         if delay.is_noop() {
@@ -90,15 +102,34 @@ impl LmScorer for DelayedScorer {
     ) -> Result<Vec<f32>, LmError> {
         let started = Instant::now();
         let scores = self.inner.nll(prompt, candidates, cancel)?;
-        let added = self.delay.added(started.elapsed());
-        let step = added / DELAY_STEPS;
-        for _ in 0..DELAY_STEPS {
-            if cancel.is_cancelled() {
-                return Err(LmError::Cancelled);
-            }
-            std::thread::sleep(step);
-        }
+        self.wait_after(started.elapsed(), cancel)?;
         Ok(scores)
+    }
+
+    // 生の入力の 3 つの口も中継する（中継しないと、dev-knobs のビルドで生の入力が全部誤りになる。ADR 0088 §3）。
+    // 整える処理は待たない（LM 1 回の時間の外。ADR 0088 §7 の 3）。待つのは採点だけ
+    fn normalize_raw(
+        &mut self,
+        left_context: &str,
+        reading: &str,
+    ) -> Result<NormalizedRaw, LmError> {
+        self.inner.normalize_raw(left_context, reading)
+    }
+
+    fn nll_raw(
+        &mut self,
+        input: &NormalizedRaw,
+        candidates: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, LmError> {
+        let started = Instant::now();
+        let scores = self.inner.nll_raw(input, candidates, cancel)?;
+        self.wait_after(started.elapsed(), cancel)?;
+        Ok(scores)
+    }
+
+    fn call_note(&self) -> Option<String> {
+        self.inner.call_note()
     }
 
     fn device(&self) -> LmDevice {
@@ -195,6 +226,95 @@ mod tests {
         let started = Instant::now();
         assert_eq!(s.nll("p", &cands(), &token), Err(LmError::Cancelled));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// 生の入力の 3 つの口を持つ偽の scorer
+    struct Raw;
+
+    impl LmScorer for Raw {
+        fn nll(
+            &mut self,
+            _prompt: &str,
+            _candidates: &[String],
+            _cancel: &CancelToken,
+        ) -> Result<Vec<f32>, LmError> {
+            Err(LmError::Inference("not used".to_owned()))
+        }
+
+        fn normalize_raw(&mut self, left: &str, reading: &str) -> Result<NormalizedRaw, LmError> {
+            Ok(NormalizedRaw {
+                left_context: format!("n:{left}"),
+                reading: format!("n:{reading}"),
+            })
+        }
+
+        fn nll_raw(
+            &mut self,
+            _input: &NormalizedRaw,
+            candidates: &[String],
+            _cancel: &CancelToken,
+        ) -> Result<Vec<f32>, LmError> {
+            Ok(vec![2.0; candidates.len()])
+        }
+
+        fn call_note(&self) -> Option<String> {
+            Some("ok".to_owned())
+        }
+    }
+
+    #[test]
+    fn the_wrapper_forwards_the_raw_methods() {
+        let mut s = DelayedScorer::new(Box::new(Raw), DebugInfer::default());
+        let n = s.normalize_raw("a", "b").unwrap();
+        assert_eq!(n.left_context, "n:a");
+        assert_eq!(n.reading, "n:b");
+        let out = s.nll_raw(&n, &cands(), &CancelToken::new()).unwrap();
+        assert_eq!(out, vec![2.0, 2.0]);
+        assert_eq!(s.call_note(), Some("ok".to_owned()));
+    }
+
+    #[test]
+    fn raw_scoring_waits_but_normalizing_does_not() {
+        let extra = Duration::from_millis(40);
+        let mut s = DelayedScorer::new(
+            Box::new(Raw),
+            DebugInfer {
+                scale: MIN_SCALE,
+                extra,
+            },
+        );
+        let started = Instant::now();
+        let n = s.normalize_raw("a", "b").unwrap();
+        assert!(started.elapsed() < extra);
+        let started = Instant::now();
+        s.nll_raw(&n, &cands(), &CancelToken::new()).unwrap();
+        assert!(started.elapsed() >= extra);
+    }
+
+    #[test]
+    fn a_cancelled_token_stops_the_raw_wait() {
+        let mut s = DelayedScorer::new(
+            Box::new(Raw),
+            DebugInfer {
+                scale: MIN_SCALE,
+                extra: Duration::from_secs(60),
+            },
+        );
+        let token = CancelToken::new();
+        token.cancel();
+        let n = NormalizedRaw::default();
+        assert_eq!(s.nll_raw(&n, &cands(), &token), Err(LmError::Cancelled));
+    }
+
+    #[test]
+    fn a_scorer_without_raw_input_stays_an_error_through_the_wrapper() {
+        let mut s = DelayedScorer::new(Box::new(Fixed(Duration::ZERO)), DebugInfer::default());
+        assert!(s.normalize_raw("a", "b").is_err());
+        assert!(
+            s.nll_raw(&NormalizedRaw::default(), &cands(), &CancelToken::new())
+                .is_err()
+        );
+        assert_eq!(s.call_note(), None);
     }
 
     #[test]

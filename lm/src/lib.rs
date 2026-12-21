@@ -20,6 +20,9 @@ mod profile;
 mod prompt;
 mod ranker;
 mod scorer;
+#[cfg(feature = "dev-knobs")]
+#[doc(hidden)]
+pub mod timing_log;
 pub mod trace;
 
 #[cfg(feature = "llama")]
