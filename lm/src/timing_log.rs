@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-/// 書き出し先の基の名前を渡す環境変数（`xtask` の `DEV_STRINGS` の印と同じ名前）
+/// 書き出し先の基の名前を渡す環境変数（feature `dev-knobs` だけ。`xtask` の `DEV_STRINGS` の印と同じ名前）
 pub const TIMING_LOG_ENV: &str = "IKARI_LM_TIMING_LOG";
 /// 回ごとの記録の拡張子
 const TSV_EXT: &str = "tsv";
