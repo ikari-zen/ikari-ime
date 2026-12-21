@@ -16,6 +16,7 @@ mod docs;
 mod frameworks;
 mod installer;
 mod product;
+mod public_clone;
 mod record;
 mod supply;
 
@@ -137,6 +138,7 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
     supply::net_crates(root, supply::Edition::Offline)?;
     supply::actions_pinned(root)?;
     supply::nuget_locked(root)?;
+    public_clone::run(root)?;
     product::crt_static(root)?;
     product::dev_knobs_wiring(root)?;
     product::startup_hook_off(root)?;
