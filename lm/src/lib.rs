@@ -37,6 +37,8 @@ pub use profile::{
 pub use prompt::{PromptInput, build_prompt, build_prompt_for, tail_chars};
 pub use ranker::{LmStats, LmTimings, ZenzRanker};
 pub use scorer::{LmDevice, LmLoader, LmScorer};
+#[cfg(feature = "dev-knobs")]
+pub use scorer::{LmInput, NormalizedRaw};
 pub use trace::LmTrace;
 
 #[cfg(feature = "llama")]

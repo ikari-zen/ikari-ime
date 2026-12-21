@@ -198,6 +198,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl ZenzRanker {
+    /// `new` と同じで、scorer に渡す入力の種類を選ぶ（ADR 0088 §3。feature `dev-knobs` だけ）。
+    /// 契約のスタブ: 今は `input` を使わず `new` と同じふるまい（生の入力の中継は後のレーンで入れる）
+    #[cfg(feature = "dev-knobs")]
+    pub fn with_input(loader: LmLoader, cfg: ZenzConfig, input: crate::scorer::LmInput) -> Self {
+        let _ = input;
+        Self::new(loader, cfg)
+    }
+
     /// ワーカースレッドを起動する。モデルは最初の要求で（`loader` により）読み込む。
     pub fn new(loader: LmLoader, cfg: ZenzConfig) -> Self {
         let shared = Arc::new(Shared {
