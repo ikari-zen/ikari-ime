@@ -242,7 +242,7 @@ fn head_commit(root: &Path) -> Result<String, Failure> {
 }
 
 fn now(format: &str) -> String {
-    jiff::Zoned::now().strftime(format).to_string()
+    jiff::ZonedDateTime::now().strftime(format).to_string()
 }
 
 impl Snapshot {

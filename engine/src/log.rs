@@ -518,9 +518,9 @@ fn system_time_millis(t: SystemTime) -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn zoned(millis: u64) -> Option<jiff::Zoned> {
+fn zoned(millis: u64) -> Option<jiff::ZonedDateTime> {
     let ts = Timestamp::from_millisecond(i64::try_from(millis).ok()?).ok()?;
-    Some(ts.to_zoned(TimeZone::system()))
+    Some(ts.to_zoned_datetime(TimeZone::system()))
 }
 
 /// `millis` の次のローカルの日付が始まる時刻（ミリ秒）。取れなければ 24 時間後
@@ -531,7 +531,7 @@ fn next_local_midnight(millis: u64) -> u64 {
                 .date()
                 .tomorrow()
                 .ok()?
-                .to_zoned(z.time_zone().clone())
+                .to_zoned_datetime(z.time_zone().clone())
                 .ok()?;
             u64::try_from(next.timestamp().as_millisecond()).ok()
         })
