@@ -643,3 +643,81 @@ fn a_grammar_without_the_pack_parts_of_speech_only_warns() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("語彙集"), "{warnings:?}");
 }
+
+/// ADR 0088 §6.2: `LmScorer` から組んだ `LmParts` を `Reuse.lm` に渡すと、その採点で並べ替わる（既定の Prompt の経路）
+#[cfg(feature = "dev-knobs")]
+mod parts_from_scorer {
+    use ikari_lm::{CancelToken, LmError, LmInput, LmLoader, LmScorer, ZenzConfig};
+
+    use super::*;
+
+    /// 「瀕死」だけを良い（NLL が小さい）と採点する偽の scorer。生の入力は受けない（既定の口のまま）
+    struct Prefers;
+
+    impl LmScorer for Prefers {
+        fn nll(&mut self, _: &str, c: &[String], _: &CancelToken) -> Result<Vec<f32>, LmError> {
+            Ok(c.iter()
+                .map(|s| if s == "瀕死" { 0.0 } else { 20.0 })
+                .collect())
+        }
+    }
+
+    fn loader() -> LmLoader {
+        Arc::new(|| Ok(Box::new(Prefers)))
+    }
+
+    fn config() -> ZenzConfig {
+        ZenzConfig {
+            alpha: 1.0,
+            max_total: 1_000_000,
+            budget: Duration::from_secs(10),
+            ..ZenzConfig::default()
+        }
+    }
+
+    fn top(stack: &Stack) -> String {
+        let mut conv = stack.converter.convert("ひんし", &Context::new());
+        conv.page(0).unwrap().candidates[0].surface.clone()
+    }
+
+    #[test]
+    fn parts_passed_through_reuse_rank_candidates() {
+        let paths = StackPaths {
+            // 読み込みは Reuse の部品が肩代わりするので、このパスは開かれない
+            lm_model: Some(PathBuf::from("/nonexistent.gguf")),
+            ..Default::default()
+        };
+        // 辞書だけなら「品詞」が 1 位
+        let (d, g) = mock();
+        let base = assemble(
+            StackInputs::new(d, g),
+            &StackPaths::default(),
+            &eval_opts(RankerSet::Cost),
+        )
+        .unwrap();
+        assert_eq!(top(&base), "品詞");
+
+        let parts = parts_from_scorer(loader(), config(), LmInput::Prompt);
+        let handle = Arc::clone(&parts.1);
+        let reuse = Reuse {
+            lm: Some(parts),
+            ..Default::default()
+        };
+        let (d, g) = mock();
+        let stack = assemble_with(
+            StackInputs::new(d, g),
+            &paths,
+            &eval_opts(RankerSet::Full),
+            &reuse,
+        )
+        .unwrap();
+        assert!(stack.lm.is_some() && stack.lm_ranker.is_some());
+        assert_eq!(top(&stack), "瀕死");
+        let stats = handle.stats();
+        assert!(stats.calls >= 1, "{stats:?}");
+        assert!(handle.is_loaded());
+        // 組み直しでも同じ部品を使い回せる
+        let again = Reuse::from_stack(&stack);
+        assert!(Arc::ptr_eq(&again.lm.unwrap().1, &handle));
+    }
+}
