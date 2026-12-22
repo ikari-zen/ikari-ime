@@ -40,7 +40,7 @@ prost = "0.14"
 prost-build = "0.14"
 protox = "0.10"
 # Win32 の生の FFI（名前付きパイプの OS 層。pipe/src/os/windows.rs。ADR 0040 §2.2）。features は使う crate が付ける
-windows-sys = "0.61"
+windows-sys = "0.101"
 
 ikari-dict-format = { path = "dict-format" }
 ikari-resource = { path = "resource" }
