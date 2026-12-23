@@ -247,6 +247,9 @@ pub struct ModelSpec {
 - 子は `--preset <ID>` から、檻役のコンテナの写しの場所（§7.2）を決めて読む（Sandbox の外の開発の起動だけ、自分の束の `../Resources/models/<ID>/`）。sha256 の照合は檻役が子を起こす前に行う（§7.2。子は照らし直さない）。
 - **`CageGpu` を `ComputeUnits { NeuralEngine, Gpu, Cpu }` に広げる**（Core ML の計算の装置の指定「CPU と Neural Engine」「CPU と GPU」「CPU だけ」に対応。zenz は `Gpu`・`Cpu` だけを使う）。檻役の取り決めの版を上げる。
 - **檻役は、`Preset` の起動の要求のたびに、子を起こす前に写しを用意して照らす**（§7.2）。失敗したら子を起こさず、返事の新しい語 `model-unavailable` を返す。檻役の取り決めの版は、契約のコミットの版 2 に含める（まだ main に無いので、版を分けない）。最初の写し（約 130 MB）と照合で起動の返事が遅れるので、起動の返事の締め切り（今は 5 秒）を `Preset` で足りるか S5 で測る（足りなければ `Preset` だけ別の締め切り）。
+  - **契約（PR #738）で決めた**: `Preset` の起動の返事の締め切りは別の定数 `PRESET_LAUNCH_REPLY_DEADLINE`（**暫定 30 秒**。S5 で決める。使うのはレーン A）。親が締め切りで諦めたあとも檻役が写しを続けたときの一時の名前は、§7.2 の 4（次の起動で消す）で片づける。
+  - 写しの場所の関数（檻役と子で共有。`host::container`）: `container_data_dir() -> io::Result<Option<PathBuf>>`。`Ok(None)` は Sandbox の外（束を直に読む。開発の起動）、`Err` は檻の中なのに場所を求められない（束に落とさず、子は `Failed { kind: Load }`）。形の判定は `data_dir_from_temp_dir()`（試験つきの純粋な関数）、場所は `preset_copy_dir()`（`<Data>/Library/Caches/ikari-models/<ID>/`）。confstr の呼び出しと檻の中かの見分けはレーン A。
+  - **檻役の断りは型で届く**: `CageClient::launch` は、檻役が `ok` でない返事をしたとき、`io::Error` の中身を `CageRefused { reply: Option<CageReply> }` にする（`CageRefused::of` で取り出す）。**`ModelUnavailable` を受けたら、装置を替えて試し直さず諦める**（`HostHealth` の `gave_up`。§8.3 の作り直しの時まで）。写しや照合の失敗は装置を替えても直らないため。
 - **子の環境は空のまま**（`lm/src/host/cage/spawn.rs` の「子の環境変数は固定の空」。ADR 0077 Q1 の条件 2）。Core ML に要る `CFFIXED_USER_HOME` は、子が起動の直後に自分で置く（§8.5。S1 で、無いと CPU だけでも読めないと分かった）。
 
 ### 8.2 採点（子との取り決め。版 3）
@@ -258,14 +261,22 @@ pub struct ModelSpec {
      - 先行計算の鍵は、送る 128 字（切ったあとの左文脈）と読み。
      - 採らない案: 親が 40 字に整えて送る（整えは reranker のコードで、エンジンに入れない）。親が切らずに送る（檻に入る文字が増える。§18）。
   2. `Ready` の装置を「**要求した装置**（`ComputeUnits`）と**実際の装置**（`LmDevice`: `Unknown・Cpu・Gpu・NeuralEngine`）」の 2 つにする（§0 の 16）。実際の装置は子が Core ML の計算の計画（`MLComputePlan`）の主な演算の割り当てで決め、判定できなければ `Unknown`。`gpu`（`GpuState`）は zenz の語として残す。
+  - **`Reply::Loaded`（契約 PR #738 で足した）**: 全部の形（L まで）の読み込みが済んだ知らせ。`Ready` のあとに 1 回だけ、入力を待たずに来る。`Ready` のあとには **`Loaded` か `Failed { id: 0, kind: Load }` のどちらか 1 枚**が来る。入力に結び付かないので `id` の欄を持たない（**要求の `id` は 1 から。0 は入力に結び付かない知らせに使う**）。zenz の子は送らない（`Ready` の時点で全部済んでいる）。全部の読み込みの締め切り（§8.3 の (2)）は、親が `Loaded` を待って計る。
   3. **`Ready` は「M の形の読み込みと温めが済んだ」時点で返す**（冷えた Neural Engine で約 12 秒（静かなとき。§1.6）。準備の締め切り 60 秒に収まる）。L は同じ子の中で M のあとに裏で読む。L が読み終わるまで、L が要る長さの入力は**失敗に数えない返事**（新しい種類 `NotReady`）で返し、エンジンはその変換を LM なし（辞書の順）で返す。M で代わりに採点はしない（M の入力の長さを超える入力は M に入らない）。susanoo 側の段の決定（§1.6）と同じ形。
   4. **XL は 0.1.0 では読まない**（susanoo 側では「指定したときだけ読む」。S1 の例では一度も選ばれなかった。§1.5）。XL が要る長さの入力は、今の「読みが長すぎる」と同じ扱い（辞書の順）。指定して読む口は製品に出さない（開発の検証で使う）。
-  5. **読み手の誤りと返事の対応（案。採る）**。学習側の読み手の誤りは `Fallback(ReadingTooLong)`・`Input`（候補が 33 個以上、空の読み・表記）・`CoreMl`・`NonFinite`、まだ読んでいない形は `NotReady { Loading | NotRequested | Failed }`。子はこれを次の返事にする:
-     - `ReadingTooLong`、`NotReady(NotRequested)`（XL）→ **失敗に数えない返事**（辞書の順）。今の `NotReady` に理由（`Loading`・`TooLong`）を足すか、別の種類にするかは契約で決める（§17 の契約の項目）。
-     - `NotReady(Loading)` → `NotReady`。
-     - `NotReady(Failed)`（L の読み込みに失敗）・`CoreMl` → `Failed { kind: Inference }`（数える）。L の読み込みの失敗は、次の `Score` を待たず `Failed { kind: Load }` 相当で知らせる形も契約で決める。
-     - `NonFinite` → `Failed { kind: Inference }`（数える。点の壊れ）。
-     - `Input` → 親の誤り（候補は親が k = 32 で切り、空の読み・表記は親が送らない）。子は `Failed { kind: Inference }` を返すが、親の試験で起きないことを確かめる。
+  5. **読み手の誤りと返事の対応（契約 PR #738 で確定）**。学習側の読み手の誤りは `Fallback(ReadingTooLong)`・`Input`（候補が 33 個以上、空の読み・表記）・`CoreMl`・`NonFinite`、まだ読んでいない形は `NotReady { Loading | NotRequested | Failed }`。子はこれを次の返事にする。`NotReady` には理由 `NotReadyReason { Loading, TooLong, LoadFailed }` を付け、**どの理由も失敗に数えない**（辞書の順で返す）:
+
+     | 読み手 | 子の返事 | 親（監督） |
+     | --- | --- | --- |
+     | `NotReady(Loading)` | `NotReady(Loading)` | 数えない |
+     | `Fallback(ReadingTooLong)`、`NotReady(NotRequested)`（XL） | `NotReady(TooLong)` | 数えない |
+     | `NotReady(Failed)`（L の読み込みに失敗したあとの、L が要る入力） | `NotReady(LoadFailed)` | 数えない（入力ごとには数えない） |
+     | L の読み込みの失敗そのもの | `Ready` のあと、入力を待たず **`Failed { id: 0, kind: Load }` を 1 回** | 下の「L の読み込みの失敗」 |
+     | `CoreMl`、`NonFinite` | `Failed { kind: Inference }` | 数える（今の `record_failure`） |
+     | `Input` | `Failed { kind: Inference }` | 親の誤り（候補は親が k = 32 で切り、空の読み・表記は親が送らない）。親の試験で起きないことを確かめる |
+
+     - **L の読み込みの失敗**: 子は `Failed { id: 0, kind: Load }` を 1 回送る。監督（`HostScorer`）は**子を捨てて起こし直し**、**M の採点の成功では戻らない数**（`HostHealth.load_failures`）に数える。全部の読み込みの締め切り（§8.3 の (2)）を `Loaded` が来ないまま越えたときも同じに扱う。数え方は `record_failure` と同じ（Neural Engine・GPU の子は上限で CPU だけの子に切り替え、もう一度上限まで試す）。上限に達したら `gave_up`。
+       - 理由: L の失敗を入力ごとに数える（前の版の「`NotReady(Failed)` → `Failed { Inference }`（数える）」）と、M が生きている子を、長い読みを 3 回打つだけで諦める。逆に 1 回数えて使い続けると、次の M の成功で数が 0 に戻り、L の無い子を使い続ける。入力に結び付けない知らせにしたので、長い読みを打たなくても親が気づける。
      - score は `!Send` で、途中で止める口も締め切りも無い（§8.3 の「Core ML の採点は途中で止まらない」と同じ）。
 - **子の中のスレッド（基本の形）**: **読み込み専用のスレッド 1 つ + 採点のスレッド 1 つ**。読み込みのスレッドは M → L の順に読み、M を温めたら `Ready` を出し、L を読み終えたら採点のスレッドに渡す。採点のスレッドは標準入力からの要求を受け、入力の長さで形を選ぶ（L がまだなら `NotReady`）。
   - 理由: 1 つのプロセスの中で形ごとにスレッドを分けても、コンパイルが直列になり全体は短くならず、**M が最後まで待たされる**（§1.6。61.5 秒）。順に読めば M は約 12 秒で済む。
@@ -282,7 +293,7 @@ pub struct ModelSpec {
 
 - 要求の締め切り（30 秒）、取り消し（ADR 0074）は**今のまま**。
 - **Core ML の採点は途中で止まらない**（実験のブランチの採点は、始める前にだけ取り消しを見る）。取り消しは「次の要求を待たせない」ことにしかならず、取り消したあとの次の要求は前の採点が終わるまで待つ。その待ちを M10 で測る。
-- **締め切りを 2 つに分ける**（どちらも表の reranker の行に持つ）: (1) **準備の締め切り**（起動から M の `Ready` まで）。冷えた M は約 12 秒（静かなとき。§1.6。重なった中では 14〜24 秒）で、**暫定は今の 60 秒のまま**。(2) **全部の読み込みの締め切り**（L の読み込みが固まっていないかを見る。XL は読まない）。基準は M + L の約 36 秒（静かなとき）。**暫定（仮置き）は 300 秒のまま**とし、S2 と S1 の残り（檻の中、team の署名、OS の再起動のあと）の最悪の値の数倍に改める（重なった中では 2 倍ほどに延びた。§1.5）。越えたらその子を失敗に数えて起こし直す。
+- **締め切りを 2 つに分ける**（どちらも表の reranker の行に持つ）: (1) **準備の締め切り**（起動から M の `Ready` まで）。冷えた M は約 12 秒（静かなとき。§1.6。重なった中では 14〜24 秒）で、**暫定は今の 60 秒のまま**。(2) **全部の読み込みの締め切り**（L の読み込みが固まっていないかを見る。XL は読まない）。基準は M + L の約 36 秒（静かなとき）。**暫定（仮置き）は 300 秒のまま**とし、S2 と S1 の残り（檻の中、team の署名、OS の再起動のあと）の最悪の値の数倍に改める（重なった中では 2 倍ほどに延びた。§1.5）。越えたらその子を失敗に数えて起こし直す。親は `Loaded`（§8.2）が来るまでを計り、越えたら L の読み込みの失敗と同じに扱う（`load_failures`。§8.2 の 5。計時はレーン A。契約では `HostLimits::full_load_deadline`）。
 - 諦め: 今は連続 3 回の失敗でエンジンの再起動まで LM なし（`HostHealth::gave_up`）で、XPC のエンジンは長く生きるので、実質ずっと LM なしになる。reranker では**次のときに失敗の数え（`HostHealth`）を作り直す**: `engine.lm_compute` を切り替えたとき、諦めてから一定の時間がたったとき（時間は暫定、§11 の実測で決める）。
 - 途中で kill した子のコンパイルが無駄になり、次の子がまた最初からになるかは未確認（S2 で見る。なるなら、締め切りを越えるたびに読み込みが繰り返される）。
 - 装置の試し直し: 今の「GPU の子が続けて失敗したら CPU だけの子」と同じ形で、「`neural-engine`（または `gpu`）の子が続けて失敗したら `cpu` の子」。それでも失敗したら LM なし（`lm=failed`）。**zenz には落とさない**（製品に無い）。
@@ -459,6 +470,7 @@ ranker の設定のキー（`--ranker-config` と stack の kv。`git grep '"zen
 | ADR 0060、0071、0072、0076、0077 | 製品の macOS では自由指定と取得を出さない。0072 §6・0077 §3.2 の「モデルは fd で 1 つ」に、束の中のプリセットを ID で指す例外。装置の語。0077 Q1 の条件 2（子の環境は空）は変えない（子が自分で `CFFIXED_USER_HOME` を置く。§8.5）。0077 §5（コンテナを消す）の当て方は §7。Windows は変えない |
 | ADR 0065 | 自己診断の対象を reranker に |
 | ADR 0077 | §3.1 の檻役の役割に「`Preset` の起動の前に、表のモデルを自分のコンテナの決まった場所へ写して照らし、要らない写しとコンパイルの結果を消す」を足す（§7.2・§7.3）。判断（起動の時期、止める、諦める）は増えない。§5 の残る害に、写しの照合の窓とコンパイルの結果（§7.4）を足す。返事の語 `model-unavailable` |
+| `engine.proto`（ADR に無かった追加。契約 PR #738） | 失敗の理由の欄が無かったので、`HelloReply.lm_failure = 10` と `enum LmFailure { UNSPECIFIED, LM_FAILURE_MODEL_UNAVAILABLE }` を足した（追加だけ）。`ModelUnavailable`（§8.1）で諦めたときにエンジンが入れる（レーン B。`CageRefused` から取る）。`developer.lm_status` と案内の文は実装の PR で決める |
 | README（アンインストール）、プライバシーの説明 | 檻役のコンテナの場所と中身、消してよいこと（§7.5） |
 
 - **§0 の 1 の帰結（記録）**: 製品から zenz を外すので、ikari-reranker が使えないときに zenz へ戻る道が製品に無い。決定の材料になった比べ（`130m-r1` になる学習と zenz、書き戻した辞書、`eval/sets` の 6 セット、学習なし。2026-12-23）は、非公開の記録にある。全体の 1 位の数は zenz をわずかに下回り、セットによって上下した。数値を公開の文書に置けるかは §11 の未決と同じ。
@@ -515,7 +527,12 @@ ranker の設定のキー（`--ranker-config` と stack の kv。`git grep '"zen
   - 学習側の crate をそのまま使うか書き起こすかは、学習側に希望が無い（どちらでも固定の入力の点のビットの比べを持つ）。名前と製品の検査（§9。`susanoo` の語）から、**書き起こす**のを基本にする。
   - 誤りの対応は §8.2 の 5。score は `!Send`、途中で止める口も締め切りも無い。
 - **`stack`・`lm` の変更**（レーン A と N）: 実験のブランチの `build_susanoo` と `lm-susanoo` は持ち込まず、読み込みと採点を `ikari-lm` の `reranker` に書き起こし、子と `stack` の `lm-reranker` の両方から呼ぶ。エンジンの製品の経路は檻役の経路だけ。型と ranker の名前は N が先に改める（A は改めたあとの名前で書く）。
-- 共有する型（契約。レーンは変えない）: `ModelSpec` ほか（§6）、`host::proto` の `Score` の入力・`Ready` の装置・`NotReady`、`host::cage` の起動の要求・`ComputeUnits`・返事の `model-unavailable`・写しの場所の関数、`HostSpec`・`HostLimits`、stack の公開の設定とキー、`engine.proto` の `LmDevice`・要求の装置、エンジンの設定のキー、`Capabilities`。
+- 共有する型（契約。PR #738。レーンは変えない）: `ModelSpec` ほか（§6。`RerankerProfile` の `inputs_version`（入力の仕様の版。数だけ）と `left_send_chars`（暫定 128。§8.2））、`host::proto` の `Score` の入力・`Ready` の装置・`NotReady` と理由 `NotReadyReason`・`Loaded`、`host::cage` の起動の要求・`ComputeUnits`・返事の `ModelUnavailable`・`CageRefused`・`PRESET_LAUNCH_REPLY_DEADLINE`、`host::container` の写しの場所の関数（`container_data_dir`・`data_dir_from_temp_dir`・`preset_copy_dir`）、`HostSpec`・`HostLimits`（`full_load_deadline`）、stack の公開の設定とキー、`engine.proto` の `LmDevice`・要求の装置・`lm_failure`、エンジンの設定のキー、`Capabilities`。
+- **契約のあとの、各レーンへの残り**（PR #738 の「後続のレーンへの注意」と同じ）:
+  - **N**: `lm_keys` の名前を使って `zenz.*` を切り替える。`LmOverrides.compute` は今 `zenz.gpu` に写している（`stack/src/lib.rs` の `apply`）。`lm.model`、`ModelProfile`・`PromptFormat` の置き場所は触っていない。
+  - **A**: 子の `serve` は `ScoreInput::Raw` を断り、`ikari-lm-host` は `--preset` で読み込みの失敗を返す。`HostScorer::start` は `HostModel::Preset` を起動せず、`XpcCageClient::launch` は `CageModel::Preset` を断り、檻役は版 2 でも gguf の形しか受けない。まだ使っていないもの: `HostLimits.full_load_deadline`（`Loaded` が来ないまま越えたら L の読み込みの失敗として数え、子を起こし直す）、`PRESET_LAUNCH_REPLY_DEADLINE`、`CageReply::ModelUnavailable`（檻役が返すときは `CageRefused` で包まれて届く）。`container_data_dir()` は `Ok(None)` を返すスタブ（confstr、檻の中かの見分け、`Err` のときの `Failed { Load }` は A）。子が送るもの: M が済んだら `Ready`、そのあと `Loaded` か `Failed { id: 0, Load }` を 1 枚、要求には `NotReady { Loading, TooLong, LoadFailed }`。親の受け方は `Failed { 0, Load }` で起こし直し、`Loaded` は今は読み捨て（締め切りの計時を A が足す）。
+  - **B**: `engine.lm_compute` は読まれて `LmOverrides.compute` に入る（zenz の意味のまま）。proto の `requested_device`・`lm_requested_device`・`lm_failure` は今 `UNSPECIFIED`（B が入れる。`lm_failure = MODEL_UNAVAILABLE` は `CageRefused::of` で見分けて `gave_up` になったときに入れる）。値が誤りのときは既定に戻して 1 行記録する（殻は警告を出さない）。`MODEL_PRESETS`・`KNOWN_MODELS` は `MODELS` から作る写しなので、読み手を `MODELS` に移したら消す。`lm.model` の製品での扱い（0.1.0 で外す）も B。
+  - **C**: `cargo xtask model pack`・`stage` と `fetch` は今、誤りを返す（中身は C）。`build.sh` からはまだ呼ばれていない。`models_for` は `CoreMlReranker` の行だけを受け、`stage --id` も reranker の行の ID だけを受ける。
 - 順: S を最初に（§16 の順）。R → 0 → N → A・B・C は並べられる（`stack/src/lm.rs` と `lm/` は A だけ、`engine/` は B だけ、`xtask/` は C だけ）→ D → M（値の PR）。表の reranker の値は E2 と `pack` のあと。
 - Windows の経路は触らない（R の名前の置き換えと、`engine.lm_compute` への一本化だけ。§0 の 18）。Windows の設定画面（`windows/settings`）は Rust の「選べる値」を出すだけにし、C# に値の判断を足さない。Windows の VM で、`gpu`・`cpu` の切り替えで今と同じ動き（Vulkan と CPU）になることを確かめる（B のレーンの確認）。
 
