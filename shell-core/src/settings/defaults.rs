@@ -14,8 +14,19 @@ pub const KEY_ENGINE_PREFIX: &str = "engine.";
 pub const KEY_ENGINE_LM: &str = "engine.lm";
 pub const KEY_ENGINE_IDLE_UNLOAD_SECS: &str = "engine.idle_unload_secs";
 pub const KEY_ENGINE_LM_DEADLINE_MS: &str = "engine.lm_deadline_ms";
-/// 殻は値の検査だけする（設定の値としては持たない。エンジンが読む。ADR 0059 §2.5）
-pub const KEY_ENGINE_LM_GPU: &str = "engine.lm_gpu";
+/// LM の計算の装置。殻は値の検査だけする（設定の値としては持たない。エンジンが読む。ADR 0089 §8.6、§19 Q4。
+/// `engine.lm_gpu` を置き換えた。古いキーは読まない）
+pub const KEY_ENGINE_LM_COMPUTE: &str = "engine.lm_compute";
+/// `engine.lm_compute` の語（エンジンの `ComputeUnits::word` と同じ）。`neural-engine` は macOS だけ
+pub const VALUE_LM_COMPUTE_NEURAL_ENGINE: &str = "neural-engine";
+pub const VALUE_LM_COMPUTE_GPU: &str = "gpu";
+pub const VALUE_LM_COMPUTE_CPU: &str = "cpu";
+
+/// この OS の `engine.lm_compute` に書ける語か（エンジンの `parse_lm_compute` と同じ判断）
+pub fn lm_compute_word_is_valid(value: &str) -> bool {
+    let neural_engine = cfg!(target_vendor = "apple") && value == VALUE_LM_COMPUTE_NEURAL_ENGINE;
+    neural_engine || value == VALUE_LM_COMPUTE_GPU || value == VALUE_LM_COMPUTE_CPU
+}
 pub const KEY_ENGINE_CONVERT_WAIT_MS: &str = "engine.convert_wait_ms";
 pub const KEY_EMOJI_SHORTCODE: &str = "emoji.shortcode";
 pub const KEY_EMOJI_SHORTCODE_EXCLUDE: &str = "emoji.shortcode_exclude";

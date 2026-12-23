@@ -285,6 +285,9 @@ message LmNoticeRequest {
   bool lm_enabled = 1;
   ikari.engine.v1.LmState lm = 2;
   ikari.engine.v1.LmDevice device = 3;
+  // 要求した装置（HelloReply の lm_requested_device。ADR 0089 §8.3: 要求が Neural Engine で実際が CPU のときだけ案内する。
+  // 追加だけ。古い殻は UNSPECIFIED）
+  ikari.engine.v1.LmDevice requested_device = 4;
 }
 
 message IntRange {

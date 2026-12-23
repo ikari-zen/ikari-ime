@@ -24,6 +24,8 @@ const TEXT_UNAVAILABLE: &str = "使えない";
 
 const DEVICE_GPU: &str = "GPU";
 const DEVICE_CPU: &str = "CPU";
+/// 文言は案（表示はレーン B が要求と実際の 2 つに改める。ADR 0089 §0 の 16）
+const DEVICE_NEURAL_ENGINE: &str = "Neural Engine";
 
 /// 候補窓の下に出す 1 行。判定が不明（`Unspecified`）なら空（行を出さない）
 pub(super) fn lm_status_line(report: &LmReportInfo) -> String {
@@ -83,6 +85,7 @@ fn device_text(device: LmDeviceInfo) -> &'static str {
     match device {
         LmDeviceInfo::Gpu => DEVICE_GPU,
         LmDeviceInfo::Cpu => DEVICE_CPU,
+        LmDeviceInfo::NeuralEngine => DEVICE_NEURAL_ENGINE,
         LmDeviceInfo::Unspecified => "",
     }
 }

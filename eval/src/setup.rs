@@ -214,7 +214,7 @@ pub fn build(
             budget_ms: opts.lm_budget_ms,
             idle_unload_secs: None,
             idle_unload_gpu_secs: None,
-            gpu: None,
+            compute: None,
         },
         mode: AssemblyMode::Eval,
         no_analyzer: opts.no_analyzer,

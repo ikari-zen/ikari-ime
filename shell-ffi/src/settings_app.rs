@@ -148,6 +148,7 @@ fn lm_device_from_pb(value: i32) -> LmDeviceInfo {
     match engine::LmDevice::try_from(value) {
         Ok(engine::LmDevice::Cpu) => LmDeviceInfo::Cpu,
         Ok(engine::LmDevice::Gpu) => LmDeviceInfo::Gpu,
+        Ok(engine::LmDevice::NeuralEngine) => LmDeviceInfo::NeuralEngine,
         Ok(engine::LmDevice::Unspecified) | Err(_) => LmDeviceInfo::Unspecified,
     }
 }
@@ -436,6 +437,7 @@ mod tests {
             lm_enabled,
             lm: lm.into(),
             device: device.into(),
+            requested_device: engine::LmDevice::Unspecified.into(),
         })) else {
             panic!("expected text");
         };

@@ -6,6 +6,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use ikari_stack::lm_cage::ComputeUnits;
+
 use crate::model_select::ModelChoice;
 
 pub const SETTINGS_FILE_NAME: &str = "settings.tsv";
@@ -15,7 +17,8 @@ const SEPARATOR: char = '\t';
 const KEY_LM: &str = "engine.lm";
 const KEY_IDLE_UNLOAD_SECS: &str = "engine.idle_unload_secs";
 const KEY_LM_DEADLINE_MS: &str = "engine.lm_deadline_ms";
-const KEY_LM_GPU: &str = "engine.lm_gpu";
+/// 計算の装置（ADR 0089 §8.6、§19 Q4。`engine.lm_gpu` を置き換えた。古いキーは読まない）
+const KEY_LM_COMPUTE: &str = "engine.lm_compute";
 const KEY_CONVERT_WAIT_MS: &str = "engine.convert_wait_ms";
 const KEY_PACK_IT: &str = "dict.pack_it";
 const KEY_POSTAL_JAPANESE: &str = "postal.japanese";
@@ -38,8 +41,24 @@ pub const DEFAULT_UNICODE_NOTATION: bool = false;
 /// `date.weekday_dates` の既定（曜日の読みに直近の日付の候補を足す。#265）
 pub const DEFAULT_DATE_WEEKDAY_DATES: bool = false;
 
-/// `engine.lm_gpu` の既定（GPU があれば使う。なければ CPU。2026-11-14 ユーザー決定。ADR 0059 §2.5）
-pub const DEFAULT_LM_GPU: bool = true;
+/// この OS で `engine.lm_compute` に `neural-engine` を書けるか（Neural Engine は macOS の ikari-reranker だけ。
+/// ほかの OS では値を受けず（無視して既定）、殻も警告する）
+pub const LM_COMPUTE_NEURAL_ENGINE_AVAILABLE: bool = cfg!(target_vendor = "apple");
+
+/// `engine.lm_compute` の既定。macOS は Neural Engine（ADR 0089 §8.6）。ほかの OS（zenz）は GPU（今までの
+/// `engine.lm_gpu` の既定のオン。GPU があれば使う。なければ CPU。2026-11-14 ユーザー決定。ADR 0059 §2.5）。
+/// macOS の `lm-zenz` のビルドでは `NeuralEngine` は GPU のオンと同じ（`HostSpec::compute` の説明）
+pub const DEFAULT_LM_COMPUTE: ComputeUnits = if LM_COMPUTE_NEURAL_ENGINE_AVAILABLE {
+    ComputeUnits::NeuralEngine
+} else {
+    ComputeUnits::Gpu
+};
+
+/// `engine.lm_compute` の値を読む（この OS で使えない語は None）
+pub fn parse_lm_compute(value: &str) -> Option<ComputeUnits> {
+    ComputeUnits::from_word(value)
+        .filter(|c| *c != ComputeUnits::NeuralEngine || LM_COMPUTE_NEURAL_ENGINE_AVAILABLE)
+}
 
 /// モデルを GPU に載せているとき、`engine.idle_unload_secs` が設定ファイルに無い場合の解放までの秒数（30 分）。
 /// **計測なしの暫定値。ユーザー了承済み（2026-11-14）**（GPU の読み直しは N150 の VM で約 18 秒。ADR 0059）。CPU の既定（300 秒）は変えない
@@ -69,8 +88,8 @@ pub struct Settings {
     pub lm: Option<bool>,
     /// `engine.idle_unload_secs`（0 = 解放しない）
     pub idle_unload_secs: Option<u32>,
-    /// `engine.lm_gpu`（Vulkan のビルドだけで効く。読み取りは `lm_gpu_or_default`）
-    pub lm_gpu: Option<bool>,
+    /// `engine.lm_compute`（読み取りは `lm_compute_or_default`）
+    pub lm_compute: Option<ComputeUnits>,
     /// `engine.lm_deadline_ms`（書かれた値のまま。丸めは `lm_deadline_or_default`）
     pub lm_deadline_ms: Option<u32>,
     /// `engine.convert_wait_ms`（書かれた値のまま。丸めは `convert_wait_or_default`）
@@ -101,9 +120,9 @@ impl Settings {
         (secs != 0).then_some(secs)
     }
 
-    /// LM を GPU で動かすか（既定は真。GPU が使えない機械では、真でも CPU に落ちる）
-    pub fn lm_gpu_or_default(&self) -> bool {
-        self.lm_gpu.unwrap_or(DEFAULT_LM_GPU)
+    /// LM の計算の装置（既定は [`DEFAULT_LM_COMPUTE`]。zenz の GPU は、使えない機械では CPU に落ちる）
+    pub fn lm_compute_or_default(&self) -> ComputeUnits {
+        self.lm_compute.unwrap_or(DEFAULT_LM_COMPUTE)
     }
 
     /// 先行計算で LM を待てる締め切り。範囲外は範囲に丸める
@@ -159,7 +178,7 @@ pub fn parse(text: &str) -> Settings {
                 VALUE_OFF => settings.lm = Some(false),
                 _ => {}
             },
-            KEY_LM_GPU => settings.lm_gpu = parse_switch(value),
+            KEY_LM_COMPUTE => settings.lm_compute = parse_lm_compute(value),
             KEY_PACK_IT => match value {
                 VALUE_ON => settings.pack_it = Some(true),
                 VALUE_OFF => settings.pack_it = Some(false),
@@ -315,14 +334,38 @@ mod tests {
     }
 
     #[test]
-    fn lm_gpu_defaults_on_and_reads_both_values() {
-        assert!(parse("").lm_gpu_or_default());
-        assert!(!parse("engine.lm_gpu\toff\n").lm_gpu_or_default());
-        assert!(parse("engine.lm_gpu\ton\n").lm_gpu_or_default());
-        assert_eq!(parse("engine.lm_gpu\toff\n").lm_gpu, Some(false));
-        // 書き方が違う値は無視して既定（真）
-        assert_eq!(parse("engine.lm_gpu\t0\n"), Settings::default());
-        assert!(parse("engine.lm_gpu\t0\n").lm_gpu_or_default());
+    fn lm_compute_defaults_per_platform_and_reads_the_words() {
+        let default = if cfg!(target_vendor = "apple") {
+            ComputeUnits::NeuralEngine
+        } else {
+            ComputeUnits::Gpu
+        };
+        assert_eq!(parse("").lm_compute_or_default(), default);
+        assert_eq!(
+            parse("engine.lm_compute\tcpu\n").lm_compute,
+            Some(ComputeUnits::Cpu)
+        );
+        assert_eq!(
+            parse("engine.lm_compute\tgpu\n").lm_compute_or_default(),
+            ComputeUnits::Gpu
+        );
+        // Neural Engine は macOS だけ。ほかの OS では無視して既定
+        assert_eq!(
+            parse("engine.lm_compute\tneural-engine\n").lm_compute,
+            cfg!(target_vendor = "apple").then_some(ComputeUnits::NeuralEngine)
+        );
+        // 書き方が違う値は無視して既定
+        assert_eq!(parse("engine.lm_compute\toff\n"), Settings::default());
+        // 古いキー `engine.lm_gpu` は読まない（互換を持たない。ADR 0089 §19 Q4）
+        assert_eq!(parse("engine.lm_gpu\toff\n"), Settings::default());
+    }
+
+    /// エンジンの設定のキーと、ranker の kv の改めた後のキー（`lm.*`）は同じ名前を作らない（ADR 0089 §10）
+    #[test]
+    fn engine_keys_do_not_collide_with_ranker_lm_keys() {
+        for key in [KEY_LM_MODEL, KEY_LM_COMPUTE, KEY_LM, KEY_LM_DEADLINE_MS] {
+            assert!(!ikari_stack::lm_keys::ALL.contains(&key), "{key}");
+        }
     }
 
     #[test]

@@ -84,7 +84,7 @@ fn lm_overrides_win_over_the_config_file() {
         budget_ms: Some(300),
         idle_unload_secs: Some(60),
         idle_unload_gpu_secs: Some(1800),
-        gpu: Some(false),
+        compute: Some(crate::lm_cage::ComputeUnits::Cpu),
     }
     .apply(&mut kv);
     assert_eq!(kv["zenz.budget_ms"], "300");
@@ -720,4 +720,19 @@ mod parts_from_scorer {
         let again = Reuse::from_stack(&stack);
         assert!(Arc::ptr_eq(&again.lm.unwrap().1, &handle));
     }
+}
+
+/// 改めた後の LM のキー（ADR 0089 §10）は、前置きで始まり、重ならず、今の `zenz.*` と混ざらない
+#[test]
+fn renamed_lm_keys_are_prefixed_unique_and_apart_from_zenz() {
+    use crate::lm_keys;
+    for (i, k) in lm_keys::ALL.iter().enumerate() {
+        assert!(
+            k.starts_with(lm_keys::PREFIX) && k.len() > lm_keys::PREFIX.len(),
+            "{k}"
+        );
+        assert!(!k.starts_with(crate::LM_KEY_PREFIX), "{k}");
+        assert!(lm_keys::ALL[..i].iter().all(|q| q != k), "{k}");
+    }
+    assert_ne!(lm_keys::MODEL_KIND_ZENZ, lm_keys::MODEL_KIND_RERANKER);
 }

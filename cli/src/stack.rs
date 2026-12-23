@@ -76,7 +76,7 @@ fn lm_overrides(common: &CommonArgs) -> LmOverrides {
         budget_ms: common.lm_budget_ms,
         idle_unload_secs: None,
         idle_unload_gpu_secs: None,
-        gpu: None,
+        compute: None,
     };
     #[cfg(not(feature = "lm-zenz"))]
     {

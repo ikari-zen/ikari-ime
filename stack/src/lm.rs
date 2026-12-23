@@ -3,7 +3,10 @@
 
 use super::*;
 
-use ikari_lm::host::{HostCage, HostHealth, HostSpec, LmIsolation, ModelHandle, host_loader};
+use ikari_lm::host::cage::ComputeUnits;
+use ikari_lm::host::{
+    HostCage, HostHealth, HostModel, HostSpec, LmIsolation, ModelHandle, host_loader,
+};
 use ikari_lm::{LmLoader, ZenzConfig, ZenzRanker};
 
 /// `host` が Some なら、その実行ファイルを子として起動して採点を頼む（このビルドに llama.cpp は要らない）。
@@ -37,8 +40,13 @@ pub fn build(
             };
             let (loader, health) = host_loader(HostSpec {
                 program: program.to_path_buf(),
-                model,
-                use_gpu: cfg.gpu,
+                model: HostModel::Gguf(model),
+                // zenz の `gpu` を装置の要求に写す（`HostSpec::compute` の説明。`lm.compute` への改めはレーン N・A）
+                compute: if cfg.gpu {
+                    ComputeUnits::Gpu
+                } else {
+                    ComputeUnits::Cpu
+                },
                 limits: cfg.host.clone(),
                 // 檻の段はモデルの出どころで（エンジンのモデルの解決。既定は段 1。ADR 0072 §4、§12.8）、
                 // 起動の口は OS と配置で（エンジンの檻役の受け口。既定は自分で起動。ADR 0077）決まる

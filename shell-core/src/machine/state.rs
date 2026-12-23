@@ -63,6 +63,7 @@ impl LmReportInfo {
             device: match v1::LmDevice::try_from(reply.device) {
                 Ok(v1::LmDevice::Cpu) => LmDeviceInfo::Cpu,
                 Ok(v1::LmDevice::Gpu) => LmDeviceInfo::Gpu,
+                Ok(v1::LmDevice::NeuralEngine) => LmDeviceInfo::NeuralEngine,
                 Ok(v1::LmDevice::Unspecified) | Err(_) => LmDeviceInfo::Unspecified,
             },
             calls: reply.calls,

@@ -297,6 +297,8 @@ pub enum LmDeviceInfo {
     Unspecified,
     Cpu,
     Gpu,
+    /// ikari-reranker の Neural Engine（ADR 0089 §8.2）
+    NeuralEngine,
 }
 
 /// 1 回の変換の LM の様子（`engine.proto` の `LmReport` の写し。ADR 0061 §6.2）。時間は us。

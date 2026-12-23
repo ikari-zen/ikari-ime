@@ -199,7 +199,8 @@ int32_t ikari_settings_fetch_cancel(const IkariSettingsFetch *fetch);
 void ikari_settings_fetch_free(IkariSettingsFetch *fetch);
 
 // ---------------------------------------------------------------- 版と、画面に出してよい機能（ADR 0080 §7.2）
-// 判断は Rust（shell-core の edition）。画面は値でボタンを出す・出さないを決めるだけ。形と値は Windows と同じ。
+// 判断は Rust（shell-core の edition）。画面は値でボタンを出す・出さないを決めるだけ。
+// 「URL から取る」の印は 0.1.0 で外した（ADR 0089 §0 の 14。Windows の口には残る）。
 
 typedef enum {
     IKARI_EDITION_NORMAL = 0,   // 通常版
@@ -209,7 +210,6 @@ typedef enum {
 // 真偽は 0 か 1。
 typedef struct {
     int32_t edition;          // IkariEdition
-    uint8_t url_model_fetch;  // 「URL から取る」
     uint8_t version_check;    // 「新しい版を確認」
     uint8_t file_import;      // 「ファイルから取り込む」（両方の版で 1）
 } IkariEditionCapabilities;

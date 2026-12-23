@@ -61,6 +61,7 @@ pub(crate) fn proto_device(d: LmDevice) -> pb::LmDevice {
     match d {
         LmDevice::Cpu => pb::LmDevice::Cpu,
         LmDevice::Gpu => pb::LmDevice::Gpu,
+        LmDevice::NeuralEngine => pb::LmDevice::NeuralEngine,
         LmDevice::Unknown => pb::LmDevice::Unspecified,
     }
 }
@@ -70,6 +71,7 @@ pub(crate) fn device_word(d: LmDevice) -> &'static str {
     match d {
         LmDevice::Cpu => "cpu",
         LmDevice::Gpu => "gpu",
+        LmDevice::NeuralEngine => "neural-engine",
         LmDevice::Unknown => "none",
     }
 }
@@ -90,6 +92,8 @@ pub(crate) fn build_lm_report(
         lm_deadline_micros: micros_of(lm_deadline),
         convert_wait_micros: micros_of(convert_wait),
         device: proto_device(device) as i32,
+        // 要求した装置はレーン B が入れる（ADR 0089 §0 の 16）。今は未指定
+        requested_device: pb::LmDevice::Unspecified as i32,
         calls: trace.calls,
         timeouts: trace.timeouts,
         late_hits: trace.late_hits,

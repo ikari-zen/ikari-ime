@@ -51,6 +51,8 @@ impl Inner {
             lm_cage: crate::lm_cage::hello_lm_cage(&self.lm_cage) as i32,
             dict_source: dict_source as i32,
             dict_date,
+            // 要求した装置はレーン B が入れる（ADR 0089 §8.2 の 2）。今は未指定
+            lm_requested_device: pb::LmDevice::Unspecified as i32,
         })
     }
 

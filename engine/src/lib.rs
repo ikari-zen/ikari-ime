@@ -224,7 +224,7 @@ pub fn stack_options(idle_unload_secs: u32, budget: LmBudget) -> StackOptions {
             budget_ms: Some(budget.max.as_millis() as u64),
             idle_unload_secs: Some(unload),
             idle_unload_gpu_secs: None,
-            gpu: None,
+            compute: None,
         },
         profile: ProfileSel::User,
         convert: ConvertOptions {
@@ -328,7 +328,7 @@ impl Engine {
             ..LmBudget::default()
         };
         let mut opts = stack_options(idle_unload_secs, lm_budget);
-        opts.lm.gpu = Some(settings.lm_gpu_or_default());
+        opts.lm.compute = Some(settings.lm_compute_or_default());
         opts.lm_isolation = lm_isolation;
         opts.lm_format = resolved.format;
         if slow_gpu_unload {
