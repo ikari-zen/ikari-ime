@@ -1,10 +1,25 @@
-//! アプリに埋めたモデルの表（ADR 0058 §5.2、§6.1、ADR 0060 §5）。表は `MODEL_PRESETS` の 1 つだけ。
+//! アプリに埋めたモデルの表（ADR 0058 §5.2、§6.1、ADR 0060 §5、ADR 0089 §6）。表は [`MODELS`] の 1 つだけ。
+//!
+//! **契約（ADR 0089 §17 の 0）**: モデル = 形式（[`ModelFormat`]）+ ファイルの列（[`ModelFile`]）+ 任意の取得元
+//! （[`ModelSource`]）+ profile（[`ModelProfileKind`]）。表はデータで、feature で行を消さない（xtask は全行を読む）。
+//! 実行のときに使えるかは `engine` が決める（製品（`lm-zenz` なし）は `CoreMlReranker` だけ。ADR 0089 §6）。
+//!
+//! 移行中: 旧い表の形 [`MODEL_PRESETS`]・[`KNOWN_MODELS`] は、[`MODELS`] の gguf の行から作る**写し**（別の表ではない）。
+//! 読み手（`engine` の `model_check`・`model_select`、`fetch`、`xtask`）が [`MODELS`] に移ったら消す（レーン B・C）。
 //!
 //! inbox が受けるモデルは、この表にあるものだけ（gguf の中身は llama.cpp のパーサに渡り、こちらは検査していない）。
-//! 取得元の URL と元データの sha256 は `xtask/src/data/fetch.rs` に残る。モデルの値は同じなので、
-//! このファイルのテストが fetch.rs の定数と一致することを確かめる。
+//! zenz の取得元の URL と sha256 は `xtask/src/data/fetch.rs` にも残る（ADR 0089 §5.2 で表に寄せて消す。レーン C）。
+//! それまでは、このファイルのテストが fetch.rs の定数と一致することを確かめる。
+//!
+//! reranker の行（`ikari-reranker-130m-r1`）は、学習側の書き出し（E2）と `pack` の値が決まるまで**入れない**
+//! （ADR 0089 §17 の順）。型と検査（[`check_spec`]）だけを先に置く。
+//!
+//! 注意（ADR 0089 §9 の 3）: reranker の**形式の識別子**（`ikari-reranker-coreml/1` など）の文字列は、このファイルに
+//! 書かない。この crate はエンジンにリンクされ、配る束の検査が「エンジンに形式の識別子が無い」ことを見る。
 
-/// 受けるモデル 1 件（`MODEL_PRESETS` から作る。入れるファイルの名前と sha256）
+use crate::profile::{ModelProfile, ZENZ_V3_2_SMALL_PROFILE};
+
+/// 受けるモデル 1 件（`MODEL_PRESETS` から作る。入れるファイルの名前と sha256）。移行中の写し（モジュールの説明）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownModel {
     pub file_name: &'static str,
@@ -12,8 +27,6 @@ pub struct KnownModel {
     /// ファイルの大きさ（バイト）。sha256 を取る前に、安く弾くために使う
     pub size: u64,
 }
-
-use crate::profile::{ModelProfile, ZENZ_V3_2_SMALL_PROFILE};
 
 /// zenz-v3.2 small の入れる名前（`engine` の `MODEL_FILE_NAME` と同じ）
 pub const ZENZ_SMALL_FILE_NAME: &str = "zenz-v3.2-small-Q5_K_M.gguf";
@@ -24,7 +37,244 @@ pub const ZENZ_SMALL_SHA256: &str =
 /// 配布元のファイルの大きさ（バイト）
 pub const ZENZ_SMALL_SIZE: u64 = 73_871_936;
 
-/// 取得できるプリセットのモデル 1 件（ADR 0076 §4.2。表はアプリに埋め、遠くから取らない）
+/// zenz-v3.2 small の取得元（`xtask/src/data/fetch.rs` の `ZENZ_URL` と同じ）
+pub const ZENZ_SMALL_URL: &str =
+    "https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/main/ggml-model-Q5_K_M.gguf";
+
+/// zenz-v3.2 small の ID（設定 `lm.model`、`ikari-data model fetch --preset` の ID）
+pub const ZENZ_SMALL_ID: &str = "zenz-small";
+
+// ---------------------------------------------------------------- 表の型（ADR 0089 §6。契約）
+
+/// モデルの形式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ModelFormat {
+    /// gguf 1 ファイル（zenz。llama.cpp。製品の macOS では使わない。`lm-zenz` のビルドだけ）
+    Gguf,
+    /// ikari-reranker（Core ML の compiled のディレクトリと記述の JSON。ADR 0089 §4）
+    CoreMlReranker,
+}
+
+/// モデルを成すファイル 1 つ。`path` はモデルのディレクトリ（束の `Resources/models/<ID>/`、データの
+/// `raw/models/<ID>/`）からの相対で、区切りは `/`。`..` と絶対パスは持たない（[`check_spec`]）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelFile {
+    pub path: &'static str,
+    pub sha256: &'static str,
+    /// 大きさ（バイト）
+    pub size: u64,
+}
+
+/// 取得元（xtask が開発・リリースのビルドで取る。アプリからの取得の口ではない。ADR 0089 §0 の 3・14）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelSource {
+    /// 1 ファイルをそのまま取る（gguf の zenz）。`host` は `url` のホスト（小文字。要求の前に照らす）
+    File {
+        url: &'static str,
+        host: &'static str,
+    },
+    /// 圧縮しない ustar を取る（ikari-reranker の Release。ADR 0089 §5.2）。取ったら先に tar の sha256 と大きさを照らす
+    Tar {
+        url: &'static str,
+        host: &'static str,
+        sha256: &'static str,
+        size: u64,
+    },
+}
+
+impl ModelSource {
+    pub const fn url(&self) -> &'static str {
+        match self {
+            ModelSource::File { url, .. } | ModelSource::Tar { url, .. } => url,
+        }
+    }
+
+    pub const fn host(&self) -> &'static str {
+        match self {
+            ModelSource::File { host, .. } | ModelSource::Tar { host, .. } => host,
+        }
+    }
+}
+
+/// ikari-reranker の値（ADR 0089 §8.2、§8.3、§11）。**値は実測で決める（ADR 0089 §11。行を足す PR で書く）**
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RerankerProfile {
+    /// 1 回の採点に送る候補の上限（入出力の記述の k 以下。[`RERANKER_MAX_CANDIDATES_LIMIT`]）。超えた分は LM の点なし
+    pub max_candidates: usize,
+    /// 左文脈の窓（文字数）。親（ranker）が切ってから子へ送る（ADR 0089 §8.2 の 1）
+    pub context_chars: usize,
+    /// 加点の重み（zenz の `alpha` と同じ式。点の向きも同じ）
+    pub alpha: f32,
+    /// 準備の締め切り（子の起動から M の形の `Ready` まで。ミリ秒。ADR 0089 §8.3 の (1)）
+    pub ready_deadline_ms: u32,
+    /// 全部の読み込みの締め切り（L・XL の読み込みが固まっていないか。ミリ秒。ADR 0089 §8.3 の (2)）
+    pub full_load_deadline_ms: u32,
+}
+
+// 表の定数だけが作る。`alpha` は NaN にならない（表の定数）ので、Eq とみなす
+impl Eq for RerankerProfile {}
+
+/// 形式ごとの profile
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelProfileKind {
+    /// zenz（gguf）の profile（プロンプトの形式、`alpha`、上限。ADR 0060 §3）
+    Zenz(ModelProfile),
+    /// ikari-reranker の値
+    Reranker(RerankerProfile),
+}
+
+/// 表の 1 行（ADR 0089 §6）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelSpec {
+    /// 表の ID（設定、檻役への起動の要求 `Preset(ID)`、子の `--preset` の値、束とデータの `models/<ID>/`）。
+    /// reranker はモデル名と同じ（`ikari-reranker-130m-r1`。ADR 0089 §3）
+    pub id: &'static str,
+    /// 設定画面とメニューの語（Rust が返し、Swift はそれを出す。ADR 0089 §14）
+    pub display_name: &'static str,
+    pub format: ModelFormat,
+    /// モデルを成すファイル（パスの昇順）。gguf は 1 つ、reranker は [`RERANKER_FILES`] の全部
+    pub files: &'static [ModelFile],
+    /// xtask の取得元（無ければ取らない）
+    pub source: Option<ModelSource>,
+    pub profile: ModelProfileKind,
+}
+
+/// 束の中のモデルの置き場（檻役の束の `Contents/Resources/<ここ>/<ID>/`。ADR 0089 §7）と、データの
+/// `raw/<ここ>/<ID>/`（ADR 0089 §5.2）の名前
+pub const MODELS_DIR: &str = "models";
+
+/// 入出力の記述の候補の上限 k（ADR 0089 §1.3）。[`RerankerProfile::max_candidates`] はこれ以下
+pub const RERANKER_MAX_CANDIDATES_LIMIT: usize = 32;
+
+/// reranker のモデルのディレクトリの中で、子が読む 7 ファイル（ADR 0089 §1.3、§4。int8。パスの昇順）
+pub const RERANKER_MODEL_FILES: [&str; 7] = [
+    "compiled/ikari-reranker-int8.mlmodelc/analytics/coremldata.bin",
+    "compiled/ikari-reranker-int8.mlmodelc/coremldata.bin",
+    "compiled/ikari-reranker-int8.mlmodelc/model.mil",
+    "compiled/ikari-reranker-int8.mlmodelc/weights/weight.bin",
+    "ikari-reranker-coreml.json",
+    "ikari-reranker-model.json",
+    "tokenizer.model",
+];
+
+/// reranker のモデルのディレクトリの中で、表示と出どころのファイル（ADR 0089 §4。子は読まない。束には入れる）
+pub const RERANKER_NOTICE_FILES: [&str; 4] =
+    ["LICENSE.txt", "NOTICE.txt", "README.md", "manifest.json"];
+
+/// reranker の 1 行が持つファイルの全部（[`RERANKER_MODEL_FILES`] と [`RERANKER_NOTICE_FILES`]。[`check_spec`] が見る）
+pub const RERANKER_FILES: [&str; 11] = [
+    "LICENSE.txt",
+    "NOTICE.txt",
+    "README.md",
+    "compiled/ikari-reranker-int8.mlmodelc/analytics/coremldata.bin",
+    "compiled/ikari-reranker-int8.mlmodelc/coremldata.bin",
+    "compiled/ikari-reranker-int8.mlmodelc/model.mil",
+    "compiled/ikari-reranker-int8.mlmodelc/weights/weight.bin",
+    "ikari-reranker-coreml.json",
+    "ikari-reranker-model.json",
+    "manifest.json",
+    "tokenizer.model",
+];
+
+/// `ModelSource::Tar` の取得元のホスト（GitHub Release だけ。ADR 0089 §0 の 5）
+pub const RERANKER_SOURCE_HOST: &str = "github.com";
+
+const ZENZ_SMALL_FILES: &[ModelFile] = &[ModelFile {
+    path: ZENZ_SMALL_FILE_NAME,
+    sha256: ZENZ_SMALL_SHA256,
+    size: ZENZ_SMALL_SIZE,
+}];
+
+/// アプリに埋めたモデルの表（唯一。ADR 0060 §5、ADR 0089 §6）。足すときは評価してユーザーに聞く（CLAUDE.md）
+pub const MODELS: &[ModelSpec] = &[ModelSpec {
+    id: ZENZ_SMALL_ID,
+    display_name: "zenz-v3.2 small",
+    format: ModelFormat::Gguf,
+    files: ZENZ_SMALL_FILES,
+    source: Some(ModelSource::File {
+        url: ZENZ_SMALL_URL,
+        host: "huggingface.co",
+    }),
+    profile: ModelProfileKind::Zenz(ZENZ_V3_2_SMALL_PROFILE),
+}];
+
+/// ID から表の行を引く
+pub fn model_by_id(id: &str) -> Option<&'static ModelSpec> {
+    MODELS.iter().find(|m| m.id == id)
+}
+
+/// 表の 1 行の形を確かめる（試験と xtask が使う。ADR 0089 §6 の試験）。誤りは固定の語と ID
+pub fn check_spec(spec: &ModelSpec) -> Result<(), String> {
+    let fail = |what: &str| Err(format!("{}: {what}", spec.id));
+    if spec.id.is_empty() || spec.display_name.is_empty() {
+        return fail("empty id or display name");
+    }
+    if spec.files.is_empty() {
+        return fail("no files");
+    }
+    for (i, f) in spec.files.iter().enumerate() {
+        if !crate::sha256::is_sha256_hex(f.sha256) {
+            return fail("malformed sha256");
+        }
+        let p = f.path;
+        if p.is_empty()
+            || p.starts_with('/')
+            || p.contains('\\')
+            || p.split('/').any(|c| c.is_empty() || c == "." || c == "..")
+        {
+            return fail("bad path");
+        }
+        if i > 0 && spec.files[i - 1].path >= p {
+            return fail("paths not sorted or duplicated");
+        }
+    }
+    match (spec.format, &spec.profile) {
+        (ModelFormat::Gguf, ModelProfileKind::Zenz(_)) => {
+            if spec.files.len() != 1 {
+                return fail("gguf must be one file");
+            }
+            if matches!(spec.source, Some(ModelSource::Tar { .. })) {
+                return fail("gguf source must be a file");
+            }
+        }
+        (ModelFormat::CoreMlReranker, ModelProfileKind::Reranker(r)) => {
+            let paths: Vec<&str> = spec.files.iter().map(|f| f.path).collect();
+            if paths != RERANKER_FILES {
+                return fail("reranker files differ from RERANKER_FILES");
+            }
+            if r.max_candidates == 0 || r.max_candidates > RERANKER_MAX_CANDIDATES_LIMIT {
+                return fail("max_candidates out of range");
+            }
+            if r.ready_deadline_ms == 0 || r.full_load_deadline_ms < r.ready_deadline_ms {
+                return fail("bad deadlines");
+            }
+            match spec.source {
+                None => {}
+                Some(ModelSource::Tar { host, sha256, .. }) => {
+                    if host != RERANKER_SOURCE_HOST || !crate::sha256::is_sha256_hex(sha256) {
+                        return fail("bad tar source");
+                    }
+                }
+                Some(ModelSource::File { .. }) => return fail("reranker source must be a tar"),
+            }
+        }
+        _ => return fail("format and profile disagree"),
+    }
+    if let Some(src) = spec.source {
+        let url = src.url();
+        let Some(rest) = url.strip_prefix("https://") else {
+            return fail("source is not https");
+        };
+        if rest.split('/').next() != Some(src.host()) {
+            return fail("source host differs from url");
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- 移行中の写し（モジュールの説明。レーン B・C が消す）
+
+/// 取得できるプリセットのモデル 1 件（ADR 0076 §4.2）。[`MODELS`] の gguf の行の写し
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelPreset {
     /// `ikari-data model fetch --preset <id>` の ID
@@ -40,21 +290,73 @@ pub struct ModelPreset {
     pub profile: ModelProfile,
 }
 
-/// zenz-v3.2 small の取得元（`xtask/src/data/fetch.rs` の `ZENZ_URL` と同じ）
-pub const ZENZ_SMALL_URL: &str =
-    "https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/main/ggml-model-Q5_K_M.gguf";
+/// gguf で、1 ファイルの取得元と zenz の profile を持つ行か（旧い形に写せる行）
+const fn is_preset_row(s: &ModelSpec) -> bool {
+    matches!(
+        (s.format, s.source, s.profile),
+        (
+            ModelFormat::Gguf,
+            Some(ModelSource::File { .. }),
+            ModelProfileKind::Zenz(_)
+        )
+    ) && s.files.len() == 1
+}
 
-/// アプリに埋めたモデルの表（唯一。ADR 0060 §5）。取得元（`ikari-data`、xtask）、受けるファイル（`KNOWN_MODELS`）、
-/// profile（lm）は、すべてこの表から読む。足すときは評価してユーザーに聞く（CLAUDE.md）
-pub const MODEL_PRESETS: &[ModelPreset] = &[ModelPreset {
-    id: "zenz-small",
-    file_name: ZENZ_SMALL_FILE_NAME,
-    sha256: ZENZ_SMALL_SHA256,
-    size: ZENZ_SMALL_SIZE,
-    url: ZENZ_SMALL_URL,
-    host: "huggingface.co",
-    profile: ZENZ_V3_2_SMALL_PROFILE,
-}];
+/// 旧い形に写す（`is_preset_row` の行だけを渡す）
+const fn preset_of(s: &ModelSpec) -> ModelPreset {
+    let (url, host) = match s.source {
+        Some(ModelSource::File { url, host }) => (url, host),
+        _ => panic!("not a preset row"),
+    };
+    let profile = match s.profile {
+        ModelProfileKind::Zenz(p) => p,
+        ModelProfileKind::Reranker(_) => panic!("not a preset row"),
+    };
+    ModelPreset {
+        id: s.id,
+        file_name: s.files[0].path,
+        sha256: s.files[0].sha256,
+        size: s.files[0].size,
+        url,
+        host,
+        profile,
+    }
+}
+
+const PRESET_COUNT: usize = {
+    let mut n = 0;
+    let mut i = 0;
+    while i < MODELS.len() {
+        if is_preset_row(&MODELS[i]) {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+};
+
+const FIRST_PRESET: usize = {
+    let mut i = 0;
+    while !is_preset_row(&MODELS[i]) {
+        i += 1;
+    }
+    i
+};
+
+/// 旧い表の形（[`MODELS`] の gguf の行の写し。別の表ではない）。取得元（`ikari-data`、xtask）と profile（lm）の読み手が使う
+pub const MODEL_PRESETS: &[ModelPreset] = &{
+    let mut out = [preset_of(&MODELS[FIRST_PRESET]); PRESET_COUNT];
+    let mut i = 0;
+    let mut n = 0;
+    while i < MODELS.len() {
+        if is_preset_row(&MODELS[i]) {
+            out[n] = preset_of(&MODELS[i]);
+            n += 1;
+        }
+        i += 1;
+    }
+    out
+};
 
 /// 受けるモデル 1 件を、表の行から作る
 const fn known_of(p: &ModelPreset) -> KnownModel {
@@ -65,20 +367,18 @@ const fn known_of(p: &ModelPreset) -> KnownModel {
     }
 }
 
-const KNOWN_COUNT: usize = MODEL_PRESETS.len();
-
-/// 今アプリが受けるモデル。`MODEL_PRESETS` から作る（別の表ではない）
+/// 今アプリが受けるモデル（gguf）。`MODEL_PRESETS` から作る（別の表ではない）
 pub const KNOWN_MODELS: &[KnownModel] = &{
-    let mut out = [known_of(&MODEL_PRESETS[0]); KNOWN_COUNT];
+    let mut out = [known_of(&MODEL_PRESETS[0]); PRESET_COUNT];
     let mut i = 0;
-    while i < KNOWN_COUNT {
+    while i < PRESET_COUNT {
         out[i] = known_of(&MODEL_PRESETS[i]);
         i += 1;
     }
     out
 };
 
-/// ID からプリセットを引く
+/// ID からプリセット（旧い形）を引く
 pub fn preset_by_id(id: &str) -> Option<&'static ModelPreset> {
     MODEL_PRESETS.iter().find(|p| p.id == id)
 }
@@ -110,7 +410,7 @@ mod tests {
                 p.id
             );
         }
-        assert!(preset_by_id("zenz-small").is_some());
+        assert!(preset_by_id(ZENZ_SMALL_ID).is_some());
         assert!(preset_by_id("nope").is_none());
     }
 
@@ -145,8 +445,10 @@ mod tests {
                 (p.file_name, p.sha256, p.size)
             );
         }
+        for (i, m) in MODELS.iter().enumerate() {
+            assert!(MODELS[..i].iter().all(|q| q.id != m.id), "{}", m.id);
+        }
         for (i, p) in MODEL_PRESETS.iter().enumerate() {
-            assert!(MODEL_PRESETS[..i].iter().all(|q| q.id != p.id), "{}", p.id);
             assert!(
                 MODEL_PRESETS[..i]
                     .iter()
@@ -159,6 +461,132 @@ mod tests {
     fn known_sha256_are_well_formed() {
         for m in KNOWN_MODELS {
             assert!(crate::sha256::is_sha256_hex(m.sha256), "{}", m.file_name);
+        }
+    }
+
+    /// 写しは表の gguf の行と同じ値（移行の間に値が変わらない）
+    #[test]
+    fn the_preset_copy_keeps_the_zenz_values() {
+        let m = model_by_id(ZENZ_SMALL_ID).unwrap();
+        let p = preset_by_id(ZENZ_SMALL_ID).unwrap();
+        assert_eq!(p.file_name, m.files[0].path);
+        assert_eq!(p.sha256, m.files[0].sha256);
+        assert_eq!(p.size, m.files[0].size);
+        assert_eq!(Some(p.url), m.source.map(|s| s.url()));
+        assert_eq!(Some(p.host), m.source.map(|s| s.host()));
+        assert_eq!(ModelProfileKind::Zenz(p.profile), m.profile);
+        assert!(model_by_id("nope").is_none());
+    }
+
+    #[test]
+    fn every_row_passes_the_shape_check() {
+        for m in MODELS {
+            assert_eq!(check_spec(m), Ok(()), "{}", m.id);
+        }
+    }
+
+    /// 製品の LM の行は、値が決まるまで表に無い（ADR 0089 §17）。足すときはこの試験を改める
+    #[test]
+    fn no_reranker_row_until_the_values_are_measured() {
+        assert!(
+            MODELS
+                .iter()
+                .all(|m| m.format != ModelFormat::CoreMlReranker)
+        );
+    }
+
+    #[test]
+    fn reranker_file_lists_are_sorted_and_partition_the_whole() {
+        assert!(RERANKER_FILES.windows(2).all(|w| w[0] < w[1]));
+        let mut both: Vec<&str> = RERANKER_MODEL_FILES
+            .iter()
+            .chain(RERANKER_NOTICE_FILES.iter())
+            .copied()
+            .collect();
+        both.sort_unstable();
+        assert_eq!(both, RERANKER_FILES);
+    }
+
+    const SHA: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    fn sample_reranker(files: &'static [ModelFile], profile: RerankerProfile) -> ModelSpec {
+        ModelSpec {
+            id: "sample-reranker",
+            display_name: "sample",
+            format: ModelFormat::CoreMlReranker,
+            files,
+            source: Some(ModelSource::Tar {
+                url: "https://github.com/example/example/releases/download/x/x.tar",
+                host: RERANKER_SOURCE_HOST,
+                sha256: SHA,
+                size: 1,
+            }),
+            profile: ModelProfileKind::Reranker(profile),
+        }
+    }
+
+    const SAMPLE_PROFILE: RerankerProfile = RerankerProfile {
+        max_candidates: RERANKER_MAX_CANDIDATES_LIMIT,
+        context_chars: 64,
+        alpha: 1.0,
+        ready_deadline_ms: 60_000,
+        full_load_deadline_ms: 300_000,
+    };
+
+    const SAMPLE_FILES: &[ModelFile] = &{
+        let mut out = [ModelFile {
+            path: "",
+            sha256: SHA,
+            size: 1,
+        }; 11];
+        let mut i = 0;
+        while i < 11 {
+            out[i].path = RERANKER_FILES[i];
+            i += 1;
+        }
+        out
+    };
+
+    /// 形の検査（試験の中だけの行。製品の表には入らない）
+    #[test]
+    fn the_shape_check_accepts_a_reranker_row_and_rejects_bad_ones() {
+        assert_eq!(
+            check_spec(&sample_reranker(SAMPLE_FILES, SAMPLE_PROFILE)),
+            Ok(())
+        );
+        // ファイルが足りない
+        assert!(check_spec(&sample_reranker(&SAMPLE_FILES[1..], SAMPLE_PROFILE)).is_err());
+        // 候補の上限が k を超える
+        let too_many = RerankerProfile {
+            max_candidates: RERANKER_MAX_CANDIDATES_LIMIT + 1,
+            ..SAMPLE_PROFILE
+        };
+        assert!(check_spec(&sample_reranker(SAMPLE_FILES, too_many)).is_err());
+        // 取得元が GitHub でない
+        let mut other_host = sample_reranker(SAMPLE_FILES, SAMPLE_PROFILE);
+        other_host.source = Some(ModelSource::Tar {
+            url: "https://huggingface.co/x.tar",
+            host: "huggingface.co",
+            sha256: SHA,
+            size: 1,
+        });
+        assert!(check_spec(&other_host).is_err());
+        // 形式と profile の食い違い
+        let mut mixed = sample_reranker(SAMPLE_FILES, SAMPLE_PROFILE);
+        mixed.format = ModelFormat::Gguf;
+        assert!(check_spec(&mixed).is_err());
+    }
+
+    #[test]
+    fn the_shape_check_rejects_parent_and_absolute_paths() {
+        for bad in ["../x", "/x", "a/../b", "a//b", "a\\b", "./a"] {
+            let files: &'static [ModelFile] = Box::leak(Box::new([ModelFile {
+                path: bad,
+                sha256: SHA,
+                size: 1,
+            }]));
+            let spec = ModelSpec { files, ..MODELS[0] };
+            assert!(check_spec(&spec).is_err(), "{bad}");
         }
     }
 }
