@@ -162,8 +162,8 @@ pub struct HostHealth {
     /// 以後は CPU だけで起動する。子が GPU での読み込みに失敗して CPU で読み直した（ADR 0059 §2.4 と同じ扱い）か、
     /// GPU を使う子が連続で失敗して上限に達した
     gpu_failed: AtomicBool,
-    /// `--gpu on` で起動した子が、GPU に載せていないと知らせた（GPU がない、環境変数でオフ）。
-    /// CPU で試し直しても同じなので、上限に達したら諦める
+    /// 速い装置（GPU・Neural Engine）を求めて起動した子が、求めた装置に載せていないと知らせた（GPU がない、
+    /// 環境変数でオフ。[`accel_unused`]）。CPU で試し直しても同じなので、上限に達したら諦める
     gpu_unused: AtomicBool,
     /// 今の子の pid（いなければ 0）
     child_id: AtomicU32,
@@ -228,6 +228,28 @@ impl HostHealth {
         self.consecutive_failures.load(Ordering::Acquire)
     }
 
+    /// 後の形（L）の読み込みの失敗の数（ADR 0089 §8.3 の (2)。採点の成功では戻らない）
+    pub fn load_failures(&self) -> u32 {
+        self.load_failures.load(Ordering::Acquire)
+    }
+
+    /// 檻役が写しを用意できないと答えて諦めたか（`CageReply::ModelUnavailable`）。エンジン（レーン B）は、これで
+    /// 諦めた理由を見分けて `HelloReply.lm_failure = LM_FAILURE_MODEL_UNAVAILABLE` を入れる
+    pub fn model_unavailable(&self) -> bool {
+        self.model_unavailable.load(Ordering::Acquire)
+    }
+
+    /// 数え（連続失敗、L の読み込みの失敗、モデルを用意できない）を戻して、また子を起動できるようにする。
+    /// 呼ぶのはエンジン（レーン B）: ADR 0089 §8.3 の作り直しのとき、`engine.lm_compute` を切り替えたとき。
+    /// 時間がたったら戻すか（とその間隔）は決まっていない（値は計測で決める）。CPU だけの子への切り替え
+    /// （[`Self::gpu_disabled`]）と、装置に載せていない印は戻さない（装置を替えるなら、新しい `HostSpec` で
+    /// `host_loader` を作り直す）
+    pub fn reset(&self) {
+        self.consecutive_failures.store(0, Ordering::Release);
+        self.load_failures.store(0, Ordering::Release);
+        self.model_unavailable.store(false, Ordering::Release);
+    }
+
     /// 子を起動しようとした回数（起動に失敗したものも含む）
     pub fn spawns(&self) -> u64 {
         self.spawns.load(Ordering::Acquire)
@@ -244,12 +266,15 @@ impl HostHealth {
     /// `lm_load` のログに足す固定の語（数だけ）
     pub fn log_note(&self) -> String {
         let note = format!(
-            "host=on host_spawns={} host_failures={} host_gave_up={} host_gpu_off={} box={}",
+            "host=on host_spawns={} host_failures={} host_gave_up={} host_gpu_off={} box={} \
+             host_load_failures={} host_model_unavailable={}",
             self.spawns(),
             self.consecutive_failures(),
             u8::from(self.gave_up()),
             u8::from(self.gpu_disabled()),
-            self.cage().word()
+            self.cage().word(),
+            self.load_failures(),
+            u8::from(self.model_unavailable()),
         );
         if self.no_cage() {
             format!("{note} {NO_CAGE_NOTE}")
@@ -282,8 +307,11 @@ impl HostHealth {
             && !self.gpu_failed.load(Ordering::Acquire)
             && !self.gpu_unused.load(Ordering::Acquire);
         if failures >= self.max_failures && gpu_in_use {
+            // CPU だけの子に切り替えて、もう一度上限まで試す（ADR 0089 §8.2 の 5）。どちらの数で上限に達しても、
+            // 二つの数をともに戻す（片方だけ戻すと、もう片方の残りで CPU の子を試す前に諦めてしまう）
             self.gpu_failed.store(true, Ordering::Release);
-            counter.store(0, Ordering::Release);
+            self.consecutive_failures.store(0, Ordering::Release);
+            self.load_failures.store(0, Ordering::Release);
         }
     }
 
@@ -312,7 +340,24 @@ fn cage_for(spec: &HostSpec) -> HostCage {
     spec.cage
 }
 
+/// 求めた速い装置（`asked`。CPU を求めた・CPU に切り替えたあとは None）に、子が載せていないか。
+/// 載せていなければ、CPU で試し直しても同じなので、上限で切り替えずに諦める（`HostHealth.gpu_unused`）
+fn accel_unused(asked: Option<LmDevice>, got: LmDevice) -> bool {
+    asked.is_some_and(|want| got != want)
+}
+
 impl HostSpec {
+    /// 子に求める速い装置（CPU を求めたら None）。gguf（zenz）は GPU だけ（`NeuralEngine` も GPU に写す。
+    /// `compute` の説明）。表のモデルは要求した装置のまま
+    fn requested_accel(&self) -> Option<LmDevice> {
+        match (&self.model, self.compute) {
+            (_, ComputeUnits::Cpu) => None,
+            (HostModel::Gguf(_), _) => Some(LmDevice::Gpu),
+            (HostModel::Preset(_), ComputeUnits::Gpu) => Some(LmDevice::Gpu),
+            (HostModel::Preset(_), ComputeUnits::NeuralEngine) => Some(LmDevice::NeuralEngine),
+        }
+    }
+
     /// gguf（zenz）の子に GPU を使ってよいと伝えるか（`compute` の説明）
     fn gguf_uses_gpu(&self) -> bool {
         self.compute != ComputeUnits::Cpu
@@ -579,7 +624,13 @@ impl HostScorer {
                 if gpu == GpuState::FallbackLoadFailed {
                     health.gpu_failed.store(true, Ordering::Release);
                 }
-                if gpu_arg == ARG_GPU_ON && device != LmDevice::Gpu {
+                // 求めた装置と実際の装置の一致で見る（Neural Engine の子も、載っていれば上限で CPU に切り替わる）
+                let asked = if gpu_was_disabled {
+                    None
+                } else {
+                    spec.requested_accel()
+                };
+                if accel_unused(asked, device) {
                     health.gpu_unused.store(true, Ordering::Release);
                 }
                 // 同じプロセスで読んだときと同じ記録を残す（`lm_load` のログ、ADR 0061 の表示が読む）
@@ -683,7 +734,8 @@ impl LmScorer for HostScorer {
         drop(hook);
         match outcome {
             // 後の形（L）の読み込みの失敗の知らせ（版 3。`FailKind::Load` の説明）: 子を起こし直し、成功で戻らない数に
-            // 数える（ADR 0089 §8.3 の (2) の締め切りを越えたときと同じ）。この変換は LM なし
+            // 数える（ADR 0089 §8.3 の (2) の締め切りを越えたときと同じ）。この変換は LM なし。
+            // 今の試験は数え（`HostHealth`）の単体だけ。偽の子でこの流れを通す監督の試験はレーン A が足す
             Ok(Reply::Failed {
                 id: 0,
                 kind: FailKind::Load,
@@ -796,7 +848,8 @@ mod tests {
         assert!(h.gave_up());
         assert_eq!(
             h.log_note(),
-            "host=on host_spawns=0 host_failures=2 host_gave_up=1 host_gpu_off=0 box=unknown"
+            "host=on host_spawns=0 host_failures=2 host_gave_up=1 host_gpu_off=0 box=unknown \
+             host_load_failures=0 host_model_unavailable=0"
         );
     }
 
@@ -840,14 +893,95 @@ mod tests {
         assert_eq!(h.consecutive_failures(), 0);
     }
 
-    /// 檻役が写しを用意できないときは、装置を替えて試し直さず、その場で諦める
+    /// 檻役が写しを用意できないときは、装置を替えて試し直さず、その場で諦める。エンジンは理由を見分けられる
     #[test]
     fn an_unavailable_model_gives_up_without_a_device_retry() {
         let h = HostHealth::new(3, true);
+        assert!(!h.model_unavailable());
         h.record_model_unavailable();
         assert!(h.gave_up());
+        assert!(h.model_unavailable());
         assert!(!h.gpu_disabled());
         assert_eq!(h.consecutive_failures(), 0);
+        assert!(h.log_note().contains("host_model_unavailable=1"));
+    }
+
+    /// CPU への切り替えでは、二つの数をともに戻す（片方の残りで CPU の子を試す前に諦めない）
+    #[test]
+    fn the_cpu_switch_resets_both_counts() {
+        let h = HostHealth::new(2, true);
+        h.record_failure();
+        h.record_load_failure();
+        h.record_load_failure();
+        assert!(h.gpu_disabled());
+        assert_eq!((h.consecutive_failures(), h.load_failures()), (0, 0));
+        assert!(!h.gave_up());
+        // 逆の向き（連続失敗の側で上限）でも、もう片方は残らない
+        let h = HostHealth::new(2, true);
+        h.record_load_failure();
+        h.record_failure();
+        h.record_failure();
+        assert!(h.gpu_disabled());
+        assert_eq!((h.consecutive_failures(), h.load_failures()), (0, 0));
+    }
+
+    /// 数えの作り直し: 三つの数を戻し、CPU への切り替えは戻さない
+    #[test]
+    fn reset_clears_the_counts_but_not_the_cpu_switch() {
+        let h = HostHealth::new(1, true);
+        h.record_failure();
+        assert!(h.gpu_disabled());
+        h.record_failure();
+        h.record_load_failure();
+        h.record_model_unavailable();
+        assert!(h.gave_up());
+        h.reset();
+        assert!(!h.gave_up());
+        assert_eq!((h.consecutive_failures(), h.load_failures()), (0, 0));
+        assert!(!h.model_unavailable());
+        assert!(h.gpu_disabled());
+    }
+
+    /// 求めた装置と実際の装置の一致で見る（Neural Engine の子も、載っていれば CPU への切り替えの対象）
+    #[test]
+    fn the_accelerator_is_unused_only_when_the_child_did_not_get_what_was_asked() {
+        use LmDevice::{Cpu, Gpu, NeuralEngine, Unknown};
+        assert!(!accel_unused(Some(NeuralEngine), NeuralEngine));
+        assert!(!accel_unused(Some(Gpu), Gpu));
+        assert!(accel_unused(Some(NeuralEngine), Cpu));
+        assert!(accel_unused(Some(NeuralEngine), Gpu));
+        assert!(accel_unused(Some(Gpu), Cpu));
+        assert!(accel_unused(Some(Gpu), Unknown));
+        assert!(!accel_unused(None, Cpu));
+        assert!(!accel_unused(None, Unknown));
+    }
+
+    #[test]
+    fn the_requested_accelerator_follows_the_model_and_the_setting() {
+        let preset = |compute| HostSpec {
+            model: HostModel::Preset(&ikari_resource::MODELS[0]),
+            compute,
+            ..spec_with(HostLauncher::Direct)
+        };
+        assert_eq!(
+            preset(ComputeUnits::NeuralEngine).requested_accel(),
+            Some(LmDevice::NeuralEngine)
+        );
+        assert_eq!(
+            preset(ComputeUnits::Gpu).requested_accel(),
+            Some(LmDevice::Gpu)
+        );
+        assert_eq!(preset(ComputeUnits::Cpu).requested_accel(), None);
+        // gguf は Neural Engine を求めても GPU に写す
+        let gguf = |compute| HostSpec {
+            compute,
+            ..spec_with(HostLauncher::Direct)
+        };
+        assert_eq!(
+            gguf(ComputeUnits::NeuralEngine).requested_accel(),
+            Some(LmDevice::Gpu)
+        );
+        assert_eq!(gguf(ComputeUnits::Cpu).requested_accel(), None);
     }
 
     #[test]

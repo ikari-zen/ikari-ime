@@ -42,7 +42,8 @@ pub fn data_dir_from_temp_dir(temp: &Path) -> Option<PathBuf> {
 /// - `Ok(Some(data))`: 檻の中（App Sandbox のコンテナ）
 /// - `Ok(None)`: Sandbox の外（開発で直接起こした、ほかの OS）。子は束の中を直接読む（[`super::cage::preset_child_args`]）
 /// - `Err`: 檻の中なのに場所を求められない（`confstr` の失敗、形が違う）。束に落とさず、子は
-///   `Failed { kind: Load }` を返す（写しの場所が分からないまま束を読むと、ADR 0089 §7.2 の写しの意味がなくなる）
+///   `Failed { kind: Load }` を返す（写しの場所が分からないまま束を読むと、ADR 0089 §7.2 の写しの意味がなくなる）。
+///   檻役も同じ関数で写しの場所を求めるので、檻役の側で `Err` なら子を起こさず `model-unavailable` を返す
 ///
 /// 契約の段では未実装（`Ok(None)`）。`confstr(_CS_DARWIN_USER_TEMP_DIR)` を読んで [`data_dir_from_temp_dir`] に渡し、
 /// 檻の中かどうかを見分ける実装はレーン A が足す（macOS だけ。ほかの OS は常に `Ok(None)`）
