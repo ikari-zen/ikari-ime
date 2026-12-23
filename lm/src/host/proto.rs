@@ -12,7 +12,9 @@
 //!   一緒に入れ替える前提（別々に更新しない）。古い版との併存は持たない（版の照合で止まる）。
 //! - 版 3（ADR 0089 §8.2）: `Score` の入力を [`ScoreInput`]（zenz のプロンプトか、reranker の左文脈と読み）に分けた。
 //!   `Ready` に要求した装置（[`ComputeUnits`]）と実際の装置（[`LmDevice`]。`NeuralEngine` を足した）を入れた。
-//!   子 → 親の [`Reply::NotReady`]（その長さの入力の形がまだ読み込み中。失敗に数えない）を足した。
+//!   子 → 親の [`Reply::NotReady`]（採点しない。失敗に数えない。理由は [`NotReadyReason`]）を足した。
+//!   `Ready` のあとの `Failed { id: 0, kind: Load }` は、後の形（L）の読み込みの失敗の知らせ（入力を待たずに 1 回だけ。
+//!   [`FailKind::Load`] の説明）。
 
 use std::io::{self, Read, Write};
 
@@ -39,6 +41,10 @@ const DEVICE_UNKNOWN: u8 = 0;
 const DEVICE_CPU: u8 = 1;
 const DEVICE_GPU: u8 = 2;
 const DEVICE_NEURAL_ENGINE: u8 = 3;
+
+const NOT_READY_LOADING: u8 = 1;
+const NOT_READY_TOO_LONG: u8 = 2;
+const NOT_READY_LOAD_FAILED: u8 = 3;
 
 const COMPUTE_NEURAL_ENGINE: u8 = 1;
 const COMPUTE_GPU: u8 = 2;
@@ -74,10 +80,28 @@ pub enum Request {
     Cancel { id: u64 },
 }
 
+/// 採点しない理由（[`Reply::NotReady`]。どれも失敗に数えない。親はその変換を LM なし（辞書の順）で返す）。
+/// ADR 0089 §8.2 の 5 の対応: 読み手の `NotReady(Loading)` → `Loading`、`Fallback(ReadingTooLong)` と
+/// `NotReady(NotRequested)`（XL。0.1.0 では読まない）→ `TooLong`、`NotReady(Failed)`（L の読み込みの失敗）→ `LoadFailed`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NotReadyReason {
+    /// その長さの入力の形（L）が、まだ読み込み中
+    Loading,
+    /// 読みが長すぎる（どの読んだ形にも入らない。XL を読まない 0.1.0 では、L を超える長さ）
+    TooLong,
+    /// その長さの入力の形の読み込みに失敗した（失敗は `Failed { id: 0, kind: Load }` で 1 回だけ数える。
+    /// 以後の入力ごとには数えない）
+    LoadFailed,
+}
+
 /// 失敗の種類
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailKind {
-    /// モデルを読み込めなかった（`Ready` の代わりに 1 枚だけ来る。`id` は 0）
+    /// モデルを読み込めなかった（`Ready` の代わりに 1 枚だけ来る。`id` は 0）。
+    /// 版 3: `Ready` のあとに `id` 0 で来たら、後の形（L）の読み込みの失敗の知らせ（ADR 0089 §8.2 の 5）。
+    /// 子は入力を待たずに 1 回だけ送り、親は失敗に 1 回数えて子を使い続ける（M の採点は生きている）。
+    /// 理由: 入力ごとの `Failed { Inference }` にすると、長い読みを打つたびに数えて、M が生きている子を諦めてしまう。
+    /// 知らせを入力に結び付けないので、長い読みを打たなくても親が気づける
     Load,
     /// この要求の採点に失敗した（子は生きていて、次の要求を受ける）
     Inference,
@@ -92,7 +116,9 @@ pub enum Reply {
     /// 要求した装置と実際の装置、GPU の扱い（`lm_load` のログの語。ADR 0059 §2.3）を運ぶ
     Ready {
         version: u16,
-        /// 子が起動の引数で受けた装置（zenz は `--gpu on` が `Gpu`、`off`・`cpu` が `Cpu`）
+        /// 子が起動の引数で受けた装置（zenz は `--gpu on` が `Gpu`、`off`・`cpu` が `Cpu`）。**ログと照合の材料だけ**。
+        /// 画面とエンジンの proto の「要求した装置」（`HelloReply.lm_requested_device`・`LmReport.requested_device`）は、
+        /// エンジンの設定値（`engine.lm_compute`）から入れる（子の報せを使わない）
         requested: ComputeUnits,
         /// 実際の装置（判定できなければ `Unknown`）
         device: LmDevice,
@@ -102,8 +128,8 @@ pub enum Reply {
     },
     /// 要求 `id` の結果。長さは候補の数と同じ
     Scores { id: u64, nll: Vec<f32> },
-    /// 要求 `id` の入力の長さに合う形が、まだ読み込み中（版 3。失敗に数えない。親はその変換を LM なしで返す）
-    NotReady { id: u64 },
+    /// 要求 `id` を採点しない（版 3。失敗に数えない。親はその変換を LM なしで返す）
+    NotReady { id: u64, reason: NotReadyReason },
     Failed {
         id: u64,
         kind: FailKind,
@@ -313,9 +339,14 @@ impl Reply {
                     out.extend_from_slice(&v.to_bits().to_le_bytes());
                 }
             }
-            Reply::NotReady { id } => {
+            Reply::NotReady { id, reason } => {
                 out.push(TAG_NOT_READY);
                 out.extend_from_slice(&id.to_le_bytes());
+                out.push(match reason {
+                    NotReadyReason::Loading => NOT_READY_LOADING,
+                    NotReadyReason::TooLong => NOT_READY_TOO_LONG,
+                    NotReadyReason::LoadFailed => NOT_READY_LOAD_FAILED,
+                });
             }
             Reply::Failed { id, kind, message } => {
                 out.push(TAG_FAILED);
@@ -383,8 +414,14 @@ impl Reply {
             }
             TAG_NOT_READY => {
                 let id = c.u64()?;
+                let reason = match c.u8()? {
+                    NOT_READY_LOADING => NotReadyReason::Loading,
+                    NOT_READY_TOO_LONG => NotReadyReason::TooLong,
+                    NOT_READY_LOAD_FAILED => NotReadyReason::LoadFailed,
+                    _ => return Err(Malformed("unknown not-ready reason")),
+                };
                 c.end()?;
-                Ok(Reply::NotReady { id })
+                Ok(Reply::NotReady { id, reason })
             }
             TAG_FAILED => {
                 let id = c.u64()?;
@@ -504,7 +541,18 @@ mod tests {
                 gpu: GpuState::Unknown,
                 devices: String::new(),
             },
-            Reply::NotReady { id: 9 },
+            Reply::NotReady {
+                id: 9,
+                reason: NotReadyReason::Loading,
+            },
+            Reply::NotReady {
+                id: 10,
+                reason: NotReadyReason::TooLong,
+            },
+            Reply::NotReady {
+                id: 11,
+                reason: NotReadyReason::LoadFailed,
+            },
             Reply::Failed {
                 id: 0,
                 kind: FailKind::Load,

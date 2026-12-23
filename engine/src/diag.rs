@@ -34,6 +34,9 @@ const KIND_MODEL_IMPORT: &str = "model_import";
 pub(crate) const ERR_LM_LOAD_FAILED: &str = "lm_load_failed";
 /// `lm_reject` の語（読む前の照合に通らなかった）
 const ERR_LM_REJECTED: &str = "lm_model_rejected";
+/// 設定の読み取りの注記（ADR 0089 §8.6）
+const KIND_SETTINGS: &str = "settings";
+const ERR_LM_COMPUTE_IGNORED: &str = "lm_compute_ignored";
 
 /// `lm_unload` の理由（ADR 0034 §4.3）
 #[derive(Clone, Copy)]
@@ -272,6 +275,18 @@ impl Inner {
             self.lm_state_name(),
             Some(ERR_LM_REJECTED),
             Some(&note),
+        );
+    }
+
+    /// `settings error=lm_compute_ignored`。`engine.lm_compute` に、このビルドで使えない語があり、既定に倒した
+    /// （ADR 0089 §8.6。書かれた値は書かない）
+    pub(crate) fn record_lm_compute_ignored(&self) {
+        self.log.record_note(
+            KIND_SETTINGS,
+            0,
+            self.lm_state_name(),
+            Some(ERR_LM_COMPUTE_IGNORED),
+            None,
         );
     }
 

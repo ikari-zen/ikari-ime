@@ -96,13 +96,23 @@ impl ModelSource {
     }
 }
 
-/// ikari-reranker の値（ADR 0089 §8.2、§8.3、§11）。**値は実測で決める（ADR 0089 §11。行を足す PR で書く）**
+/// ikari-reranker の値（ADR 0089 §6、§8.2、§8.3、§11）。
+///
+/// - **§11 の値（`alpha`、締め切りなど）の既定の置き場はこの行**（表の reranker の行。エンジンの既定もここから読む）。
+///   測る前は暫定で、行を足す PR に「暫定（ADR 0089 §11）」と書く。
+/// - **優先の順**: 表の値 < ranker の kv（`--ranker-config` の `lm.*`。開発と評価だけ。製品は読まない）。
+///   たとえば `lm.host_ready_ms` があれば [`RerankerProfile::ready_deadline_ms`] より勝つ（zenz の profile と
+///   `zenz.*` の関係と同じ。`profile.rs` の説明）。エンジンの設定ファイル（`engine.*`）は、この値を上書きしない
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RerankerProfile {
+    /// 入力の仕様の版（入出力の記述の JSON の形式の識別子の末尾の数。今は 2）。子は、読んだ記述の版がこれと違えば
+    /// 読み込みの失敗にする。識別子の文字列そのものはこの crate に書かない（モジュールの説明）
+    pub inputs_version: u32,
     /// 1 回の採点に送る候補の上限（入出力の記述の k 以下。[`RERANKER_MAX_CANDIDATES_LIMIT`]）。超えた分は LM の点なし
     pub max_candidates: usize,
-    /// 左文脈の窓（文字数）。親（ranker）が切ってから子へ送る（ADR 0089 §8.2 の 1）
-    pub context_chars: usize,
+    /// 親（ranker）が子へ送る左文脈の末尾のコードポイントの数（ADR 0089 §8.2 の 1。暫定 128）。子が整えたあとに
+    /// [`RERANKER_LEFT_CONTEXT_CHARS`] 以上残る量。[`RERANKER_LEFT_CONTEXT_CHARS`] 以上であること（[`check_spec`]）
+    pub left_send_chars: usize,
     /// 加点の重み（zenz の `alpha` と同じ式。点の向きも同じ）
     pub alpha: f32,
     /// 準備の締め切り（子の起動から M の形の `Ready` まで。ミリ秒。ADR 0089 §8.3 の (1)）
@@ -142,6 +152,10 @@ pub struct ModelSpec {
 /// 束の中のモデルの置き場（檻役の束の `Contents/Resources/<ここ>/<ID>/`。ADR 0089 §7）と、データの
 /// `raw/<ここ>/<ID>/`（ADR 0089 §5.2）の名前
 pub const MODELS_DIR: &str = "models";
+
+/// 子が整えたあとに使う左文脈の長さ（コードポイント。ADR 0089 §8.2 の 1 の `normalize_left`）。
+/// 整えは子の中の reranker のコードが行う。親はこれ以上を送る（[`RerankerProfile::left_send_chars`]）
+pub const RERANKER_LEFT_CONTEXT_CHARS: usize = 40;
 
 /// 入出力の記述の候補の上限 k（ADR 0089 §1.3）。[`RerankerProfile::max_candidates`] はこれ以下
 pub const RERANKER_MAX_CANDIDATES_LIMIT: usize = 32;
@@ -244,6 +258,12 @@ pub fn check_spec(spec: &ModelSpec) -> Result<(), String> {
             }
             if r.max_candidates == 0 || r.max_candidates > RERANKER_MAX_CANDIDATES_LIMIT {
                 return fail("max_candidates out of range");
+            }
+            if r.left_send_chars < RERANKER_LEFT_CONTEXT_CHARS {
+                return fail("left_send_chars shorter than the model's left context");
+            }
+            if r.inputs_version == 0 {
+                return fail("inputs_version is zero");
             }
             if r.ready_deadline_ms == 0 || r.full_load_deadline_ms < r.ready_deadline_ms {
                 return fail("bad deadlines");
@@ -527,7 +547,8 @@ mod tests {
 
     const SAMPLE_PROFILE: RerankerProfile = RerankerProfile {
         max_candidates: RERANKER_MAX_CANDIDATES_LIMIT,
-        context_chars: 64,
+        inputs_version: 2,
+        left_send_chars: 128,
         alpha: 1.0,
         ready_deadline_ms: 60_000,
         full_load_deadline_ms: 300_000,
@@ -557,6 +578,12 @@ mod tests {
         // ファイルが足りない
         assert!(check_spec(&sample_reranker(&SAMPLE_FILES[1..], SAMPLE_PROFILE)).is_err());
         // 候補の上限が k を超える
+        // 送る左文脈が、子の使う長さより短い
+        let short_left = RerankerProfile {
+            left_send_chars: RERANKER_LEFT_CONTEXT_CHARS - 1,
+            ..SAMPLE_PROFILE
+        };
+        assert!(check_spec(&sample_reranker(SAMPLE_FILES, short_left)).is_err());
         let too_many = RerankerProfile {
             max_candidates: RERANKER_MAX_CANDIDATES_LIMIT + 1,
             ..SAMPLE_PROFILE

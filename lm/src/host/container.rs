@@ -1,0 +1,87 @@
+//! 檻役（`ikari-lm-cage`）のコンテナの場所と、表のモデルの写しの置き場（ADR 0089 §7.2、§8.5）。
+//!
+//! **契約（ADR 0089 §17 の 0）**: 檻役（写して照らす）と子（`CFFIXED_USER_HOME` を置き、写しを読む）が**同じ関数**で
+//! 場所を決める（2 か所で組み立てて食い違わないように）。どちらも外から値を受けない（OS から求める）。
+//!
+//! - コンテナの `Data`: `confstr(_CS_DARWIN_USER_TEMP_DIR)` が `…/Library/Containers/<ID>/Data/tmp/` の形のときの `…/Data`
+//! - 写しの置き場: `<Data>/Library/Caches/ikari-models/<モデルの ID>/`
+//!
+//! パスはログに書かない（ホームのパスを含む。NFR-19）。
+
+use std::path::{Component, Path, PathBuf};
+
+use ikari_resource::ModelSpec;
+
+/// `Data` の下の、写しの置き場の親（`Library/Caches` に置く理由は ADR 0089 §7.2）
+pub const PRESET_COPY_PARENT: [&str; 3] = ["Library", "Caches", "ikari-models"];
+
+/// 一時の場所の形 `…/Library/Containers/<ID>/Data/tmp` から `…/Data` を返す（形が違えば None）。純粋な関数（試験する部分）
+pub fn data_dir_from_temp_dir(temp: &Path) -> Option<PathBuf> {
+    let parts: Vec<Component<'_>> = temp.components().collect();
+    let n = parts.len();
+    if n < 6 || !temp.is_absolute() {
+        return None;
+    }
+    let name = |i: usize| match parts[i] {
+        Component::Normal(s) => s.to_str(),
+        _ => None,
+    };
+    let shape = name(n - 1) == Some("tmp")
+        && name(n - 2) == Some("Data")
+        && name(n - 3).is_some_and(|id| !id.is_empty())
+        && name(n - 4) == Some("Containers")
+        && name(n - 5) == Some("Library");
+    shape
+        .then(|| temp.parent().map(Path::to_path_buf))
+        .flatten()
+}
+
+/// このプロセスのコンテナの `Data`（Sandbox の外で起こされたなど、形が違えば None）。
+/// 契約の段では未実装（None）。`confstr(_CS_DARWIN_USER_TEMP_DIR)` を読んで [`data_dir_from_temp_dir`] に渡す実装は
+/// レーン A が足す（macOS だけ。ほかの OS は常に None）
+pub fn container_data_dir() -> Option<PathBuf> {
+    None
+}
+
+/// 表のモデルの写しの置き場（`<data>/Library/Caches/ikari-models/<ID>/`）。`data` は [`container_data_dir`] の値
+pub fn preset_copy_dir(data: &Path, spec: &ModelSpec) -> PathBuf {
+    let mut dir = data.to_path_buf();
+    dir.extend(PRESET_COPY_PARENT);
+    dir.push(spec.id);
+    dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_data_dir_is_found_only_in_the_container_shape() {
+        let ok = Path::new("/h/Library/Containers/io.example.cage/Data/tmp");
+        assert_eq!(
+            data_dir_from_temp_dir(ok),
+            Some(PathBuf::from("/h/Library/Containers/io.example.cage/Data"))
+        );
+        // 末尾の区切りがあっても同じ
+        assert!(data_dir_from_temp_dir(Path::new("/h/Library/Containers/x/Data/tmp/")).is_some());
+        for bad in [
+            "/var/folders/ab/cd/T",
+            "/h/Library/Containers/x/Data",
+            "/h/Library/Group Containers/x/Data/tmp",
+            "Library/Containers/x/Data/tmp",
+            "/h/Library/Containers/x/Other/tmp",
+        ] {
+            assert_eq!(data_dir_from_temp_dir(Path::new(bad)), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_copy_dir_is_under_library_caches() {
+        let spec = &ikari_resource::MODELS[0];
+        let dir = preset_copy_dir(Path::new("/c/Data"), spec);
+        assert_eq!(
+            dir,
+            Path::new("/c/Data/Library/Caches/ikari-models").join(spec.id)
+        );
+    }
+}

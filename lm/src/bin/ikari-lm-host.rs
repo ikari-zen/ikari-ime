@@ -3,7 +3,7 @@
 //!   ikari-lm-host --model <GGUF のパス> --gpu on|off|cpu
 //!   ikari-lm-host --preset <表の ID> --compute neural-engine|gpu|cpu   （ADR 0089 §8.1。読み込みは実装のレーン A）
 //!
-//! `on` / `off` は設定 `engine.lm_gpu`（Metal のビルドは `off` でも GPU に載せる。同じプロセスで読むときと同じ）。
+//! `on` / `off` は設定 `engine.lm_compute`（`cpu` が `off`、ほかが `on`。Metal のビルドは `off` でも GPU に載せる。同じプロセスで読むときと同じ）。
 //! `cpu` は、ビルドに関わらず CPU だけで読む（GPU の子が失敗し続けたあとの試し直し）。
 //!
 //! 標準入力が閉じたら終わる（エンジンが子を手放した、またはエンジンが死んだ）。ファイルはモデルを読むだけで、

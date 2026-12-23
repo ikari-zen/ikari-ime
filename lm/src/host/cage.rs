@@ -98,6 +98,9 @@ pub const HELLO_REPLY_DEADLINE: Duration = Duration::from_secs(5);
 /// 実装のレーン（D-3-mac）の仮置き。計測して PR に書き、ユーザーに確かめる。
 /// `launch` の返事を待つ上限（§13.5 の実測では、頼みから起動まで 1ms 未満）。過ぎたら、その接続を捨てる
 pub const LAUNCH_REPLY_DEADLINE: Duration = Duration::from_secs(5);
+/// 暫定（ADR 0089 §8.1。S5 で測って決める）: `Preset` の `launch` の返事を待つ上限。檻役は子を起こす前に、
+/// 束からコンテナへの写し（初回は約 130 MB）と 7 ファイルの sha256 の照合をするので、[`LAUNCH_REPLY_DEADLINE`]（5 秒）とは別に持つ
+pub const PRESET_LAUNCH_REPLY_DEADLINE: Duration = Duration::from_secs(30);
 /// 契約のレーンの仮置き。実装のレーンで計測して PR に書き、ユーザーに確かめる。
 /// 子（`ikari-lm-host`）が、親（檻役）が終わったかを見る間隔（固まった子が残らないように。ADR 0077 §3.1）
 pub const PARENT_WATCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -217,7 +220,9 @@ pub fn child_args(gpu: CageGpu) -> Vec<OsString> {
 }
 
 /// 檻役が子に渡す引数（表のモデル。版 2。ADR 0089 §8.1）。ID は表の行から取る（受けた文字列を渡さない）。
-/// 子は自分の実行ファイルの位置から `../Resources/models/<ID>/` を決める
+/// 子は ID から、檻役のコンテナの写し（[`crate::host::container::preset_copy_dir`]。檻役が子を起こす前に束から写して
+/// 照らした物）を読む。自分の束の `../Resources/models/<ID>/` を直に読むのは、Sandbox の外の開発の起動
+/// （[`crate::host::container::container_data_dir`] が None）のときだけ（ADR 0089 §7.2）
 pub fn preset_child_args(model: &'static ModelSpec, compute: ComputeUnits) -> Vec<OsString> {
     vec![
         ARG_PRESET.into(),
@@ -240,15 +245,19 @@ pub enum CageReply {
     BadRequest,
     /// 子を起動できなかった
     SpawnFailed,
+    /// 版 2（ADR 0089 §7.2 の 5）: `Preset` のモデルの写しを用意できなかった（ディスクが足りない、束の元が表と合わない、
+    /// 書けない）。子は起こさない。エンジンは起動の失敗に数え、LM なし（辞書の順）で動く
+    ModelUnavailable,
 }
 
 impl CageReply {
-    pub const ALL: [CageReply; 5] = [
+    pub const ALL: [CageReply; 6] = [
         CageReply::Ok,
         CageReply::Busy,
         CageReply::VersionMismatch,
         CageReply::BadRequest,
         CageReply::SpawnFailed,
+        CageReply::ModelUnavailable,
     ];
 
     pub fn word(self) -> &'static str {
@@ -258,6 +267,7 @@ impl CageReply {
             CageReply::VersionMismatch => "version",
             CageReply::BadRequest => "bad-request",
             CageReply::SpawnFailed => "spawn-failed",
+            CageReply::ModelUnavailable => "model-unavailable",
         }
     }
 
@@ -557,6 +567,17 @@ mod tests {
         }
         assert_eq!(CageGpu::from_word("ON"), None);
         assert_eq!(CageReply::from_word(""), None);
+    }
+
+    /// 殻（Swift）が名前の口に送る版は、この版と同じ（違うと檻役が口を返さず、LM が黙って止まる）
+    #[test]
+    fn the_shell_sends_the_same_cage_protocol_version() {
+        let swift = include_str!("../../../macos/Sources/IkariXPC/LMCageBroker.swift");
+        let want = format!("public static let protocolVersion: UInt64 = {CAGE_PROTOCOL_VERSION}");
+        assert!(
+            swift.contains(&want),
+            "LMCageBroker.swift の protocolVersion と CAGE_PROTOCOL_VERSION が食い違っています"
+        );
     }
 
     #[test]

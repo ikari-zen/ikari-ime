@@ -113,9 +113,9 @@ pub struct HostSpec {
     /// 子の実行ファイル。絶対パスで渡す（PATH から探さない）
     pub program: PathBuf,
     pub model: HostModel,
-    /// 計算の装置の要求（ADR 0089 §8.1）。reranker は設定 `engine.lm_compute`。gguf（zenz）は設定 `engine.lm_gpu` を
-    /// `Gpu`（オン）/ `Cpu`（オフ）で表し、子の `--gpu on` / `off` に写す（`Cpu` でも Metal のビルドは GPU に載せる。
-    /// 今までの `use_gpu` と同じ意味。`NeuralEngine` は `Gpu` と同じに扱う）
+    /// 計算の装置の要求（設定 `engine.lm_compute`。ADR 0089 §8.1、§8.6）。gguf（zenz）は `Gpu` を子の `--gpu on`、
+    /// `Cpu` を `--gpu off` に写す（今までの `engine.lm_gpu` の `on` / `off` と同じ意味。`Cpu` でも Metal のビルドは
+    /// GPU に載せる。`NeuralEngine` は `Gpu` と同じに扱う）
     pub compute: ComputeUnits,
     pub limits: HostLimits,
     /// 子にかける檻（モデルの出どころで選ぶ）
@@ -514,6 +514,8 @@ impl HostScorer {
         let live = Live::spawn(spec, model, gpu_arg, health).map_err(|e| failed(&e))?;
         // ここから先の失敗では、`live` を捨てて子を回収する
         match live.recv(spec.limits.ready_deadline) {
+            // `requested`（子が受けた装置）は読まない。画面の「要求した装置」はエンジンの設定値から入れる
+            // （`proto::Reply::Ready` の説明）。子の報せと設定が食い違うかのログはレーン A が足す
             Ok(Reply::Ready {
                 version: PROTOCOL_VERSION,
                 device,
@@ -614,10 +616,16 @@ impl LmScorer for HostScorer {
                 Ok(Err(got)) if got == id => break Err(None),
                 // 前の要求の待ちの合図が遅れて届いた
                 Ok(Err(_)) => {}
+                // 後の形（L）の読み込みの失敗の知らせ（版 3。`FailKind::Load` の説明）: 1 回数えて、待ち続ける
+                Ok(Ok(Reply::Failed {
+                    id: 0,
+                    kind: FailKind::Load,
+                    ..
+                })) => self.health.record_failure(),
                 Ok(Ok(
                     Reply::Scores { id: got, .. }
                     | Reply::Failed { id: got, .. }
-                    | Reply::NotReady { id: got },
+                    | Reply::NotReady { id: got, .. },
                 )) if self.abandoned.remove(&got) => {}
                 Ok(Ok(reply)) => break Ok(reply),
                 Err(e) => break Err(Some(e)),
@@ -635,7 +643,7 @@ impl LmScorer for HostScorer {
                 message,
             }) if got == id => Err(LmError::Inference(message)),
             // その長さの形がまだ読み込み中（版 3。失敗に数えない。この変換は LM なし）
-            Ok(Reply::NotReady { id: got }) if got == id => {
+            Ok(Reply::NotReady { id: got, .. }) if got == id => {
                 Err(LmError::Inference("lm host: not ready".to_owned()))
             }
             // 子が先に気づいた（取り消しは失敗に数えない）

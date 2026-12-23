@@ -10,8 +10,8 @@ use super::text::{has_forbidden, split_lines, trim_blank};
 use crate::types::{SettingsIssue, SettingsIssueKind, SettingsSnapshot};
 
 /// TSV を読む。`engine.lm`、`engine.idle_unload_secs`、`engine.lm_deadline_ms`、`engine.convert_wait_ms` は殻も読む
-/// （メニューとエンジンの再起動の判定のため）。値が不正なら警告。`engine.lm_compute` は値の書き方だけ検査する（持たない。
-/// エンジンが読む）。それ以外の `engine.*` は警告なしで無視する。
+/// （メニューとエンジンの再起動の判定のため）。値が不正なら警告。`engine.lm_compute` は殻では見ない（エンジンが読み、
+/// 使えない値は既定に倒してログに書く）。それ以外の `engine.*` は警告なしで無視する。
 pub(super) fn parse_tsv(tsv: &str) -> SettingsValidation {
     let mut settings = default_snapshot();
     let mut issues: Vec<SettingsIssue> = Vec::new();
@@ -55,8 +55,6 @@ fn apply_line(
             KEY_ENGINE_LM => set_switch(value, &mut settings.engine_lm),
             KEY_ENGINE_IDLE_UNLOAD_SECS => set_count(value, &mut settings.engine_idle_unload_secs),
             KEY_ENGINE_LM_DEADLINE_MS => set_count(value, &mut settings.engine_lm_deadline_ms),
-            // LM の計算の装置（エンジンだけが読む。殻は値の書き方を検査して、不正なら警告する）
-            KEY_ENGINE_LM_COMPUTE => ok(lm_compute_word_is_valid(value)),
             KEY_ENGINE_CONVERT_WAIT_MS => set_count(value, &mut settings.engine_convert_wait_ms),
             // それ以外の `engine.*` は無視する（警告も出さない）
             _ => None,
@@ -566,21 +564,30 @@ mod tests {
     }
 
     #[test]
-    fn lm_compute_is_checked_but_not_held() {
-        // エンジンだけが読むキー。殻は書き方を検査して、不正なら警告する
-        for word in ["gpu", "cpu"] {
-            let ok = parse(&format!("engine.lm_compute\t{word}\n"));
-            assert!(ok.issues.is_empty(), "{word}");
-            assert_eq!(ok.snapshot, default_snapshot());
+    fn lm_compute_is_neither_held_nor_warned_by_the_shell() {
+        // エンジンだけが読むキー。使えない値はエンジンが既定に倒してログに書く（ADR 0089 §8.6）。殻は警告しない
+        for word in ["gpu", "cpu", "neural-engine", "on", ""] {
+            let parsed = parse(&format!("engine.lm_compute\t{word}\n"));
+            assert!(parsed.issues.is_empty(), "{word}");
+            assert_eq!(parsed.snapshot, default_snapshot());
         }
-        // Neural Engine は macOS だけ
-        let ne = parse("engine.lm_compute\tneural-engine\n");
-        assert_eq!(ne.issues.is_empty(), cfg!(target_vendor = "apple"));
-        let bad = parse("engine.lm_compute\ton\n");
-        assert_eq!(bad.issues.len(), 1);
-        assert_eq!(bad.issues[0].key, "engine.lm_compute");
-        // 古いキーは、ほかの `engine.*` と同じく無視する（警告も出さない）
+        // 古いキーも、ほかの `engine.*` と同じく無視する
         assert!(parse("engine.lm_gpu\toff\n").issues.is_empty());
+    }
+
+    /// 画面に出せる語は、エンジンと同じ一覧（`neural-engine` は macOS だけ）
+    #[test]
+    fn lm_compute_choices_follow_the_shared_list() {
+        assert_eq!(
+            lm_compute_choices(),
+            ikari_resource::platform::lm_compute_choices()
+        );
+        assert_eq!(
+            lm_compute_word_is_valid("neural-engine"),
+            cfg!(target_vendor = "apple")
+        );
+        assert!(lm_compute_word_is_valid("gpu") && lm_compute_word_is_valid("cpu"));
+        assert!(!lm_compute_word_is_valid("on"));
     }
 
     #[test]

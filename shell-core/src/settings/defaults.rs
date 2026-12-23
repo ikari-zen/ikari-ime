@@ -14,19 +14,9 @@ pub const KEY_ENGINE_PREFIX: &str = "engine.";
 pub const KEY_ENGINE_LM: &str = "engine.lm";
 pub const KEY_ENGINE_IDLE_UNLOAD_SECS: &str = "engine.idle_unload_secs";
 pub const KEY_ENGINE_LM_DEADLINE_MS: &str = "engine.lm_deadline_ms";
-/// LM の計算の装置。殻は値の検査だけする（設定の値としては持たない。エンジンが読む。ADR 0089 §8.6、§19 Q4。
-/// `engine.lm_gpu` を置き換えた。古いキーは読まない）
+/// LM の計算の装置（エンジンだけが読む。ADR 0089 §8.6、§19 Q4。`engine.lm_gpu` を置き換えた。古いキーは読まない）。
+/// 使えない値はエンジンが既定に倒してログに 1 行書く。殻は警告しない（ほかの `engine.*` と同じに無視する）
 pub const KEY_ENGINE_LM_COMPUTE: &str = "engine.lm_compute";
-/// `engine.lm_compute` の語（エンジンの `ComputeUnits::word` と同じ）。`neural-engine` は macOS だけ
-pub const VALUE_LM_COMPUTE_NEURAL_ENGINE: &str = "neural-engine";
-pub const VALUE_LM_COMPUTE_GPU: &str = "gpu";
-pub const VALUE_LM_COMPUTE_CPU: &str = "cpu";
-
-/// この OS の `engine.lm_compute` に書ける語か（エンジンの `parse_lm_compute` と同じ判断）
-pub fn lm_compute_word_is_valid(value: &str) -> bool {
-    let neural_engine = cfg!(target_vendor = "apple") && value == VALUE_LM_COMPUTE_NEURAL_ENGINE;
-    neural_engine || value == VALUE_LM_COMPUTE_GPU || value == VALUE_LM_COMPUTE_CPU
-}
 pub const KEY_ENGINE_CONVERT_WAIT_MS: &str = "engine.convert_wait_ms";
 pub const KEY_EMOJI_SHORTCODE: &str = "emoji.shortcode";
 pub const KEY_EMOJI_SHORTCODE_EXCLUDE: &str = "emoji.shortcode_exclude";
@@ -39,6 +29,17 @@ pub const KEY_DATE_WEEKDAY_DATES: &str = "date.weekday_dates";
 pub const KEY_CANDIDATE_HIDE_WHEN_CONFIDENT: &str = "candidate.hide_when_confident";
 pub const KEY_CLAUSE_MIN_CHARS: &str = "clause.min_chars";
 pub const KEY_DEVELOPER_LM_STATUS: &str = "developer.lm_status";
+
+/// 設定画面が `engine.lm_compute` に出せる語（この OS。ADR 0089 §8.6）。エンジンの読み取り（`parse_lm_compute`）と
+/// 同じ一覧（`ikari_resource::platform::lm_compute_choices`）を読む。一般の設定と開発者向けの分け方は §19 の Q2（レーン B）
+pub fn lm_compute_choices() -> &'static [&'static str] {
+    ikari_resource::platform::lm_compute_choices()
+}
+
+/// この OS の `engine.lm_compute` に書ける語か（[`lm_compute_choices`] にあるか）
+pub fn lm_compute_word_is_valid(value: &str) -> bool {
+    lm_compute_choices().contains(&value)
+}
 
 // ---- 値の書き方
 pub const VALUE_ON: &str = "on";

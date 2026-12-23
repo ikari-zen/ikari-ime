@@ -53,6 +53,8 @@ impl Inner {
             dict_date,
             // 要求した装置はレーン B が入れる（ADR 0089 §8.2 の 2）。今は未指定
             lm_requested_device: pb::LmDevice::Unspecified as i32,
+            // 失敗の理由はレーン B が入れる（ADR 0089 §7.2 の 5）。今は未指定
+            lm_failure: pb::LmFailure::Unspecified as i32,
         })
     }
 

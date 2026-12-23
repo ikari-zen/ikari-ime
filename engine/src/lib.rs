@@ -396,6 +396,10 @@ impl Engine {
         for (file_name, reason) in &resolved.rejects {
             engine.inner.record_lm_reject(file_name, *reason);
         }
+        // 使えない `engine.lm_compute` は既定に倒し、1 行だけ残す（値は書かない。ADR 0089 §8.6）
+        if settings.lm_compute_ignored {
+            engine.inner.record_lm_compute_ignored();
+        }
         Ok(engine)
     }
 

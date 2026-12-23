@@ -41,21 +41,26 @@ pub const DEFAULT_UNICODE_NOTATION: bool = false;
 /// `date.weekday_dates` の既定（曜日の読みに直近の日付の候補を足す。#265）
 pub const DEFAULT_DATE_WEEKDAY_DATES: bool = false;
 
-/// この OS で `engine.lm_compute` に `neural-engine` を書けるか（Neural Engine は macOS の ikari-reranker だけ。
-/// ほかの OS では値を受けず（無視して既定）、殻も警告する）
-pub const LM_COMPUTE_NEURAL_ENGINE_AVAILABLE: bool = cfg!(target_vendor = "apple");
+/// このビルドで `neural-engine` を使えるか（Neural Engine は macOS の ikari-reranker だけ。zenz（`lm-zenz` のビルド）と
+/// ほかの OS では使えない。ADR 0089 §8.6）
+pub const LM_COMPUTE_NEURAL_ENGINE_AVAILABLE: bool =
+    cfg!(target_vendor = "apple") && !cfg!(feature = "lm-zenz");
 
-/// `engine.lm_compute` の既定。macOS は Neural Engine（ADR 0089 §8.6）。ほかの OS（zenz）は GPU（今までの
-/// `engine.lm_gpu` の既定のオン。GPU があれば使う。なければ CPU。2026-11-14 ユーザー決定。ADR 0059 §2.5）。
-/// macOS の `lm-zenz` のビルドでは `NeuralEngine` は GPU のオンと同じ（`HostSpec::compute` の説明）
+/// `engine.lm_compute` の既定（ADR 0089 §8.6）。macOS の製品（reranker）は Neural Engine。Windows と `lm-zenz` の
+/// ビルド（zenz）は GPU（今までの `engine.lm_gpu` の既定のオン。GPU があれば使う。なければ CPU。2026-11-14 ユーザー決定。
+/// ADR 0059 §2.5）
 pub const DEFAULT_LM_COMPUTE: ComputeUnits = if LM_COMPUTE_NEURAL_ENGINE_AVAILABLE {
     ComputeUnits::NeuralEngine
 } else {
     ComputeUnits::Gpu
 };
 
-/// `engine.lm_compute` の値を読む（この OS で使えない語は None）
+/// `engine.lm_compute` の値を読む。このビルドで使えない語・知らない語は None（呼び出し側は既定に倒し、ログに 1 行書く。
+/// 誤りにはしない。ADR 0089 §8.6）。書ける語の一覧は `ikari_resource::platform::lm_compute_choices`（殻と同じ）
 pub fn parse_lm_compute(value: &str) -> Option<ComputeUnits> {
+    if !ikari_resource::platform::lm_compute_choices().contains(&value) {
+        return None;
+    }
     ComputeUnits::from_word(value)
         .filter(|c| *c != ComputeUnits::NeuralEngine || LM_COMPUTE_NEURAL_ENGINE_AVAILABLE)
 }
@@ -90,6 +95,8 @@ pub struct Settings {
     pub idle_unload_secs: Option<u32>,
     /// `engine.lm_compute`（読み取りは `lm_compute_or_default`）
     pub lm_compute: Option<ComputeUnits>,
+    /// `engine.lm_compute` に、このビルドで使えない語が書いてあって無視した（エンジンがログに 1 行書く。ADR 0089 §8.6）
+    pub lm_compute_ignored: bool,
     /// `engine.lm_deadline_ms`（書かれた値のまま。丸めは `lm_deadline_or_default`）
     pub lm_deadline_ms: Option<u32>,
     /// `engine.convert_wait_ms`（書かれた値のまま。丸めは `convert_wait_or_default`）
@@ -178,7 +185,10 @@ pub fn parse(text: &str) -> Settings {
                 VALUE_OFF => settings.lm = Some(false),
                 _ => {}
             },
-            KEY_LM_COMPUTE => settings.lm_compute = parse_lm_compute(value),
+            KEY_LM_COMPUTE => {
+                settings.lm_compute = parse_lm_compute(value);
+                settings.lm_compute_ignored = settings.lm_compute.is_none();
+            }
             KEY_PACK_IT => match value {
                 VALUE_ON => settings.pack_it = Some(true),
                 VALUE_OFF => settings.pack_it = Some(false),
@@ -335,7 +345,7 @@ mod tests {
 
     #[test]
     fn lm_compute_defaults_per_platform_and_reads_the_words() {
-        let default = if cfg!(target_vendor = "apple") {
+        let default = if LM_COMPUTE_NEURAL_ENGINE_AVAILABLE {
             ComputeUnits::NeuralEngine
         } else {
             ComputeUnits::Gpu
@@ -349,15 +359,37 @@ mod tests {
             parse("engine.lm_compute\tgpu\n").lm_compute_or_default(),
             ComputeUnits::Gpu
         );
-        // Neural Engine は macOS だけ。ほかの OS では無視して既定
+        // Neural Engine は macOS の製品だけ。ほかでは無視して既定（無視した印が立つ）
+        let ne = parse("engine.lm_compute\tneural-engine\n");
         assert_eq!(
-            parse("engine.lm_compute\tneural-engine\n").lm_compute,
-            cfg!(target_vendor = "apple").then_some(ComputeUnits::NeuralEngine)
+            ne.lm_compute,
+            LM_COMPUTE_NEURAL_ENGINE_AVAILABLE.then_some(ComputeUnits::NeuralEngine)
         );
-        // 書き方が違う値は無視して既定
-        assert_eq!(parse("engine.lm_compute\toff\n"), Settings::default());
+        assert_eq!(ne.lm_compute_ignored, !LM_COMPUTE_NEURAL_ENGINE_AVAILABLE);
+        // 書き方が違う値は無視して既定。誤りにはせず、印だけ立てる
+        let bad = parse("engine.lm_compute\toff\n");
+        assert_eq!(bad.lm_compute, None);
+        assert!(bad.lm_compute_ignored);
+        assert_eq!(bad.lm_compute_or_default(), default);
+        assert!(!parse("engine.lm_compute\tcpu\n").lm_compute_ignored);
         // 古いキー `engine.lm_gpu` は読まない（互換を持たない。ADR 0089 §19 Q4）
         assert_eq!(parse("engine.lm_gpu\toff\n"), Settings::default());
+    }
+
+    /// エンジンが読める語と、殻（`shell-core` の `lm_compute_word_is_valid`）が受ける語は、同じ一覧
+    /// （`ikari_resource::platform::lm_compute_choices`）から決まる。エンジンだけが、このビルドで使えない語（`lm-zenz` の
+    /// `neural-engine`）を外す
+    #[test]
+    fn engine_words_follow_the_shared_choices() {
+        for word in ["neural-engine", "gpu", "cpu", "on", "ane", ""] {
+            let offered = ikari_resource::platform::lm_compute_choices().contains(&word);
+            let usable = !(word == "neural-engine" && !LM_COMPUTE_NEURAL_ENGINE_AVAILABLE);
+            assert_eq!(
+                parse_lm_compute(word).is_some(),
+                offered && usable,
+                "{word}"
+            );
+        }
     }
 
     /// エンジンの設定のキーと、ranker の kv の改めた後のキー（`lm.*`）は同じ名前を作らない（ADR 0089 §10）

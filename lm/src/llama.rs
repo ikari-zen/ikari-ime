@@ -128,7 +128,7 @@ enum Placement {
     Gpu(usize),
 }
 
-/// 載せる先を決める。`want_gpu` は設定（`engine.lm_gpu`）。環境変数 `IKARI_LM_GPU` があれば上書きする
+/// 載せる先を決める。`want_gpu` は設定（`engine.lm_compute` が `cpu` でない）。環境変数 `IKARI_LM_GPU` があれば上書きする
 #[cfg(feature = "vulkan")]
 fn choose_placement(want_gpu: bool) -> (Placement, GpuState) {
     use llama_cpp_2::LlamaBackendDeviceType as T;
@@ -336,7 +336,7 @@ impl LlamaScorer {
         Self::loader_with(path, true)
     }
 
-    /// `load_with` を呼ぶローダー。`use_gpu` は設定 `engine.lm_gpu`（`ZenzConfig::gpu`）
+    /// `load_with` を呼ぶローダー。`use_gpu` は設定 `engine.lm_compute` が `cpu` でないか（`ZenzConfig::gpu`）
     pub fn loader_with(path: impl Into<std::path::PathBuf>, use_gpu: bool) -> LmLoader {
         let path = path.into();
         std::sync::Arc::new(move || {

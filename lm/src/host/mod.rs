@@ -11,6 +11,7 @@
 
 mod args;
 pub mod cage;
+pub mod container;
 mod launch;
 mod model;
 mod os;
@@ -29,7 +30,7 @@ pub const HOST_EXE_STEM: &str = "ikari-lm-host";
 
 /// 子の引数: モデルのパス
 pub const ARG_MODEL: &str = "--model";
-/// 子の引数: GPU の扱い。[`ARG_GPU_ON`] / [`ARG_GPU_OFF`] は設定 `engine.lm_gpu`（同じプロセスで読むときと同じ意味。
+/// 子の引数: GPU の扱い。[`ARG_GPU_ON`] / [`ARG_GPU_OFF`] は設定 `engine.lm_compute`（`cpu` が `off`、ほかが `on`。同じプロセスで読むときと同じ意味。
 /// Metal のビルドは `off` でも GPU に載せる）。[`ARG_GPU_CPU`] は、ビルドに関わらず CPU だけで読む
 /// （GPU の子が失敗し続けたあとの試し直し）
 pub const ARG_GPU: &str = "--gpu";

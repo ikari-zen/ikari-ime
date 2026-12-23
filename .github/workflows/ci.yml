@@ -162,7 +162,7 @@ jobs:
   # VM で Rust を入れてビルドしなくて済む（遅い機械での手間を避ける）。配置はリポジトリと同じ（`windows/dev/common.ps1` が
   # `..\..` を根として `target\release\` と `shell-core\resources\keymap` を見る）ので、展開したままスクリプトが動く。
   # LM の子（ikari-lm-host.exe）は Vulkan（ADR 0059。エンジンは llama.cpp を持たない。ADR 0072 §5）。バックエンドの DLL（ggml-vulkan と CPU の各種）は exe の隣の `backends\` に置く
-  # （§2.3）。`-nolm` はエンジンの exe の別名（今は同じ中身）。GPU を使うかは設定 `engine.lm_gpu`（既定はオン。GPU が無い機械では自動で CPU）。
+  # （§2.3）。`-nolm` はエンジンの exe の別名（今は同じ中身）。GPU を使うかは設定 `engine.lm_compute`（既定は `gpu`。`cpu` で CPU だけ。GPU が無い機械では自動で CPU）。
   # 配る人向けのビルドではない（インストーラと署名は W5 の残り）。必須のチェックではない。
   windows-artifact:
     runs-on: windows-latest

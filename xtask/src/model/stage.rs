@@ -8,12 +8,18 @@ use ikari_resource::{MODELS, ModelFormat, ModelSpec, model_by_id};
 
 use crate::XtaskError;
 
-/// 写す表の行（`id` があればその行、無ければ reranker の行の全部）。表に無い ID は誤り
+/// 写す表の行（`id` があればその行、無ければ reranker の行の全部）。束に写すのは `CoreMlReranker` の行だけで、
+/// 表に無い ID と gguf の行（zenz。束に入れない。ADR 0089 §17 の `build.sh`）の ID は誤り
 pub fn models_for(id: Option<&str>) -> Result<Vec<&'static ModelSpec>, XtaskError> {
     match id {
         Some(id) => model_by_id(id)
+            .filter(|m| m.format == ModelFormat::CoreMlReranker)
             .map(|m| vec![m])
-            .ok_or_else(|| XtaskError(format!("表に無いモデルの ID です: {id}"))),
+            .ok_or_else(|| {
+                XtaskError(format!(
+                    "束に写せる reranker のモデルの ID ではありません: {id}"
+                ))
+            }),
         None => Ok(MODELS
             .iter()
             .filter(|m| m.format == ModelFormat::CoreMlReranker)
@@ -34,12 +40,8 @@ mod tests {
     #[test]
     fn models_are_chosen_from_the_table_only() {
         assert!(models_for(Some("nope")).is_err());
-        assert_eq!(
-            models_for(Some(ikari_resource::ZENZ_SMALL_ID))
-                .unwrap()
-                .len(),
-            1
-        );
+        // gguf の行（zenz）は束に写さない
+        assert!(models_for(Some(ikari_resource::ZENZ_SMALL_ID)).is_err());
         // 今の表に reranker の行は無い（ADR 0089 §17。値が決まってから足す）
         assert!(models_for(None).unwrap().is_empty());
     }

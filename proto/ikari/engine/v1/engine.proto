@@ -65,9 +65,15 @@ message HelloReply { string engine_version = 1; string dict_label = 2; LmState l
                      // 使っている辞書の出どころと、その BUILD_INFO の日付（ADR 0080 §3.2。追加のみ）。
                      // dict_date は YYYY-MM-DD。不明（BUILD_INFO が無い・日付の行が無い）のときは空
                      DictSource dict_source = 7; string dict_date = 8;
-                     // 要求した装置（設定 `engine.lm_compute`。ADR 0089 §8.2 の 2、§0 の 16）。lm_device（実際の装置）と並べて
-                     // `developer.lm_status` と案内に使う。CPU・GPU・NEURAL_ENGINE。古いエンジン、決まっていないときは UNSPECIFIED（追加だけ）
-                     LmDevice lm_requested_device = 9; }
+                     // 要求した装置（ADR 0089 §8.2 の 2、§0 の 16）。値はエンジンの設定値（`engine.lm_compute`）で、子の報せ
+                     // （取り決めの Ready.requested。ログ用）ではない。lm_device（実際の装置）と並べて `developer.lm_status` と案内に使う。
+                     // CPU・GPU・NEURAL_ENGINE。古いエンジン、決まっていないときは UNSPECIFIED（追加だけ）
+                     LmDevice lm_requested_device = 9;
+                     // lm が LM_FAILED のときの理由（ADR 0089 §7.2 の 5。追加だけ）。それ以外と古いエンジンは UNSPECIFIED
+                     LmFailure lm_failure = 10; }
+// LM_FAILURE_MODEL_UNAVAILABLE: 檻役がモデルの写しを用意できなかった（ディスクが足りない、束の元が表と合わない、書けない。
+// 檻役の返事 `model-unavailable`）。理由を足すときは語を足すだけ（番号と名前は再利用しない）
+enum LmFailure { LM_FAILURE_UNSPECIFIED = 0; LM_FAILURE_MODEL_UNAVAILABLE = 1; }
 // DICT_SOURCE_UNSPECIFIED: 分からない（open で開かなかったエンジン、古いエンジン）。BUNDLED: 同梱の辞書。USER: 利用者のデータの場所に入れた辞書
 enum DictSource { DICT_SOURCE_UNSPECIFIED = 0; DICT_SOURCE_BUNDLED = 1; DICT_SOURCE_USER = 2; }
 // LM_CAGE_NONE: 檻に届かない（macOS で檻役の口が無い・確かめに失敗した。LM なし）。LEVEL1: 段 1。LEVEL2: 段 2
@@ -101,7 +107,8 @@ enum LmDevice { LM_DEVICE_UNSPECIFIED = 0; LM_DEVICE_CPU = 1; LM_DEVICE_GPU = 2;
 message LmReport { LmVerdict verdict = 1; uint32 wait_micros = 2; uint32 infer_micros = 3;
                    uint32 lm_deadline_micros = 4; uint32 convert_wait_micros = 5; LmDevice device = 6;
                    uint32 calls = 7; uint32 timeouts = 8; uint32 late_hits = 9; LmState lm_state = 10;
-                   // 要求した装置（device は実際の装置。ADR 0089 §0 の 16。追加だけ。古いエンジンは UNSPECIFIED）
+                   // 要求した装置（エンジンの設定値 `engine.lm_compute`。device は実際の装置。ADR 0089 §0 の 16。追加だけ。
+                   // 古いエンジンは UNSPECIFIED）
                    LmDevice requested_device = 11; }
 message Commit { uint64 conversion_id = 1; uint32 candidate_index = 2; }   // 生成済みの列の中の位置（ページをまたいだ通し番号）
 message CommitText { uint64 session_id = 1; string reading = 2; string surface = 3; }

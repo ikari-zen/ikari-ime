@@ -52,7 +52,7 @@ enum Command {
         /// 写す先（檻役の束の `Contents/Resources/models`）
         #[arg(long)]
         dest: PathBuf,
-        /// 表の ID（省略時は表の reranker の行の全部）
+        /// 表の reranker の行の ID（省略時は reranker の行の全部。gguf の行は受けない）
         #[arg(long)]
         id: Option<String>,
     },

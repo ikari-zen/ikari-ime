@@ -45,7 +45,7 @@ pub struct ZenzConfig {
     pub max_candidates: usize,
     /// モデルの読み込みに失敗したあと、次に試すまでの時間
     pub load_retry: Duration,
-    /// GPU があれば使う（設定 `engine.lm_gpu`。既定は真。ADR 0059 §2.5）。GPU が使えなければ CPU。
+    /// GPU があれば使う（設定 `engine.lm_compute` の `gpu`。`cpu` で偽。既定は真。ADR 0059 §2.5、ADR 0089 §8.6）。GPU が使えなければ CPU。
     /// Vulkan のビルドだけで効く（Metal は常に GPU、CPU だけのビルドは常に CPU）
     pub gpu: bool,
     /// 推論を別プロセス（`ikari-lm-host`）で動かすときの締め切りと断念の回数（ADR 0060 Q4）。
