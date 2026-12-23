@@ -1,6 +1,6 @@
 # ADR 0089: 製品の LM を自作の並べ替えモデル ikari-reranker にする。zenz は開発用のビルド時の feature にする。別プロセスでの動かし方、計算の装置、モデルの置き場、同梱、名前
 
-- 状態: 提案（§0 は 2026-12-24 ユーザー決定。§19 の Q1・Q2 は未回答。§8 と §11 の一部は実測（§16）が済むまで仮）
+- 状態: 提案（§0 は 2026-12-24 ユーザー決定。§19 は Q2 だけ回答あり（確定は実測のあと）、ほかは未回答。「暫定（ユーザー確認待ち）」と書いた所は §19 の推奨の形。§8 と §11 の一部は実測（§16）が済むまで仮。2026-12-24 にレビューの指摘を反映）
 - 日付: 2026-12-24
 - 対象: `ikari-lm`（LM の子 `ikari-lm-host`、子との取り決め、檻役との取り決め、ranker）、`ikari-resource`（`resource/src/models.rs`）、`engine`（使えるモデル、起動の要求、照合、設定、自己診断）、`stack`、`core`（ranker の並びの名前）、`proto/`（`LmDevice` ほか）、`shell-core`・`shell-ffi`・`macos/Sources/IkariSettings`（表示と設定）、`eval`・`cli`、`xtask`（アーカイブ、`data fetch`、`scan-product`）、`macos/scripts/`・`scripts/`、`.github/workflows/`（macOS）、文書。新しい公開リポジトリ `ikari-zen/ikari-reranker`。この ADR ではコードを変えない
 - 前提: [ADR 0060](0060-user-selectable-lm-model.md)、[ADR 0065](0065-lm-self-diagnosis.md)、[ADR 0069](0069-distribution-authenticity.md)、[ADR 0072](0072-lm-cage-levels.md)（§5 エンジンに推論を入れない、§6 モデルのパスはエンジンが決める）、[ADR 0074](0074-lm-inference-cancel.md)、[ADR 0076](0076-ikari-data-contract.md)、[ADR 0077](0077-macos-lm-cage.md)、[ADR 0080](0080-bundle-model-and-dictionary.md)、[ADR 0082](0082-own-reranker-model.md)、[ADR 0087](0087-total-cost-writeback.md)、[ADR 0088](0088-dev-hooks-in-main.md)、ADR 0085（ブランチ `feat/ikari-susanoo`。未マージの提案。檻の子で動かす形、採点の crate、取り決めの版 3）
@@ -55,9 +55,10 @@
 - 学習側の走査（130m の int8・fp16）: 手元のパス、ユーザー名、メール、非公開の組織名は 0 件。名前の文字列は 2 つの JSON の 9 か所だけ。こちらでも 130m の int8 の 4 ファイルに susanoo の語とホームのパスが無いことを確かめた。
 - 学習側の改名の方法（回答。実装は学習側の了解のあと）: **再変換なしの詰め替え**。ディレクトリ名と 2 つの JSON の名前を書き換え、モデルの記述の新しい sha256 を入出力の記述に入れ直す。`run_id` と `code.commit` は残し、元の 2 つの JSON の sha256 を `source` の欄に足す。`weight.bin` と mlmodelc の中は変わらない。2 つの JSON の sha256 は変わる。
 
-### 1.4 ADR 0085 との関係
+### 1.4 ADR 0085（未マージ）との関係
 
-- 0085 は、檻の子で動かす（§3）、檻役の束の中のプリセットを ID で指す（§3.2）、取り決めの版 3（§3.3）、採点のコードをこのリポジトリで書き起こす（§4）、M を先に Ready にする（§6.3）、アイドルの解放をしない（§6.4）、装置の語 `Npu`（§7）、組の照合（§13）を書いている。§0 の 11 はこの線と同じ。
+- 0085 は main に無く、ブランチ `feat/ikari-susanoo` にだけある提案（§17 の Q4〜Q7 は未回答）。この ADR は、0085 の中で使う決定を**この ADR に写して**持ち、0085 を参照するときは「0085（未マージ）」と書く。0085 を先にマージするか、この ADR に吸収して取り下げるかは §19 の Q5。
+- 写した決定: 檻の子で動かす（0085 §3）、檻役の束の中のプリセットを ID で指す（§3.2）、子との取り決めの版 3（§3.3）、採点のコードをこのリポジトリで書き起こす（§4。crate は §3 の名前）、M を先に Ready にする（§6.3）、アイドルの解放をしない（§6.4）、装置の語（§7）、組の照合と辞書の配り方（§13。この ADR の §12）。
 - この ADR は 0085 のうち、名前、zenz の扱い、取得元（K2）、同梱のモデルの数を改め、子の形と計算の装置を §8 で具体にする。
 
 ## 2. 問題
@@ -91,12 +92,14 @@
 ## 4. 決定 2: 公開リポジトリと Release の形
 
 - `ikari-zen/ikari-reranker`: モデルカード（README）、LICENSE（CC BY-SA 4.0）、NOTICE（元のモデルの MIT の表示と帰属）。コードは今は置かない。
-- **タグ = モデルの版**（`130m-r1`）。資産: `ikari-reranker-130m-r1-int8.tar`（製品が使う）、`ikari-reranker-130m-r1-fp16.tar`（置くだけ）、`SHA256SUMS`。Release は変更できない設定にし、直すときは `130m-r2`。
+- **タグ = モデルの版**（`130m-r1`）。資産: `ikari-reranker-130m-r1-int8.tar`（製品が使う）、`ikari-reranker-130m-r1-fp16.tar`（置くだけ）、`SHA256SUMS` と、その**作者の鍵の署名**（ADR 0069 のリリースの鍵と同じ形。minisign）。
+- **変更できない設定は、最初の Release を出す前に有効にする**。直すときは `130m-r2`。
+- ADR 0069 §1・§2 は「配布元は ikari-ime の Releases だけ、証拠は 3 つ」。ikari-ime の利用者が受け取るのは今までどおり ikari-ime の dmg（中にモデルが入る）だけで、配布元は変わらない。モデルだけを取る人のために、`ikari-zen/ikari-reranker` を**モデルの公式の置き場**、Hugging Face を**写し**として、ikari-ime の README と ikari-reranker の README の両方に書く（ADR 0069 に追記）。
 - Hugging Face は同じ tar を**同じバイト列で**置く写し（モデルカードは同じ README）。ikari-ime は参照しない。
 - アーカイブの中身（最上位のディレクトリ `ikari-reranker-130m-r1/` の下）:
 
 ```
-manifest.json      名前、版、精度、形式の識別子、ファイルの一覧（パス・sha256・大きさ）、ライセンスの名前、元のモデル、学習データの出典の一覧
+manifest.json      名前、版、精度、形式の識別子、ファイルの一覧（パス・sha256・大きさ）、ライセンスの名前、元のモデル、教師のモデル、学習データの出典の一覧
 README.md          モデルカード
 LICENSE.txt, NOTICE.txt
 ikari-reranker-coreml.json
@@ -108,20 +111,24 @@ compiled/ikari-reranker-int8.mlmodelc/{model.mil, coremldata.bin, analytics/core
   - fp16 の tar は `compiled/` の下が `ikari-reranker-fp16.mlmodelc` になるだけ。
   - 会議録を含むかは manifest の「出典の一覧」の中身だけで表す（形を変えない。§0 の 8）。
   - manifest、モデルカード、表示のファイルも表に載せ、束にも入れる（ADR 0080 §4 の 3）。
+  - モデルの記述の JSON の `weights.file`（学習の重みのファイル名）は**配らないファイル**を指す。読み手（子）はこの欄のファイルを求めない（試験で確かめる）。モデルカードに「学習の重みは含まない。含むのは Core ML に変換したものだけ」と書く。
+  - 公開の JSON に残る学習の記録（`run_id`、`training.code.commit`、`training.teacher`、`training.lambda`、`training.config_sha256`、`training.data_meta_sha256`）: §0 の 10 が決めたのは `code.commit` だけ。ほかは**暫定で残す（ユーザー確認待ち。§19 の Q3）**。
 
 ## 5. 決定 3: アーカイブの作り方と取り方（xtask）
 
-### 5.1 作る: `cargo xtask model pack`
+### 5.1 作る: `cargo xtask model pack`（`xtask/src/model/` は新規）
 
 - 入力は学習側の書き出しのディレクトリ。出力は §4 の tar と、表に貼る行（ファイルごとの sha256・大きさ、tar の sha256・大きさ）。
 - **xtask の Rust の、自前の小さな ustar の書き手で作る**（crate を足さない）。並びはパスの昇順、mtime 0、uid・gid 0、名前は空、モード 0644、ディレクトリの項目は入れない、圧縮しない。
-- 止めるもの: 並びが §4 と違う、manifest の一覧と実物が合わない、全ファイルに `susanoo` の語（`find_dev_lm` と同じ探し方）かホームのパス（`/Users/`）がある、リンクや通常のファイル以外。
+- 止めるもの: 並びが §4 と違う、manifest の一覧と実物が合わない、リンクや通常のファイル以外、全ファイルの走査で次が見つかる: `susanoo` の語（`find_dev_lm` と同じ探し方）、ホームと作業の場所のパス（`/Users/`、`/home/`、`/root/`、`/mnt/`）、**非公開の語の一覧**（組織名・リポジトリ名など。一覧はリポジトリの外のファイルで `--deny-words <file>` に渡す。リポジトリに語を書かない。ADR 0088 §4 の 3）。
 - `pack` は書き換えない。作った tar を Release に上げるのは作者で、公開の操作はユーザーの了解のあと。
 
 ### 5.2 取る: `cargo xtask data fetch --only reranker`
 
-- 表の URL（GitHub Release だけ）から取り、**tar の sha256 と大きさ**を照らす。展開は Rust で、表に載った名前の通常のファイルだけを書き、表に無い名前、`..`・絶対パス、リンク、重複、足りないファイルは止めて何も残さない。書いたあと**ファイルごとの sha256 と大きさ**を照らす。置き場は `<data>/raw/models/<ID>/`。
+- 表の URL（GitHub Release だけ）から取る。curl に `--proto =https --proto-redir =https --max-filesize <表の大きさ>` を足す（今の `xtask/src/data/fetch.rs` の `curl` は `--location` などだけ）。取ったら**先に tar の sha256 と大きさ**を照らす。合わなければ捨てる。これで tar の読み手に届くのは、表で承認したバイト列だけになる。
+- 展開は Rust の ustar の読み手で: 種別が通常のファイル（`0`）の項目だけを受け、ヘッダのチェックサムを確かめ、名前は表のパスと完全に一致するものだけ。表に無い名前、`..`・絶対パス、リンク、重複、足りないファイルは止める。書く先は一時の場所で、全ファイルの**ファイルごとの sha256 と大きさ**を照らしてから `<data>/raw/models/<ID>/` へ rename する（途中まで書いた物を残さない）。
 - 両方を表に持つ理由: tar の値は「取った物が Release と同じ」、ファイルごとの値は「束に入れる物・子が読む物が同じ」を示す。`build.sh` と子は tar を見ない。
+- `model stage`（束へ写す）と `scan` は、`models/<ID>/` に**表に無いファイルがあれば止める**（Core ML はディレクトリごと読むので、余分なファイルも読み込みに関わりうる）。
 - zenz の取得も表から読むように改め、`fetch.rs` の `ZENZ_URL`・`SHA_ZENZ_SMALL` と文字列の照合の試験を消す（表は 1 か所）。
 
 ## 6. 決定 4: モデルの表（`resource/src/models.rs`）
@@ -151,58 +158,72 @@ pub struct ModelSpec {
 
 ## 7. 決定 5: 束の中の置き場
 
-- **檻役の束の `IkariLMCage.xpc/Contents/Resources/models/ikari-reranker-130m-r1/`** に置く（0085 §3.2）。中身は int8 の tar の中身（fp16 は入らない）。エンジンの XPC の `Resources/data/models/` は製品では空。
+- **檻役の束の `IkariLMCage.xpc/Contents/Resources/models/ikari-reranker-130m-r1/`** に置く（0085（未マージ）§3.2）。中身は int8 の tar の中身（fp16 は入らない）。エンジンの XPC の `Resources/data/models/` は製品では空。
 - 理由: (1) Core ML はディレクトリのパスで読むので、「1 ファイルを fd 3 で渡す」に乗らない。(2) 子は檻役の Sandbox を引き継ぎ、Sandbox の中のプロセスは自分の束を読める（エンジンの XPC で確かめた ADR 0080 §3.4 の C1 と同じと推測し、S1 で確かめる）。実験のブランチの置き場（エンジンの XPC の束）は、檻役から見て自分の束の外で、読めるかが分からない。(3) エンジンはモデルのファイルを開かず、推論の部品にも触れない（§0 の 11）。
-- 子の権限は**読み取りだけ**: 束の署名が中身を封印し（`CodeResources` の検査）、子は書かない。Core ML のコンパイルの結果の書き先は束ではない（檻役のコンテナか OS の場所。S1）。
+- 子の権限は**読み取りだけ**。束の中身は、ビルドのときに署名が封印し（`build.sh` が `CodeResources` を確かめる）、子が読む前に 7 ファイルの sha256 を照らす。
+- **残る害**: Core ML のコンパイルの結果（キャッシュ）は束の外（檻役のコンテナか OS の場所。S1）に書かれ、**照合の外**にある。前の子が書いた物を次の子が読み、実行する。乗っ取られた子は、次の子が使うキャッシュを書き換えられる（ADR 0077 §5 の「前のモデルが置いたファイルを、次の子が読める」と同じ種類）。
+  - 0077 §5 の勧め（モデルを替えたらコンテナを消す）を**毎回の起動には当てない**: 消すと毎回コンパイルからになり、読み込みが毎回数十秒になる。**モデルの版を替えたとき（`-rN` が進んだとき）だけ**当てる（アプリの更新の手順と `SECURITY.md` に書く）。
+  - この害は、檻の子が乗っ取られたあとの話で、子に届くのは表で照らしたモデルと採点の要求だけ（ADR 0072 段 2）。受け入れるかは、S1 でキャッシュの場所が分かってから `SECURITY.md` の限界に書く。
 
 ## 8. 決定 6: 子のプロセスで Core ML を動かす形
 
 ### 8.1 起動（檻役との取り決め）
 
 - 起動の要求のモデルを **`Gguf(fd)`（`lm-zenz` だけ）と `Preset(ID)`** に分ける。`Preset` では、エンジンは表の ID（列挙の語）と**計算の装置の語**だけを送り、fd を付けない。檻役は ID を表で検査し、子の引数を固定の語から組む。パスは受けない・組まない（ADR 0077 §3.1）。
-- **子の引数**: 製品は `--preset <ID> --compute <neural-engine|gpu|cpu>`。`--model <GGUF>`・`--gpu` は `lm-zenz` のビルドの子だけが持つ（zenz は `--compute gpu|cpu` に寄せる）。
-- 子は自分の実行ファイルの位置から `../Resources/models/<ID>/` を決め、表のファイルごとの sha256 と大きさを照らしてから読む（取り違えの検知。改ざんの守りは真正性と檻。0085 §3.2）。
+- **子の引数**: 製品は `--preset <ID> --compute <neural-engine|gpu|cpu>`。`--model <GGUF>`・`--gpu` は `lm-zenz` のビルドの子だけが持つ。
+- 子は自分の実行ファイルの位置から `../Resources/models/<ID>/` を決め、表のファイルごとの sha256 と大きさを照らしてから読む（取り違えの検知。改ざんの守りは真正性と檻）。
 - **`CageGpu` を `ComputeUnits { NeuralEngine, Gpu, Cpu }` に広げる**（Core ML の計算の装置の指定「CPU と Neural Engine」「CPU と GPU」「CPU だけ」に対応。zenz は `Gpu`・`Cpu` だけを使う）。檻役の取り決めの版を上げる。
+- **子の環境は空のまま**（`lm/src/host/cage/spawn.rs` の「子の環境変数は固定の空」。ADR 0077 Q1 の条件 2）。`HOME`・`TMPDIR` が無いと、Core ML のキャッシュの書き先が無い・コンテナの外になる・毎回コンパイルからになる、のどれかになりうる（**未確認**。§8.5、S1(b)）。
 
 ### 8.2 採点（子との取り決め。版 3）
 
 - **既存の枠・`Cancel`・返事の形に乗る**。変えるのは 3 つ:
-  1. `Score` の入力を `Prompt(String)`（zenz）と `Raw { left, reading }`（reranker）に分ける。左文脈を窓（64）に切る、かなを整えるなどは**子の中の reranker のコード**が行う（エンジンに reranker のコードを入れない）。
-  2. `Ready` の装置を「**要求した装置**（`ComputeUnits`）と**実際の装置**（`LmDevice`: `Unknown・Cpu・Gpu・NeuralEngine`）」の 2 つにする（§0 の 16）。実際の装置は子が Core ML の計算の計画（`MLComputePlan`）の主な演算の割り当てで決め、判定できなければ `Unknown`（0085 §7）。`gpu`（`GpuState`）は zenz の語として残す。
-  3. `Ready` を「M の形が読めた」時点で返してよい（§8.4）。L・XL を読み終わる前の長い入力は、**失敗に数えない返事**で返し、エンジンは辞書の順で返す。
+  1. `Score` の入力を `Prompt(String)`（zenz）と `Raw { left, reading }`（reranker）に分ける。**左文脈は親が表の窓（64 字）で切ってから送る**（`lm/src/ranker.rs` の生の入力の中継は今、左文脈を切らずに運ぶ。zenz のプロンプトは 40 字ほど）。檻の中へ送る文字を最小にし（ADR 0077 §5 の残る害を広げない）、先行計算の鍵も窓の中の文字だけにする。かなの整え（カタカナ → ひらがなほか）は**子の中の reranker のコード**が行う（エンジンに reranker のコードを入れない）。
+  2. `Ready` の装置を「**要求した装置**（`ComputeUnits`）と**実際の装置**（`LmDevice`: `Unknown・Cpu・Gpu・NeuralEngine`）」の 2 つにする（§0 の 16）。実際の装置は子が Core ML の計算の計画（`MLComputePlan`）の主な演算の割り当てで決め、判定できなければ `Unknown`。`gpu`（`GpuState`）は zenz の語として残す。
+  3. `Ready` を「M の形が読めた」時点で返してよい（§8.4）。L・XL を読み終わる前の長い入力は、**失敗に数えない返事**（新しい種類 `NotReady`）で返し、エンジンは辞書の順で返す。
+- **子の中のスレッド（契約）**: Core ML の口は `!Send` なので、**形（M・L・XL）ごとに 1 つのスレッド**を持ち、そのスレッドが自分の形を読み込んでから採点を受ける（`!Send` の値はそのスレッドの外に出さない）。標準入力を読むスレッドが、入力の長さで形を選んで振り分ける。
+  - 理由: 「読み込みと採点を 1 つのスレッド」にすると、L・XL を読んでいる間は M の採点も返らない。親は `Ready` の直後に暖機の採点（`lm/src/ranker.rs` の `warm_up`）を送り、要求の締め切り（30 秒。`lm/src/host/scorer.rs`）で返事が無ければ失敗に数えて子を kill する。読み込みが数十秒なので、ここで落ちる。
+  - 採らない案: 「読み込みの間は要求の締め切りを止める」を取り決めに書く。監督が子の中の段を知ることになり、固まった子を見つける締め切りの意味が弱まる。
+  - 形のスレッドどうしが Neural Engine を取り合って M の採点が遅くならないかは S2 で最初に測る。
 - 候補の上限（k = 32）: ranker が 1 回に送る候補を、表の reranker の行の上限で切る（超えた分は LM の点なしで辞書の順）。枠の上限（1MiB）には十分に収まる。
-- 形（M・L・XL）は入力の長さで子の中で決まり、取り決めには出さない。
 - 点の向きは zenz の NLL と同じ（小さいほど良い）なので、`Scores { nll }` のまま運び、混ぜ方（`alpha`）は親の ranker が表の値で行う。
-- 子の中: Core ML の口は `!Send`（0085 §1）なので、読み込みと採点は 1 つのスレッドで行い、標準入力の読み取り（`Cancel` を含む）は別のスレッドから渡す（今の `serve` で足りるかは実装で確かめる。足りなければ `serve` の中だけを直し、取り決めは変えない）。
-- `engine.proto`: `LmDevice` に `LM_DEVICE_NEURAL_ENGINE` を足し（足すだけ）、状態の返事に**要求した装置**の欄を足す（今の `lm_gpu` の置き換え）。`developer.lm_status` は両方を出す（§0 の 16）。
+- `engine.proto`: `LmDevice` に `LM_DEVICE_NEURAL_ENGINE` を足し（足すだけ）、状態の返事に**要求した装置の欄を新しく足す**。`developer.lm_status` は両方を出す（§0 の 16）。`LmDevice` に語を足すと、`LmDevice` を網羅して `match` する Rust のコード（どの OS でもコンパイルされる）が落ちるので、契約のコミットで全部を直す（`windows/` の C# には `LmDevice` の参照が見当たらない。`git grep` で確かめた）。
 
 ### 8.3 締め切り、取り消し、落ちたとき
 
-- 要求の締め切り（30 秒）、取り消し（ADR 0074）、連続 3 回の失敗で諦める規則は**今のまま**。数える物も同じ。
-- 装置の試し直し: 今の「GPU の子が続けて失敗したら CPU だけの子」と同じ形で、「`neural-engine`（または `gpu`）の子が続けて失敗したら `cpu` の子」。それでも失敗したら、エンジンの再起動まで LM なし（`lm=failed`）。**zenz には落とさない**（製品に無い）。
+- 要求の締め切り（30 秒）、取り消し（ADR 0074）は**今のまま**。
+- **Core ML の採点は途中で止まらない**（実験のブランチの採点は、始める前にだけ取り消しを見る）。取り消しは「次の要求を待たせない」ことにしかならず、取り消したあとの次の要求は前の採点が終わるまで待つ。その待ちを M10 で測る。
+- **準備の締め切り**は表の reranker の行に持ち、**S2 で測った最悪の値の数倍**にする（今の 60 秒は読み込みの数十秒に余裕が無い）。測るまでは暫定。
+- 諦め: 今は連続 3 回の失敗でエンジンの再起動まで LM なし（`HostHealth::gave_up`）で、XPC のエンジンは長く生きるので、実質ずっと LM なしになる。reranker では**次のときに失敗の数え（`HostHealth`）を作り直す**: `engine.lm_compute` を切り替えたとき、諦めてから一定の時間がたったとき（時間は暫定、§11 の実測で決める）。
+- 途中で kill した子のコンパイルが無駄になり、次の子がまた最初からになるかを S1 で見る（なるなら、準備の締め切りを越えるたびに読み込みが繰り返される）。
+- 装置の試し直し: 今の「GPU の子が続けて失敗したら CPU だけの子」と同じ形で、「`neural-engine`（または `gpu`）の子が続けて失敗したら `cpu` の子」。それでも失敗したら LM なし（`lm=failed`）。**zenz には落とさない**（製品に無い）。
 - 読み込み中は `lm=loading` で、辞書の順で変換する（入力は止まらない）。
 - 案内（`lm_notice`）: reranker では、**要求が Neural Engine で、実際が CPU のときだけ**「Neural Engine が使えないため、CPU で動いています」を出す。要求が GPU で実際が CPU のときの文は、実装の PR でユーザーに確かめる。実際が `Unknown` なら出さない。zenz の今の文は `lm-zenz` の中に残る。
 
 ### 8.4 読み込みの長さ（数十秒）と、起動・再起動・アイドルの解放
 
-- **準備の締め切りは表の reranker の行に持つ**（zenz は 60 秒のまま）。値は S2 で決める。M を先に Ready にして 60 秒の内に収まるなら 60 秒のまま。
-- 子を起こし直すたびに読み込みが走る。**コンパイルの結果が次の起動に残るか**で、再起動と装置の切り替えの重さが大きく変わる。S1 で確かめ、毎回最初の長さになるならこの節を改める（例外を足さずに場所を固定する方法を探す。無ければユーザーに聞く）。
-- アイドルの解放（`idle_unload`）の既定は §11 の実測で決め直す（§0 の 13）。測るまでの暫定は **reranker では解放しない**（0085 §6.4。戻るたびに数十秒 LM が効かないため）。
+- 準備の締め切りは §8.3（表に持ち、S2 の最悪の値の数倍）。
+- 子を起こし直すたびに読み込みが走る。**コンパイルの結果が次の起動に残るか**で、再起動と装置の切り替えの重さが大きく変わる。S1(b) で確かめ、毎回最初の長さになるなら §8.5 の案 2 をユーザーに聞く。
+- アイドルの解放（`idle_unload`）の既定は §11 の実測で決め直す（§0 の 13）。測るまでの暫定は **reranker では解放しない**（戻るたびに数十秒 LM が効かないため）。
 - 子の再起動を減らすため、子の側の失敗（形が足りない、候補が多すぎる）は子を落とさずに返事で返す。
 
 ### 8.5 檻（App Sandbox）の下で Core ML・Neural Engine・GPU が使えるか — 実測が要る
 
 - **分かっていない。推測で決めない。** 檻役の entitlement は `app-sandbox` だけ（ADR 0077）。Neural Engine と GPU を使うのに Sandbox の既定で足りるか、`mach-lookup` などの例外が要るかは S1 で確かめる（zenz の Metal は檻の子で動いている。ADR 0072 §13.4。Core ML の GPU で同じかは別に確かめる）。
-- 例外が要ると分かったら、**勝手に足さず**、何の例外か・何が開くかを書いてユーザーに聞く。CPU だけでなら既定で動くかも同じ S1 で測る（例外を足さない退路）。
+- **S1 は本物の檻役から、空の環境の子で測る**（手で起こした子や、環境を持つ子では、キャッシュの場所が違って見える）。配る形の ad-hoc 署名でも 1 回測る。
+- 合わないときの案（どれも勝手に入れず、ユーザーに聞く）:
+  1. 例外が要る（Neural Engine・GPU のため）: 何の例外か・何が開くかを書いて聞く。
+  2. 空の環境でキャッシュが残らない、または読み込みに失敗する: **檻役が自分で決めた固定の `HOME`・`TMPDIR`（檻役のコンテナの中）を子に渡す**。ADR 0077 Q1 の条件 2（子の環境は空）を改めることになる。
+  3. CPU だけなら既定で動く: 例外を足さない退路。
 - S1 が通らない（どの装置も檻の中で動かない）ときは、0.1.0 の形をユーザーに聞く（§0 の 11 により、エンジンの中で動かす案は採らない）。
 
 ### 8.6 GPU のモード（人手のスイッチだけ。§0 の 17）
 
-- **設定の項目 `lm.compute`**（値は `neural-engine`・`gpu`・`cpu`。既定は `neural-engine`）。位置づけは、Neural Engine の使用率が高いときの保険。画面のどこに置くかは §19 の Q2。
-- **切り替えたときの動き**: その場で、今の子を止めて新しい装置で子を起こし直す（次の起動を待たない）。読み込みの間は `lm=loading` で辞書の順に変換する（入力は止まらない）。読み込み直しの長さ（数十秒。コンパイルの結果が残るかで変わる。S1・M8）は、人手の切り替えでまれなので受け入れる。画面の説明に「切り替えてからしばらく、言語モデルの並べ替えが効かない」と書く。
-- **子 1 つに装置 1 つ**。装置は子の起動の引数で決め、子の中では切り替えない。2 つの装置のモデルを同時に持たない（メモリが倍近くになり、取り決めに「装置を替える」要求が増える。自動の切り替えを採らないので要らない）。
+- **設定のキー `engine.lm_compute`**（値は `neural-engine`・`gpu`・`cpu`。既定は `neural-engine`）。位置づけは、Neural Engine の使用率が高いときの保険。名前は、今の `engine.lm_gpu`・`engine.lm_deadline_ms` と同じ `engine.` の並びにそろえる。画面のどこに置くかは §19 の Q2。
+- **`engine.lm_compute` は reranker（macOS の製品）だけ**が読む。**暫定（ユーザー確認待ち。§19 の Q4）**: `engine.lm_gpu` は Windows（zenz、Vulkan）と `lm-zenz` のビルドのために今のまま残す（`engine/src/settings.rs`、`shell-core/src/settings/defaults.rs`、`stack/src/lib.rs` の `zenz.gpu` で共用されているので、消すと Windows の設定が変わる。§0 の 2）。
+- **切り替えたときの動き**: その場で、今の子を止めて新しい装置で子を起こし直す（次の起動を待たない）。失敗の数えを作り直す（§8.3）。読み込みの間は `lm=loading` で辞書の順に変換する（入力は止まらない）。読み込み直しの長さ（数十秒。M8）は、人手の切り替えでまれなので受け入れる。画面の説明に「切り替えてからしばらく、言語モデルの並べ替えが効かない」と書く。
+- **子 1 つに装置 1 つ**。装置は子の起動の引数で決め、子の中では切り替えない。2 つの装置のモデルを同時に持たない。
 - 判断はエンジン（Rust。ADR 0060 §7 のモデルの切り替えと同じ流れ）。
-- 今の `engine.lm_gpu`（zenz の GPU を使うか）は `lm.compute` に置き換える（zenz では `neural-engine` を `gpu` と読む）。古いキーは読まない（長い併存を持たない。リリースノートに書く）。
 - 決めるための実測: 装置で点と 1 位が同じか（M9。違えば `alpha` などを装置ごとに表に持つかを決める）、負荷をかけた状態での装置ごとの時間と描画との取り合い（M10）。
 
 ### 8.7 同じプロセスの読み込み（評価・CLI）
@@ -215,7 +236,7 @@ pub struct ModelSpec {
 
 - `build.sh` の「エンジンに llama.cpp が無い」を**「エンジンに推論が無い」**に広げる: (1) 今の llama.cpp の印、(2) エンジンが `CoreML.framework` をリンクしていない（`otool -L`）、(3) エンジンに reranker の形式の識別子（`ikari-reranker-coreml/`）の文字列が無い（識別子の文字列は `ikari-reranker` の crate の読み手にだけ置く）。
 - `build.sh` と `scan` の「子に llama.cpp が入っていてよい」を読み替え: 配る束（`--distribution`）では、**子を含めてどこにも llama.cpp の印が無い**こと。開発のビルドの検査は今のまま。
-- `DEV_LM_CRATE_WORD`（`susanoo`）は**残し、当てる範囲を広げる**: 実行ファイルに加えて同梱のモデルのファイル全部。名前から消したので、檻役の束の中の例外（0085 §8.4 の案）は要らない。
+- `DEV_LM_CRATE_WORD`（`susanoo`）は**残し、当てる範囲を広げる**: 実行ファイルに加えて同梱のモデルのファイル全部。名前から消したので、檻役の束の中の例外（0085（未マージ）§8.4 の案）は要らない。
 - `scan/macos.rs` の同梱の検査は表から「どこに・どのファイルを・どの sha256 で」を読む。エンジンの `Resources/data/models/` に物があれば止める。版の機能の印（`Capabilities`）の検査は、§0 の 14 で取得の機能が無くなるのに合わせる。
 - `raw input is not supported` の印は、生の入力の口が製品に入るとき（§8.2）に外す。
 - **ADR 0088 の改訂が要る**（追記）: §3 の表（生の入力の口の一部が製品に入る）、§4 の 3（公開のモデルの名前 ikari-reranker は製品の crate に書いてよい。非公開の識別子の規則はそのまま）、§5 の 3（印の範囲にモデルのファイルを足す、誤りの文の印を外す）、§6.1 の 2 と §12 Q3（生の入力を檻の中へ通すのはこの ADR で決めた）。`Cargo.lock` の `susanoo` の検査は変えない。
@@ -227,41 +248,63 @@ pub struct ModelSpec {
 | `ZenzRanker` | `LmRanker` |
 | `ZenzConfig` | `LmRankerConfig`（zenz だけの欄（`PromptFormat` など）は profile の側へ） |
 | `ZenzHandle` | `LmWorkerHandle` |
-| ranker の並びの名前 `"zenz"`（`core/src/ranker/composite.rs` の既定の並び、ログ、評価の出力の列） | `"lm"` |
-| ranker の設定のキー `zenz.*`（`zenz.alpha`、`zenz.weight`、`zenz.max_candidates`、`zenz.context_chars` など） | `lm.*`（後半は同じ。設定ファイルの `lm.model`・`lm.compute` とは別のファイルだが、同じ名前を作らないことを試験で見る） |
+| ranker の並びの名前 `"zenz"`（実体は `lm/src/ranker.rs` の `RANKER_NAME` と `stack/src/assemble.rs` の `names.push("zenz")`。`core/src/ranker/composite.rs` は試験だけ）、ワーカーのスレッドの名前 `ikari-zenz`、ログ、評価の出力の列 | `"lm"`、`ikari-lm` |
 | `PromptFormat`、`ZENZ_V3_2_SMALL` の profile、`prompt.rs` | 名前は zenz のまま `lm-zenz` の中へ（zenz だけの物なので中立にしない） |
+
+ranker の設定のキー（`--ranker-config` と stack の kv。`git grep '"zenz\.'` で全部を拾った）:
+
+| 今 | 改め | 備考 |
+| --- | --- | --- |
+| `zenz.alpha`、`zenz.weight`、`zenz.max_candidates`、`zenz.max_total`、`zenz.budget_ms` | `lm.alpha`、`lm.weight`、`lm.max_candidates`、`lm.max_total`、`lm.budget_ms` | |
+| `zenz.idle_unload_secs`、`zenz.idle_unload_gpu_secs` | `lm.idle_unload_secs`、`lm.idle_unload_gpu_secs` | 後者は zenz の GPU だけの値。reranker では使わない |
+| `zenz.gpu` | **`lm.compute`**（`neural-engine`・`gpu`・`cpu`。zenz は `gpu`・`cpu`） | `lm.gpu` にすると `lm.compute` と二重になるので 1 つにまとめる。エンジンの設定 `engine.lm_compute`（reranker）と `engine.lm_gpu`（zenz）から、この 1 つに組む |
+| `zenz.model_kind` | `lm.model_kind` | 値は `zenz` と `reranker` |
+| `zenz.host_ready_ms`、`zenz.host_request_ms`、`zenz.host_max_failures` | `lm.host_ready_ms`、`lm.host_request_ms`、`lm.host_max_failures` | 準備の締め切り（§8.3） |
+| `zenz.debug_infer_scale`、`zenz.debug_infer_extra_ms`（`dev-knobs`。`eval/src/replay.rs`） | `lm.debug_infer_scale`、`lm.debug_infer_extra_ms` | 開発用のまま |
+| 前置き `zenz.`（`stack/src/lib.rs` の `LM_KEY_PREFIX`） | `lm.` | エンジンの設定ファイルの `lm.model`・`engine.lm_compute` とは別の入れ物。同じ名前を作らないことを試験で見る |
 
 - **移行の手順**（ranker の名前とキーは評価の入力と出力の契約）:
   1. 型の改名だけの PR（振る舞いを変えない。機械的）。
   2. ranker の名前とキーの改名の PR: リポジトリの中の評価の設定・スクリプト（`eval/`、`eval/scripts/`、`scripts/`）を同じ PR で全部書き換える。**古いキー（`zenz.*`）と古い名前は別名で受けず、「`lm.*` に改めた」と言って止める**（長い併存を持たない。CLAUDE.md）。
   3. 同じ PR で、改名の前と後に `eval/scripts/snapshot.sh` を流し、全セットで 1 位が同じであることを確かめてから、基準の中の名前を書き換える。
   4. 学習側の評価の道具が `zenz.*` を使っていれば、リードが学習側に知らせる（ikari-ime は合わせない）。
-- エンジンは今も `zenz.*` を読まない（`engine/src/settings.rs`）。製品の設定ファイルの移行は `engine.lm_gpu` → `lm.compute` だけ（§8.6）。
+- エンジンは今も `zenz.*` を読まない（`engine/src/settings.rs`）。エンジンの設定ファイルで増えるのは `engine.lm_compute` だけ（§8.6）。
 
 ## 11. 決定 9: 既定の値を実測で決め直す（§0 の 13）
 
-- 対象: 先行計算の締め切り（今 300ms）、予算（今 30〜300ms）、`alpha`、`idle_unload`、準備の締め切り（§8.4）。
-- **測る前の値は暫定**: 先行計算と予算は zenz の今の値、`alpha` は実験のブランチで使っている値、`idle_unload` は「reranker では解放しない」。表とコードの注記に「暫定（ADR 0089 §11）」と書く。
+- 対象: 先行計算の締め切り（今 300ms）、予算（今 30〜300ms）、`alpha`、`idle_unload`、準備の締め切り（§8.3）、諦めたあと失敗の数えを作り直すまでの時間（§8.3）。
+- **測る前の値は暫定**: 先行計算と予算は zenz の今の値、`alpha` は実験のブランチで使っている値、`idle_unload` は「reranker では解放しない」、準備の締め切りは今の 60 秒（S2 で改める）、数えの作り直しの時間は仮置き（S1・S2 のあとで決める）。表とコードの注記に「暫定（ADR 0089 §11）」と書く。
 - 測り方（「値は計測で決める」の流儀。基準機、学習なし）:
   1. 書き戻した組の辞書で、`eval/sets` の全セットを **LM なし**と **ikari-reranker（`neural-engine`）**で流す（`ikari-eval`）。
   2. `alpha` を掃引し、全セットの 1 位の数と、悪化した例の全件を出す。
   3. 予算と先行計算の締め切りを掃引し、製品の締め切りでの時間切れの割合と 1 位の数を見る（LM の時間は、子の中の時間と往復を分けて記録する）。
   4. `idle_unload`: 子のメモリ（S2）と、解放したあとの読み直しの時間（S1・M8）を見て、解放するか・何分かを決める。
   5. 決めた値は表（§6 の reranker の行）とエンジンの既定に入れ、PR でユーザーに確かめる。
-- 数値の置き場: ikari-reranker は公開のモデルになるので、測った値を公開の `eval/reports/` に置けるかを確かめる（0085 §4.2 と ADR 0088 §3 の C は「非公開のモデルの数値は公開しない」だった。**未決**。リードがユーザーに確かめる）。
+- 数値の置き場: ikari-reranker は公開のモデルになるので、測った値を公開の `eval/reports/` に置けるかを確かめる（0085（未マージ）§4.2 と ADR 0088 §3 の C は「非公開のモデルの数値は公開しない」だった。**未決**。リードがユーザーに確かめる）。
 
-## 12. 辞書とモデルの組（§0 の 4。照合を足すかは別に決める）
+## 12. 辞書とモデルの組、書き戻した辞書の配り方（§0 の 4。照合を足すかは別に決める）
 
 - 今: 書き戻した辞書は種 A（`130m-r1` になる学習）の候補で学習した値で、`alpha` も辞書の総額に対して選んだ値。片方だけ替えると、どちらの評価にも当たらない。照合は無い。
 - 0.1.0 で守る形: どちらもアプリの版に乗せて替える（ADR 0080 §8）ので、**リリースの手順で組を守る**。表の行の注記と `docs/release-notes/0.1.0.md` に組の辞書（ベースの `system_dict_id`、上書き表の sha256）を書き、差し替えの手順（§0 の 8）に「辞書を変えたら組を作り直す」を足す。
 
+### 12.1 書き戻した辞書をランナーで作る（0085（未マージ）§13.2〜13.4 の要点を写す。暫定（ユーザー確認待ち。§19 の Q1））
+
+- リリースの辞書の job（`release.yml` の `build-dict`）が、上書き表を固定の URL と sha256 で取り、`cargo xtask dict --total-overrides <表>` で辞書を作る。今の `build-dict` の job（ubuntu、元データの取得から辞書まで。ADR 0080 §9）に、表の取得と `--total-overrides` の 1 段が足されるだけ。
+- **ADR 0087 §3.1 の口（`dev-knobs`）を、リリースの辞書の job だけが使う**: `xtask dict --total-overrides` は指定したときだけ dict-builder を `--features dev-knobs` で作る（`xtask/src/dict.rs`）。dict-builder は製品のバイナリに入らないので、製品の形は変わらない。保証は「上書きを使っていない」から「**記録した 1 つの表だけを使った**」に変わり、`system.dict` のメタの `total_overrides=<表の sha256 の先頭>:<行数>:<ベースの印>`（ADR 0087 §3.5）で確かめる。
+- `vectors.bin` は同じ `xtask dict` の 1 回で作り直される（ADR 0087 §7。`dict_id` が変わるため）。
+- 表示: `system.dict` の出どころに「コストの一部を学習で調整した」ことと、上書き表の出どころ（置き場、sha256、学習元。§13）を足す。
+- **表の置き場**: 表はベースの辞書の印（ADR 0087 §3.2）に結び付き、辞書を変えるたびに作り直しになる。変更できない `130m-r1` の Release には後から足せない。案:
+  - (i) **ikari-reranker に表だけの別のタグ**（例 `130m-r1-overrides-1`。辞書を作り直すたびに数字を進める）。モデルの重みを替えずに辞書だけ作り直せる。推奨。
+  - (ii) 「辞書を変えたらモデルの版 `-rN` を進める」（同じ重みを新しいタグに置き直し、新しい表を足す）。タグの数は少ないが、重みが同じなのに版が進む。
+- 辞書の job の重さ（ユーザーの問いへの答え）: 今の `build-dict` は元データの取得と辞書の作成で約 3 分（ADR 0080 §15 の実測）。書き戻しで増えるのは表の取得と、ベースの `dict_id` を求める 2 回目の書き出し（数秒と推測。ADR 0087 §2）。GitHub のランナーの 1 つの job の上限は 6 時間（GitHub の文書）で、十分に収まる見込み。
+
+### 12.2 組の照合の案（記録。決めるのは別）
+
 | 案 | 中身 | 得るもの | 失うもの |
 | --- | --- | --- | --- |
 | (a) 照合しない（今） | 手順と注記だけ | 何も足さない | 取り違えに気づくのは評価のとき |
-| (b) ビルドのときに照らす（推奨） | 表の reranker の行に組の辞書の `system_dict_id`・`grammar_id` を持ち、`release.yml` の辞書の job と `build.sh` が照らして、違えば止める（0085 §13.3 の段 0〜2） | 配る物の取り違えを機械で止める。実行の動きは変えない | 辞書を変える PR のたびに、組の作り直しか表の更新 |
+| (b) ビルドのときに照らす（推奨） | 表の reranker の行に組の辞書の `system_dict_id`・`grammar_id` と上書き表の sha256 を持ち、`release.yml` の辞書の job と `build.sh` が照らして、違えば止める（0085（未マージ）§13.3 の段 0〜2）。書き戻した辞書なら、`system.dict` のメタの `total_overrides=` と表の sha256 の照合でもできる | 配る物の取り違えを機械で止める。実行の動きは変えない | 辞書を変える PR のたびに、組の作り直しか表の更新 |
 | (c) 実行のときにも照らす | エンジンが読んだ辞書と組を比べ、違えば LM なし | 利用者の入れ替えにも気づく | 利用者が取り込んだ辞書（ADR 0080 §3.2）で LM が黙って止まる |
-
-- 書き戻した辞書をランナーで作る（ADR 0080 §9）には、上書き表をランナーが取れる場所が要る（§19 の Q1）。
 
 ## 13. 確認中: ライセンスと帰属
 
@@ -269,10 +312,11 @@ pub struct ModelSpec {
 
 - 重み: CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/ ）。本体（Apache-2.0）とは別のファイルとして配る（ADR 0080 §1.2 の zenz と同じ読み方）。
 - 元のモデル（初期値）とトークナイザ: モデルの記述の JSON にある元のリポジトリとリビジョン、MIT の本文。
+- **教師のモデル**: モデルの記述の JSON の `training.teacher` は zenz-small（zenz の出力で学習した）。重みの出どころとして表示に書く。教師の出力で学んだ重みの扱い（zenz の CC BY-SA 4.0 との関係）は**確認が要る点**として挙げるだけで、結論は書かない。
 - 学習データの出典は混在（CC BY-SA が約 72%）。**国会会議録を含むかは調査中**。
 - 辞書の上書き表（書き戻し）の学習元: zenz、wikitalk（CC BY-SA 4.0 と GFDL）、JWTD、青空文庫、会議録、RealPersonaChat。RealPersonaChat は**切り直した（分け直した）**ものを使った旨を書く。
 - 各出典のライセンスの URL を、`THIRD_PARTY_NOTICES.md`、同梱の `NOTICE.txt`、アーカイブの `NOTICE.txt`、モデルカードに書く（URL と版は確かめてから）。
-- 推論の C++（SentencePiece ほか）と Core ML の形式の表示は 0085 §4.3・§5 のとおり。
+- 推論の C++（SentencePiece ほか）と Core ML の形式の表示は 0085（未マージ）§4.3・§5 の一覧を写して使う（SentencePiece・abseil-cpp は Apache-2.0、protobuf の lite は BSD-3-Clause、darts_clone は BSD、utf8_range は MIT、Core ML の形式の flatbuffers は Apache-2.0。版を上げるたびに見直す）。
 - zenz と llama.cpp は macOS の配る物に入らないので、macOS の表示から外す（Windows の表示は 0.2.0 で扱う）。
 
 ## 14. zenz を前提にした所の改め（macOS の製品の経路）
@@ -281,7 +325,7 @@ pub struct ModelSpec {
 
 | 場所 | 改め | レーン |
 | --- | --- | --- |
-| 設定画面（`InputAndConversionTabs.swift`・`LearningAndAboutTabs.swift` の「言語モデル（zenz）」）、メニュー（`shell-core/src/menu.rs` の「LM（zenz）で並べ替える」） | 表の `display_name` を Rust が返し、Swift はそれを出す | B |
+| 設定画面（`macos/Sources/IkariSettings/View/` の `InputAndConversionTabs.swift`・`LearningAndAboutTabs.swift` の「言語モデル（zenz）」）、メニュー（`shell-core/src/menu.rs` の「LM（zenz）で並べ替える」） | 表の `display_name` を Rust が返し、Swift はそれを出す | B |
 | 自由指定（`lm.model`、`user-*.gguf`）、取り込み（`engine/src/model_import.rs` の形式 `zenz-v3`）、取得の画面と機能の印（`urlModelFetch`）、`shell-core/src/settings/fetch.rs`・`shell-ffi/src/settings_fetch/` の `zenz-small` と `--format zenz` | 0.1.0 では外す（§0 の 14）。`lm.model` は製品では読まない（モデルは 1 つ）。Windows が使う物は残し、macOS の製品の経路から外す | B |
 | `ikari-data`（`fetch/`） | macOS の製品では版の確認だけ。モデルの取得の口は Windows のために残す | B |
 | 装置の表示と案内（`LmDevice`、`GpuState`、`lm_notice`、`developer.lm_status`）、`engine.lm_gpu` | §8.2・§8.3・§8.6 | A・B |
@@ -296,69 +340,84 @@ pub struct ModelSpec {
 | `.github/workflows/ci.yml`・`release.yml` | macOS の製品は `reranker` だけ。`lm-zenz` のビルドと試験は CI に残す。Windows の job は名前の置き換えだけ | D |
 | 文書（README、`THIRD_PARTY_NOTICES.md`、`NOTICE.txt`、`docs/architecture.md`、`docs/ikari-ime_spec.md`、release-notes、CLAUDE.md の「LM は今は zenz-v3.2 small のみ」） | 製品（macOS）は ikari-reranker、zenz は開発用（`lm-zenz`）、Windows は zenz | E |
 
+| 文書: `docs/proxy-download.md`（取得の説明）、`docs/phase2-contract.md`（設定の表の `engine.lm`「LM（zenz）」、`engine.lm_gpu`、`lm.model`）、`docs/publish-checklist.md`（モデルの取得と同梱の確認）、README の通常版とオフライン版の説明（macOS では取得が無くなり、2 つの版の違いが版の確認だけになる） | 実装に合わせて直す | E |
+| `shell-core/scenarios/shell.json`（共通のシナリオ。LM のメニューの語）、`fetch/src/job.rs`（`zenz-small` の取得の試験） | 語は `display_name` から。取得の試験は Windows のために残す | B |
+
 - 洗い出しの表の「語だけの要確認」の行は、レーンが自分の持つファイルの分を読み、上の方針で直すか、残す理由を PR に書く。
 
-## 15. ほかの ADR との関係（実装の PR で追記する。本文は書き換えない）
+## 15. ほかの ADR と文書との関係（実装の PR で追記する。本文は書き換えない）
 
 | 対象 | 改め |
 | --- | --- |
-| ADR 0085 | §0 の「ikari-susanoo の名前」「zenz も選べる」「70m と 130m、既定は 70m」と K2 を、この ADR の §0 で改めた旨。子の形は §8 で具体にした。§8.4 の印の改めは §9 に置き換え。§15.3 の退路 2（zenz を既定）は、製品に zenz が無いので「ユーザーに聞く」に |
+| ADR 0085（未マージ） | §0 の「ikari-susanoo の名前」「zenz も選べる」「70m と 130m、既定は 70m」と K2 を、この ADR の §0 で改めた。子の形は §8、印の改めは §9、組と辞書の配り方は §12 に写した。§15.3 の退路 2（zenz を既定）は、製品に zenz が無いので「ユーザーに聞く」に。扱い（マージか取り下げか）は §19 の Q5 |
+| ADR 0087 | §4 の「0.1.0 は書き戻しなし」と §5 の「配るかは別の ADR」に、この ADR の §0 の 4 と §12.1 で答える（リリースの辞書の job が `dev-knobs` の口を使う、表の置き場、表示、`vectors.bin`） |
 | ADR 0088 | §9 の点 |
-| ADR 0080 | zenz の同梱、モデルの置き場（檻役の束）、表示、通常版の通信（macOS は版の確認だけ） |
-| ADR 0082 | §4（不合格なら zenz の 0.x）: 0.1.0 は zenz を同梱しない。1.0.0 の判定は §3.2 のまま |
-| ADR 0060、0071、0072、0076、0077 | 製品の macOS では自由指定と取得を出さない。0072 §6・0077 §3.2 の「モデルは fd で 1 つ」に、束の中のプリセットを ID で指す例外。装置の語。Windows は変えない |
+| ADR 0069 | §1・§2 の配布元に、モデルの公式の置き場（`ikari-zen/ikari-reranker`）と写し（Hugging Face）を足す。モデルの `SHA256SUMS` にも作者の鍵の署名（§4） |
+| ADR 0080 | zenz の同梱、モデルの置き場（檻役の束）、表示、通常版の通信（macOS は版の確認だけ）、書き戻した辞書（§12.1） |
+| ADR 0082 と CLAUDE.md の「独自モデルを組み込めたら 1.0.0」 | 0.1.0 は ikari-reranker を製品の LM にするが、**0082 §3.2 の組み込みの判定を経たことを意味しない**。1.0.0 は今までどおり 0082 §3.2 の判定で決める。0082 §4（不合格なら zenz の 0.x）は、製品に zenz が無くなるので「不合格なら LM なしか、作り直しか、zenz を製品に戻すかをユーザーが決める」に |
+| ADR 0060、0071、0072、0076、0077 | 製品の macOS では自由指定と取得を出さない。0072 §6・0077 §3.2 の「モデルは fd で 1 つ」に、束の中のプリセットを ID で指す例外。装置の語。0077 Q1 の条件 2（子の環境は空）は、§8.5 の案 2 を採るときだけ改める。Windows は変えない |
 | ADR 0065 | 自己診断の対象を reranker に |
 
-## 16. 実測してから決めること
+- **§0 の 1 の帰結（記録）**: 製品から zenz を外すので、ikari-reranker が使えないときに zenz へ戻る道が製品に無い。決定の材料になった比べ（`130m-r1` になる学習と zenz、書き戻した辞書、`eval/sets` の 6 セット、学習なし。2026-12-23）は、非公開の記録にある。全体の 1 位の数は zenz をわずかに下回り、セットによって上下した。数値を公開の文書に置けるかは §11 の未決と同じ。
+
+## 16. 実測してから決めること（順も決める）
+
+**順**: S1 を 3 つに分けて最初に流す（E1・E2 より前。開発の署名と、配る形の ad-hoc 署名の両方）→ S2 → M8 → S3 → S4。M9 は §19 の Q2 を確定する前。
 
 | # | 測ること | 決めること |
 | --- | --- | --- |
-| S1 | 檻役が起こした子（空の環境変数、檻役の Sandbox）で、束の中のモデルを Core ML が読めるか。Neural Engine・GPU・CPU のそれぞれで動くか（Instruments はユーザー）。点が同じプロセスの直呼びとビットで一致するか。コンパイルの結果が残る場所と、子を起こし直したときの読み込みの長さ | §7・§8 の形のまま行けるか。例外が要るか（要るならユーザーに聞く） |
-| S2 | 形ごとの読み込みの時間、M を先に Ready にしたときの採点の時間、子のメモリ。値は §11 の置き場の決定に従う | 準備の締め切り、M を先に Ready にする形 |
+| S1(a) | 本物の檻役が起こした、空の環境の子が、CPU だけで束の中のモデルを読めて採点できるか。点が同じプロセスの直呼びとビットで一致するか | §7・§8 の形のまま行けるか |
+| S1(b) | 同じ子で Neural Engine で動くか（Instruments はユーザー）。Core ML のキャッシュの書き先。2 回目・子を起こし直したあと・途中で kill したあとの読み込みの長さ | §8.5 の案 1・2 が要るか（要るならユーザーに聞く）。§7 の残る害の書き方 |
+| S1(c) | 同じ子で GPU で動くか | GPU のモード（§8.6）を出せるか |
+| S2 | 形ごとの読み込みの時間（最悪の値も）、M を先に Ready にしたときの採点の時間（L・XL の読み込み中を含む。§8.2 のスレッドの形で）、子のメモリ。値は §11 の置き場の決定に従う | 準備の締め切り（§8.3）、形ごとのスレッドで足りるか |
+| M8 | `engine.lm_compute` を切り替えて子を起こし直したときの読み込みの長さ（キャッシュがある・ない） | 画面の説明の文、§8.4 |
 | S3 | 実際の装置の判定（`MLComputePlan`）が Instruments と一致するか | `developer.lm_status` と案内に使えるか（使えなければ `Unknown`） |
 | S4 | 子の sha256 の照合の時間（7 ファイル） | 照合を読み込みのたびか 1 回か |
 | M1 | `pack` で同じ入力から 2 回作り、tar の sha256 が一致するか（macOS と Linux） | 再現性を要件にできるか |
 | M2 | dmg の大きさ（zenz と llama.cpp を外し、130m の int8 を足した束） | Release のノートの値 |
-| M3 | 改名後の書き出しの全ファイルの名前の走査（`pack` の検査で） | `pack` の検査で足りるか |
+| M3 | 改名後の書き出しの全ファイルの走査（`pack` の検査で） | `pack` の検査で足りるか |
 | M4 | GitHub Actions（macOS）から Release の tar を取れるか（転送先のホストを含む） | `ModelSource::Tar` の host の照らし方 |
 | M5 | Hugging Face の写しが同じ sha256 で取れるか | モデルカードに書く写しの URL |
 | M6 | §11 の掃引（LM あり・なし） | 既定の値 |
-| M8 | `lm.compute` を切り替えて子を起こし直したときの読み込みの長さ（コンパイルの結果がある・ない） | 画面の説明の文、§8.4 の改め |
-| M9 | 同じ入力の点と全セットの 1 位を、装置ごと（Neural Engine・GPU・CPU）に比べる（`ikari-eval`） | `alpha` などを装置ごとに表に持つか |
-| M10 | 負荷をかけた状態（GPU を使う描画、Neural Engine を使うほかのアプリ、CPU の負荷）での、装置ごとの 1 回の LM の時間の分布（形ごと）と、候補窓の表示の遅れ | GPU を逃げ道として案内してよいか、画面の説明の文 |
+| M9 | 同じ入力の点と全セットの 1 位を、装置ごと（Neural Engine・GPU・CPU）に比べる（`ikari-eval`） | `alpha` などを装置ごとに表に持つか。Q2 の確定 |
+| M10 | 負荷をかけた状態（GPU を使う描画、Neural Engine を使うほかのアプリ、CPU の負荷）での、装置ごと・形ごとの 1 回の LM の時間の分布と、候補窓の表示の遅れ。**取り消したあとの次の要求の待ち**（§8.3） | GPU を逃げ道として案内してよいか、画面の説明の文 |
 
 ## 17. 実装の分け方
 
 | 順 | レーン | 中身 | 持つファイル |
 | --- | --- | --- | --- |
-| E1 | ユーザー（リードが手順を用意） | `ikari-zen/ikari-reranker` を作り、Release を変更できない設定にする | 外 |
+| S | スパイク（捨てるコード。Opus） | §16 の S1(a)〜(c)、S2、M8、S3、S4。今の子に reranker を載せた検証用のビルド | 捨てるブランチ |
+| E1 | ユーザー（リードが手順を用意） | `ikari-zen/ikari-reranker` を作り、最初の Release の前に変更できない設定にする | 外 |
 | E2 | 学習側（依頼中） | §3 の名前で書き出す（§1.3） | 外 |
-| S | スパイク（捨てるコード。Opus） | S1〜S4、M8。今の子に reranker を載せた検証用のビルド（`--compute` の 3 つ） | 捨てるブランチ |
-| 0 | 契約（リード、Opus。1 コミット） | **契約が動くものを全部先に**: `models.rs` の型（§6。`MODEL_PRESETS`・`KNOWN_MODELS` の置き換え、`ModelProfile`・`PromptFormat` の置き場所）、`host::proto` の版 3（`Score` の入力、`Ready` の要求と実際の装置）、`host::cage` の起動の要求（`Preset(ID)`、`ComputeUnits`）と `ikari-lm-host` の引数、`engine.proto` の `LmDevice` と要求の装置の欄（`lm_gpu` の置き換え）、設定のキー（`lm.compute`、`engine.lm_gpu` と `lm.model` の扱い）、`Capabilities` から取得の印を外す、同梱のファイルの並びの型、feature の改名 `lm` → `lm-zenz` と `lm-reranker`・`reranker` の宣言。中身はスタブ | `resource/src/models.rs`、`lm/src/host/proto.rs`・`cage.rs` の型、`proto/`、`shell-core` の設定と `Capabilities` の型、`xtask/src/model/`（シグネチャ）、各 `Cargo.toml` |
-| N | 名前（Sonnet。0 のあと最初に、単独で） | §10 の 1〜3（型の改名、ranker の名前とキー、snapshot の確認） | `lm/`、`core/src/ranker/`、`stack/`、`eval/`、`scripts/` の該当の行 |
-| A | LM の子と `lm`（Opus。Core ML と並行処理） | `ikari-reranker`・`ikari-reranker-spm` の書き起こし（0085 §4）、子の `load`（`--preset`、`--compute`、照合、M を先に Ready、装置の判定）、版 3 の実装と試験、檻役の引数の組み立て、ranker の候補の上限、`stack` の `lm-reranker` の同じプロセスの読み込み（§8.7） | `lm/`、新しい crate、`stack/src/lm.rs` |
-| B | エンジンと画面と入口（Sonnet） | 使えるモデルと照合（`model_check.rs`・`model_select.rs`）、起動の要求、準備の締め切りを表から、`lm.compute` と子の起こし直し、アイドルの解放、自己診断、案内と `developer.lm_status`、表示の語、自由指定と取得の画面を外す、`eval`・`cli` の `--lm` と `--compute` | `engine/`、`shell-core/`、`shell-ffi/`、`fetch/`、`macos/Sources/IkariSettings`、`eval/src`、`cli/` |
-| C | xtask と束とスクリプト（Sonnet） | ustar、`pack`・`fetch`・`stage`、`fetch.rs` の zenz の定数の削除、`scan`（§9）、`build.sh`（下）、データのスクリプト | `xtask/`、`macos/scripts/`、`scripts/` |
-| D | workflow（リード） | `release.yml` の macOS の job（モデルの取得と照合、上書き表、§12 の (b) を採るならその段）、`ci.yml` の `lm-zenz` の試験 | `.github/workflows/` |
+| R | feature の改名（リード。workflow を含むため。**単独の PR**） | `lm` → `lm-zenz`、`lm-reranker`・`reranker` の宣言（中身なし）と、今の名前を使う呼び出し側を**同じ PR で**直す: `xtask/src/check.rs`（clippy と試験の feature の表）、`macos/scripts/build.sh`、`scripts/`、`.github/workflows/ci.yml`・`release.yml`（Windows の job は名前だけ）。main の check と CI が途中で落ちないように | 各 `Cargo.toml`、上の呼び出し側 |
+| 0 | 契約（リード、Opus。1 コミット。R のあと） | **契約が動くものを全部先に**: `models.rs` の型（§6。`MODEL_PRESETS`・`KNOWN_MODELS` の置き換え、`ModelProfile`・`PromptFormat` の置き場所）、`host::proto` の版 3（`Score` の入力、`Ready` の要求と実際の装置、`NotReady`）、`host::cage` の起動の要求（`Preset(ID)`、`ComputeUnits`）と `ikari-lm-host` の引数、**監督の型 `HostSpec`・`HostLimits`**（`use_gpu` → 装置、モデル、準備の締め切り）、**stack の公開の設定**（`stack/src/lib.rs` の kv の前置きとキーの定数、§10）、`engine.proto` の `LmDevice` と要求の装置の欄（生成される `macos/Sources/IkariProto` も作り直す）、エンジンの設定のキー（`engine.lm_compute`、`lm.model` の扱い）、`Capabilities` から取得の印を外す、同梱のファイルの並びの型。`LmDevice` を網羅する `match` を全 OS で直す。中身はスタブ | `resource/src/models.rs`、`lm/src/host/proto.rs`・`cage.rs`・`scorer.rs` の型、`stack/src/lib.rs` の公開の設定、`proto/`、`macos/Sources/IkariProto`、`engine/src/settings.rs`・`shell-core` の設定と `Capabilities` の型、`xtask/src/model/`（新規。シグネチャ） |
+| N | 名前（Sonnet。0 のあと最初に、単独で） | §10 の 1〜3（型の改名、ranker の名前とキー、snapshot の確認） | `lm/src/ranker.rs`、`stack/src/assemble.rs`・`lib.rs` のキーの行、`core/src/ranker/composite.rs`、`core/src/converter/options.rs`、`eval/`（`src/replay.rs` を含む）、`scripts/`・`eval/scripts/` の該当の行 |
+| A | LM の子と `lm`（Opus。Core ML と並行処理） | `ikari-reranker`・`ikari-reranker-spm` の書き起こし（0085（未マージ）§4 の切り方）、子の `load`（`--preset`、`--compute`、照合、形ごとのスレッド、M を先に Ready、装置の判定）、版 3 の実装と試験、檻役の引数の組み立て、監督（準備の締め切りを表から、失敗の数えの作り直し）、ranker の候補の上限と窓で切る処理、`stack` の `lm-reranker` の同じプロセスの読み込み（§8.7） | `lm/`、新しい crate、`stack/src/lm.rs` |
+| B | エンジンと画面と入口と表（Sonnet） | 使えるモデルと照合（`model_check.rs`・`model_select.rs`）、起動の要求、`engine.lm_compute` と子の起こし直し、アイドルの解放、自己診断、案内と `developer.lm_status`、表示の語、自由指定と取得の画面を外す、`engine/src/ctx_trace.rs` の窓の既定、`resource` の表のまわり、`eval`・`cli` の `--lm` と `--compute` | `engine/`、`shell-core/`（`scenarios/shell.json` を含む）、`shell-ffi/`、`fetch/`（`src/job.rs` を含む）、`macos/Sources/IkariSettings/View/`、`resource/src/{profile,model_list,stage,lib}.rs`・`resource/tests/verify.rs`、`eval/src`（N の持ち分を除く）、`cli/` |
+| C | xtask と束とスクリプト（Sonnet） | ustar、`pack`・`fetch`・`stage`、curl の引数、`fetch.rs` の zenz の定数の削除、`scan`（§9）、`build.sh`（下）、データのスクリプト、`xtask/src/dict.rs` の上書き表の取得（§12.1）、`IkariSmoke` の LM の確かめ | `xtask/`、`macos/scripts/`、`scripts/`、`macos/Sources/IkariSmoke` |
+| D | workflow（リード） | `release.yml` の macOS の job（モデルの取得と照合）、`build-dict` の job（上書き表の取得と `--total-overrides`、§12.2 の (b) を採るならその段）、`ci.yml` の `lm-zenz` の試験 | `.github/workflows/` |
 | M | 測定（リードと Sonnet） | §11 の掃引（M6）、M9・M10。値の PR | `eval/reports/`（置き場は §11） |
 | E | 文書（Haiku か Sonnet） | §13・§14・§15 の文書 | 文書だけ |
 
 - **`build.sh` の変更**（レーン C）: 製品の子を `ikari-lm` の `--features reranker` で作る（llama.cpp なし）。`--lm-zenz` のときだけ `reranker,metal` で作る。檻役と子の束の組み立て・署名・`verify_cage` は今のまま（子の名前も同じ）。モデルは `cargo xtask model stage --data <data> --dest <檻役の束の Resources/models>` で表と照らして写す（シェルは判断しない）。`--susanoo-model` を消す。**`--lm-zenz` と `--distribution` は一緒に使えない**。`--lm-zenz` のビルドは zenz を束に入れない（開発者が利用者のデータの場所に置く）。「エンジンに llama.cpp が無い」の検査を §9 の「推論が無い」に広げ、配る束では子にも llama.cpp が無いことを見る。
 - **`stack`・`lm` の変更**（レーン A と N）: 実験のブランチの `build_susanoo` と `lm-susanoo` は持ち込まず、読み込みと採点を `ikari-lm` の `reranker` に書き起こし、子と `stack` の `lm-reranker` の両方から呼ぶ。エンジンの製品の経路は檻役の経路だけ。型と ranker の名前は N が先に改める（A は改めたあとの名前で書く）。
-- 共有する型（契約。レーンは変えない）: `ModelSpec` ほか（§6）、`host::proto` の `Score` の入力・`Ready` の装置、`host::cage` の起動の要求・`ComputeUnits`、`engine.proto` の `LmDevice`・要求の装置、設定のキー、`Capabilities`。
-- 順: S を先に流す。0 → N → A・B・C は並べられる（`stack/src/lm.rs` と `lm/src/host/` は A だけ、`engine/` は B だけ）→ D → M（値の PR）。表の reranker の値は E2 と `pack` のあと。
-- Windows の経路は触らない（feature の名前の置き換えだけ）。
+- 共有する型（契約。レーンは変えない）: `ModelSpec` ほか（§6）、`host::proto` の `Score` の入力・`Ready` の装置・`NotReady`、`host::cage` の起動の要求・`ComputeUnits`、`HostSpec`・`HostLimits`、stack の公開の設定とキー、`engine.proto` の `LmDevice`・要求の装置、エンジンの設定のキー、`Capabilities`。
+- 順: S を最初に（§16 の順）。R → 0 → N → A・B・C は並べられる（`stack/src/lm.rs` と `lm/` は A だけ、`engine/` は B だけ、`xtask/` は C だけ）→ D → M（値の PR）。表の reranker の値は E2 と `pack` のあと。
+- Windows の経路は触らない（R の名前の置き換えだけ）。
 
 ## 18. 検討した案（採らないもの）
 
 | 案 | 採らない理由 |
 | --- | --- |
 | エンジンのプロセスの中で読む（実験のブランチの形） | §0 の 11 |
-| Core ML 専用の XPC サービスを新しく作る | 束と口と監督をもう 1 組持つ（0085 §3.4）。今の檻役と子で足りる |
+| Core ML 専用の XPC サービスを新しく作る | 束と口と監督をもう 1 組持つ（0085（未マージ）§3.4）。今の檻役と子で足りる |
 | モデルを 1 つのファイルにまとめて fd で渡し、子が展開する | 檻役のコンテナへの書き込みと時間が増える |
+| 子の中で読み込みと採点を 1 つのスレッドで行う | L・XL を読む間は M の採点も返らず、暖機の採点が要求の締め切りに当たって子が kill される（§8.2） |
+| 「読み込みの間は要求の締め切りを止める」を取り決めに書く | 監督が子の中の段を知ることになり、固まった子を見つける締め切りの意味が弱まる（§8.2） |
+| 生の左文脈を切らずに檻へ送り、子が窓で切る | 檻の中へ送る文字が増え（ADR 0077 §5 の残る害）、先行計算の鍵も長くなる（§8.2） |
 | 自動の切り替え（Neural Engine で遅いとき、次の変換から GPU） | §0 の 17。切り替えのたびに読み込みの時間がかかり、遅さを避けるための切り替えでかえって LM が効かない時間が増えうる。将来やるなら別の ADR |
 | 子の中で装置を切り替える（2 つの装置のモデルを同時に持つ） | メモリが倍近く、読み込みも 2 回分。取り決めに「装置を替える」要求が増える。自動の切り替えを採らないので要らない |
-| `lm.compute` を変えたら次の起動から効かせる | 利用者が効き目を確かめられない。その場で起こし直しても、読み込みの間は辞書の順で動くので害が無い |
+| `engine.lm_compute` を変えたら次の起動から効かせる | 利用者が効き目を確かめられない。その場で起こし直しても、読み込みの間は辞書の順で動くので害が無い |
 | ファイルごとに Release の資産にする | 資産は平らでディレクトリを表せない。取得と照合が 7 回 |
 | tar を圧縮する、`tar` の crate を足す、システムの `tar` で作る | 重みはほとんど縮まないと推測し、圧縮の道具で出力が揺れる。crate は利点が小さい。BSD と GNU で出力が揃わない |
 | Hugging Face を取得元にする（0085 K2） | §0 の 5 |
@@ -369,14 +428,19 @@ pub struct ModelSpec {
 
 ## 19. ユーザーに聞くこと（推奨つき）
 
-- **Q1. 上書き表（書き戻しの値）を `ikari-zen/ikari-reranker` の `130m-r1` の Release に置いて公開し、リリースのランナーがそれを sha256 で取って辞書を作る（ADR 0080 §9）、でよいか。** 推奨: **はい**。配る `system.dict` から表の値は取り出せるので、出さないことで守れるものが無い。ランナーで作れば ADR 0080 §9 を守り、組（§12）も Release の単位で表せる。前提として、表の学習元（§13）が再配布できることを確かめる。採らないなら、作った辞書を固定して配ることになり、ADR 0080 §9 を改める決定が要る。
-- **Q2. GPU のスイッチ（`lm.compute`）を、一般の設定に出すか、開発者向けに置くか。** 推奨: **一般の設定（変換の設定のタブ）に「計算の装置: Neural Engine（既定）／GPU」の 2 つで出し、CPU は開発者向け（`developer`）だけに置く**。理由: GPU は Neural Engine の使用率が高いときの保険で（§0 の 17）、困った利用者が自分で選べてこそ役に立つ。CPU は遅く、一般の利用者が選ぶ理由がほとんど無い。切り替えると数十秒 LM が効かないことを、画面の説明に書く。開発者向けだけに置く案は、画面が増えない代わりに、保険を必要な人が見つけられない。
+- **Q1. 書き戻した辞書を、リリースのランナーで、公開した上書き表から作る（§12.1）、でよいか。表の置き場は (i) ikari-reranker の表だけの別のタグ、(ii) 辞書を変えたらモデルの版を進める、のどちらにするか。** 推奨: **ランナーで作る。置き場は (i)**。配る `system.dict` から表の値は取り出せるので、出さないことで守れるものが無い。ランナーで作れば ADR 0080 §9 を守れる。表はベースの辞書に結び付き、辞書を変えるたびに作り直すので、変更できない `130m-r1` には入れられない。(i) なら重みを替えずに辞書だけ作り直せる。前提として、表の学習元（§13）が再配布できることを確かめる。job の重さは §12.1 の最後（今の約 3 分に数秒足す見込み。上限 6 時間）。
+  - 記録（2026-12-24）: ユーザーは「ランナーで作ってよいが、重さと時間の上限は？」と回答。§12.1 で答えた。置き場の (i)・(ii) は未回答。
+- **Q2. GPU のスイッチ（`engine.lm_compute`）を、一般の設定に「計算の装置: Neural Engine（既定）／GPU」の 2 つで出し、CPU は開発者向け（`developer`）だけに置く、でよいか。**
+  - 記録（2026-12-24）: ユーザーは推奨どおりと回答。ただし**確定は S1(c) と M9 のあと**にする（GPU で 1 位が変わるなら、一般の設定に出しにくい）。変わったら改めて聞く。
+- **Q3. 公開する JSON に残る学習の記録のうち、`code.commit` のほかに `run_id`、`training.teacher`、`training.lambda`、`training.config_sha256`、`training.data_meta_sha256` も残してよいか。** 推奨: **残す（暫定もこれ）**。どれも中身（データ・設定・評価）を出さずに出どころを辿る印で、`code.commit` と同じ目的（§0 の 10）。`teacher` は §13 の表示に要る。
+- **Q4. `engine.lm_compute` を Windows にも及ぼすか。** 推奨: **及ぼさない（暫定もこれ）**。Windows は今の `engine.lm_gpu`（zenz、Vulkan）のまま、0.2.0 で Windows の LM を決めるときに見直す（§0 の 2。§8.6）。
+- **Q5. ADR 0085（未マージ）をどう扱うか。** 推奨: **この ADR に要る決定を写したので（§1.4）、0085 はこの ADR の決定と同時に「0089 で置き換え」として main に記録だけ入れる（本文は書き換えず、状態を「置き換え」にする）**。0085 を先にマージする案は、0085 の §17 の未回答（Q4〜Q7）と、この ADR で改めた点が食い違ったまま main に入る。0085 を出さずに捨てる案は、K1〜K5 の検討の記録が失われる。
 
 ## 20. 今後
 
-1. ユーザーが §19 に答え、この ADR を決定にする。並べて S1〜S4・M8 を流す（smoke と Instruments は了解・確認のうえ）。S1 の結果で §8 の仮の所を直す。
+1. S1(a)〜(c) を最初に流し、続けて S2・M8・S3・S4（§16 の順。smoke と Instruments は了解・確認のうえ）。結果で §8 の仮の所を直す。並べて、ユーザーが §19 に答え、この ADR を決定にする。
 2. E1・E2。E2 のあとで `pack` の走査（M3）。
-3. 契約（§17 の 0）→ N → A・B・C → `pack`（M1）→ Release に上げる（ユーザーの了解のあと）→ 表の値 → D → M2・M4。
+3. feature の改名（§17 の R）→ 契約（0）→ N → A・B・C → `pack`（M1）→ Release に上げる（ユーザーの了解のあと）→ 表の値 → D → M2・M4。
 4. 測定（M6・M9・M10）→ 既定の値の PR（§11）。
-5. 0085 と 0088 を追記で改める（§15）。
+5. 0085（未マージ。§19 の Q5）、0087、0088、0069 などを追記で改める（§15）。
 6. 70m は後の版で `70m-r1` として同じ手順で足す（§0 の 9）。
