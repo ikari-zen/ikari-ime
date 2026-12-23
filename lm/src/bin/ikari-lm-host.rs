@@ -1,6 +1,7 @@
 //! `ikari-lm-host`: LM の推論だけをするプロセス（ADR 0060 Q4）。エンジンが起動し、標準入出力のパイプで採点を頼む。
 //!
 //!   ikari-lm-host --model <GGUF のパス> --gpu on|off|cpu
+//!   ikari-lm-host --preset <表の ID> --compute neural-engine|gpu|cpu   （ADR 0089 §8.1。読み込みは実装のレーン A）
 //!
 //! `on` / `off` は設定 `engine.lm_gpu`（Metal のビルドは `off` でも GPU に載せる。同じプロセスで読むときと同じ）。
 //! `cpu` は、ビルドに関わらず CPU だけで読む（GPU の子が失敗し続けたあとの試し直し）。
@@ -8,71 +9,46 @@
 //! 標準入力が閉じたら終わる（エンジンが子を手放した、またはエンジンが死んだ）。ファイルはモデルを読むだけで、
 //! 通信はしない（NFR-17）。取り決めは `ikari_lm::host::proto`。
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 
+use ikari_lm::host::cage::{CageGpu, ComputeUnits};
 use ikari_lm::host::{
-    ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL, ReadyInfo, restrict_dll_search, serve,
+    ARG_COMPUTE, ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL, ARG_PRESET, ChildArgs,
+    ReadyInfo, parse_child_args, restrict_dll_search, serve,
 };
-use ikari_lm::{LlamaScorer, LmScorer};
+use ikari_lm::{LlamaScorer, LmError, LmScorer};
 
 const EXIT_USAGE: u8 = 2;
 
-/// `--gpu` の値
-#[derive(Clone, Copy)]
-enum Gpu {
-    /// 設定どおり（真 = 使ってよい）
-    Setting(bool),
-    /// CPU だけ
-    CpuOnly,
-}
-
-struct Args {
-    model: PathBuf,
-    gpu: Gpu,
-}
-
-fn parse_args() -> Option<Args> {
-    let mut model = None;
-    let mut gpu = None;
-    let mut args = std::env::args_os().skip(1);
-    while let Some(arg) = args.next() {
-        let value = args.next()?;
-        match arg.to_str()? {
-            ARG_MODEL => model = Some(PathBuf::from(value)),
-            ARG_GPU => {
-                gpu = Some(match value.to_str()? {
-                    ARG_GPU_ON => Gpu::Setting(true),
-                    ARG_GPU_OFF => Gpu::Setting(false),
-                    ARG_GPU_CPU => Gpu::CpuOnly,
-                    _ => return None,
-                });
-            }
-            _ => return None,
-        }
-    }
-    Some(Args {
-        model: model?,
-        gpu: gpu?,
-    })
-}
+/// 表のモデル（`--preset`）を読めないビルドの、読み込みの失敗の文（固定。Core ML の読み込みは実装のレーン A が足す）
+const PRESET_NOT_BUILT: &str = "this build cannot load preset models";
 
 fn main() -> ExitCode {
     // 起動の最初に DLL の探索を固定する（引数の解釈や他の DLL を読む前。ADR 0067 §4.4）
     restrict_dll_search();
 
-    let Some(args) = parse_args() else {
+    let Some(args) = parse_child_args(std::env::args_os().skip(1)) else {
         eprintln!(
-            "usage: ikari-lm-host {ARG_MODEL} <model.gguf> {ARG_GPU} {ARG_GPU_ON}|{ARG_GPU_OFF}|{ARG_GPU_CPU}"
+            "usage: ikari-lm-host {ARG_MODEL} <model.gguf> {ARG_GPU} {ARG_GPU_ON}|{ARG_GPU_OFF}|{ARG_GPU_CPU}\n       ikari-lm-host {ARG_PRESET} <id> {ARG_COMPUTE} <units>"
         );
         return ExitCode::from(EXIT_USAGE);
     };
     let load = move || {
-        let scorer = match args.gpu {
-            Gpu::Setting(use_gpu) => LlamaScorer::load_with(&args.model, use_gpu)?,
-            Gpu::CpuOnly => LlamaScorer::load_cpu_only(&args.model)?,
+        let (model, gpu) = match args {
+            ChildArgs::Gguf { model, gpu } => (model, gpu),
+            ChildArgs::Preset { .. } => return Err(LmError::Load(PRESET_NOT_BUILT.to_owned())),
+        };
+        let scorer = match gpu {
+            CageGpu::On => LlamaScorer::load_with(&model, true)?,
+            CageGpu::Off => LlamaScorer::load_with(&model, false)?,
+            CageGpu::Cpu => LlamaScorer::load_cpu_only(&model)?,
         };
         let info = ReadyInfo {
+            requested: if gpu == CageGpu::On {
+                ComputeUnits::Gpu
+            } else {
+                ComputeUnits::Cpu
+            },
             device: scorer.device(),
             gpu: ikari_lm::gpu_state(),
             devices: ikari_lm::devices().unwrap_or_default(),

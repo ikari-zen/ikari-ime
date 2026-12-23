@@ -268,7 +268,7 @@ mod apple_cage {
     use super::{CageState, ChildProc, ProcHandle, imp};
     use crate::host::ARG_GPU;
     use crate::host::ModelHandle;
-    use crate::host::cage::{CageGpu, CageLaunch, CageSlot};
+    use crate::host::cage::{CageGpu, CageLaunch, CageModel, CageSlot};
 
     /// `--gpu <語>` の語（無い・知らない語は誤り）
     fn gpu_of(args: &[OsString]) -> io::Result<CageGpu> {
@@ -295,8 +295,10 @@ mod apple_cage {
         let launch = CageLaunch {
             stdin: child_in,
             stdout: child_out,
-            model: model.for_child()?,
-            gpu,
+            model: CageModel::Gguf {
+                file: model.for_child()?,
+                gpu,
+            },
         };
         // 子の側の端は `launch` の中で閉じる
         let child = cage.launch(launch)?;

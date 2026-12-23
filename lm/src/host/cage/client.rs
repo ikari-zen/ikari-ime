@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use super::xpc::{self, Connection, Kind, Obj};
 use super::{
-    CAGE_PROTOCOL_VERSION, CageChild, CageClient, CageLaunch, CageReply, HELLO_REPLY_DEADLINE,
-    HelloAnswer, LAUNCH_REPLY_DEADLINE, PeerCheck, STOP_REPLY_DEADLINE, check_hello, wire,
+    CAGE_PROTOCOL_VERSION, CageChild, CageClient, CageLaunch, CageModel, CageReply,
+    HELLO_REPLY_DEADLINE, HelloAnswer, LAUNCH_REPLY_DEADLINE, PeerCheck, STOP_REPLY_DEADLINE,
+    check_hello, wire,
 };
 
 /// 檻役への匿名の口（エンジンの側）
@@ -86,16 +87,20 @@ impl CageClient for XpcCageClient {
     }
 
     fn launch(&self, launch: CageLaunch) -> io::Result<Box<dyn CageChild>> {
+        // 表のモデル（版 2。ADR 0089 §8.1）の送り方は実装のレーン A が足す。今は送らずに断る
+        let CageModel::Gguf { file, gpu } = &launch.model else {
+            return Err(io::Error::from(io::ErrorKind::Unsupported));
+        };
         let conn = self.open()?;
         let answer = XpcCageClient::hello_on(&conn)?;
         check_hello(answer).map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
         let message = Obj::dictionary()?;
         message.set_str(wire::KEY_OP, wire::OP_LAUNCH);
         message.set_u64(wire::KEY_VERSION, u64::from(CAGE_PROTOCOL_VERSION));
-        message.set_str(wire::KEY_GPU, launch.gpu.word());
+        message.set_str(wire::KEY_GPU, gpu.word());
         message.set_fd(wire::KEY_STDIN, launch.stdin.as_fd());
         message.set_fd(wire::KEY_STDOUT, launch.stdout.as_fd());
-        message.set_fd(wire::KEY_MODEL, launch.model.as_fd());
+        message.set_fd(wire::KEY_MODEL, file.as_fd());
         // 伝言が fd の写しを持つ。子の側の端は、ここで閉じる（閉じないと、子が終わっても読み取りが終わらない）
         drop(launch);
         let reply = request(&conn, &message, LAUNCH_REPLY_DEADLINE)?;

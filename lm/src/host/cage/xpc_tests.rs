@@ -80,8 +80,10 @@ impl Rig {
         let child = client.launch(CageLaunch {
             stdin: child_in,
             stdout: child_out,
-            model: File::open(&self.model)?,
-            gpu: CageGpu::Cpu,
+            model: CageModel::Gguf {
+                file: File::open(&self.model)?,
+                gpu: CageGpu::Cpu,
+            },
         })?;
         Ok((child, to_child, from_child))
     }

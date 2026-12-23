@@ -9,15 +9,19 @@
 //! - 文字列は長さ（u32）+ UTF-8。プロンプトは改行やタブを含みうるので、行では区切らない。
 //! - NLL は f32 のビット列のまま運ぶ（同じプロセスで採点したときと値が変わらない。無限大も通る）。
 //! - 版（[`PROTOCOL_VERSION`]）は `Ready` に入れる。違えば親は子を使わない。子はエンジンと同じ場所に置き、
-//!   一緒に入れ替える前提（別々に更新しない）。
+//!   一緒に入れ替える前提（別々に更新しない）。古い版との併存は持たない（版の照合で止まる）。
+//! - 版 3（ADR 0089 §8.2）: `Score` の入力を [`ScoreInput`]（zenz のプロンプトか、reranker の左文脈と読み）に分けた。
+//!   `Ready` に要求した装置（[`ComputeUnits`]）と実際の装置（[`LmDevice`]。`NeuralEngine` を足した）を入れた。
+//!   子 → 親の [`Reply::NotReady`]（その長さの入力の形がまだ読み込み中。失敗に数えない）を足した。
 
 use std::io::{self, Read, Write};
 
+use crate::host::cage::ComputeUnits;
 use crate::placement::GpuState;
 use crate::scorer::LmDevice;
 
 /// 取り決めの版。枠や欄の意味を変えたら上げる
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 /// 枠の中身の上限（バイト）。プロンプト（左文脈 40 字ほど + 読み 256 字まで）と候補 32 個が十分に入る
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
@@ -26,10 +30,19 @@ const TAG_CANCEL: u8 = 0x02;
 const TAG_READY: u8 = 0x81;
 const TAG_SCORES: u8 = 0x82;
 const TAG_FAILED: u8 = 0x83;
+const TAG_NOT_READY: u8 = 0x84;
+
+const INPUT_PROMPT: u8 = 0;
+const INPUT_RAW: u8 = 1;
 
 const DEVICE_UNKNOWN: u8 = 0;
 const DEVICE_CPU: u8 = 1;
 const DEVICE_GPU: u8 = 2;
+const DEVICE_NEURAL_ENGINE: u8 = 3;
+
+const COMPUTE_NEURAL_ENGINE: u8 = 1;
+const COMPUTE_GPU: u8 = 2;
+const COMPUTE_CPU: u8 = 3;
 
 const FAIL_LOAD: u8 = 1;
 const FAIL_INFERENCE: u8 = 2;
@@ -38,13 +51,23 @@ const FAIL_CANCELLED: u8 = 3;
 /// 失敗の文面の上限（バイト）。超えた分は切る
 const MAX_MESSAGE_BYTES: usize = 512;
 
+/// 採点の入力（版 3。ADR 0089 §8.2 の 1）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScoreInput {
+    /// ikari が作ったプロンプトの文字列（zenz）
+    Prompt(String),
+    /// 左文脈と読み（reranker）。左文脈は親が表の窓（`RerankerProfile::context_chars`）で切ってから送る。
+    /// かなの整えは子の中の reranker のコードが行う
+    Raw { left: String, reading: String },
+}
+
 /// 親 → 子
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
-    /// `prompt` の続きとして各候補を出す確率の負の対数を求める（`LmScorer::nll`）
+    /// `input` に続けて各候補を出す確率の負の対数を求める（`LmScorer::nll`。点の向きは reranker も同じ）
     Score {
         id: u64,
-        prompt: String,
+        input: ScoreInput,
         candidates: Vec<String>,
     },
     /// `id` とそれより古い要求は要らない（返事はない。ADR 0074 §3.1）
@@ -65,9 +88,13 @@ pub enum FailKind {
 /// 子 → 親
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
-    /// 読み込みが済んだ。装置と GPU の扱い（`lm_load` のログの語。ADR 0059 §2.3）を運ぶ
+    /// 読み込みが済んだ（reranker は M の形の読み込みと温めが済んだ時点。ADR 0089 §8.2 の 3）。
+    /// 要求した装置と実際の装置、GPU の扱い（`lm_load` のログの語。ADR 0059 §2.3）を運ぶ
     Ready {
         version: u16,
+        /// 子が起動の引数で受けた装置（zenz は `--gpu on` が `Gpu`、`off`・`cpu` が `Cpu`）
+        requested: ComputeUnits,
+        /// 実際の装置（判定できなければ `Unknown`）
         device: LmDevice,
         gpu: GpuState,
         /// 登録されたデバイスの要約（`cpu,vulkan:IntegratedGpu`）
@@ -75,6 +102,8 @@ pub enum Reply {
     },
     /// 要求 `id` の結果。長さは候補の数と同じ
     Scores { id: u64, nll: Vec<f32> },
+    /// 要求 `id` の入力の長さに合う形が、まだ読み込み中（版 3。失敗に数えない。親はその変換を LM なしで返す）
+    NotReady { id: u64 },
     Failed {
         id: u64,
         kind: FailKind,
@@ -98,6 +127,23 @@ impl std::error::Error for Malformed {}
 fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u32).to_le_bytes());
     out.extend_from_slice(s.as_bytes());
+}
+
+fn device_byte(d: LmDevice) -> u8 {
+    match d {
+        LmDevice::Unknown => DEVICE_UNKNOWN,
+        LmDevice::Cpu => DEVICE_CPU,
+        LmDevice::Gpu => DEVICE_GPU,
+        LmDevice::NeuralEngine => DEVICE_NEURAL_ENGINE,
+    }
+}
+
+fn compute_byte(c: ComputeUnits) -> u8 {
+    match c {
+        ComputeUnits::NeuralEngine => COMPUTE_NEURAL_ENGINE,
+        ComputeUnits::Gpu => COMPUTE_GPU,
+        ComputeUnits::Cpu => COMPUTE_CPU,
+    }
 }
 
 fn truncate_message(s: &str) -> &str {
@@ -176,12 +222,22 @@ impl Request {
         match self {
             Request::Score {
                 id,
-                prompt,
+                input,
                 candidates,
             } => {
                 out.push(TAG_SCORE);
                 out.extend_from_slice(&id.to_le_bytes());
-                put_str(&mut out, prompt);
+                match input {
+                    ScoreInput::Prompt(prompt) => {
+                        out.push(INPUT_PROMPT);
+                        put_str(&mut out, prompt);
+                    }
+                    ScoreInput::Raw { left, reading } => {
+                        out.push(INPUT_RAW);
+                        put_str(&mut out, left);
+                        put_str(&mut out, reading);
+                    }
+                }
                 out.extend_from_slice(&(candidates.len() as u32).to_le_bytes());
                 for c in candidates {
                     put_str(&mut out, c);
@@ -200,7 +256,15 @@ impl Request {
         match c.u8()? {
             TAG_SCORE => {
                 let id = c.u64()?;
-                let prompt = c.string()?;
+                let input = match c.u8()? {
+                    INPUT_PROMPT => ScoreInput::Prompt(c.string()?),
+                    INPUT_RAW => {
+                        let left = c.string()?;
+                        let reading = c.string()?;
+                        ScoreInput::Raw { left, reading }
+                    }
+                    _ => return Err(Malformed("unknown input kind")),
+                };
                 let n = c.count(4)?;
                 let mut candidates = Vec::with_capacity(n);
                 for _ in 0..n {
@@ -209,7 +273,7 @@ impl Request {
                 c.end()?;
                 Ok(Request::Score {
                     id,
-                    prompt,
+                    input,
                     candidates,
                 })
             }
@@ -229,17 +293,15 @@ impl Reply {
         match self {
             Reply::Ready {
                 version,
+                requested,
                 device,
                 gpu,
                 devices,
             } => {
                 out.push(TAG_READY);
                 out.extend_from_slice(&version.to_le_bytes());
-                out.push(match device {
-                    LmDevice::Unknown => DEVICE_UNKNOWN,
-                    LmDevice::Cpu => DEVICE_CPU,
-                    LmDevice::Gpu => DEVICE_GPU,
-                });
+                out.push(compute_byte(*requested));
+                out.push(device_byte(*device));
                 put_str(&mut out, gpu.word());
                 put_str(&mut out, truncate_message(devices));
             }
@@ -250,6 +312,10 @@ impl Reply {
                 for v in nll {
                     out.extend_from_slice(&v.to_bits().to_le_bytes());
                 }
+            }
+            Reply::NotReady { id } => {
+                out.push(TAG_NOT_READY);
+                out.extend_from_slice(&id.to_le_bytes());
             }
             Reply::Failed { id, kind, message } => {
                 out.push(TAG_FAILED);
@@ -270,9 +336,26 @@ impl Reply {
         match c.u8()? {
             TAG_READY => {
                 let version = c.u16()?;
+                // 版が違う相手は、ここの形も違いうる。版の照合は呼び出し側がするので、版が違えば欄を読まずに返す
+                if version != PROTOCOL_VERSION {
+                    return Ok(Reply::Ready {
+                        version,
+                        requested: ComputeUnits::default(),
+                        device: LmDevice::Unknown,
+                        gpu: GpuState::Unknown,
+                        devices: String::new(),
+                    });
+                }
+                let requested = match c.u8()? {
+                    COMPUTE_NEURAL_ENGINE => ComputeUnits::NeuralEngine,
+                    COMPUTE_GPU => ComputeUnits::Gpu,
+                    COMPUTE_CPU => ComputeUnits::Cpu,
+                    _ => return Err(Malformed("unknown compute units")),
+                };
                 let device = match c.u8()? {
                     DEVICE_CPU => LmDevice::Cpu,
                     DEVICE_GPU => LmDevice::Gpu,
+                    DEVICE_NEURAL_ENGINE => LmDevice::NeuralEngine,
                     DEVICE_UNKNOWN => LmDevice::Unknown,
                     _ => return Err(Malformed("unknown device")),
                 };
@@ -282,6 +365,7 @@ impl Reply {
                 c.end()?;
                 Ok(Reply::Ready {
                     version,
+                    requested,
                     device,
                     gpu,
                     devices,
@@ -296,6 +380,11 @@ impl Reply {
                 }
                 c.end()?;
                 Ok(Reply::Scores { id, nll })
+            }
+            TAG_NOT_READY => {
+                let id = c.u64()?;
+                c.end()?;
+                Ok(Reply::NotReady { id })
             }
             TAG_FAILED => {
                 let id = c.u64()?;
@@ -360,7 +449,7 @@ mod tests {
         Request::Score {
             id: 7,
             // 改行、タブ、zenz のタグ（U+EE00 台）がそのまま通る
-            prompt: "\u{EE02}左の\n文脈\t\u{EE00}よみ\u{EE01}".to_owned(),
+            input: ScoreInput::Prompt("\u{EE02}左の\n文脈\t\u{EE00}よみ\u{EE01}".to_owned()),
             candidates: vec!["今日".to_owned(), String::new(), "京".to_owned()],
         }
     }
@@ -369,6 +458,15 @@ mod tests {
     fn request_round_trips() {
         let r = score();
         assert_eq!(Request::decode(&r.encode()), Ok(r));
+        let raw = Request::Score {
+            id: 8,
+            input: ScoreInput::Raw {
+                left: "左の文脈".to_owned(),
+                reading: "きょう".to_owned(),
+            },
+            candidates: vec!["今日".to_owned()],
+        };
+        assert_eq!(Request::decode(&raw.encode()), Ok(raw));
         let c = Request::Cancel { id: u64::MAX };
         assert_eq!(Request::decode(&c.encode()), Ok(c));
         // 取り消しが運ぶのは番号だけ
@@ -394,10 +492,19 @@ mod tests {
         for r in [
             Reply::Ready {
                 version: PROTOCOL_VERSION,
+                requested: ComputeUnits::Gpu,
                 device: LmDevice::Gpu,
                 gpu: GpuState::FallbackLoadFailed,
                 devices: "cpu,vulkan:IntegratedGpu".to_owned(),
             },
+            Reply::Ready {
+                version: PROTOCOL_VERSION,
+                requested: ComputeUnits::NeuralEngine,
+                device: LmDevice::NeuralEngine,
+                gpu: GpuState::Unknown,
+                devices: String::new(),
+            },
+            Reply::NotReady { id: 9 },
             Reply::Failed {
                 id: 0,
                 kind: FailKind::Load,
@@ -434,6 +541,23 @@ mod tests {
         huge.extend_from_slice(&1u64.to_le_bytes());
         huge.extend_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(Reply::decode(&huge), Err(Malformed("count exceeds frame")));
+    }
+
+    /// 版の違う `Ready` は、欄を読まずに版だけを返す（呼び出し側が版の違いで子を使わない）
+    #[test]
+    fn a_ready_of_another_version_reports_only_the_version() {
+        let mut old = vec![TAG_READY];
+        old.extend_from_slice(&2u16.to_le_bytes());
+        old.push(DEVICE_GPU);
+        let Ok(Reply::Ready { version, .. }) = Reply::decode(&old) else {
+            panic!("decode failed");
+        };
+        assert_eq!(version, 2);
+        // 知らない入力の種類は読めない
+        let mut bad = vec![TAG_SCORE];
+        bad.extend_from_slice(&1u64.to_le_bytes());
+        bad.push(9);
+        assert_eq!(Request::decode(&bad), Err(Malformed("unknown input kind")));
     }
 
     #[test]

@@ -11,9 +11,12 @@ use std::time::Duration;
 
 use crate::cancel::CancelToken;
 use crate::error::LmError;
+use crate::host::cage::ComputeUnits;
 #[cfg(unix)]
 use crate::host::cage::PARENT_WATCH_INTERVAL;
-use crate::host::proto::{FailKind, PROTOCOL_VERSION, Reply, Request, read_frame, write_frame};
+use crate::host::proto::{
+    FailKind, PROTOCOL_VERSION, Reply, Request, ScoreInput, read_frame, write_frame,
+};
 use crate::placement::GpuState;
 use crate::scorer::{LmDevice, LmScorer};
 
@@ -24,9 +27,15 @@ const PARENT_WATCH_THREAD_NAME: &str = "ikari-lm-host-parent";
 /// 推論の中で固まっているときだけ、`on_input_end`（プロセスを終わらせる）が効く。計測で決めた値ではない
 const INPUT_END_GRACE: Duration = Duration::from_secs(2);
 
+/// 採点の入力の種類が、この子の scorer に合わないときの誤りの文（固定。版 3 の `ScoreInput::Raw` は reranker の子だけが受ける）
+const INPUT_KIND_MISMATCH: &str = "input kind does not match the model";
+
 /// 読み込みの結果として親に知らせるもの（`Reply::Ready` の中身）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadyInfo {
+    /// 起動の引数で受けた装置（ADR 0089 §8.2 の 2）
+    pub requested: ComputeUnits,
+    /// 実際の装置
     pub device: LmDevice,
     pub gpu: GpuState,
     pub devices: String,
@@ -189,6 +198,7 @@ where
         Ok((scorer, info)) => {
             let ready = Reply::Ready {
                 version: PROTOCOL_VERSION,
+                requested: info.requested,
                 device: info.device,
                 gpu: info.gpu,
                 devices: info.devices,
@@ -210,7 +220,7 @@ where
         // 読めない要求は、親が壊れている。続けずに終わる（親は子がいなくなったと見て、起動し直す）
         let Some(Request::Score {
             id,
-            prompt,
+            input,
             candidates,
         }) = request
         else {
@@ -226,6 +236,16 @@ where
             write_frame(&mut output, &cancelled().encode())?;
             continue;
         }
+        // 生の入力（reranker）の採点は、実装のレーン A が足す。今の子（zenz）は受けない（失敗に数えない誤り）
+        let ScoreInput::Prompt(prompt) = input else {
+            let reply = Reply::Failed {
+                id,
+                kind: FailKind::Inference,
+                message: INPUT_KIND_MISMATCH.to_owned(),
+            };
+            write_frame(&mut output, &reply.encode())?;
+            continue;
+        };
         let token = cancels.begin(id);
         let result = scorer.nll(&prompt, &candidates, &token);
         cancels.end();
@@ -279,6 +299,7 @@ mod tests {
 
     fn info() -> ReadyInfo {
         ReadyInfo {
+            requested: ComputeUnits::Cpu,
             device: LmDevice::Cpu,
             gpu: GpuState::NotBuilt,
             devices: "cpu".to_owned(),
@@ -290,7 +311,7 @@ mod tests {
         for (id, prompt, cands) in list {
             let r = Request::Score {
                 id: *id,
-                prompt: (*prompt).to_owned(),
+                input: ScoreInput::Prompt((*prompt).to_owned()),
                 candidates: cands.iter().map(|c| (*c).to_owned()).collect(),
             };
             write_frame(&mut bytes, &r.encode()).unwrap();

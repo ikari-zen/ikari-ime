@@ -78,12 +78,14 @@ type Replied = (Scored, Duration);
 const DEVICE_UNKNOWN: u8 = 0;
 const DEVICE_CPU: u8 = 1;
 const DEVICE_GPU: u8 = 2;
+const DEVICE_NEURAL_ENGINE: u8 = 3;
 
 fn device_to_u8(d: LmDevice) -> u8 {
     match d {
         LmDevice::Unknown => DEVICE_UNKNOWN,
         LmDevice::Cpu => DEVICE_CPU,
         LmDevice::Gpu => DEVICE_GPU,
+        LmDevice::NeuralEngine => DEVICE_NEURAL_ENGINE,
     }
 }
 
@@ -91,6 +93,7 @@ fn device_from_u8(v: u8) -> LmDevice {
     match v {
         DEVICE_CPU => LmDevice::Cpu,
         DEVICE_GPU => LmDevice::Gpu,
+        DEVICE_NEURAL_ENGINE => LmDevice::NeuralEngine,
         _ => LmDevice::Unknown,
     }
 }

@@ -30,6 +30,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
+use ikari_lm::host::cage::ComputeUnits;
 use ikari_lm::host::proto::{Reply, write_frame};
 use ikari_lm::host::{ARG_GPU, ARG_GPU_ON, ARG_MODEL, ReadyInfo, serve};
 use ikari_lm::{CancelToken, GpuState, LmDevice, LmError, LmScorer};
@@ -208,6 +209,7 @@ fn main() -> ExitCode {
     if let Some(version) = script.number("version") {
         let ready = Reply::Ready {
             version: version as u16,
+            requested: ComputeUnits::Cpu,
             device: LmDevice::Cpu,
             gpu: GpuState::NotBuilt,
             devices: "cpu".to_owned(),
@@ -224,6 +226,11 @@ fn main() -> ExitCode {
         let fallback = gpu_on && (script.is("gpu", "fallback") || script.is("gpu", "unused"));
         let load_failed = gpu_on && script.is("gpu", "fallback");
         let info = ReadyInfo {
+            requested: if gpu_on {
+                ComputeUnits::Gpu
+            } else {
+                ComputeUnits::Cpu
+            },
             device: if gpu_on && !fallback {
                 LmDevice::Gpu
             } else {

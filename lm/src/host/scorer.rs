@@ -34,11 +34,15 @@ use std::time::{Duration, Instant};
 
 use crate::cancel::CancelToken;
 use crate::error::LmError;
+use ikari_resource::ModelSpec;
+
+use crate::host::cage::ComputeUnits;
 use crate::host::launch::HostLauncher;
 use crate::host::model::ModelHandle;
 use crate::host::os::{self, Cage, CageState, ChildProc};
 use crate::host::proto::{
-    FailKind, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request, read_frame, write_frame,
+    FailKind, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request, ScoreInput, read_frame,
+    write_frame,
 };
 use crate::host::{ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL};
 use crate::placement::{self, GpuState};
@@ -55,6 +59,9 @@ const DEFAULT_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 /// 仮置き（同上）: 連続でこの回数失敗したら、子の起動を諦める。GPU を使う設定では、GPU の子でこの回数、
 /// そのあと CPU の子でこの回数（合わせて 2 倍）
 const DEFAULT_MAX_FAILURES: u32 = 3;
+/// 暫定（ADR 0089 §8.3 の (2)、§11。S2 の実測で改める）: 全部の形（L・XL）の読み込みの上限。reranker だけが使う
+/// （zenz の子は `Ready` の時点で読み込みが済んでいる）。S1 の参考値は全部で 80〜100 秒
+const DEFAULT_FULL_LOAD_DEADLINE: Duration = Duration::from_secs(300);
 
 /// 檻役の口が無いときに `lm_load` のログへ足す固定の語
 const NO_CAGE_NOTE: &str = "host_no_cage=1";
@@ -68,8 +75,10 @@ const INVALID_DEVICES: &str = "invalid";
 /// 締め切りと、諦めるまでの回数
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostLimits {
-    /// 起動から `Ready`（モデルの読み込みが済んだ）までの上限
+    /// 起動から `Ready`（モデルの読み込みが済んだ。reranker は M の形。ADR 0089 §8.3 の (1)）までの上限
     pub ready_deadline: Duration,
+    /// 起動から全部の形の読み込みが済むまでの上限（reranker だけ。ADR 0089 §8.3 の (2)）。越えたら子を失敗に数える
+    pub full_load_deadline: Duration,
     /// 採点 1 回の上限（要求の書き込みと、返事の読みを含む）
     pub request_deadline: Duration,
     /// 連続でこの回数失敗したら、以後は子を起動しない（1 以上）。GPU を使う設定では、先に CPU だけの子に
@@ -81,10 +90,21 @@ impl Default for HostLimits {
     fn default() -> Self {
         Self {
             ready_deadline: DEFAULT_READY_DEADLINE,
+            full_load_deadline: DEFAULT_FULL_LOAD_DEADLINE,
             request_deadline: DEFAULT_REQUEST_DEADLINE,
             max_failures: DEFAULT_MAX_FAILURES,
         }
     }
+}
+
+/// 子に読ませるモデル（ADR 0089 §8.1）
+#[derive(Clone, Debug)]
+pub enum HostModel {
+    /// gguf（`lm-zenz`）。照合のときに開いたハンドル（FC-3。`model` の説明）。子には fd（檻役）かパス（直接）で渡す
+    Gguf(ModelHandle),
+    /// 表のモデル（製品の ikari-reranker）。エンジンは ID と装置だけを送り、ファイルを開かない。
+    /// 起動は実装のレーン A が足す（今は読み込みの失敗を返す）
+    Preset(&'static ModelSpec),
 }
 
 /// 子の起動のしかた
@@ -92,10 +112,11 @@ impl Default for HostLimits {
 pub struct HostSpec {
     /// 子の実行ファイル。絶対パスで渡す（PATH から探さない）
     pub program: PathBuf,
-    /// モデル（GGUF）。照合のときに開いたハンドル（FC-3。`model` の説明）
-    pub model: ModelHandle,
-    /// GPU を使ってよいか（設定 `engine.lm_gpu`）
-    pub use_gpu: bool,
+    pub model: HostModel,
+    /// 計算の装置の要求（ADR 0089 §8.1）。reranker は設定 `engine.lm_compute`。gguf（zenz）は設定 `engine.lm_gpu` を
+    /// `Gpu`（オン）/ `Cpu`（オフ）で表し、子の `--gpu on` / `off` に写す（`Cpu` でも Metal のビルドは GPU に載せる。
+    /// 今までの `use_gpu` と同じ意味。`NeuralEngine` は `Gpu` と同じに扱う）
+    pub compute: ComputeUnits,
     pub limits: HostLimits,
     /// 子にかける檻（モデルの出どころで選ぶ）
     pub cage: HostCage,
@@ -134,7 +155,7 @@ pub struct HostHealth {
     max_failures: u32,
     consecutive_failures: AtomicU32,
     spawns: AtomicU64,
-    /// GPU を使ってよい設定か（`HostSpec::use_gpu`）
+    /// GPU を使ってよい設定か（gguf の `HostSpec::compute` が `Cpu` でない）
     use_gpu: bool,
     /// 以後は CPU だけで起動する。子が GPU での読み込みに失敗して CPU で読み直した（ADR 0059 §2.4 と同じ扱い）か、
     /// GPU を使う子が連続で失敗して上限に達した
@@ -262,19 +283,27 @@ fn cage_for(spec: &HostSpec) -> HostCage {
     spec.cage
 }
 
+impl HostSpec {
+    /// gguf（zenz）の子に GPU を使ってよいと伝えるか（`compute` の説明）
+    fn gguf_uses_gpu(&self) -> bool {
+        self.compute != ComputeUnits::Cpu
+    }
+}
+
 /// 檻の求めに合わせて子を起動する（このファイルの先頭の説明）
 fn spawn_caged(
     spec: &HostSpec,
+    model: &ModelHandle,
     args: &[OsString],
 ) -> std::io::Result<(ChildProc, os::ToChild, os::FromChild)> {
     // 檻役に頼む（macOS の段 2。ADR 0077）。中身は D-3-mac（今は起動しない）
     if let HostLauncher::Cage(slot) = &spec.launcher {
-        return os::spawn_via_cage(slot, &spec.model, args, cage_for(spec));
+        return os::spawn_via_cage(slot, model, args, cage_for(spec));
     }
     // 同梱の場所のモデルは、許可を足さずに読める（足す権限も無い。`ModelHandle::needs_cage_grant`）
-    let grant = spec.model.needs_cage_grant();
+    let grant = model.needs_cage_grant();
     let container = Cage::AppContainer {
-        readable: grant.then(|| spec.model.path()),
+        readable: grant.then(|| model.path()),
     };
     match cage_for(spec) {
         HostCage::Standard => os::spawn(&spec.program, args, Cage::Standard),
@@ -284,7 +313,7 @@ fn spawn_caged(
             Err(_) => {
                 // 許可を外せなくても段 1 を試す（読めなければ、読み込みの失敗に数えられる）
                 if grant {
-                    let _ = os::revoke_cage_read(spec.model.path());
+                    let _ = os::revoke_cage_read(model.path());
                 }
                 os::spawn(&spec.program, args, Cage::Standard)
             }
@@ -300,7 +329,10 @@ fn cage_missing(launcher: &HostLauncher) -> bool {
 /// 子を起動して採点を頼む loader（`ZenzRanker::new` に渡す）と、子の様子。
 /// 子は、loader が呼ばれたとき（最初の要求、アイドルの解放のあと、子が死んだあと）に起動する。
 pub fn host_loader(spec: HostSpec) -> (LmLoader, Arc<HostHealth>) {
-    let health = Arc::new(HostHealth::new(spec.limits.max_failures, spec.use_gpu));
+    let health = Arc::new(HostHealth::new(
+        spec.limits.max_failures,
+        spec.gguf_uses_gpu(),
+    ));
     let loader: LmLoader = {
         let health = Arc::clone(&health);
         Arc::new(move || {
@@ -354,15 +386,20 @@ struct Live {
 
 impl Live {
     /// `gpu` は `--gpu` の値（[`ARG_GPU_ON`] / [`ARG_GPU_OFF`] / [`ARG_GPU_CPU`]）
-    fn spawn(spec: &HostSpec, gpu: &str, health: &HostHealth) -> Result<Live, String> {
+    fn spawn(
+        spec: &HostSpec,
+        model: &ModelHandle,
+        gpu: &str,
+        health: &HostHealth,
+    ) -> Result<Live, String> {
         let args: [OsString; 4] = [
             ARG_MODEL.into(),
-            spec.model.path().as_os_str().to_owned(),
+            model.path().as_os_str().to_owned(),
             ARG_GPU.into(),
             gpu.into(),
         ];
         let (proc, mut stdin, mut stdout) =
-            spawn_caged(spec, &args).map_err(|e| format!("spawn: {e}"))?;
+            spawn_caged(spec, model, &args).map_err(|e| format!("spawn: {e}"))?;
         health.set_cage(proc.cage());
 
         // パイプの読み書きには締め切りがないので、スレッドに任せて、チャネルの `recv_timeout` で待つ。
@@ -449,6 +486,12 @@ impl HostScorer {
         if health.gave_up() {
             return Err(LmError::Load("lm host gave up".to_owned()));
         }
+        // 表のモデル（ADR 0089 §8.1）の起動は実装のレーン A が足す。子を起動しないので数えない
+        let HostModel::Gguf(model) = &spec.model else {
+            return Err(LmError::Load(
+                "lm host: preset models are not supported yet".to_owned(),
+            ));
+        };
         // 檻役の口が無いときは、段 1 に落とさず、起動しない（ADR 0077 §6）。口が来るのを待つ状態で、
         // 子の失敗ではないので数えない（数えると、口が届く前に断念してしまう）
         if cage_missing(&spec.launcher) {
@@ -461,13 +504,14 @@ impl HostScorer {
             health.record_failure();
             LmError::Load(format!("lm host: {what}"))
         };
-        let gpu_was_disabled = spec.use_gpu && health.gpu_disabled();
-        let gpu_arg = match (spec.use_gpu, gpu_was_disabled) {
+        let use_gpu = spec.gguf_uses_gpu();
+        let gpu_was_disabled = use_gpu && health.gpu_disabled();
+        let gpu_arg = match (use_gpu, gpu_was_disabled) {
             (true, false) => ARG_GPU_ON,
             (true, true) => ARG_GPU_CPU,
             (false, _) => ARG_GPU_OFF,
         };
-        let live = Live::spawn(spec, gpu_arg, health).map_err(|e| failed(&e))?;
+        let live = Live::spawn(spec, model, gpu_arg, health).map_err(|e| failed(&e))?;
         // ここから先の失敗では、`live` を捨てて子を回収する
         match live.recv(spec.limits.ready_deadline) {
             Ok(Reply::Ready {
@@ -475,6 +519,7 @@ impl HostScorer {
                 device,
                 gpu,
                 devices,
+                ..
             }) => {
                 if gpu == GpuState::FallbackLoadFailed {
                     health.gpu_failed.store(true, Ordering::Release);
@@ -540,7 +585,7 @@ impl LmScorer for HostScorer {
         let id = self.next_id;
         let frame = Request::Score {
             id,
-            prompt: prompt.to_owned(),
+            input: ScoreInput::Prompt(prompt.to_owned()),
             candidates: candidates.to_vec(),
         }
         .encode();
@@ -569,8 +614,11 @@ impl LmScorer for HostScorer {
                 Ok(Err(got)) if got == id => break Err(None),
                 // 前の要求の待ちの合図が遅れて届いた
                 Ok(Err(_)) => {}
-                Ok(Ok(Reply::Scores { id: got, .. } | Reply::Failed { id: got, .. }))
-                    if self.abandoned.remove(&got) => {}
+                Ok(Ok(
+                    Reply::Scores { id: got, .. }
+                    | Reply::Failed { id: got, .. }
+                    | Reply::NotReady { id: got },
+                )) if self.abandoned.remove(&got) => {}
                 Ok(Ok(reply)) => break Ok(reply),
                 Err(e) => break Err(Some(e)),
             }
@@ -586,6 +634,10 @@ impl LmScorer for HostScorer {
                 kind: FailKind::Inference,
                 message,
             }) if got == id => Err(LmError::Inference(message)),
+            // その長さの形がまだ読み込み中（版 3。失敗に数えない。この変換は LM なし）
+            Ok(Reply::NotReady { id: got }) if got == id => {
+                Err(LmError::Inference("lm host: not ready".to_owned()))
+            }
             // 子が先に気づいた（取り消しは失敗に数えない）
             Ok(Reply::Failed {
                 id: got,
@@ -722,8 +774,8 @@ mod tests {
         std::fs::write(&path, b"GGUF").unwrap();
         HostSpec {
             program: PathBuf::from("/nonexistent/ikari-lm-host"),
-            model: ModelHandle::open(&path).unwrap(),
-            use_gpu: false,
+            model: HostModel::Gguf(ModelHandle::open(&path).unwrap()),
+            compute: ComputeUnits::Cpu,
             limits: HostLimits::default(),
             cage: HostCage::Standard,
             launcher,
@@ -743,6 +795,19 @@ mod tests {
         assert!(!health.gave_up());
         assert!(health.no_cage());
         assert!(health.log_note().ends_with(NO_CAGE_NOTE));
+    }
+
+    /// 表のモデルは、起動の実装（レーン A）が入るまで、子を起動せず数えもしない
+    #[test]
+    fn a_preset_model_is_not_started_yet() {
+        let spec = HostSpec {
+            model: HostModel::Preset(&ikari_resource::MODELS[0]),
+            ..spec_with(HostLauncher::Direct)
+        };
+        let (loader, health) = host_loader(spec);
+        assert!(loader().is_err());
+        assert_eq!(health.spawns(), 0);
+        assert_eq!(health.consecutive_failures(), 0);
     }
 
     #[test]

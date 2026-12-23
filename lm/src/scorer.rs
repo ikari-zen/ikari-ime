@@ -3,14 +3,16 @@ use std::sync::Arc;
 use crate::cancel::CancelToken;
 use crate::error::LmError;
 
-/// モデルが動く装置（ADR 0061 §4.2）。
+/// モデルが動く装置（ADR 0061 §4.2）。実際の装置で、要求した装置（`host::cage::ComputeUnits`）とは別（ADR 0089 §8.2 の 2）
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LmDevice {
-    /// モデルが読まれていない（まだ決まっていない）
+    /// モデルが読まれていない、または判定できない
     #[default]
     Unknown,
     Cpu,
     Gpu,
+    /// Neural Engine（ikari-reranker。子が Core ML の計算の計画の主な演算の割り当てで決める。ADR 0089 §8.2）
+    NeuralEngine,
 }
 
 /// scorer に渡す入力の種類（ADR 0088 §3。feature `dev-knobs` だけ）。製品のビルドでは常に `Prompt` で、この型は無い

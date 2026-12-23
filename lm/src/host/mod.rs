@@ -9,6 +9,7 @@
 //! 子が落ちる・固まる・壊れた返事をするときは、`LmScorer::nll` が `Err` を返し、`ZenzRanker` は何もせずに戻る
 //! （候補は辞書から作ったまま。LM は並べ替えにだけ使う）。
 
+mod args;
 pub mod cage;
 mod launch;
 mod model;
@@ -17,9 +18,10 @@ pub mod proto;
 mod scorer;
 mod serve;
 
+pub use args::{ChildArgs, parse_child_args};
 pub use launch::{HostLauncher, LmIsolation};
 pub use model::ModelHandle;
-pub use scorer::{HostCage, HostHealth, HostLimits, HostSpec, host_loader};
+pub use scorer::{HostCage, HostHealth, HostLimits, HostModel, HostSpec, host_loader};
 pub use serve::{ReadyInfo, serve};
 
 /// 子の実行ファイルの名前（拡張子なし）。エンジンの実行ファイルと同じフォルダに置く
@@ -34,6 +36,16 @@ pub const ARG_GPU: &str = "--gpu";
 pub const ARG_GPU_ON: &str = "on";
 pub const ARG_GPU_OFF: &str = "off";
 pub const ARG_GPU_CPU: &str = "cpu";
+
+/// 子の引数: 表のモデルの ID（ADR 0089 §8.1。製品の子。値は `ikari_resource::MODELS` の ID だけ）。
+/// 子は自分の実行ファイルの位置から `../Resources/models/<ID>/` を決める（パスは受けない）
+pub const ARG_PRESET: &str = "--preset";
+/// 子の引数: 計算の装置（[`cage::ComputeUnits::word`] の語。ADR 0089 §8.1）。`--preset` と組で使う
+pub const ARG_COMPUTE: &str = "--compute";
+/// `--compute`・設定 `engine.lm_compute`・ranker の `lm.compute` の語（ADR 0089 §8.6、§10）
+pub const COMPUTE_NEURAL_ENGINE: &str = "neural-engine";
+pub const COMPUTE_GPU: &str = "gpu";
+pub const COMPUTE_CPU: &str = "cpu";
 
 /// LM の子の檻の段 2（AppContainer）のプロファイルの名前（利用者ごとに 1 つ。インストーラの helper も同じ名前で消す）
 pub const CAGE_PROFILE_NAME: &str = "io.github.ikari-zen.lm-host";

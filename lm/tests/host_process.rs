@@ -18,9 +18,19 @@ use ikari_core::{
     AnalyzedContext, Candidate, CandidateOrigin, Context, DenseGrammar, InMemoryDictionary,
     RankInput, Ranker, UnknownParams,
 };
+use ikari_lm::host::cage::ComputeUnits;
 use ikari_lm::host::{
-    HostCage, HostHealth, HostLauncher, HostLimits, HostSpec, ModelHandle, host_loader,
+    HostCage, HostHealth, HostLauncher, HostLimits, HostModel, HostSpec, ModelHandle, host_loader,
 };
+
+/// 今までの `use_gpu` を、gguf の子の装置の要求に写す（`HostSpec::compute` の説明）
+fn gguf_compute(use_gpu: bool) -> ComputeUnits {
+    if use_gpu {
+        ComputeUnits::Gpu
+    } else {
+        ComputeUnits::Cpu
+    }
+}
 use ikari_lm::{CancelToken, LmDevice, ZenzConfig, ZenzRanker, cancel};
 
 const FAKE_HOST: &str = env!("CARGO_BIN_EXE_ikari-lm-host-fake");
@@ -142,12 +152,13 @@ impl Harness {
         let model = script_model(&path, script, missing);
         let (loader, health) = host_loader(HostSpec {
             program: fake_host(),
-            model,
-            use_gpu,
+            model: HostModel::Gguf(model),
+            compute: gguf_compute(use_gpu),
             limits: HostLimits {
                 ready_deadline: ikari_testtime::ms(READY_DEADLINE_MS),
                 request_deadline: ikari_testtime::ms(REQUEST_DEADLINE_MS),
                 max_failures: MAX_FAILURES,
+                ..HostLimits::default()
             },
             cage,
             launcher: HostLauncher::Direct,
@@ -375,8 +386,8 @@ fn a_missing_program_is_a_failure_not_a_panic() {
     let model = script_model(&dir.path().join("model"), "", false);
     let (loader, health) = host_loader(HostSpec {
         program: dir.path().join("no-such-exe"),
-        model,
-        use_gpu: true,
+        model: HostModel::Gguf(model),
+        compute: gguf_compute(true),
         limits: HostLimits::default(),
         cage: HostCage::Standard,
         launcher: HostLauncher::Direct,

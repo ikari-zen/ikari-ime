@@ -14,8 +14,10 @@ use ikari_core::{
     AnalyzedContext, Candidate, CandidateOrigin, Context, DenseGrammar, InMemoryDictionary,
     RankInput, Ranker, UnknownParams,
 };
-use ikari_lm::host::cage::{CageCore, CageListener, CageSlot, PARENT_WATCH_INTERVAL};
-use ikari_lm::host::{HostCage, HostLauncher, HostLimits, HostSpec, ModelHandle, host_loader};
+use ikari_lm::host::cage::{CageCore, CageListener, CageSlot, ComputeUnits, PARENT_WATCH_INTERVAL};
+use ikari_lm::host::{
+    HostCage, HostLauncher, HostLimits, HostModel, HostSpec, ModelHandle, host_loader,
+};
 use ikari_lm::{ZenzConfig, ZenzRanker};
 
 const FAKE_HOST: &str = env!("CARGO_BIN_EXE_ikari-lm-host-fake");
@@ -70,8 +72,8 @@ impl Rig {
         let (loader, health) = host_loader(HostSpec {
             // 檻役の口では使わない（檻役が自分の実行ファイルを起動する）
             program: PathBuf::from("/nonexistent/ikari-lm-host"),
-            model: ModelHandle::open(&script).unwrap(),
-            use_gpu: false,
+            model: HostModel::Gguf(ModelHandle::open(&script).unwrap()),
+            compute: ComputeUnits::Cpu,
             limits: HostLimits::default(),
             cage: HostCage::Standard,
             launcher: HostLauncher::Cage(slot),
