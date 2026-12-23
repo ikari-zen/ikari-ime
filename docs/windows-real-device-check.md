@@ -483,7 +483,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 
 - 前提: cmake が PATH にある（`cmake --version`）。`<データ>\models\zenz-v3.2-small-Q5_K_M.gguf` がある（`install-data.ps1` は、持ち込み先の `raw\zenz\` にあれば置く）。
 - やること: (a) `.\build.ps1 -Lm`（cmake がなければここで止まる）。(b) LM をオンにしないまま `.\start-engine.ps1`、変換する。(c) エンジンを止め、`<データ>\settings.tsv` に `engine.lm` を `true` にする行を足して（書式は既存の行にそろえる）、起動し直す。変換する。(d) モデルを一時的に別の名前に替えて、起動し直す。
-- 期待する結果（**見込み**）: (a) ビルドが通る（CI の `windows` job の最後の step が同じビルド）。(b) LM なしで今までどおり動く。(c) 起動のログに LM を使う旨が出て、同音異義語の並びが LM なしと変わりうる（`cargo run --release -p ikari-cli --features lm` で同じ文を試せる）。(d) 照合に通らず LM なしで動き、理由がログに出る（落ちない）。
+- 期待する結果（**見込み**）: (a) ビルドが通る（CI の `windows` job の最後の step が同じビルド）。(b) LM なしで今までどおり動く。(c) 起動のログに LM を使う旨が出て、同音異義語の並びが LM なしと変わりうる（`cargo run --release -p ikari-cli --features lm-zenz` で同じ文を試せる）。(d) 照合に通らず LM なしで動き、理由がログに出る（落ちない）。
 - うまくいかないとき: (a) の失敗は、cmake の版、Build Tools の C++ と Windows SDK、`libclang`（`bindgen`）の有無、エラーの先頭 30 行を記録する。(c) で変換が遅くなる・固まるなら、項目 38 を先に。
 
 #### 項目 38: LM の 1 回の時間と、先行計算の 300ms の中で効く割合（S4）

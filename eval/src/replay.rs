@@ -401,7 +401,7 @@ pub struct EngineSetup {
     pub dict_dir: PathBuf,
     /// None なら LM なし（テスト用）
     pub lm_model: Option<PathBuf>,
-    /// 別プロセスの子の実行ファイル。None なら同じプロセス（feature `lm` が要る）
+    /// 別プロセスの子の実行ファイル。None なら同じプロセス（feature `lm-zenz` が要る）
     pub lm_host: Option<PathBuf>,
     /// `--ranker-config` の key=value（`zenz.debug_infer_*` など）
     pub ranker_config: BTreeMap<String, String>,

@@ -51,7 +51,7 @@ pub struct SetupOptions {
     pub default_vectors: Option<PathBuf>,
     /// `key=value` の行の設定
     pub ranker_config: Option<PathBuf>,
-    /// zenz の GGUF（feature `lm` が要る）
+    /// zenz の GGUF（feature `lm-zenz` が要る）
     pub lm: Option<PathBuf>,
     /// LM を別プロセス（`ikari-lm-host`）で動かすときの実行ファイル。None なら同じプロセス
     pub lm_host: Option<PathBuf>,

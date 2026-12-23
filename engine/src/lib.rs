@@ -182,12 +182,12 @@ pub struct EngineParts {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LmHostChoice {
     /// エンジンの実行ファイルと同じフォルダの `ikari-lm-host` を、別プロセスとして使う（製品）。
-    /// そこに無ければ、同じプロセスで動かす（feature `lm` のビルドだけ。なければ LM なし）
+    /// そこに無ければ、同じプロセスで動かす（feature `lm-zenz` のビルドだけ。なければ LM なし）
     #[default]
     Beside,
     /// 指定の実行ファイルを、別プロセスとして使う（テスト、計測）
     Exe(PathBuf),
-    /// 同じプロセスで動かす（feature `lm` が要る。テスト、計測）
+    /// 同じプロセスで動かす（feature `lm-zenz` が要る。テスト、計測）
     InProcess,
 }
 
