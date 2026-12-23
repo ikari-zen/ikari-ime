@@ -9,6 +9,8 @@ default = []
 # llama.cpp を使う実装を有効にする。cmake と Xcode のコマンドラインツールが必要。
 # 無効のときは llama.cpp をビルドしない（`cargo build --workspace` を軽く保つ）。
 llama = ["dep:llama-cpp-2"]
+# ikari-reranker（Core ML）による採点（ADR 0089 §17 R）。中身は実装のレーン A で入る。今は空
+reranker = []
 metal = ["llama", "llama-cpp-2/metal"]
 # Vulkan（Windows。ADR 0059 §2.2）。バックエンドを別の DLL にして exe の隣の `backends\` から読む。
 # ビルドに Vulkan SDK（`VULKAN_SDK`）が要る。`metal` とは同時に付けない。`llama` だけのビルドは SDK が要らない

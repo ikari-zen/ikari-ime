@@ -296,7 +296,7 @@ impl Engine {
         // 照合したハンドルは、エンジンの寿命の間持ち、子に渡す（FC-3）。読まないビルドでは持たない
         let lm_handle = resolved
             .model
-            .filter(|_| lm_host.is_some() || cfg!(feature = "lm"));
+            .filter(|_| lm_host.is_some() || cfg!(feature = "lm-zenz"));
         // 読み込みの印は、子を起こす前に書く（D-4 の条件 5。最初に読み込めたら消す）
         let loading_mark = Arc::new(model_select::LoadingMark::default());
         if let Some(id) = resolved.loading.filter(|_| lm_handle.is_some()) {

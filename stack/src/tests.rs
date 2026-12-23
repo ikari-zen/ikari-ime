@@ -348,7 +348,7 @@ fn missing_dictionary_is_an_open_error() {
     assert!(matches!(e, StackError::Open(_)), "{e}");
 }
 
-#[cfg(not(feature = "lm"))]
+#[cfg(not(feature = "lm-zenz"))]
 #[test]
 fn lm_without_the_feature_explains_how_to_build() {
     let (d, g) = mock();

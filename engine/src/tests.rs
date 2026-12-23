@@ -556,7 +556,7 @@ fn percentile(sorted: &[u64], p: f64) -> u64 {
 fn open_real(tag: &str) -> (Engine, PathBuf, bool) {
     let dir = real_data_dir(tag);
     let model = std::env::var_os(MODEL_ENV).filter(|v| !v.is_empty());
-    let use_lm = cfg!(feature = "lm") && model.is_some();
+    let use_lm = cfg!(feature = "lm-zenz") && model.is_some();
     if let Some(model) = model.filter(|_| use_lm) {
         std::fs::create_dir_all(dir.join(MODELS_DIR_NAME)).unwrap();
         symlink_path(

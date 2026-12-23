@@ -115,13 +115,13 @@ pub struct CommonArgs {
     pub ranker_config: Option<PathBuf>,
 
     /// zenz の GGUF
-    #[cfg(feature = "lm")]
+    #[cfg(feature = "lm-zenz")]
     #[arg(long, value_name = "GGUF")]
     pub lm: Option<PathBuf>,
 
     /// zenz の待ち時間の上限（ミリ秒）。省略時は ZenzConfig の既定（300ms）。
     /// 実際の待ちは変換1回の締め切り（`ConvertOptions.lm_budget`: 読み1文字 6ms、30〜300ms）で決まる
-    #[cfg(feature = "lm")]
+    #[cfg(feature = "lm-zenz")]
     #[arg(long, value_name = "MS")]
     pub lm_budget_ms: Option<u64>,
 }

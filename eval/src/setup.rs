@@ -300,7 +300,7 @@ fn map_stack_error(e: StackError) -> SetupError {
             "--ranker topic needs vectors.bin (--vectors, or <dict>/vectors.bin)".into(),
         ),
         StackError::LmNotBuilt => SetupError::Config(
-            "--lm needs a build with the `lm` feature: cargo build -p ikari-eval --features lm-metal (requires cmake)"
+            "--lm needs a build with the `lm-zenz` feature: cargo build -p ikari-eval --features lm-metal (requires cmake)"
                 .into(),
         ),
         StackError::LmModelNotFound(path) => {
@@ -401,7 +401,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "lm"))]
+    #[cfg(not(feature = "lm-zenz"))]
     #[test]
     fn lm_without_the_feature_explains_how_to_build() {
         let (d, g) = mock();

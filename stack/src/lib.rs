@@ -76,7 +76,7 @@ pub struct StackPaths {
     /// zenz の GGUF。None なら LM を使わない
     pub lm_model: Option<PathBuf>,
     /// LM の推論を頼む別プロセス（`ikari-lm-host`）の実行ファイル（ADR 0060 Q4）。絶対パスで渡す。
-    /// None なら同じプロセスで動かす（feature `lm` が要る。CLI、評価、テスト）
+    /// None なら同じプロセスで動かす（feature `lm-zenz` が要る。CLI、評価、テスト）
     pub lm_host: Option<PathBuf>,
     /// 同梱の語彙集（IT）を使わない。既定は使う（ADR 0012 B20-4。設定 `dict.pack_it`）
     pub no_packs: bool,
@@ -344,7 +344,7 @@ pub enum StackError {
     Config(String),
     /// `RankerSet::Topic` なのに vectors.bin がない
     MissingVectors,
-    /// LM を同じプロセスで動かすよう求められたが、このビルドに `lm` feature がない
+    /// LM を同じプロセスで動かすよう求められたが、このビルドに `lm-zenz` feature がない
     LmNotBuilt,
     /// 指定された LM のモデルのファイルがない
     LmModelNotFound(PathBuf),
@@ -359,7 +359,7 @@ impl StackError {
                 "ranker topic needs vectors.bin (explicit path, or <dict>/vectors.bin)".into()
             }
             StackError::LmNotBuilt => {
-                "LM needs a build with the `lm` feature (cargo build --features lm-metal; requires cmake)"
+                "LM needs a build with the `lm-zenz` feature (cargo build --features lm-metal; requires cmake)"
                     .into()
             }
             StackError::LmModelNotFound(p) => format!("LM model not found: {}", p.display()),

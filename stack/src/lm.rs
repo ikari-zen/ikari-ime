@@ -1,5 +1,5 @@
 //! LM の組み立て。推論の場所は 2 つ: 別プロセス（`ikari-lm-host`。ADR 0060 Q4。製品のエンジン）と、
-//! 同じプロセス（feature `lm` のときだけ。なければ `LmNotBuilt`。CLI、評価、テスト）。
+//! 同じプロセス（feature `lm-zenz` のときだけ。なければ `LmNotBuilt`。CLI、評価、テスト）。
 
 use super::*;
 
@@ -14,7 +14,7 @@ pub fn build(
     host: Option<&Path>,
     isolation: &LmIsolation,
 ) -> Result<LmParts, StackError> {
-    if host.is_none() && !cfg!(feature = "lm") {
+    if host.is_none() && !cfg!(feature = "lm-zenz") {
         return Err(StackError::LmNotBuilt);
     }
     // 段 2 だけを求めるモデル（自由指定）は、同じプロセスでは読まない（檻を素通りするため。ADR 0072 §4 の 2、D-4 の条件 6）
@@ -74,12 +74,12 @@ pub fn parts_from_scorer(loader: LmLoader, cfg: ZenzConfig, input: ikari_lm::LmI
     (ranker, handle)
 }
 
-#[cfg(feature = "lm")]
+#[cfg(feature = "lm-zenz")]
 fn in_process_loader(path: &Path, gpu: bool) -> Result<LmLoader, StackError> {
     Ok(ikari_lm::LlamaScorer::loader_with(path, gpu))
 }
 
-#[cfg(not(feature = "lm"))]
+#[cfg(not(feature = "lm-zenz"))]
 fn in_process_loader(_path: &Path, _gpu: bool) -> Result<LmLoader, StackError> {
     Err(StackError::LmNotBuilt)
 }
