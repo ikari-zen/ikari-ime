@@ -14,7 +14,11 @@
 //!   `Ready` に要求した装置（[`ComputeUnits`]）と実際の装置（[`LmDevice`]。`NeuralEngine` を足した）を入れた。
 //!   子 → 親の [`Reply::NotReady`]（採点しない。失敗に数えない。理由は [`NotReadyReason`]）を足した。
 //!   `Ready` のあとの `Failed { id: 0, kind: Load }` は、後の形（L）の読み込みの失敗の知らせ（入力を待たずに 1 回だけ。
-//!   [`FailKind::Load`] の説明）。
+//!   親は子を起こし直す。[`FailKind::Load`] の説明）。要求の `id` は 1 から（0 は入力に結び付かない知らせに使う）。
+//!   `Ready` のあとの [`Reply::Loaded`] は、全部の形（L まで）の読み込みが済んだ知らせ（入力を待たずに 1 回だけ）。
+//!   親はこれで全部の読み込みの締め切り（`HostLimits::full_load_deadline`。ADR 0089 §8.3 の (2)）を止める。
+//!   `Ready` のあとに来るのは、`Loaded` か `Failed { id: 0, kind: Load }` のどちらか 1 枚（zenz は M・L の区別が
+//!   ないので、`Ready` の直後に `Loaded` を送る）。
 
 use std::io::{self, Read, Write};
 
@@ -33,6 +37,7 @@ const TAG_READY: u8 = 0x81;
 const TAG_SCORES: u8 = 0x82;
 const TAG_FAILED: u8 = 0x83;
 const TAG_NOT_READY: u8 = 0x84;
+const TAG_LOADED: u8 = 0x85;
 
 const INPUT_PROMPT: u8 = 0;
 const INPUT_RAW: u8 = 1;
@@ -89,8 +94,8 @@ pub enum NotReadyReason {
     Loading,
     /// 読みが長すぎる（どの読んだ形にも入らない。XL を読まない 0.1.0 では、L を超える長さ）
     TooLong,
-    /// その長さの入力の形の読み込みに失敗した（失敗は `Failed { id: 0, kind: Load }` で 1 回だけ数える。
-    /// 以後の入力ごとには数えない）
+    /// その長さの入力の形の読み込みに失敗した（失敗は `Failed { id: 0, kind: Load }` で知らせ、親はそれで数える。
+    /// こちらは入力ごとには数えない。親が知らせを読む前に届いた要求への返事）
     LoadFailed,
 }
 
@@ -99,9 +104,10 @@ pub enum NotReadyReason {
 pub enum FailKind {
     /// モデルを読み込めなかった（`Ready` の代わりに 1 枚だけ来る。`id` は 0）。
     /// 版 3: `Ready` のあとに `id` 0 で来たら、後の形（L）の読み込みの失敗の知らせ（ADR 0089 §8.2 の 5）。
-    /// 子は入力を待たずに 1 回だけ送り、親は失敗に 1 回数えて子を使い続ける（M の採点は生きている）。
-    /// 理由: 入力ごとの `Failed { Inference }` にすると、長い読みを打つたびに数えて、M が生きている子を諦めてしまう。
-    /// 知らせを入力に結び付けないので、長い読みを打たなくても親が気づける
+    /// 子は入力を待たずに 1 回だけ送る（[`Reply::Loaded`] の代わり）。親は全部の読み込みの締め切り（§8.3 の (2)）を
+    /// 越えたときと同じに扱う: 子を起こし直し、M の採点の成功では戻らない数に数える（上限で諦める）。
+    /// 理由: 失敗を成功で戻る数に入れると、次の M の成功で 0 に戻り、L の無い子を使い続ける。入力ごとの
+    /// `Failed { Inference }` にしないのは、知らせを入力に結び付けず、長い読みを打たなくても親が気づけるように
     Load,
     /// この要求の採点に失敗した（子は生きていて、次の要求を受ける）
     Inference,
@@ -126,6 +132,10 @@ pub enum Reply {
         /// 登録されたデバイスの要約（`cpu,vulkan:IntegratedGpu`）
         devices: String,
     },
+    /// 全部の形（L まで）の読み込みが済んだ（版 3。ADR 0089 §8.3 の (2)）。`Ready` のあとに 1 回だけ、入力を待たずに来る。
+    /// 入力に結び付かない知らせなので `id` を持たない（`Failed { id: 0, kind: Load }` と対になる）。
+    /// 親はこれを受けたら全部の読み込みの締め切りを止める。来ないまま締め切りを越えたら、L の読み込みの失敗と同じに扱う
+    Loaded,
     /// 要求 `id` の結果。長さは候補の数と同じ
     Scores { id: u64, nll: Vec<f32> },
     /// 要求 `id` を採点しない（版 3。失敗に数えない。親はその変換を LM なしで返す）
@@ -331,6 +341,7 @@ impl Reply {
                 put_str(&mut out, gpu.word());
                 put_str(&mut out, truncate_message(devices));
             }
+            Reply::Loaded => out.push(TAG_LOADED),
             Reply::Scores { id, nll } => {
                 out.push(TAG_SCORES);
                 out.extend_from_slice(&id.to_le_bytes());
@@ -401,6 +412,10 @@ impl Reply {
                     gpu,
                     devices,
                 })
+            }
+            TAG_LOADED => {
+                c.end()?;
+                Ok(Reply::Loaded)
             }
             TAG_SCORES => {
                 let id = c.u64()?;
@@ -541,6 +556,7 @@ mod tests {
                 gpu: GpuState::Unknown,
                 devices: String::new(),
             },
+            Reply::Loaded,
             Reply::NotReady {
                 id: 9,
                 reason: NotReadyReason::Loading,

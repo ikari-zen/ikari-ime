@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use super::xpc::{self, Connection, Kind, Obj};
 use super::{
-    CAGE_PROTOCOL_VERSION, CageChild, CageClient, CageLaunch, CageModel, CageReply,
+    CAGE_PROTOCOL_VERSION, CageChild, CageClient, CageLaunch, CageModel, CageRefused, CageReply,
     HELLO_REPLY_DEADLINE, HelloAnswer, LAUNCH_REPLY_DEADLINE, PeerCheck, STOP_REPLY_DEADLINE,
     check_hello, wire,
 };
@@ -113,10 +113,7 @@ impl CageClient for XpcCageClient {
                     pid,
                 }))
             }
-            (word, _) => Err(io::Error::other(format!(
-                "cage launch: {}",
-                word.map_or("bad-reply", CageReply::word)
-            ))),
+            (reply, _) => Err(CageRefused { reply }.into_io()),
         }
     }
 }

@@ -99,7 +99,9 @@ pub const HELLO_REPLY_DEADLINE: Duration = Duration::from_secs(5);
 /// `launch` の返事を待つ上限（§13.5 の実測では、頼みから起動まで 1ms 未満）。過ぎたら、その接続を捨てる
 pub const LAUNCH_REPLY_DEADLINE: Duration = Duration::from_secs(5);
 /// 暫定（ADR 0089 §8.1。S5 で測って決める）: `Preset` の `launch` の返事を待つ上限。檻役は子を起こす前に、
-/// 束からコンテナへの写し（初回は約 130 MB）と 7 ファイルの sha256 の照合をするので、[`LAUNCH_REPLY_DEADLINE`]（5 秒）とは別に持つ
+/// 束からコンテナへの写し（初回は約 130 MB）と 7 ファイルの sha256 の照合をするので、[`LAUNCH_REPLY_DEADLINE`]（5 秒）とは別に持つ。
+/// `Preset` の起動でこの締め切りを使うのは実装のレーン A（今の口は `Preset` を送らない）。親が締め切りで諦めたあとも
+/// 檻役が写しを続けたときに残る一時名の片づけは、ADR 0089 §7.2 の 4（次の写しの前に消す）に任せる
 pub const PRESET_LAUNCH_REPLY_DEADLINE: Duration = Duration::from_secs(30);
 /// 契約のレーンの仮置き。実装のレーンで計測して PR に書き、ユーザーに確かめる。
 /// 子（`ikari-lm-host`）が、親（檻役）が終わったかを見る間隔（固まった子が残らないように。ADR 0077 §3.1）
@@ -222,7 +224,7 @@ pub fn child_args(gpu: CageGpu) -> Vec<OsString> {
 /// 檻役が子に渡す引数（表のモデル。版 2。ADR 0089 §8.1）。ID は表の行から取る（受けた文字列を渡さない）。
 /// 子は ID から、檻役のコンテナの写し（[`crate::host::container::preset_copy_dir`]。檻役が子を起こす前に束から写して
 /// 照らした物）を読む。自分の束の `../Resources/models/<ID>/` を直に読むのは、Sandbox の外の開発の起動
-/// （[`crate::host::container::container_data_dir`] が None）のときだけ（ADR 0089 §7.2）
+/// （[`crate::host::container::container_data_dir`] が `Ok(None)`）のときだけ（ADR 0089 §7.2）
 pub fn preset_child_args(model: &'static ModelSpec, compute: ComputeUnits) -> Vec<OsString> {
     vec![
         ARG_PRESET.into(),
@@ -246,7 +248,9 @@ pub enum CageReply {
     /// 子を起動できなかった
     SpawnFailed,
     /// 版 2（ADR 0089 §7.2 の 5）: `Preset` のモデルの写しを用意できなかった（ディスクが足りない、束の元が表と合わない、
-    /// 書けない）。子は起こさない。エンジンは起動の失敗に数え、LM なし（辞書の順）で動く
+    /// 書けない）。子は起こさない。エンジンは LM なし（辞書の順）で動く。
+    /// 装置を替えても写しは直らないので、装置の試し直し（neural-engine・gpu → cpu）に流さず、その場で諦める
+    /// （`HostHealth::gave_up`。§8.3 の作り直しの時まで。エンジンは [`CageRefused`] で見分ける）
     ModelUnavailable,
 }
 
@@ -275,6 +279,39 @@ impl CageReply {
         CageReply::ALL.into_iter().find(|r| r.word() == word)
     }
 }
+
+/// 檻役が `launch` を断った（返事の語つき）。[`CageClient::launch`] の `io::Error` の中身に入れて返す
+/// （[`CageRefused::into_io`]）。エンジンは [`CageRefused::of`] で取り出し、文字列を読まずに型で見分ける
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CageRefused {
+    /// 返事の語（知らない語・無いときは None）
+    pub reply: Option<CageReply>,
+}
+
+impl CageRefused {
+    pub fn into_io(self) -> io::Error {
+        io::Error::other(self)
+    }
+
+    /// `launch` の誤りが、檻役の断りならその中身
+    pub fn of(e: &io::Error) -> Option<CageRefused> {
+        e.get_ref()
+            .and_then(|inner| inner.downcast_ref::<CageRefused>())
+            .copied()
+    }
+}
+
+impl fmt::Display for CageRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "cage launch: {}",
+            self.reply.map_or("bad-reply", CageReply::word)
+        )
+    }
+}
+
+impl std::error::Error for CageRefused {}
 
 /// 起動の要求のモデル（ADR 0089 §8.1）
 #[derive(Debug)]
@@ -312,7 +349,8 @@ pub trait CageClient: Send + Sync + fmt::Debug {
     /// `hello`（fd なし）を送り、返事を [`HELLO_REPLY_DEADLINE`] まで待つ。返事の送り手を署名要件で確かめた
     /// 結果も返す（libxpc の相手の確認で返事が落とされたとき、締め切りを過ぎたときは `Err`）
     fn hello(&self) -> io::Result<HelloAnswer>;
-    /// 子を 1 つ起動してもらう。呼ぶのは [`VerifiedCage::launch`] だけ（確かめる前の口に fd を送らない）
+    /// 子を 1 つ起動してもらう。呼ぶのは [`VerifiedCage::launch`] だけ（確かめる前の口に fd を送らない）。
+    /// 檻役が断った（`ok` でない返事）ときは、`io::Error` の中身を [`CageRefused`] にする
     fn launch(&self, launch: CageLaunch) -> io::Result<Box<dyn CageChild>>;
 }
 
@@ -567,6 +605,20 @@ mod tests {
         }
         assert_eq!(CageGpu::from_word("ON"), None);
         assert_eq!(CageReply::from_word(""), None);
+    }
+
+    /// 檻役の断りは、`io::Error` に包んでも型で取り出せる（文字列を読まない）
+    #[test]
+    fn a_refusal_keeps_its_reply_word_through_io_error() {
+        for reply in CageReply::ALL.map(Some).into_iter().chain([None]) {
+            let e = CageRefused { reply }.into_io();
+            assert_eq!(CageRefused::of(&e), Some(CageRefused { reply }));
+        }
+        assert_eq!(
+            CageRefused::of(&io::Error::from(io::ErrorKind::TimedOut)),
+            None
+        );
+        assert_eq!(CageRefused::of(&io::Error::other("cage reply")), None);
     }
 
     /// 殻（Swift）が名前の口に送る版は、この版と同じ（違うと檻役が口を返さず、LM が黙って止まる）

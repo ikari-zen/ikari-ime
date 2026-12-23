@@ -578,17 +578,17 @@ mod tests {
         // ファイルが足りない
         assert!(check_spec(&sample_reranker(&SAMPLE_FILES[1..], SAMPLE_PROFILE)).is_err());
         // 候補の上限が k を超える
+        let too_many = RerankerProfile {
+            max_candidates: RERANKER_MAX_CANDIDATES_LIMIT + 1,
+            ..SAMPLE_PROFILE
+        };
+        assert!(check_spec(&sample_reranker(SAMPLE_FILES, too_many)).is_err());
         // 送る左文脈が、子の使う長さより短い
         let short_left = RerankerProfile {
             left_send_chars: RERANKER_LEFT_CONTEXT_CHARS - 1,
             ..SAMPLE_PROFILE
         };
         assert!(check_spec(&sample_reranker(SAMPLE_FILES, short_left)).is_err());
-        let too_many = RerankerProfile {
-            max_candidates: RERANKER_MAX_CANDIDATES_LIMIT + 1,
-            ..SAMPLE_PROFILE
-        };
-        assert!(check_spec(&sample_reranker(SAMPLE_FILES, too_many)).is_err());
         // 取得元が GitHub でない
         let mut other_host = sample_reranker(SAMPLE_FILES, SAMPLE_PROFILE);
         other_host.source = Some(ModelSource::Tar {

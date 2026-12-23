@@ -8,6 +8,7 @@
 //!
 //! パスはログに書かない（ホームのパスを含む。NFR-19）。
 
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use ikari_resource::ModelSpec;
@@ -36,14 +37,20 @@ pub fn data_dir_from_temp_dir(temp: &Path) -> Option<PathBuf> {
         .flatten()
 }
 
-/// このプロセスのコンテナの `Data`（Sandbox の外で起こされたなど、形が違えば None）。
-/// 契約の段では未実装（None）。`confstr(_CS_DARWIN_USER_TEMP_DIR)` を読んで [`data_dir_from_temp_dir`] に渡す実装は
-/// レーン A が足す（macOS だけ。ほかの OS は常に None）
-pub fn container_data_dir() -> Option<PathBuf> {
-    None
+/// このプロセスのコンテナの `Data`。
+///
+/// - `Ok(Some(data))`: 檻の中（App Sandbox のコンテナ）
+/// - `Ok(None)`: Sandbox の外（開発で直接起こした、ほかの OS）。子は束の中を直接読む（[`super::cage::preset_child_args`]）
+/// - `Err`: 檻の中なのに場所を求められない（`confstr` の失敗、形が違う）。束に落とさず、子は
+///   `Failed { kind: Load }` を返す（写しの場所が分からないまま束を読むと、ADR 0089 §7.2 の写しの意味がなくなる）
+///
+/// 契約の段では未実装（`Ok(None)`）。`confstr(_CS_DARWIN_USER_TEMP_DIR)` を読んで [`data_dir_from_temp_dir`] に渡し、
+/// 檻の中かどうかを見分ける実装はレーン A が足す（macOS だけ。ほかの OS は常に `Ok(None)`）
+pub fn container_data_dir() -> io::Result<Option<PathBuf>> {
+    Ok(None)
 }
 
-/// 表のモデルの写しの置き場（`<data>/Library/Caches/ikari-models/<ID>/`）。`data` は [`container_data_dir`] の値
+/// 表のモデルの写しの置き場（`<data>/Library/Caches/ikari-models/<ID>/`）。`data` は [`container_data_dir`] の `Ok(Some(_))` の値
 pub fn preset_copy_dir(data: &Path, spec: &ModelSpec) -> PathBuf {
     let mut dir = data.to_path_buf();
     dir.extend(PRESET_COPY_PARENT);

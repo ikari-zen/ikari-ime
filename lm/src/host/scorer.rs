@@ -36,7 +36,7 @@ use crate::cancel::CancelToken;
 use crate::error::LmError;
 use ikari_resource::ModelSpec;
 
-use crate::host::cage::ComputeUnits;
+use crate::host::cage::{CageRefused, CageReply, ComputeUnits};
 use crate::host::launch::HostLauncher;
 use crate::host::model::ModelHandle;
 use crate::host::os::{self, Cage, CageState, ChildProc};
@@ -77,7 +77,9 @@ const INVALID_DEVICES: &str = "invalid";
 pub struct HostLimits {
     /// 起動から `Ready`（モデルの読み込みが済んだ。reranker は M の形。ADR 0089 §8.3 の (1)）までの上限
     pub ready_deadline: Duration,
-    /// 起動から全部の形の読み込みが済むまでの上限（reranker だけ。ADR 0089 §8.3 の (2)）。越えたら子を失敗に数える
+    /// 起動から全部の形の読み込みが済む（`Reply::Loaded`）までの上限（reranker だけ。ADR 0089 §8.3 の (2)）。
+    /// 越えたら、L の読み込みの失敗（`Failed { id: 0, kind: Load }`）と同じに扱う（子を起こし直し、成功で戻らない数に
+    /// 数える。`HostHealth::record_load_failure`）。締め切りを数える実装はレーン A が足す（今は `Preset` を起動しない）
     pub full_load_deadline: Duration,
     /// 採点 1 回の上限（要求の書き込みと、返事の読みを含む）
     pub request_deadline: Duration,
@@ -169,6 +171,12 @@ pub struct HostHealth {
     cage: AtomicU8,
     /// 檻役の口が無くて起動しなかった（ADR 0077 §3.3 の「檻なし」。失敗には数えない）
     no_cage: AtomicBool,
+    /// 後の形（L）の読み込みの失敗の数（ADR 0089 §8.3 の (2)）。M の採点の成功では戻らない
+    /// （戻すと、M が動く子を起こし直すたびに L で落ちて、いつまでも諦めない）
+    load_failures: AtomicU32,
+    /// 檻役が写しを用意できないと答えた（`CageReply::ModelUnavailable`）。装置を替えても直らないので、
+    /// 試し直さずに諦める（§8.3 の作り直しの時まで）
+    model_unavailable: AtomicBool,
 }
 
 impl HostHealth {
@@ -183,6 +191,8 @@ impl HostHealth {
             child_id: AtomicU32::new(0),
             cage: AtomicU8::new(cage_index(CageState::Unknown)),
             no_cage: AtomicBool::new(false),
+            load_failures: AtomicU32::new(0),
+            model_unavailable: AtomicBool::new(false),
         }
     }
 
@@ -206,9 +216,12 @@ impl HostHealth {
         self.gpu_failed.load(Ordering::Acquire)
     }
 
-    /// 連続失敗が上限に達し、もう子を起動しない状態か（エンジンを起動し直すまで続く）
+    /// もう子を起動しない状態か（エンジンを起動し直すまで続く）。連続失敗か L の読み込みの失敗が上限に達した、
+    /// または檻役がモデルを用意できないと答えた
     pub fn gave_up(&self) -> bool {
         self.consecutive_failures() >= self.max_failures
+            || self.load_failures.load(Ordering::Acquire) >= self.max_failures
+            || self.model_unavailable.load(Ordering::Acquire)
     }
 
     pub fn consecutive_failures(&self) -> u32 {
@@ -248,13 +261,29 @@ impl HostHealth {
     /// 失敗を 1 つ数える。GPU を使う子で上限に達したら、諦める前に、CPU だけの子に切り替えて数を戻す。
     /// 呼ぶのは LM のワーカーのスレッドだけ（同時には呼ばれない）
     fn record_failure(&self) {
-        let failures = self.consecutive_failures.fetch_add(1, Ordering::AcqRel) + 1;
+        self.count(&self.consecutive_failures);
+    }
+
+    /// 後の形（L）の読み込みの失敗を 1 つ数える（`Failed { id: 0, kind: Load }`、または全部の読み込みの締め切りを
+    /// 越えた。ADR 0089 §8.3 の (2)）。数え方は [`Self::record_failure`] と同じ（GPU を使う子は、上限で CPU だけの子に
+    /// 切り替える）だが、採点の成功では戻らない。子を起こし直すのは呼び出し側
+    fn record_load_failure(&self) {
+        self.count(&self.load_failures);
+    }
+
+    /// 檻役が写しを用意できないと答えた（`CageReply::ModelUnavailable`）。装置の試し直しに流さず、諦める
+    fn record_model_unavailable(&self) {
+        self.model_unavailable.store(true, Ordering::Release);
+    }
+
+    fn count(&self, counter: &AtomicU32) {
+        let failures = counter.fetch_add(1, Ordering::AcqRel) + 1;
         let gpu_in_use = self.use_gpu
             && !self.gpu_failed.load(Ordering::Acquire)
             && !self.gpu_unused.load(Ordering::Acquire);
         if failures >= self.max_failures && gpu_in_use {
             self.gpu_failed.store(true, Ordering::Release);
-            self.consecutive_failures.store(0, Ordering::Release);
+            counter.store(0, Ordering::Release);
         }
     }
 
@@ -372,6 +401,24 @@ impl RecvError {
     }
 }
 
+/// 子を起動できなかった理由
+enum SpawnFailure {
+    /// 檻役が写しを用意できないと答えた（`CageReply::ModelUnavailable`。試し直さない）
+    ModelUnavailable,
+    Other(String),
+}
+
+impl SpawnFailure {
+    fn of(e: std::io::Error) -> SpawnFailure {
+        match CageRefused::of(&e) {
+            Some(CageRefused {
+                reply: Some(CageReply::ModelUnavailable),
+            }) => SpawnFailure::ModelUnavailable,
+            _ => SpawnFailure::Other(format!("spawn: {e}")),
+        }
+    }
+}
+
 /// 生きている子と、そのパイプ。捨てると子を kill して wait する（`ChildProc` の Drop）。
 /// 書き込みのスレッドは送り口が閉じて、読み取りのスレッドは子の出力が閉じて終わる。
 struct Live {
@@ -391,7 +438,7 @@ impl Live {
         model: &ModelHandle,
         gpu: &str,
         health: &HostHealth,
-    ) -> Result<Live, String> {
+    ) -> Result<Live, SpawnFailure> {
         let args: [OsString; 4] = [
             ARG_MODEL.into(),
             model.path().as_os_str().to_owned(),
@@ -399,7 +446,7 @@ impl Live {
             gpu.into(),
         ];
         let (proc, mut stdin, mut stdout) =
-            spawn_caged(spec, model, &args).map_err(|e| format!("spawn: {e}"))?;
+            spawn_caged(spec, model, &args).map_err(SpawnFailure::of)?;
         health.set_cage(proc.cage());
 
         // パイプの読み書きには締め切りがないので、スレッドに任せて、チャネルの `recv_timeout` で待つ。
@@ -435,7 +482,7 @@ impl Live {
             });
         // スレッドを作れなかったときは、`proc` の Drop が子を回収する
         if reader.is_err() || writer.is_err() {
-            return Err("io thread".to_owned());
+            return Err(SpawnFailure::Other("io thread".to_owned()));
         }
         Ok(Live {
             proc,
@@ -511,7 +558,13 @@ impl HostScorer {
             (true, true) => ARG_GPU_CPU,
             (false, _) => ARG_GPU_OFF,
         };
-        let live = Live::spawn(spec, model, gpu_arg, health).map_err(|e| failed(&e))?;
+        let live = Live::spawn(spec, model, gpu_arg, health).map_err(|e| match e {
+            SpawnFailure::ModelUnavailable => {
+                health.record_model_unavailable();
+                LmError::Load("lm host: model unavailable".to_owned())
+            }
+            SpawnFailure::Other(e) => failed(&e),
+        })?;
         // ここから先の失敗では、`live` を捨てて子を回収する
         match live.recv(spec.limits.ready_deadline) {
             // `requested`（子が受けた装置）は読まない。画面の「要求した装置」はエンジンの設定値から入れる
@@ -616,12 +669,8 @@ impl LmScorer for HostScorer {
                 Ok(Err(got)) if got == id => break Err(None),
                 // 前の要求の待ちの合図が遅れて届いた
                 Ok(Err(_)) => {}
-                // 後の形（L）の読み込みの失敗の知らせ（版 3。`FailKind::Load` の説明）: 1 回数えて、待ち続ける
-                Ok(Ok(Reply::Failed {
-                    id: 0,
-                    kind: FailKind::Load,
-                    ..
-                })) => self.health.record_failure(),
+                // 全部の形の読み込みが済んだ（版 3）。全部の読み込みの締め切りを止めるのはレーン A（今は読み捨てる）
+                Ok(Ok(Reply::Loaded)) => {}
                 Ok(Ok(
                     Reply::Scores { id: got, .. }
                     | Reply::Failed { id: got, .. }
@@ -633,6 +682,17 @@ impl LmScorer for HostScorer {
         };
         drop(hook);
         match outcome {
+            // 後の形（L）の読み込みの失敗の知らせ（版 3。`FailKind::Load` の説明）: 子を起こし直し、成功で戻らない数に
+            // 数える（ADR 0089 §8.3 の (2) の締め切りを越えたときと同じ）。この変換は LM なし
+            Ok(Reply::Failed {
+                id: 0,
+                kind: FailKind::Load,
+                ..
+            }) => {
+                self.drop_child();
+                self.health.record_load_failure();
+                Err(LmError::Inference("lm host: later load failed".to_owned()))
+            }
             Ok(Reply::Scores { id: got, nll }) if got == id && nll.len() == candidates.len() => {
                 self.health.record_success();
                 Ok(nll)
@@ -762,6 +822,53 @@ mod tests {
         h.record_failure();
         assert!(h.gave_up());
         assert!(!h.gpu_disabled());
+    }
+
+    /// L の読み込みの失敗は、M の採点の成功で戻らない（ADR 0089 §8.3 の (2)）。GPU の子は CPU で試し直してから諦める
+    #[test]
+    fn later_load_failures_are_not_reset_by_success() {
+        let h = HostHealth::new(2, true);
+        h.record_load_failure();
+        h.record_success();
+        h.record_load_failure();
+        assert!(h.gpu_disabled());
+        assert!(!h.gave_up());
+        h.record_load_failure();
+        h.record_success();
+        h.record_load_failure();
+        assert!(h.gave_up());
+        assert_eq!(h.consecutive_failures(), 0);
+    }
+
+    /// 檻役が写しを用意できないときは、装置を替えて試し直さず、その場で諦める
+    #[test]
+    fn an_unavailable_model_gives_up_without_a_device_retry() {
+        let h = HostHealth::new(3, true);
+        h.record_model_unavailable();
+        assert!(h.gave_up());
+        assert!(!h.gpu_disabled());
+        assert_eq!(h.consecutive_failures(), 0);
+    }
+
+    #[test]
+    fn a_model_unavailable_refusal_is_told_apart_from_other_spawn_errors() {
+        let unavailable = CageRefused {
+            reply: Some(CageReply::ModelUnavailable),
+        };
+        assert!(matches!(
+            SpawnFailure::of(unavailable.into_io()),
+            SpawnFailure::ModelUnavailable
+        ));
+        for other in [
+            CageRefused {
+                reply: Some(CageReply::SpawnFailed),
+            }
+            .into_io(),
+            CageRefused { reply: None }.into_io(),
+            std::io::Error::other("model-unavailable"),
+        ] {
+            assert!(matches!(SpawnFailure::of(other), SpawnFailure::Other(_)));
+        }
     }
 
     #[test]
