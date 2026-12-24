@@ -350,7 +350,10 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "m/a\nm/sub/b\n");
+        // Windows の tar は CRLF で出すことがある。行で比べる
+        let listed = String::from_utf8_lossy(&out.stdout);
+        let names: Vec<&str> = listed.lines().collect();
+        assert_eq!(names, ["m/a", "m/sub/b"]);
     }
 
     #[test]

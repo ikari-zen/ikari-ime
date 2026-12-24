@@ -137,6 +137,8 @@ pub fn preset_copy_dir(data: &Path, spec: &ModelSpec) -> PathBuf {
 mod tests {
     use super::*;
 
+    // 一時の場所は macOS の `confstr` で得る形（`/` 区切り）。Windows ではパス区切りが違う
+    #[cfg(unix)]
     #[test]
     fn the_data_dir_is_found_only_in_the_container_shape() {
         let ok = Path::new("/h/Library/Containers/io.example.cage/Data/tmp");
