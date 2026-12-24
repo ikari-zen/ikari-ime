@@ -70,7 +70,8 @@ const WARM_UP_TIMEOUT: Duration = Duration::from_secs(60);
 type Scored = Arc<HashMap<String, f32>>;
 
 /// ワーカーの返事: 採点と、ワーカーでの推論（`nll`）の時間（ADR 0061 §4.1）
-type Replied = (Scored, Duration);
+/// ワーカーの返事。結果が `None` なら「採点なし」（子が読み込み中・長すぎ。辞書の順で返し、LM が使われたとは数えない）
+type Replied = (Option<Scored>, Duration);
 
 const DEVICE_UNKNOWN: u8 = 0;
 const DEVICE_CPU: u8 = 1;
@@ -112,11 +113,14 @@ struct Counters {
     unloads: AtomicU64,
     inference_errors: AtomicU64,
     cancelled: AtomicU64,
+    not_scored: AtomicU64,
 }
 
 struct Shared {
     counters: Counters,
     loaded: AtomicBool,
+    /// 次の要求では、前の読み込みの失敗の塞ぎ（`load_retry`）を待たずに読み込みを試す（口の付け直しなど）
+    retry_load: AtomicBool,
     /// 読み込まれているモデルの装置（`DEVICE_*`。読まれていなければ `DEVICE_UNKNOWN`）
     device: AtomicU8,
     /// 遅れて届いた結果（1件だけ）
@@ -185,6 +189,8 @@ pub struct LmStats {
     /// 取り消しの印が立っていて、要求を出さずに、またはワーカーが推論をやめて戻った数（ADR 0074。
     /// `timeouts` と `inference_errors` に含まない）
     pub cancelled: u64,
+    /// 読み込み中・長すぎで、採点せずに辞書の順で戻った数（`timeouts` と `inference_errors` に含まない。`calls` には含む）
+    pub not_scored: u64,
     /// いまモデルが読み込まれているか
     pub loaded: bool,
     /// いま読み込まれているモデルの装置（読まれていなければ `Unknown`。ADR 0061 §4.1）
@@ -232,6 +238,7 @@ impl LmRanker {
         let shared = Arc::new(Shared {
             counters: Counters::default(),
             loaded: AtomicBool::new(false),
+            retry_load: AtomicBool::new(false),
             device: AtomicU8::new(DEVICE_UNKNOWN),
             late: Mutex::new(None),
             inflight: Mutex::new(None),
@@ -279,6 +286,12 @@ impl LmRanker {
         &self.cfg
     }
 
+    /// 前の読み込みの失敗の塞ぎを解く（子の失敗の数えを作り直すとき。直前の失敗が「檻の口がない」でも、
+    /// 付け直された口で、次の要求からすぐ読み込みを試せる）
+    pub fn retry_load_now(&self) {
+        self.shared.retry_load.store(true, Ordering::Release);
+    }
+
     pub fn stats(&self) -> LmStats {
         let c = &self.shared.counters;
         LmStats {
@@ -296,6 +309,7 @@ impl LmRanker {
             unloads: c.unloads.load(Ordering::Relaxed),
             inference_errors: c.inference_errors.load(Ordering::Relaxed),
             cancelled: c.cancelled.load(Ordering::Relaxed),
+            not_scored: c.not_scored.load(Ordering::Relaxed),
             loaded: self.shared.loaded.load(Ordering::Acquire),
             device: self.device(),
         }
@@ -436,7 +450,10 @@ impl LmRanker {
         if !sent {
             return;
         }
-        if reply_rx.recv_timeout(self.warm_up_timeout()).is_ok() {
+        if matches!(
+            reply_rx.recv_timeout(self.warm_up_timeout()),
+            Ok((Some(_), _))
+        ) {
             self.shared
                 .counters
                 .warm_ups
@@ -543,12 +560,19 @@ impl Ranker for LmRanker {
             trace::record_timeout(Duration::ZERO);
             return;
         }
+        // 読み込みが済んでいない間（ワーカーが loader の中、または未読み込み）は、要求だけ送って待たずに辞書の順で戻る
+        // （表のモデルの読み込みは冷えると十数秒〜。待つと、変換のたびに締め切りいっぱい待つことになる）
+        let loading = self.cfg.no_wait_while_loading && !self.shared.loaded.load(Ordering::Acquire);
         // 同じ要求の処理がまだ続いているなら、重ねて送らずに時間切れとして戻る
         {
             let mut inflight = lock(&self.shared.inflight);
             if inflight.as_ref() == Some(&key) {
-                counters.timeouts.fetch_add(1, Ordering::Relaxed);
-                trace::record_timeout(Duration::ZERO);
+                if loading {
+                    counters.not_scored.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    counters.timeouts.fetch_add(1, Ordering::Relaxed);
+                    trace::record_timeout(Duration::ZERO);
+                }
                 return;
             }
             *inflight = Some(key.clone());
@@ -577,13 +601,20 @@ impl Ranker for LmRanker {
             return;
         }
         counters.requests.fetch_add(1, Ordering::Relaxed);
+        if loading {
+            counters.not_scored.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
 
         let waiting_since = Instant::now();
         match reply_rx.recv_timeout(wait) {
             Ok((scored, infer)) => {
                 trace::record_reply(waiting_since.elapsed(), infer);
                 clear_inflight(&self.shared, &key);
-                self.apply(&scored, cands);
+                // `None` は「採点なし」（子が読み込み中・長すぎ）。辞書の順のまま
+                if let Some(scored) = scored {
+                    self.apply(&scored, cands);
+                }
             }
             // 取り消されて、ワーカーが返事の送り口を落とした（ADR 0074 §3）。時間切れには数えない
             Err(RecvTimeoutError::Disconnected) if cancel.is_cancelled() => {
@@ -662,6 +693,9 @@ fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg
         }
 
         if scorer.is_none() {
+            if shared.retry_load.swap(false, Ordering::AcqRel) {
+                last_load_failure = None;
+            }
             let blocked = last_load_failure.is_some_and(|t| t.elapsed() < cfg.load_retry);
             if !blocked {
                 let load_began = Instant::now();
@@ -696,7 +730,7 @@ fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg
                 counters.completed.fetch_add(1, Ordering::Relaxed);
                 let scored: Scored = Arc::new(req.candidates.iter().cloned().zip(nlls).collect());
                 // 待っている人がいれば渡す。もういなければ（時間切れ）、次の同じ変換のために残す
-                if req.reply.send((Arc::clone(&scored), infer)).is_err() {
+                if req.reply.send((Some(Arc::clone(&scored)), infer)).is_err() {
                     *lock(&shared.late) = Some((req.key.clone(), scored, infer));
                 }
             }
@@ -704,9 +738,10 @@ fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg
             Err(LmError::Cancelled) => {
                 counters.cancelled.fetch_add(1, Ordering::Relaxed);
             }
-            // 読み込み中・長すぎは、失敗にも時間切れにも数えない。空の結果で待っている人を起こし、辞書の順で返す
-            Err(ref e) if is_not_ready(e) => {
-                let _ = req.reply.send((Arc::new(HashMap::new()), Duration::ZERO));
+            // 読み込み中・長すぎは、失敗にも時間切れにも数えない。「採点なし」で待っている人を起こし、辞書の順で返す
+            Err(LmError::NotReady) => {
+                counters.not_scored.fetch_add(1, Ordering::Relaxed);
+                let _ = req.reply.send((None, Duration::ZERO));
             }
             Ok(_) | Err(_) => {
                 counters.inference_errors.fetch_add(1, Ordering::Relaxed);
@@ -724,15 +759,6 @@ fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg
     drop(scorer);
     shared.device.store(DEVICE_UNKNOWN, Ordering::Release);
     shared.loaded.store(false, Ordering::Release);
-}
-
-/// 子が「まだ読み込み中・長すぎ」と返したか（今は `host/scorer.rs` が `Inference` の文で運ぶ）
-fn is_not_ready(e: &LmError) -> bool {
-    match e {
-        LmError::NotReady => true,
-        LmError::Inference(m) => m == crate::error::HOST_NOT_READY_MESSAGE,
-        _ => false,
-    }
 }
 
 /// 1 回の採点。返す時間は LM 1 回の推論だけ（生の入力を整える処理と記録の取得は時計の外）

@@ -1238,11 +1238,64 @@ mod raw_input {
         );
         let st = r.stats();
         assert_eq!((st.inference_errors, st.timeouts), (0, 0));
-        // 今の子の口は、`Inference` の決まった文で運ぶ。同じに扱う
-        assert!(is_not_ready(&LmError::Inference(
-            crate::error::HOST_NOT_READY_MESSAGE.to_owned()
-        )));
-        assert!(!is_not_ready(&LmError::Inference("other".to_owned())));
+        // 「採点なし」として数え、LM が使われたとも warm_up が済んだとも数えない（E15）
+        assert_eq!(st.not_scored, 1);
+        r.warm_up();
+        assert_eq!(r.stats().warm_ups, 0);
+    }
+
+    /// 読み込み中は、表のモデル（`no_wait_while_loading`）は待たずに辞書の順で戻る（E12）
+    #[test]
+    fn rank_does_not_wait_while_the_model_is_loading() {
+        let state = mock(&[("期間", 5.0), ("機関", 1.0)]);
+        *lock(&state.load_delay) = Duration::from_millis(1_500);
+        let c = LmRankerConfig {
+            no_wait_while_loading: true,
+            ..cfg(5_000, 60_000)
+        };
+        let r = LmRanker::with_input(loader(&state), c, LmInput::Raw);
+        let fx = Fixture::new();
+        let ctx = Context::new().with_left_text(LEFT);
+        let mut cands = two_cands();
+        let began = Instant::now();
+        fx.rank(&r, &ctx, READING, &mut cands);
+        assert!(
+            began.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(
+            scores(&cands),
+            vec![("期間".to_owned(), 5000), ("機関".to_owned(), 5100)]
+        );
+        let st = r.stats();
+        assert_eq!((st.timeouts, st.not_scored, st.requests), (0, 1, 1));
+        // 同じ要求がまだ処理中でも、待たず、時間切れにも数えない
+        fx.rank(&r, &ctx, READING, &mut cands);
+        assert_eq!(r.stats().timeouts, 0);
+        assert!(wait_until(|| r.stats().loaded));
+    }
+
+    /// 口の付け直し（`retry_load_now`）のあとは、前の失敗の塞ぎを待たずに読み込みを試す（E14）
+    #[test]
+    fn retry_load_now_lifts_the_block_after_a_load_failure() {
+        let state = mock(&[("期間", 5.0), ("機関", 1.0)]);
+        state.fail_load.store(true, Ordering::SeqCst);
+        let r = LmRanker::new(loader(&state), cfg(5_000, 60_000));
+        let fx = Fixture::new();
+        let ctx = Context::new().with_left_text(LEFT);
+        let mut cands = two_cands();
+        fx.rank(&r, &ctx, READING, &mut cands);
+        assert!(wait_until(|| r.stats().load_failures == 1));
+        state.fail_load.store(false, Ordering::SeqCst);
+        // 塞ぎの間は、別の要求でも読み込まない
+        let ctx2 = Context::new().with_left_text("別の文脈です");
+        fx.rank(&r, &ctx2, READING, &mut cands);
+        assert_eq!(r.stats().loads, 0);
+        r.retry_load_now();
+        let ctx3 = Context::new().with_left_text("さらに別の文脈");
+        fx.rank(&r, &ctx3, READING, &mut cands);
+        assert!(wait_until(|| r.stats().loaded));
     }
 
     /// 表のモデル（生の入力）の warm_up の待ちは、写し + Ready の締め切りの合計。zenz は変えない（E8）

@@ -20,9 +20,9 @@ impl Inner {
             None if self.lm_requested => LmState::LmFailed,
             None => LmState::LmDisabled,
             Some(lm) if lm.is_loaded() => LmState::LmReady,
-            // 子の監督が諦めた（モデルを用意できない・失敗が上限）ときは、読み込みの失敗の数を待たずに失敗にする
+            // 失敗は、子の監督が諦めた（モデルを用意できない・失敗が上限）ときだけ。一度の失敗の数（累計）では
+            // 失敗にしない（次の要求で読み直す間は読み込み中。同じプロセスで読む開発用は `gave_up` が失敗の数で答える）
             Some(lm) if lm.gave_up() || lm.model_unavailable() => LmState::LmFailed,
-            Some(lm) if lm.stats().load_failures > 0 => LmState::LmFailed,
             Some(_) => LmState::LmLoading,
         }
     }
@@ -76,10 +76,12 @@ impl Inner {
         self.stack().lm.as_ref().map(|lm| lm.stats())
     }
 
-    /// 前回の統計から、LM の採点が間に合って使われたか（calls が増え、timeouts は増えていない）。
+    /// 前回の統計から、LM の採点が間に合って使われたか（calls が増え、timeouts と採点なしは増えていない）。
     pub(crate) fn lm_applied_since(&self, before: Option<LmStats>) -> bool {
         match (before, self.lm_stats()) {
-            (Some(b), Some(a)) => a.calls > b.calls && a.timeouts == b.timeouts,
+            (Some(b), Some(a)) => {
+                a.calls > b.calls && a.timeouts == b.timeouts && a.not_scored == b.not_scored
+            }
             _ => false,
         }
     }

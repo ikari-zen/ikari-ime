@@ -115,6 +115,8 @@ fn build_preset(
     };
     let mut cfg = LmRankerConfig::from_kv(kv).map_err(|e| config_err("lm", e))?;
     apply_reranker_profile(&mut cfg, &profile, kv);
+    // 子の冷えた読み込みは十数秒〜。読み込み中は変換を待たせない
+    cfg.no_wait_while_loading = true;
     let compute = kv
         .get(lm_keys::COMPUTE)
         .and_then(|w| ComputeUnits::from_word(w))
@@ -204,7 +206,12 @@ fn apply_reranker_profile(
     if !kv.contains_key(lm_keys::MAX_CANDIDATES) {
         cfg.max_candidates = profile.max_candidates;
     }
-    if !kv.contains_key(CONTEXT_CHARS_KEY) {
+    if kv.contains_key(CONTEXT_CHARS_KEY) {
+        // 明示の値でも、モデルが学習した長さ（40）より短くは切らない
+        cfg.context_chars = cfg
+            .context_chars
+            .max(ikari_resource::models::RERANKER_LEFT_CONTEXT_CHARS);
+    } else {
         // 生の入力で送る（鍵にする）左文脈の末尾（ADR 0089 §8.2 の 1）
         cfg.context_chars = profile.left_send_chars;
     }
@@ -247,6 +254,7 @@ impl LmHandle for LmWorkerHandle {
             late_hits: s.late_hits,
             loads: s.loads,
             load_failures: s.load_failures,
+            not_scored: s.not_scored,
         }
     }
 
@@ -284,10 +292,16 @@ impl LmHandle for LmWorkerHandle {
     }
 
     fn gave_up(&self) -> bool {
-        self.host.as_ref().is_some_and(|h| h.gave_up())
+        match &self.host {
+            Some(h) => h.gave_up(),
+            // 同じプロセスで読むとき（zenz の開発用）は監督が無い。読み込みに失敗していて、まだ載っていなければ失敗
+            None => !self.ranker.stats().loaded && self.ranker.stats().load_failures > 0,
+        }
     }
 
     fn reset_health(&self) {
+        // 直前の失敗の塞ぎ（`load_retry`）も解く。付け直された口で、すぐ読み込みを試せるように
+        self.ranker.retry_load_now();
         if let Some(host) = &self.host {
             host.reset();
         }
@@ -374,6 +388,20 @@ mod preset_tests {
         apply_reranker_profile(&mut cfg, &profile, &kv);
         assert_eq!(cfg.host.ready_deadline, Duration::from_millis(1234));
         assert_eq!(cfg.context_chars, 40);
+    }
+
+    #[test]
+    fn an_explicit_short_context_is_raised_to_the_models_trained_length() {
+        use ikari_resource::models::RERANKER_LEFT_CONTEXT_CHARS;
+        let ModelProfileKind::Reranker(profile) = reranker().profile else {
+            unreachable!();
+        };
+        for (given, want) in [("10", RERANKER_LEFT_CONTEXT_CHARS), ("90", 90)] {
+            let kv = kv(&[(CONTEXT_CHARS_KEY, given)]);
+            let mut cfg = LmRankerConfig::from_kv(&kv).unwrap();
+            apply_reranker_profile(&mut cfg, &profile, &kv);
+            assert_eq!(cfg.context_chars, want, "{given}");
+        }
     }
 
     #[test]
