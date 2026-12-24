@@ -208,6 +208,23 @@ pub struct RowOutcome {
     pub segments: usize,
     /// 文節の操作の所要（`--replay-segment-ops` を付け、2 文節以上のときだけ。#751）
     pub seg_ops: Option<SegOps>,
+    /// 1 ページ目の候補の順（前後のビルドの比較用）
+    pub orders: Orders,
+}
+
+/// 1 ページ目の候補の順（表記をつないだもの）
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Orders {
+    pub whole: String,
+    /// Convert の返事の文節 0（1 文節なら空）
+    pub first: String,
+    /// 文節 1 以降（`pages` の操作で取ったものだけ）
+    pub rest: Vec<String>,
+}
+
+fn order_of(candidates: &[pb::Candidate]) -> String {
+    let surfaces: Vec<&str> = candidates.iter().map(|c| c.surface.as_str()).collect();
+    surfaces.join("/")
 }
 
 /// Convert のあとの文節の操作の所要（殻から見た往復。文節の先読みとロックを取り合う時間を含む。#751）。
@@ -220,6 +237,8 @@ pub struct SegOps {
     pub resize: Option<Duration>,
     /// 全体の確定（Enter。`CommitSegments`。学習は一時ディレクトリの中だけ）
     pub commit: Option<Duration>,
+    /// 文節 1 以降の 1 ページ目の候補の順（`pages` だけ）
+    pub rest_orders: Vec<String>,
 }
 
 /// Convert のあとに送る文節の操作の組
@@ -231,6 +250,8 @@ pub enum SegOpKind {
     Resize,
     /// Enter（確定）だけ
     Commit,
+    /// 文節 1 以降の 1 ページ目を順に開く（候補の順の比較用）
+    Pages,
 }
 
 impl SegOpKind {
@@ -239,6 +260,7 @@ impl SegOpKind {
             "nav" => Some(SegOpKind::Nav),
             "resize" => Some(SegOpKind::Resize),
             "commit" => Some(SegOpKind::Commit),
+            "pages" => Some(SegOpKind::Pages),
             _ => None,
         }
     }
@@ -248,6 +270,7 @@ impl SegOpKind {
             SegOpKind::Nav => "→（文節 1 の 1 ページ目）、続けて Shift+←（文節 0 を縮める）",
             SegOpKind::Resize => "Shift+←（文節 0 を縮める）だけ",
             SegOpKind::Commit => "Enter（CommitSegments、全文節 0 番）だけ",
+            SegOpKind::Pages => "→ で文節 1 以降の 1 ページ目を順に開く（時間は文節 1 の分）",
         }
     }
 }
@@ -612,11 +635,11 @@ pub fn render_segments_markdown(s: &SegmentSummary, ops: Option<(Duration, SegOp
     out
 }
 
-/// ケース別の TSV（id, verdict, top1, first_page_us, infer_us, segments, page_us, resize_us, commit_us）。
-/// 送らなかった操作の欄は空
+/// ケース別の TSV（id, verdict, top1, first_page_us, infer_us, segments, page_us, resize_us, commit_us,
+/// 読み全体・文節 0・文節 1 以降の 1 ページ目の順）。送らなかった操作の欄は空
 pub fn render_cases_tsv(outcomes: &[RowOutcome]) -> String {
     let mut out = String::from(
-        "id\tverdict\ttop1\tfirst_page_us\tinfer_us\tsegments\tpage_us\tresize_us\tcommit_us\n",
+        "id\tverdict\ttop1\tfirst_page_us\tinfer_us\tsegments\tpage_us\tresize_us\tcommit_us\twhole\tseg0\trest\n",
     );
     for o in outcomes {
         let us = |d: Option<Duration>| d.map_or(String::new(), |d| d.as_micros().to_string());
@@ -624,13 +647,16 @@ pub fn render_cases_tsv(outcomes: &[RowOutcome]) -> String {
         let (page, resize, commit) = (us(ops.page), us(ops.resize), us(ops.commit));
         let _ = writeln!(
             out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{page}\t{resize}\t{commit}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{page}\t{resize}\t{commit}\t{}\t{}\t{}",
             o.id,
             o.verdict.as_str_name(),
             u8::from(o.top1),
             o.first_page.as_micros(),
             o.infer.as_micros(),
-            o.segments
+            o.segments,
+            o.orders.whole,
+            o.orders.first,
+            o.orders.rest.join(" | ")
         );
     }
     out
@@ -837,7 +863,7 @@ impl ReplayEngine {
             .as_ref()
             .map_or((0, 0), |l| (l.segments.len(), l.layout_rev));
         let committed = matches!(seg_ops, Some((_, SegOpKind::Commit))) && segments >= 2;
-        let seg_ops = match seg_ops {
+        let mut seg_ops = match seg_ops {
             Some((delay, kind)) if segments >= 2 => Some(self.segment_ops(
                 reply.conversion_id,
                 layout_rev,
@@ -846,6 +872,18 @@ impl ReplayEngine {
                 kind,
             )?),
             _ => None,
+        };
+        let orders = Orders {
+            whole: order_of(&reply.candidates),
+            first: reply
+                .layout
+                .as_ref()
+                .filter(|_| segments >= 2)
+                .and_then(|l| l.focused_page.as_ref())
+                .map_or(String::new(), |p| order_of(&p.candidates)),
+            rest: seg_ops
+                .as_mut()
+                .map_or(Vec::new(), |o| std::mem::take(&mut o.rest_orders)),
         };
         let report = reply.lm_report.unwrap_or_default();
         let outcome = RowOutcome {
@@ -859,6 +897,7 @@ impl ReplayEngine {
             infer: Duration::from_micros(u64::from(report.infer_micros)),
             segments,
             seg_ops,
+            orders,
         };
         // 変換は使い終わった（殻が候補窓を閉じたときと同じ）。確定（学習）は送らない（確定を測った行を除く）
         if !committed {
@@ -909,6 +948,23 @@ impl ReplayEngine {
                 left: Vec::new(),
             }))?;
             ops.resize = Some(started.elapsed());
+        }
+        if kind == SegOpKind::Pages {
+            for segment in 1..segments {
+                let started = Instant::now();
+                let reply = self.call(envelope::Body::SegmentPage(pb::SegmentPageRequest {
+                    conversion_id,
+                    layout_rev,
+                    segment: u32::try_from(segment).unwrap_or(u32::MAX),
+                    index: 0,
+                    left: (0..segment).map(|_| first()).collect(),
+                }))?;
+                ops.page.get_or_insert(started.elapsed());
+                let envelope::Body::SegmentPageReply(page) = reply else {
+                    return Err("SegmentPage did not return a SegmentPageReply".to_owned());
+                };
+                ops.rest_orders.push(order_of(&page.candidates));
+            }
         }
         if kind == SegOpKind::Commit {
             let started = Instant::now();
@@ -1083,6 +1139,7 @@ mod tests {
             infer: Duration::from_millis(infer_ms),
             segments: 1,
             seg_ops: None,
+            orders: Orders::default(),
         };
         let s = summarize(&[
             row(LmVerdict::LmApplied, true, 10, 50),
@@ -1135,7 +1192,9 @@ mod tests {
                 page: Some(Duration::from_millis(ms)),
                 resize: Some(Duration::from_millis(ms * 2)),
                 commit: None,
+                rest_orders: Vec::new(),
             }),
+            orders: Orders::default(),
         };
         let s = summarize_segments(
             &[
