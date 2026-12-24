@@ -134,6 +134,16 @@ fn file_matches(path: &Path, f: &ikari_resource::ModelFile) -> bool {
     meta.len() == f.size && sha256_file(path).is_ok_and(|h| h == f.sha256)
 }
 
+/// `path` がシンボリックリンクなら誤り（無いのはよい）
+fn reject_link(path: &Path) -> Result<(), CopyError> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(CopyError::Io),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(CopyError::Io),
+    }
+}
+
 fn remove_any(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(path),
@@ -161,6 +171,9 @@ pub fn prepare(bundle_models: &Path, data: &Path, spec: &ModelSpec) -> Result<Pr
     let files = model_files(spec)?;
     let dst = preset_copy_dir(data, spec);
     let parent = dst.parent().ok_or(CopyError::Io)?.to_path_buf();
+    // 写しの場所と `ikari-models/` は、本物のディレクトリだけを扱う（リンクはたどらない）
+    reject_link(&parent)?;
+    reject_link(&dst)?;
     let mut prepared = Prepared {
         copied: false,
         cache_cleared: false,
@@ -506,6 +519,33 @@ mod tests {
         let got = prepare(&bundle, &data, spec).unwrap();
         assert!(got.copied && got.cache_cleared);
         assert!(!cache.exists());
+    }
+
+    /// 写しの場所や `ikari-models/` がリンクなら、たどらずに失敗する（リンク先に手を付けない）
+    #[cfg(unix)]
+    #[test]
+    fn links_in_place_of_the_copy_are_not_followed() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let (spec, bundle, data) = fixture(tmp.path());
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("keep"), "x").unwrap();
+        let dst = preset_copy_dir(&data, spec);
+        let parent = dst.parent().unwrap().to_path_buf();
+        // `ikari-models/` がリンク
+        fs::create_dir_all(parent.parent().unwrap()).unwrap();
+        symlink(&elsewhere, &parent).unwrap();
+        assert_eq!(prepare(&bundle, &data, spec), Err(CopyError::Io));
+        assert!(elsewhere.join("keep").exists());
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
+        // 写しの場所がリンク
+        fs::remove_file(&parent).unwrap();
+        fs::create_dir_all(&parent).unwrap();
+        symlink(&elsewhere, &dst).unwrap();
+        assert_eq!(prepare(&bundle, &data, spec), Err(CopyError::Io));
+        assert!(elsewhere.join("keep").exists());
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
     }
 
     #[test]
