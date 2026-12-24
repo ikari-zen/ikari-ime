@@ -893,58 +893,39 @@ fn not_ready_replies_are_not_counted_and_keep_the_child() {
     }
 }
 
-/// 表のモデルの子は `--preset <ID> --compute <装置>` で起動し、Neural Engine の子が上限まで落ちたら、
-/// CPU だけの子に切り替わる（ADR 0089 §8.2 の 5）
+/// 表のモデルの子は `--preset <ID> --compute <装置>` で起動する。速い装置の子が上限まで失敗しても、CPU だけの子で
+/// 試し直さずに諦める（LM なし、辞書の順。ユーザー決定）。失敗は、落ちる・L の読み込みの失敗・採点の失敗
+/// （`Failed { Inference }`）のどれでも同じ。実際の装置を `Unknown` と知らせる子（今の reranker の子）でも同じ
 #[cfg(unix)]
 #[test]
-fn a_neural_engine_child_that_keeps_crashing_is_replaced_by_a_cpu_child() {
-    let h = Harness::preset(
-        &format!("{HEALTHY}die_on_gpu=1\n"),
-        ComputeUnits::NeuralEngine,
-    );
-    for n in 1..=MAX_FAILURES {
-        assert_eq!(h.first(), BAD);
-        let expected = if n == MAX_FAILURES { 0 } else { n };
-        assert!(wait_until(
-            || h.health.consecutive_failures() == expected && h.health.child_id().is_none()
-        ));
-    }
-    assert!(h.health.gpu_disabled());
-    assert!(wait_until(|| h.first() == GOOD));
-    assert_eq!(h.ranker.device(), LmDevice::Cpu);
-    let mut expected = vec![ComputeUnits::NeuralEngine.word(); MAX_FAILURES as usize];
-    expected.push(ComputeUnits::Cpu.word());
-    assert_eq!(h.starts(), expected);
-    assert!(!h.health.gave_up());
-}
-
-/// 実際の装置を `Unknown` と知らせる表のモデルの子（実際の装置を判定しない今の reranker の子）でも、速い装置の子が
-/// 上限まで失敗したら CPU だけの子に切り替わり、CPU の子でも上限まで失敗したら諦める（ADR 0089 §8.2 の 5、§8.3）。
-/// 失敗は、`Ready` のあとの L の読み込みの失敗と、採点の失敗（`Failed { Inference }`）の両方で見る
-#[cfg(unix)]
-#[test]
-fn an_unknown_device_preset_child_still_gets_the_cpu_retry_then_gives_up() {
-    for failure in ["later=fail\n", "fail_infer=1\n"] {
-        let h = Harness::preset(
-            &format!("{HEALTHY}device=unknown\n{failure}"),
-            ComputeUnits::NeuralEngine,
-        );
-        for _ in 0..(MAX_FAILURES * 2) {
-            assert!(!h.health.gave_up(), "{failure}");
-            let spawns = h.health.spawns();
-            assert_eq!(h.first(), BAD, "{failure}");
-            assert!(
-                wait_until(|| h.health.spawns() == spawns + 1 && h.health.child_id().is_none()),
-                "{failure}"
+fn a_failing_fast_device_preset_child_gives_up_without_a_cpu_child() {
+    for failure in ["die_on_gpu=1\n", "later=fail\n", "fail_infer=1\n"] {
+        for device in ["", "device=unknown\n"] {
+            let what = format!("{failure}{device}");
+            let h = Harness::preset(
+                &format!("{HEALTHY}{failure}{device}"),
+                ComputeUnits::NeuralEngine,
+            );
+            for _ in 0..MAX_FAILURES {
+                assert!(!h.health.gave_up(), "{what}");
+                let spawns = h.health.spawns();
+                assert_eq!(h.first(), BAD, "{what}");
+                assert!(
+                    wait_until(|| h.health.spawns() == spawns + 1 && h.health.child_id().is_none()),
+                    "{what}"
+                );
+            }
+            assert!(wait_until(|| h.health.gave_up()), "{what}");
+            assert!(!h.health.gpu_disabled(), "{what}");
+            // 以後は起動しない（CPU の子も起こさない）
+            assert_eq!(h.first(), BAD, "{what}");
+            assert_eq!(h.health.spawns(), u64::from(MAX_FAILURES), "{what}");
+            assert_eq!(
+                h.starts(),
+                vec![ComputeUnits::NeuralEngine.word(); MAX_FAILURES as usize],
+                "{what}"
             );
         }
-        assert!(wait_until(|| h.health.gave_up()), "{failure}");
-        assert!(h.health.gpu_disabled(), "{failure}");
-        let mut expected = vec![ComputeUnits::NeuralEngine.word(); MAX_FAILURES as usize];
-        expected.extend(vec![ComputeUnits::Cpu.word(); MAX_FAILURES as usize]);
-        assert_eq!(h.starts(), expected, "{failure}");
-        assert_eq!(h.first(), BAD, "{failure}");
-        assert_eq!(h.health.spawns(), u64::from(MAX_FAILURES * 2), "{failure}");
     }
 }
 
