@@ -323,4 +323,29 @@ mod tests {
             "{err:?}"
         );
     }
+
+    /// 計測用: `IKARI_POSTAL_TSV=<path> cargo test -p ikari-core --release postal_load_measurement -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement"]
+    fn postal_load_measurement() {
+        let path = std::env::var("IKARI_POSTAL_TSV").expect("IKARI_POSTAL_TSV");
+        let mut times = Vec::new();
+        let mut last = None;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let table = PostalTable::load(Path::new(&path)).unwrap();
+            times.push(t.elapsed());
+            last = Some(table);
+        }
+        let t = last.unwrap();
+        let bytes = t.arena.capacity()
+            + t.rows.capacity() * std::mem::size_of::<Row>()
+            + t.codes.capacity() * 4
+            + t.by_reading_order.capacity() * 4
+            + t.by_code.capacity() * 8;
+        eprintln!(
+            "postal load times={times:?} rows={} resident_bytes={bytes}",
+            t.len()
+        );
+    }
 }

@@ -406,7 +406,10 @@ impl Inner {
             .write_backup(dir, BackupKind::Reset)
             .map_err(|_| BACKUP_FAILED)?;
         {
-            // 保存の Mutex を持ったまま消して書く（タイマーの保存と重ならない）
+            // 保存の Mutex を持ったまま消して書く（タイマーの保存と重ならない）。
+            // ロックの順は `save_now` と同じ `save_io` → `save`（逆にするとデッドロックする）。
+            // `save_io` を持たないと、保存中の別の `save_now` と `store.save()` が同時に走り、古い書き込みが後から勝つ
+            let _io = lock_mutex(&self.save_io);
             let mut save = lock_mutex(&self.save);
             store.reset(layer);
             match store.save() {
