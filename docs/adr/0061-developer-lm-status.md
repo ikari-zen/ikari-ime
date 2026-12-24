@@ -234,3 +234,12 @@ LmReport lm_report = 9;   // 新しいエンジンは Convert の返事に常に
 
 - ADR 0004 §3.4、ADR 0014 §2.2、ADR 0021、ADR 0034、ADR 0040 §2.5、ADR 0042、ADR 0058 §1.2、ADR 0059（PR #345）、ADR 0060（PR #347）
 - #69（confident）、#159（時間切れ）、#321・#326（設定画面の契約）、#99（配布）
+
+## 追記（2026-12-25。#753）先行計算の計測に、文節 0 の LM は入らない
+
+本文は書き換えない。先行計算は読み全体の 1 ページ目で Ready になり、文節 0 の 1 ページ目は Ready のあとにスレッド `ikari-lookahead` が作る（ADR 0006 の末尾の追記。[測定](../../eval/reports/perf-lookahead-2026-12-24.md)）。このため、次のように読む。
+
+- §1.1: `run_job` の `rank` は `convert_until` と `page_until(0)` だけ（`seg.prefill` はない）。`ikari-lookahead` は、文節 1 以降に加えて、先行計算のあとの文節 0 も作る。
+- §5.2: `take()` は、読み全体の 1 ページ目のあとに呼ぶ。`LmReport` と `prefetch_done` の `lm_calls`、`lm_us`、`lm_infer_us`、`lm_to` に、**文節 0 の分は入らない**。2 文節以上の `lm_calls` は、前より文節 0 の分だけ少ない。前後のログを比べるときは、`lm_calls` ではなく `segments=N` で文節の数を見分ける。
+- 判定（`LmVerdict`）と返事の `lm_applied` は、**読み全体の候補**についてのもの。前は、読み全体が間に合っても文節 0 が時間切れなら `LM_TIMED_OUT` になりえた。今はならない。文節 0 については、文節 0 のページの `lm_applied` を見る。
+- 文節の先読みの所要は `lookahead_done` に出る（`span=first|rest`、止めたときは `cancelled=1`。固定の語だけ）。

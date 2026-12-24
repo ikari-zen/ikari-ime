@@ -52,6 +52,8 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Variant",
     # ToUnicodeEx、GetKeyboardState、GetKeyboardLayout
     "Win32_UI_Input_KeyboardAndMouse",
+    # SHGetKnownFolderPath（データの場所を環境変数ではなく既知のフォルダから取る）
+    "Win32_UI_Shell",
     # ITf*（TSF）
     "Win32_UI_TextServices",
     # OpenProcess、QueryFullProcessImageNameW（パイプの相手の実行ファイルのパス。#409）

@@ -81,9 +81,27 @@ fn bad_request() -> EngineError {
     EngineError::Engine(EngineErrorCode::BadRequest)
 }
 
+/// エンジンを使えるか（利用者への案内の元になる。直近に分かったことで、問い合わせはしない。#769）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EngineAvailability {
+    /// まだ要求を送っていない
+    #[default]
+    Unknown,
+    /// 返事が来ている
+    Available,
+    /// プロセスはいるが、エンジンを開けていない（`ENGINE_NOT_READY`。辞書がない、ロックを別のプロセスが持っている、など）
+    NotReady,
+    /// つながらない。1 回落ちただけでもなり、次の返事で `Available` に戻る
+    Unreachable,
+    /// 落ちた・固まったが続いたので、呼ばずに休んでいる（`SUSPENSION`）
+    Suspended,
+}
+
 /// `state` が守るもの
 #[derive(Default)]
 struct LinkState {
+    /// 直近の往復で分かったこと（`Suspended` は入れない。休止は `suspended_until` から決める）
+    availability: EngineAvailability,
     /// 今の接続。`Invalidated` で外れる（`Interrupted` では残す。launchd が次のメッセージで起動し直す）
     current: Option<TransportHandle>,
     /// 一度でもつないだか（2 回目からのつなぎ直しを `reconnect` に数える）
@@ -165,6 +183,23 @@ impl LinkState {
         }
     }
 
+    /// 往復の結果から、エンジンを使えるかを覚える。時間切れ 1 回（遅い変換でも起きる）と壊れた返事では変えない
+    fn observe_availability(&mut self, result: &Result<v1::Envelope, EngineError>) {
+        match result {
+            Ok(envelope) if codec::is_error(envelope, v1::ErrorCode::EngineNotReady) => {
+                self.availability = EngineAvailability::NotReady;
+            }
+            Ok(_) => self.availability = EngineAvailability::Available,
+            // こちらが終わらせている間の切断は、不調ではない。休んでいて送らなかった要求からは、何も分からない
+            Err(EngineError::Unavailable)
+                if !self.expecting_exit && self.suspended_until.is_none() =>
+            {
+                self.availability = EngineAvailability::Unreachable;
+            }
+            Err(_) => {}
+        }
+    }
+
     /// 返事が来た。固まりの連続を数え直す
     fn record_alive(&mut self) {
         self.timeout_times.clear();
@@ -172,6 +207,8 @@ impl LinkState {
 
     fn open_breaker(&mut self, now: Duration) {
         self.suspended_until = Some(now + SUSPENSION);
+        // 休みが明けても、次の返事が来るまでは使えるとは言わない
+        self.availability = EngineAvailability::Unreachable;
         self.clear_failures();
         self.counts.breaker_open += 1;
     }
@@ -515,6 +552,14 @@ impl EngineLink {
             .is_some_and(|until| now < until)
     }
 
+    /// エンジンを使えるか（直近の往復と休止から決める。通信しない）
+    pub fn availability(&self) -> EngineAvailability {
+        if self.is_suspended() {
+            return EngineAvailability::Suspended;
+        }
+        lock(&self.state).availability
+    }
+
     /// 版の違い（`engine_owner = false` の殻だけ。診断用）。直近の `Hello` の返事の版が殻の版と違うときの組。
     /// 版は診断に出してよい文字だけ（`diag_version`）。動きは変えない（返事をそのまま使う。ADR 0064 §6.1）
     pub fn version_skew(&self) -> Option<VersionSkew> {
@@ -644,6 +689,7 @@ impl EngineLink {
 
     fn round_trip_once(&self, timeout: Duration, body: &Body) -> Result<v1::Envelope, EngineError> {
         let result = self.exchange(timeout, body);
+        lock(&self.state).observe_availability(&result);
         if result == Err(EngineError::Timeout) {
             let now = self.clock.now();
             let mut state = lock(&self.state);

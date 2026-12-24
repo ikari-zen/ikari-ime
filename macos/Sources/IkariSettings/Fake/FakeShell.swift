@@ -5,6 +5,9 @@
 //  - 単体テスト（`FileDescriptorTransport.socketPair()` の片方を渡す）
 //  - `IkariSettings --fake-bridge`: 本物の殻とエンジンなしで全タブを動かして見る
 // 本物の殻（S3）とエンジン（E3）の挙動を写すが、置き換えではない（品詞の検証などは粗い）。
+//
+// 開発用。リリースのビルドには入れない（`#if DEBUG`）。
+#if DEBUG
 import Foundation
 import IkariBridge
 import IkariProto
@@ -478,3 +481,4 @@ final class FakeShell: @unchecked Sendable {
         return reply
     }
 }
+#endif

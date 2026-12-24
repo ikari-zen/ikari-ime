@@ -32,6 +32,8 @@ impl Inner {
     /// 先行計算 1 件。`convert_until` と最初のページを、変換の上限の締め切りまで LM を待って作る。
     /// 取り消しの印（ADR 0074 §6）は、このスレッドの範囲として LM に渡し、段の間でも見る。立っていれば
     /// `entry` を捨てて戻る（待っている Convert は LM なしでその場で変換する）。
+    /// 2 文節以上なら、読み全体の 1 ページ目で Ready にしてから、文節 0 の 1 ページ目を文節の先読みに任せる
+    /// （#753。Space の待ちが文節 0 の LM まで待たない。間に合わなければ Convert が文節 0 を LM なしで作る）
     pub(crate) fn run_job(&self, job: Job) {
         let Job {
             entry,
@@ -60,10 +62,7 @@ impl Inner {
             if cancel.is_cancelled() {
                 return None;
             }
-            let mut seg = SegEntry::new(self.seam(&stack).segment(conv));
-            // 2 文節以上なら、文節 0 の 1 ページ目まで（同じ締め切りで）作っておく（ADR 0006 §5.3）
-            seg.prefill(0, MAX_PAGE_SIZE as usize, deadline);
-            (!cancel.is_cancelled()).then_some(seg)
+            Some(SegEntry::new(self.seam(&stack).segment(conv)))
         })();
         let trace = lm_trace::take();
         let applied = self.lm_applied_since(before);
@@ -82,14 +81,27 @@ impl Inner {
             );
             return;
         };
-        entry.set_ready(Arc::new(Mutex::new(seg)), applied, trace);
+        let segments = seg.layout().spans.len();
+        let rev = seg.layout().rev;
+        let shared = Arc::new(Mutex::new(seg));
+        entry.set_ready(Arc::clone(&shared), applied, trace);
+        // 2 文節以上なら、文節 0 の 1 ページ目を裏で LM つきで作る（ADR 0006 §3.4、§5.3。#753）
+        if segments >= 2 && !cancel.is_cancelled() {
+            self.lookahead.submit(LookJob::first_segment(
+                entry.key.session,
+                shared,
+                MAX_PAGE_SIZE as usize,
+                rev,
+                cancel,
+            ));
+        }
         // 固定の語と数だけ（読み・候補は書かない。NFR-19）
         let device = match trace.device {
             LmDevice::Unknown => self.lm_device(),
             d => d,
         };
         let note = format!(
-            "lm_applied={} lm_calls={calls} lm_us={} lm_infer_us={} lm_deadline_us={} lm_dev={} lm_to={} lm_cancel={}",
+            "lm_applied={} lm_calls={calls} lm_us={} lm_infer_us={} lm_deadline_us={} lm_dev={} lm_to={} lm_cancel={} segments={segments}",
             u8::from(applied),
             trace.wait_micros,
             trace.infer_micros,

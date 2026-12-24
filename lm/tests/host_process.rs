@@ -709,6 +709,38 @@ fn a_cancelled_request_is_not_a_failure_and_its_late_reply_is_dropped() {
     }
 }
 
+/// 返事をしない子に取り消しばかりが続いても、たまった数で子を回収し、次の要求で新しい子が起動する
+#[test]
+fn a_silent_child_with_only_cancelled_requests_is_replaced() {
+    // 取り消した要求の数の上限（`MAX_ABANDONED`）より多く
+    const CANCELLED_REQUESTS: usize = 70;
+    // 要求を送ってから取り消すまで（ms）。送り終えるのに足りる長さ
+    const CANCEL_AFTER_MS: u64 = 15;
+    let h = Harness::new("hang_after=0\n");
+    for _ in 0..CANCELLED_REQUESTS {
+        if h.health.consecutive_failures() > 0 {
+            break;
+        }
+        let token = CancelToken::new();
+        thread::scope(|s| {
+            let ranker = &h.ranker;
+            let t = token.clone();
+            let req = s.spawn(move || {
+                let _scope = cancel::scope(t);
+                rank_once(ranker, "よみ")
+            });
+            thread::sleep(ikari_testtime::ms(CANCEL_AFTER_MS));
+            token.cancel();
+            assert_eq!(req.join().unwrap(), BAD);
+        });
+    }
+    assert!(wait_until(|| h.health.consecutive_failures() == 1));
+    assert_eq!(h.health.child_id(), None);
+    h.set_script(HEALTHY);
+    assert!(wait_until(|| h.first() == GOOD));
+    assert_eq!(h.health.spawns(), 2);
+}
+
 /// 段 2 だけを求めたとき: 張れる OS（Windows）では段 2 の子が採点し、暖機も同じ子（同じ檻）で済む。張れない OS では
 /// 子を起動せず、辞書だけの順位で返す
 #[test]
