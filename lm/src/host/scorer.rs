@@ -68,9 +68,6 @@ const DEFAULT_FULL_LOAD_DEADLINE: Duration = Duration::from_secs(300);
 /// 檻役の口が無いときに `lm_load` のログへ足す固定の語
 const NO_CAGE_NOTE: &str = "host_no_cage=1";
 
-/// 空の読み・表記を送らなかったときの誤りの文（固定）
-const EMPTY_RAW_INPUT: &str = "lm host: empty input";
-
 /// 子 → 親の受け口に溜める枠の上限。取り決めでは、待っている返事は今の要求の 1 枚と、`Loaded`（または
 /// `Failed { id: 0 }`）と、取り消した要求の遅れた返事だけなので、小さくてよい（計測で決めた値ではない）
 const REPLY_QUEUE_BOUND: usize = 4;
@@ -532,6 +529,9 @@ impl RecvError {
 enum SpawnFailure {
     /// 檻役が写しを用意できないと答えた（`CageReply::ModelUnavailable`。試し直さない）
     ModelUnavailable,
+    /// 檻役が、ほかの子が生きているので今は起こせないと答えた（`CageReply::Busy`）。子の失敗ではないので数えず、
+    /// 次の要求でまた起こす（檻役の口が無いときと同じ）
+    Busy,
     Other(String),
 }
 
@@ -541,6 +541,9 @@ impl SpawnFailure {
             Some(CageRefused {
                 reply: Some(CageReply::ModelUnavailable),
             }) => SpawnFailure::ModelUnavailable,
+            Some(CageRefused {
+                reply: Some(CageReply::Busy),
+            }) => SpawnFailure::Busy,
             _ => SpawnFailure::Other(format!("spawn: {e}")),
         }
     }
@@ -721,6 +724,7 @@ impl HostScorer {
                 health.record_model_unavailable();
                 LmError::Load("lm host: model unavailable".to_owned())
             }
+            SpawnFailure::Busy => LmError::Load("lm host: cage busy".to_owned()),
             SpawnFailure::Other(e) => failed(&e),
         })?;
         let spawned_at = Instant::now();
@@ -896,7 +900,7 @@ impl LmScorer for HostScorer {
         }
         // 空の読み・表記は子が採点しない（入力で決まる）。送らず、数えず、子もそのまま（この変換だけ LM なし）
         if input.reading.is_empty() || candidates.iter().any(String::is_empty) {
-            return Err(LmError::Inference(EMPTY_RAW_INPUT.to_owned()));
+            return Err(LmError::NotReady);
         }
         let input = ScoreInput::Raw {
             left: input.left_context.clone(),
@@ -939,7 +943,7 @@ impl HostScorer {
         .encode();
         // 大きすぎる要求は入力で決まる。子のせいではないので、送らず、数えない
         if frame.len() > MAX_FRAME_BYTES {
-            return Err(LmError::Inference("lm host: request too large".to_owned()));
+            return Err(LmError::NotReady);
         }
         // 送れないのは、書き込みのスレッドが終わったとき（子のパイプが閉じた）だけ
         if live.to_child.send(frame).is_err() {
@@ -1013,9 +1017,7 @@ impl HostScorer {
                 message,
             }) if got == id => Err(LmError::Inference(message)),
             // その長さの形がまだ読み込み中（版 3。失敗に数えない。この変換は LM なし）
-            Ok(Reply::NotReady { id: got, .. }) if got == id => {
-                Err(LmError::Inference("lm host: not ready".to_owned()))
-            }
+            Ok(Reply::NotReady { id: got, .. }) if got == id => Err(LmError::NotReady),
             // 子が先に気づいた（取り消しは失敗に数えない）
             Ok(Reply::Failed {
                 id: got,
@@ -1292,18 +1294,17 @@ mod tests {
             reading: reading.to_owned(),
         };
         for (reading, cands) in [("", vec!["良".to_owned()]), ("よみ", vec![String::new()])] {
-            let Err(LmError::Inference(m)) = s.nll_raw(&raw(reading), &cands, &cancel) else {
-                panic!("an empty input must not be scored");
-            };
-            assert_eq!(m, EMPTY_RAW_INPUT);
+            assert_eq!(
+                s.nll_raw(&raw(reading), &cands, &cancel),
+                Err(LmError::NotReady)
+            );
         }
         assert_eq!(s.health.consecutive_failures(), 0);
         // 空でなければ送ろうとする（子がいないので、ここでは子がいないという誤り）
-        let Err(LmError::Inference(m)) = s.nll_raw(&raw("よみ"), &["良".to_owned()], &cancel)
-        else {
-            panic!("no child");
-        };
-        assert_ne!(m, EMPTY_RAW_INPUT);
+        assert!(matches!(
+            s.nll_raw(&raw("よみ"), &["良".to_owned()], &cancel),
+            Err(LmError::Inference(_))
+        ));
     }
 
     fn spec_with(launcher: HostLauncher) -> HostSpec {
@@ -1339,15 +1340,16 @@ mod tests {
     /// 表のモデルは、ID と装置だけを檻役に送る（fd を付けない）
     #[cfg(target_vendor = "apple")]
     #[test]
-    fn a_model_unavailable_refusal_gives_up_at_once() {
+    fn a_model_unavailable_refusal_gives_up_at_once_and_busy_is_not_counted() {
         use crate::host::cage::{
             CAGE_PROTOCOL_VERSION, CageChild, CageClient, CageLaunch, CageModel, HelloAnswer,
             PeerCheck,
         };
         use std::sync::Mutex;
 
-        #[derive(Debug, Default)]
+        #[derive(Debug)]
         struct Refusing {
+            reply: CageReply,
             launched: Mutex<Vec<(&'static str, ComputeUnits)>>,
         }
         impl CageClient for Refusing {
@@ -1363,13 +1365,16 @@ mod tests {
                     self.launched.lock().unwrap().push((model.id, compute));
                 }
                 Err(CageRefused {
-                    reply: Some(CageReply::ModelUnavailable),
+                    reply: Some(self.reply),
                 }
                 .into_io())
             }
         }
 
-        let client = Arc::new(Refusing::default());
+        let client = Arc::new(Refusing {
+            reply: CageReply::ModelUnavailable,
+            launched: Mutex::default(),
+        });
         let slot = Arc::new(CageSlot::default());
         slot.attach_unverified(client.clone()).unwrap();
         let model =
@@ -1397,6 +1402,29 @@ mod tests {
         health.reset();
         assert!(loader().is_err());
         assert_eq!(health.spawns(), 2);
+
+        // 檻役が `busy`（ほかの子が生きている）と答えたときは数えず、諦めない。次の要求でまた起こす
+        let busy = Arc::new(Refusing {
+            reply: CageReply::Busy,
+            launched: Mutex::default(),
+        });
+        let slot = Arc::new(CageSlot::default());
+        slot.attach_unverified(busy.clone()).unwrap();
+        let (loader, health) = host_loader(HostSpec {
+            model: HostModel::Preset(model),
+            compute: ComputeUnits::NeuralEngine,
+            ..spec_with(HostLauncher::Cage(slot))
+        });
+        for _ in 0..(DEFAULT_MAX_FAILURES * 2) {
+            assert!(loader().is_err());
+        }
+        assert_eq!(health.consecutive_failures(), 0);
+        assert!(!health.gave_up());
+        assert!(!health.model_unavailable());
+        assert_eq!(
+            busy.launched.lock().unwrap().len(),
+            (DEFAULT_MAX_FAILURES * 2) as usize
+        );
     }
 
     #[test]
