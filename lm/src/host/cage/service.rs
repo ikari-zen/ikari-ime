@@ -41,6 +41,8 @@ pub struct CageCore {
     live: Arc<AtomicUsize>,
     /// 子がいる間、XPC サービスを終わらせない（サービスとして動くときだけ）
     transactions: bool,
+    /// 起動（数の確保、表のモデルの写しの用意、子の起動）を、接続をまたいで 1 つずつにする（ADR 0089 §7.4）
+    launch_gate: Mutex<()>,
 }
 
 /// 接続 1 本の状態
@@ -69,6 +71,7 @@ impl CageCore {
             program: program.is_absolute().then(|| program.to_owned()),
             live: Arc::new(AtomicUsize::new(0)),
             transactions: false,
+            launch_gate: Mutex::new(()),
         }
     }
 
@@ -131,6 +134,8 @@ impl CageCore {
         if state.child.as_ref().is_some_and(|c| !c.is_reaped()) {
             return Answer::of(CageReply::Busy);
         }
+        // 子の止めと回収（`stop`、接続の終わり）はこの錠を取らない（起動を待たせても、止めは待たせない）
+        let _gate = lock(&self.launch_gate);
         if message.has(wire::KEY_PRESET) {
             return self.launch_preset(state, message);
         }
@@ -184,6 +189,10 @@ impl CageCore {
         }
         if self.program.is_none() {
             return Answer::of(CageReply::SpawnFailed);
+        }
+        // 写しの用意は、どの子もいない間だけ（ADR 0089 §7.4）
+        if self.live_children() > 0 {
+            return Answer::of(CageReply::Busy);
         }
         if let Err(reply) = self.prepare_copy(spec) {
             return Answer::of(reply);

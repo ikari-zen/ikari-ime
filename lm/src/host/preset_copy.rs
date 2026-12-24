@@ -5,7 +5,7 @@
 //! 2. 写しがあれば、表の子が読むファイル（[`RERANKER_MODEL_FILES`]）の大きさと sha256 を照らす（読むだけ。inode を
 //!    変えない。コンパイルの結果の鍵はパスと inode なので、合えばそのまま使う）。
 //! 3. 無い・合わない・余分な物がある（ディレクトリの中身が表の並びと違う）なら、写しを消し、一時の名前
-//!    （`ikari-models/.<ID>.tmp-<pid>`）に束から写して照らし（束の取り違えの検知）、全部合ったら `rename` で最終の名前にする
+//!    （`ikari-models/.<ID>.tmp-<pid>-<通し番号>`）に束から写して照らし（束の取り違えの検知）、全部合ったら `rename` で最終の名前にする
 //!    （途中で落ちても半端な写しを最終のパスに置かない）。写し直したら、コンパイルの結果（[`COMPILE_CACHE_DIR`]）を消す
 //!    （古い inode の結果は二度と当たらない）。
 //! 4. `ikari-models/` の下の、今の ID でない物（前のモデルの写し、残った一時の名前）を消す。消したらコンパイルの結果も消す。
@@ -20,6 +20,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ikari_resource::models::RERANKER_MODEL_FILES;
 use ikari_resource::sha256::sha256_file;
@@ -29,6 +31,11 @@ use crate::host::container::{PRESET_COPY_PARENT, preset_copy_dir};
 
 /// Core ML のコンパイルの結果の置き場（`<Data>/Library/Caches/<檻役の ID>/` の下。ADR 0089 §7.3。S1 で確かめた名前）
 pub const COMPILE_CACHE_DIR: &str = "com.apple.e5rt.e5bundlecache";
+
+/// [`prepare`] を、プロセスの中で 1 つずつにする
+static PREPARE_LOCK: Mutex<()> = Mutex::new(());
+/// 一時の名前の通し番号（同じ檻役の中で、前の呼び出しの一時の名前と重ねない）
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 写しの用意の結果（試験とログの数だけ）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +157,7 @@ pub fn compile_cache_dir(data: &Path) -> Option<PathBuf> {
 
 /// 束（`bundle_models` = 檻役の束の `Resources/models`）から、コンテナ（`data`）の写しを用意する（モジュールの説明）
 pub fn prepare(bundle_models: &Path, data: &Path, spec: &ModelSpec) -> Result<Prepared, CopyError> {
+    let _serial = PREPARE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let files = model_files(spec)?;
     let dst = preset_copy_dir(data, spec);
     let parent = dst.parent().ok_or(CopyError::Io)?.to_path_buf();
@@ -160,7 +168,12 @@ pub fn prepare(bundle_models: &Path, data: &Path, spec: &ModelSpec) -> Result<Pr
     if !copy_matches(&dst, &files) {
         remove_any(&dst).map_err(|_| CopyError::Io)?;
         fs::create_dir_all(&parent).map_err(|_| CopyError::Io)?;
-        let tmp = parent.join(format!(".{}.tmp-{}", spec.id, std::process::id()));
+        let tmp = parent.join(format!(
+            ".{}.tmp-{}-{}",
+            spec.id,
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
         remove_any(&tmp).map_err(|_| CopyError::Io)?;
         let src = bundle_models.join(spec.id);
         let result = copy_into(&src, &tmp, &files)
@@ -434,6 +447,26 @@ mod tests {
             prepare(&bundle, &data, spec),
             Err(CopyError::SourceMismatch)
         );
+    }
+
+    /// 同時に呼んでも、片方が他方の一時の名前や写しを消さない（1 つずつ行う）
+    #[test]
+    fn concurrent_prepares_do_not_break_each_other() {
+        const CALLERS: usize = 4;
+        let tmp = tempfile::tempdir().unwrap();
+        let (spec, bundle, data) = fixture(tmp.path());
+        let results: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..CALLERS)
+                .map(|_| s.spawn(|| prepare(&bundle, &data, spec)))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        // 写したのは最初の 1 回だけ
+        assert_eq!(results.iter().filter(|r| r.unwrap().copied).count(), 1);
+        let dst = preset_copy_dir(&data, spec);
+        assert!(copy_matches(&dst, &model_files(spec).unwrap()));
+        assert_eq!(fs::read_dir(dst.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]
