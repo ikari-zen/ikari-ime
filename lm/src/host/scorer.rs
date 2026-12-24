@@ -5,9 +5,10 @@
 //!   `LmRanker` のワーカーはそれを捨て、次の要求で loader を呼ぶ。
 //! - loader（[`host_loader`]）は、子を起動して `Ready` を待つ。起動し直すか諦めるかは [`HostHealth`] が数える。
 //!
-//! 断念の前の試し直し（2026-11-15 ユーザー決定）: GPU を使ってよい設定で、連続失敗が上限に達したら、
-//! すぐには諦めず、数を 0 に戻して、以後の子を CPU だけ（`--gpu cpu`）で起動する。CPU の子でも上限に達したら諦める。
-//! 子が「GPU に載せていない」と知らせていたとき（GPU のない機械、設定がオフ）は、試し直さずに諦める。
+//! 断念の前の試し直し（2026-11-15 ユーザー決定）: gguf（zenz。開発用）の子だけ。GPU を使ってよい設定で、連続失敗が
+//! 上限に達したら、すぐには諦めず、数を 0 に戻して、以後の子を CPU だけ（`--gpu cpu`）で起動する。CPU の子でも上限に
+//! 達したら諦める。子が「GPU に載せていない」と知らせていたとき（GPU のない機械、設定がオフ）は、試し直さずに諦める。
+//! 表のモデル（製品の reranker）の子は、上限に達したら CPU の子で試し直さずに諦める（LM なし、辞書の順。ユーザー決定）。
 //!
 //! 数えるもの（連続失敗）: 起動できない、`Ready` が締め切りまでに来ない、版が違う、読み込みの失敗、
 //! 子が終わった、返事が締め切りまでに来ない、壊れた返事。採点が 1 回成功したら 0 に戻す。
@@ -28,7 +29,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -57,7 +58,7 @@ const DEFAULT_READY_DEADLINE: Duration = Duration::from_secs(60);
 /// （`LmRankerConfig::budget`。300ms まで）とは別。N150 の VM の Vulkan で最初の 1 回が約 6 秒だった（ADR 0059）ので、
 /// それより十分長くする
 const DEFAULT_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
-/// 仮置き（同上）: 連続でこの回数失敗したら、子の起動を諦める。GPU を使う設定では、GPU の子でこの回数、
+/// 仮置き（同上）: 連続でこの回数失敗したら、子の起動を諦める。gguf の子で GPU を使う設定では、GPU の子でこの回数、
 /// そのあと CPU の子でこの回数（合わせて 2 倍）
 const DEFAULT_MAX_FAILURES: u32 = 3;
 /// 暫定（ADR 0089 §8.3 の (2)、§11。S2 の実測で改める）: 全部の形（L・XL）の読み込みの上限。reranker だけが使う
@@ -66,6 +67,13 @@ const DEFAULT_FULL_LOAD_DEADLINE: Duration = Duration::from_secs(300);
 
 /// 檻役の口が無いときに `lm_load` のログへ足す固定の語
 const NO_CAGE_NOTE: &str = "host_no_cage=1";
+
+/// 空の読み・表記を送らなかったときの誤りの文（固定）
+const EMPTY_RAW_INPUT: &str = "lm host: empty input";
+
+/// 子 → 親の受け口に溜める枠の上限。取り決めでは、待っている返事は今の要求の 1 枚と、`Loaded`（または
+/// `Failed { id: 0 }`）と、取り消した要求の遅れた返事だけなので、小さくてよい（計測で決めた値ではない）
+const REPLY_QUEUE_BOUND: usize = 4;
 
 const READER_THREAD_NAME: &str = "ikari-lm-host-read";
 const WRITER_THREAD_NAME: &str = "ikari-lm-host-write";
@@ -84,8 +92,8 @@ pub struct HostLimits {
     pub full_load_deadline: Duration,
     /// 採点 1 回の上限（要求の書き込みと、返事の読みを含む）
     pub request_deadline: Duration,
-    /// 連続でこの回数失敗したら、以後は子を起動しない（1 以上）。GPU を使う設定では、先に CPU だけの子に
-    /// 切り替えて、もう一度この回数まで試す
+    /// 連続でこの回数失敗したら、以後は子を起動しない（1 以上）。gguf の子で GPU を使う設定では、先に CPU だけの
+    /// 子に切り替えて、もう一度この回数まで試す（表のモデルの子は切り替えない）
     pub max_failures: u32,
 }
 
@@ -158,12 +166,12 @@ pub struct HostHealth {
     max_failures: u32,
     consecutive_failures: AtomicU32,
     spawns: AtomicU64,
-    /// GPU を使ってよい設定か（gguf の `HostSpec::compute` が `Cpu` でない）
+    /// 上限で CPU だけの子に切り替えるか（gguf の子で、`HostSpec::compute` が `Cpu` でない。[`HostSpec::cpu_retry`]）
     use_gpu: bool,
     /// 以後は CPU だけで起動する。子が GPU での読み込みに失敗して CPU で読み直した（ADR 0059 §2.4 と同じ扱い）か、
     /// GPU を使う子が連続で失敗して上限に達した
     gpu_failed: AtomicBool,
-    /// 速い装置（GPU・Neural Engine）を求めて起動した子が、求めた装置に載せていないと知らせた（GPU がない、
+    /// GPU を求めて起動した gguf の子が、GPU に載せていないと知らせた（GPU がない、
     /// 環境変数でオフ。[`accel_unused`]）。CPU で試し直しても同じなので、上限に達したら諦める
     gpu_unused: AtomicBool,
     /// 今の子の pid（いなければ 0）
@@ -355,14 +363,14 @@ impl HostHealth {
         }
     }
 
-    /// 失敗を 1 つ数える。GPU を使う子で上限に達したら、諦める前に、CPU だけの子に切り替えて数を戻す。
+    /// 失敗を 1 つ数える。gguf の GPU の子で上限に達したら、諦める前に、CPU だけの子に切り替えて数を戻す。
     /// 呼ぶのは LM のワーカーのスレッドだけ（同時には呼ばれない）
     fn record_failure(&self) {
         self.count(&self.consecutive_failures);
     }
 
     /// 後の形（L）の読み込みの失敗を 1 つ数える（`Failed { id: 0, kind: Load }`、または全部の読み込みの締め切りを
-    /// 越えた。ADR 0089 §8.3 の (2)）。数え方は [`Self::record_failure`] と同じ（GPU を使う子は、上限で CPU だけの子に
+    /// 越えた。ADR 0089 §8.3 の (2)）。数え方は [`Self::record_failure`] と同じ（gguf の GPU の子は、上限で CPU だけの子に
     /// 切り替える）だが、採点の成功では戻らない。子を起こし直すのは呼び出し側
     fn record_load_failure(&self) {
         self.count(&self.load_failures);
@@ -379,7 +387,7 @@ impl HostHealth {
             && !self.gpu_failed.load(Ordering::Acquire)
             && !self.gpu_unused.load(Ordering::Acquire);
         if failures >= self.max_failures && gpu_in_use {
-            // CPU だけの子に切り替えて、もう一度上限まで試す（ADR 0089 §8.2 の 5）。どちらの数で上限に達しても、
+            // CPU だけの子に切り替えて、もう一度上限まで試す（gguf の子だけ）。どちらの数で上限に達しても、
             // 二つの数をともに戻す（片方だけ戻すと、もう片方の残りで CPU の子を試す前に諦めてしまう）
             self.gpu_failed.store(true, Ordering::Release);
             self.consecutive_failures.store(0, Ordering::Release);
@@ -419,15 +427,16 @@ fn accel_unused(asked: Option<LmDevice>, got: LmDevice) -> bool {
 }
 
 impl HostSpec {
-    /// 子に求める速い装置（CPU を求めたら None）。gguf（zenz）は GPU だけ（`NeuralEngine` も GPU に写す。
-    /// `compute` の説明）。表のモデルは要求した装置のまま
+    /// CPU の子への切り替えのために、実際の装置と比べる速い装置（gguf の子で GPU を使ってよいときだけ。
+    /// `NeuralEngine` も GPU に写す）。表のモデルの子は切り替えないので比べない（実際の装置は今は `Unknown`）
     fn requested_accel(&self) -> Option<LmDevice> {
-        match (&self.model, self.compute) {
-            (_, ComputeUnits::Cpu) => None,
-            (HostModel::Gguf(_), _) => Some(LmDevice::Gpu),
-            (HostModel::Preset(_), ComputeUnits::Gpu) => Some(LmDevice::Gpu),
-            (HostModel::Preset(_), ComputeUnits::NeuralEngine) => Some(LmDevice::NeuralEngine),
-        }
+        self.cpu_retry().then_some(LmDevice::Gpu)
+    }
+
+    /// 上限で CPU だけの子に切り替えるか（gguf（zenz。開発用）の子で、GPU を使ってよい設定のときだけ。
+    /// 表のモデルの子は切り替えずに諦める）
+    fn cpu_retry(&self) -> bool {
+        matches!(self.model, HostModel::Gguf(_)) && self.gguf_uses_gpu()
     }
 
     /// gguf（zenz）の子に GPU を使ってよいと伝えるか（`compute` の説明）
@@ -479,10 +488,7 @@ fn cage_missing(launcher: &HostLauncher) -> bool {
 /// 子を起動して採点を頼む loader（`LmRanker::new` に渡す）と、子の様子。
 /// 子は、loader が呼ばれたとき（最初の要求、アイドルの解放のあと、子が死んだあと）に起動する。
 pub fn host_loader(spec: HostSpec) -> (LmLoader, Arc<HostHealth>) {
-    let health = Arc::new(HostHealth::new(
-        spec.limits.max_failures,
-        spec.gguf_uses_gpu(),
-    ));
+    let health = Arc::new(HostHealth::new(spec.limits.max_failures, spec.cpu_retry()));
     let loader: LmLoader = {
         let health = Arc::clone(&health);
         Arc::new(move || {
@@ -548,8 +554,8 @@ struct Live {
     to_child: Sender<Vec<u8>>,
     from_child: Receiver<Incoming>,
     /// 取り消しの合図で、待っている受け口を起こすための送り口。これを持つので、子の出力が閉じたことは
-    /// 読み取りのスレッドが `Incoming::Closed` で知らせる
-    wake: Sender<Incoming>,
+    /// 読み取りのスレッドが `Incoming::Closed` で知らせる。満杯なら送らない（待つ側が印を見る）
+    wake: SyncSender<Incoming>,
 }
 
 impl Live {
@@ -566,7 +572,9 @@ impl Live {
 
         // パイプの読み書きには締め切りがないので、スレッドに任せて、チャネルの `recv_timeout` で待つ。
         // 書き込みが詰まっても（子が読まない）、返事が来ないので要求の締め切りで気づき、子を kill する。
-        let (reply_tx, from_child) = mpsc::channel::<Incoming>();
+        // 上限つき: 採点の無い間は誰も読まないので、上限が無いと、枠を書き続ける子が親のメモリを使い切れる。
+        // 満杯なら読み取りのスレッドが止まり、子の書き込みはパイプで詰まる（次の要求で取り決めの外の枠に気づいて捨てる）
+        let (reply_tx, from_child) = mpsc::sync_channel::<Incoming>(REPLY_QUEUE_BOUND);
         let wake = reply_tx.clone();
         let reader = thread::Builder::new()
             .name(READER_THREAD_NAME.to_owned())
@@ -686,7 +694,7 @@ impl HostScorer {
             LmError::Load(format!("lm host: {what}"))
         };
         let use_gpu = spec.gguf_uses_gpu();
-        let gpu_was_disabled = use_gpu && health.gpu_disabled();
+        let gpu_was_disabled = spec.cpu_retry() && health.gpu_disabled();
         let spawned = match &spec.model {
             HostModel::Gguf(model) => {
                 let gpu_arg = match (use_gpu, gpu_was_disabled) {
@@ -702,15 +710,10 @@ impl HostScorer {
                 ];
                 Live::spawn(spec, CageTarget::Gguf(model), &args, health)
             }
-            // 表のモデル（ADR 0089 §8.1）: ID と装置だけを送る。速い装置の子が上限まで失敗したら CPU だけの子にする
+            // 表のモデル（ADR 0089 §8.1）: ID と装置だけを送る。装置は設定のまま（CPU の子に切り替えない）
             HostModel::Preset(model) => {
-                let compute = if gpu_was_disabled {
-                    ComputeUnits::Cpu
-                } else {
-                    spec.compute
-                };
-                let args = preset_child_args(model, compute);
-                Live::spawn(spec, CageTarget::Preset(model, compute), &args, health)
+                let args = preset_child_args(model, spec.compute);
+                Live::spawn(spec, CageTarget::Preset(model, spec.compute), &args, health)
             }
         };
         let live = spawned.map_err(|e| match e {
@@ -732,10 +735,10 @@ impl HostScorer {
                 devices,
                 ..
             }) => {
-                if gpu == GpuState::FallbackLoadFailed {
+                if gpu == GpuState::FallbackLoadFailed && spec.cpu_retry() {
                     health.gpu_failed.store(true, Ordering::Release);
                 }
-                // 求めた装置と実際の装置の一致で見る（Neural Engine の子も、載っていれば上限で CPU に切り替わる）
+                // 求めた装置と実際の装置の一致で見る（gguf の子だけ。`requested_accel` の説明）
                 let asked = if gpu_was_disabled {
                     None
                 } else {
@@ -891,6 +894,10 @@ impl LmScorer for HostScorer {
         if self.raw_left_chars.is_none() {
             return Err(LmError::Inference(RAW_UNSUPPORTED.to_owned()));
         }
+        // 空の読み・表記は子が採点しない（入力で決まる）。送らず、数えず、子もそのまま（この変換だけ LM なし）
+        if input.reading.is_empty() || candidates.iter().any(String::is_empty) {
+            return Err(LmError::Inference(EMPTY_RAW_INPUT.to_owned()));
+        }
         let input = ScoreInput::Raw {
             left: input.left_context.clone(),
             reading: input.reading.clone(),
@@ -945,19 +952,31 @@ impl HostScorer {
             let wake = live.wake.clone();
             cancel.on_cancel(move || {
                 let _ = to_child.send(Request::Cancel { id }.encode());
-                let _ = wake.send(Incoming::Cancelled(id));
+                // 詰まらせない（満杯でも、待つ側は届いた物を読むたびに印を見る）
+                let _ = wake.try_send(Incoming::Cancelled(id));
             })
         };
         let until = Instant::now() + self.request_deadline;
         let mut loaded_meanwhile = false;
         let outcome = loop {
-            let left = until.saturating_duration_since(Instant::now());
-            match live.recv_any(left) {
+            // 締め切りは毎回の頭で見る（届いている物があると、残り 0 の待ちでも返るので、待ちだけでは抜けない）
+            let now = Instant::now();
+            if now >= until {
+                break Err(Some(RecvError::Timeout));
+            }
+            // 起こす合図は受け口が満杯だと届かないので、印も見る
+            if cancel.is_cancelled() {
+                break Err(None);
+            }
+            match live.recv_any(until - now) {
                 Ok(Err(got)) if got == id => break Err(None),
                 // 前の要求の待ちの合図が遅れて届いた
                 Ok(Err(_)) => {}
-                // 全部の形の読み込みが済んだ（版 3）。締め切りを止める
-                Ok(Ok(Reply::Loaded)) => loaded_meanwhile = true,
+                // 全部の形の読み込みが済んだ（版 3）。締め切りを止める。来るのは 1 回だけなので、2 枚目と、
+                // 締め切りを止めたあとの物は、下の `unexpected reply` で子を捨てる
+                Ok(Ok(Reply::Loaded)) if !loaded_meanwhile && self.full_load_until.is_some() => {
+                    loaded_meanwhile = true;
+                }
                 Ok(Ok(
                     Reply::Scores { id: got, .. }
                     | Reply::Failed { id: got, .. }
@@ -982,7 +1001,7 @@ impl HostScorer {
                 self.health.record_success();
                 Ok(nll)
             }
-            // 表のモデルの子は、子を回収して数える（速い装置なら、上限で CPU だけの子に替わる）
+            // 表のモデルの子は、子を回収して数える（上限で諦める）
             Ok(Reply::Failed {
                 id: got,
                 kind: FailKind::Inference,
@@ -1173,14 +1192,11 @@ mod tests {
         assert!(h.gpu_disabled());
     }
 
-    /// 求めた装置と実際の装置の一致で見る（Neural Engine の子も、載っていれば CPU への切り替えの対象）
+    /// 求めた装置と実際の装置の一致で見る（gguf の子の CPU への切り替えの対象か）
     #[test]
     fn the_accelerator_is_unused_only_when_the_child_did_not_get_what_was_asked() {
-        use LmDevice::{Cpu, Gpu, NeuralEngine, Unknown};
-        assert!(!accel_unused(Some(NeuralEngine), NeuralEngine));
+        use LmDevice::{Cpu, Gpu, Unknown};
         assert!(!accel_unused(Some(Gpu), Gpu));
-        assert!(accel_unused(Some(NeuralEngine), Cpu));
-        assert!(accel_unused(Some(NeuralEngine), Gpu));
         assert!(accel_unused(Some(Gpu), Cpu));
         assert!(accel_unused(Some(Gpu), Unknown));
         assert!(!accel_unused(None, Cpu));
@@ -1194,15 +1210,15 @@ mod tests {
             compute,
             ..spec_with(HostLauncher::Direct)
         };
-        assert_eq!(
-            preset(ComputeUnits::NeuralEngine).requested_accel(),
-            Some(LmDevice::NeuralEngine)
-        );
-        assert_eq!(
-            preset(ComputeUnits::Gpu).requested_accel(),
-            Some(LmDevice::Gpu)
-        );
-        assert_eq!(preset(ComputeUnits::Cpu).requested_accel(), None);
+        // 表のモデルの子は CPU の子に切り替えないので、装置を比べない
+        for compute in [
+            ComputeUnits::NeuralEngine,
+            ComputeUnits::Gpu,
+            ComputeUnits::Cpu,
+        ] {
+            assert_eq!(preset(compute).requested_accel(), None);
+            assert!(!preset(compute).cpu_retry());
+        }
         // gguf は Neural Engine を求めても GPU に写す
         let gguf = |compute| HostSpec {
             compute,
@@ -1213,6 +1229,8 @@ mod tests {
             Some(LmDevice::Gpu)
         );
         assert_eq!(gguf(ComputeUnits::Cpu).requested_accel(), None);
+        assert!(gguf(ComputeUnits::Gpu).cpu_retry());
+        assert!(!gguf(ComputeUnits::Cpu).cpu_retry());
     }
 
     #[test]
@@ -1246,6 +1264,46 @@ mod tests {
         assert_eq!(sanitize_devices("秘密"), "invalid");
         assert_eq!(sanitize_devices(""), "invalid");
         assert_eq!(sanitize_devices(&"a".repeat(129)), "invalid");
+    }
+
+    /// 子のいない採点役（送る前に返す道の試験）
+    fn idle_scorer(raw_left_chars: Option<usize>) -> HostScorer {
+        HostScorer {
+            live: None,
+            health: Arc::new(HostHealth::new(3, true)),
+            device: LmDevice::Unknown,
+            request_deadline: Duration::from_secs(1),
+            full_load_until: None,
+            counts_inference_failures: true,
+            spawned_at: Instant::now(),
+            raw_left_chars,
+            next_id: 0,
+            abandoned: HashSet::new(),
+        }
+    }
+
+    /// 空の読み・表記は送らず、子の失敗にも数えない
+    #[test]
+    fn an_empty_raw_input_is_not_sent_and_not_counted() {
+        let mut s = idle_scorer(Some(128));
+        let cancel = CancelToken::new();
+        let raw = |reading: &str| NormalizedRaw {
+            left_context: "文脈".to_owned(),
+            reading: reading.to_owned(),
+        };
+        for (reading, cands) in [("", vec!["良".to_owned()]), ("よみ", vec![String::new()])] {
+            let Err(LmError::Inference(m)) = s.nll_raw(&raw(reading), &cands, &cancel) else {
+                panic!("an empty input must not be scored");
+            };
+            assert_eq!(m, EMPTY_RAW_INPUT);
+        }
+        assert_eq!(s.health.consecutive_failures(), 0);
+        // 空でなければ送ろうとする（子がいないので、ここでは子がいないという誤り）
+        let Err(LmError::Inference(m)) = s.nll_raw(&raw("よみ"), &["良".to_owned()], &cancel)
+        else {
+            panic!("no child");
+        };
+        assert_ne!(m, EMPTY_RAW_INPUT);
     }
 
     fn spec_with(launcher: HostLauncher) -> HostSpec {

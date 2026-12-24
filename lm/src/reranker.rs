@@ -28,6 +28,9 @@ use crate::scorer::{LmDevice, LmLoader, LmScorer, NormalizedRaw, RAW_UNSUPPORTED
 
 /// 入力の種類が合わないときの文（固定）
 const INPUT_KIND_MISMATCH: &str = "input kind does not match the model";
+/// `Ready` のデバイスの要約（`lm_load` のログの語）。実際の装置を判定するまで（ADR 0089 §16 の S3）は、
+/// 分からないことを既存の語で言う（空は親が `invalid` と書く）
+const DEVICES_UNKNOWN: &str = "unknown";
 
 /// 計算の装置の要求を Core ML の指定にする
 pub fn units_of(compute: ComputeUnits) -> Units {
@@ -67,8 +70,10 @@ pub fn child_error(e: ScoreError) -> ChildScoreError {
             reason: NotReady::Failed(_),
             ..
         } => ChildScoreError::NotReady(NotReadyReason::LoadFailed),
-        // 入力の誤り（候補が多すぎる、空の表記）は親の誤り。親は送らない（親の試験で確かめる）
-        ScoreError::Input(_) => ChildScoreError::Inference("reranker input".to_owned()),
+        // 入力の誤り（候補が多すぎる、空の読み・表記、符号化すると 0 トークンになる表記）は、入力で決まる。
+        // 子の失敗に数えると、打った文字だけで子を捨て、3 回で LM なしになるので、数えない返事にする
+        // （その変換だけ LM なし。取り決めの語は増やさず、「この入力は採点しない」の `TooLong` に載せる）
+        ScoreError::Input(_) => ChildScoreError::NotReady(NotReadyReason::TooLong),
         ScoreError::CoreMl { .. } => ChildScoreError::Inference("reranker core ml".to_owned()),
         ScoreError::NonFinite { .. } => {
             ChildScoreError::Inference("reranker non-finite".to_owned())
@@ -120,7 +125,7 @@ pub fn load_child(
         requested: compute,
         device: LmDevice::Unknown,
         gpu: GpuState::NotBuilt,
-        devices: String::new(),
+        devices: DEVICES_UNKNOWN.to_owned(),
     };
     Ok((Box::new(RerankerChild { rr }), info))
 }
@@ -232,8 +237,12 @@ mod tests {
             child_error(nr(NotReady::Failed("x".into()))),
             N(NotReadyReason::LoadFailed)
         );
+        // 入力の誤りは数えない返事（子を捨てない）
+        assert_eq!(
+            child_error(ScoreError::Input("empty candidate".into())),
+            N(NotReadyReason::TooLong)
+        );
         for e in [
-            ScoreError::Input("x".into()),
             ScoreError::CoreMl {
                 function: "M".into(),
                 message: "/secret/path".into(),

@@ -514,6 +514,48 @@ fn an_inference_error_from_a_live_child_is_not_counted() {
     ));
 }
 
+/// `Loaded` を流し続ける子: 締め切りを止めたあとの `Loaded` は取り決めの外なので、要求の締め切りを待たずに子を捨てて
+/// 数える（受け続けると、届いている物がある間は締め切りが効かず、LM のワーカーが戻らない）
+#[test]
+fn a_child_that_floods_loaded_is_dropped_before_the_deadline() {
+    let h = Harness::new(&format!("{HEALTHY}loaded_flood_after=1\n"));
+    // 1 回目は答える（`Loaded` もここで読み、全部の読み込みの締め切りは止まる）
+    assert_eq!(h.first(), GOOD);
+    let began = Instant::now();
+    assert_eq!(h.first(), BAD);
+    assert!(wait_until(|| h.health.consecutive_failures() == 1));
+    // 要求の締め切りで抜けたのではない（締め切りより前に捨てた）
+    assert!(
+        began.elapsed() < ikari_testtime::ms(REQUEST_DEADLINE_MS),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(h.health.child_id(), None);
+}
+
+/// 要求の無い間に枠を書き続ける子: 親の受け口は上限つきなので、読み取りが止まり、子の書き込みはパイプで詰まる
+/// （親のメモリは増え続けない）。次の要求で、取り決めの外の枠に気づいて子を捨てる
+#[cfg(unix)]
+#[test]
+fn a_child_that_floods_while_idle_is_held_back_and_dropped() {
+    /// 上限（4）と、パイプに入る数枚を足しても十分に小さい数
+    const MAX_BUFFERED_FRAMES: u64 = 64;
+    let h = Harness::new(&format!("{HEALTHY}idle_flood_after=1\n"));
+    assert_eq!(h.first(), GOOD);
+    thread::sleep(ikari_testtime::ms(500));
+    let mut path = h.script.clone().into_os_string();
+    path.push(".flood");
+    let written: u64 = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0);
+    assert!(written > 0, "the child must have started to flood");
+    assert!(written < MAX_BUFFERED_FRAMES, "{written}");
+    assert_eq!(h.first(), BAD);
+    assert!(wait_until(|| h.health.consecutive_failures() == 1));
+    assert!(wait_until(|| h.health.child_id().is_none()));
+}
+
 #[test]
 fn a_garbage_reply_kills_the_child() {
     let h = Harness::new("garbage_after=0\n");
@@ -858,29 +900,40 @@ fn not_ready_replies_are_not_counted_and_keep_the_child() {
     }
 }
 
-/// 表のモデルの子は `--preset <ID> --compute <装置>` で起動し、Neural Engine の子が上限まで落ちたら、
-/// CPU だけの子に切り替わる（ADR 0089 §8.2 の 5）
+/// 表のモデルの子は `--preset <ID> --compute <装置>` で起動する。速い装置の子が上限まで失敗しても、CPU だけの子で
+/// 試し直さずに諦める（LM なし、辞書の順。ユーザー決定）。失敗は、落ちる・L の読み込みの失敗・採点の失敗
+/// （`Failed { Inference }`）のどれでも同じ。実際の装置を `Unknown` と知らせる子（今の reranker の子）でも同じ
 #[cfg(unix)]
 #[test]
-fn a_neural_engine_child_that_keeps_crashing_is_replaced_by_a_cpu_child() {
-    let h = Harness::preset(
-        &format!("{HEALTHY}die_on_gpu=1\n"),
-        ComputeUnits::NeuralEngine,
-    );
-    for n in 1..=MAX_FAILURES {
-        assert_eq!(h.first(), BAD);
-        let expected = if n == MAX_FAILURES { 0 } else { n };
-        assert!(wait_until(
-            || h.health.consecutive_failures() == expected && h.health.child_id().is_none()
-        ));
+fn a_failing_fast_device_preset_child_gives_up_without_a_cpu_child() {
+    for failure in ["die_on_gpu=1\n", "later=fail\n", "fail_infer=1\n"] {
+        for device in ["", "device=unknown\n"] {
+            let what = format!("{failure}{device}");
+            let h = Harness::preset(
+                &format!("{HEALTHY}{failure}{device}"),
+                ComputeUnits::NeuralEngine,
+            );
+            for _ in 0..MAX_FAILURES {
+                assert!(!h.health.gave_up(), "{what}");
+                let spawns = h.health.spawns();
+                assert_eq!(h.first(), BAD, "{what}");
+                assert!(
+                    wait_until(|| h.health.spawns() == spawns + 1 && h.health.child_id().is_none()),
+                    "{what}"
+                );
+            }
+            assert!(wait_until(|| h.health.gave_up()), "{what}");
+            assert!(!h.health.gpu_disabled(), "{what}");
+            // 以後は起動しない（CPU の子も起こさない）
+            assert_eq!(h.first(), BAD, "{what}");
+            assert_eq!(h.health.spawns(), u64::from(MAX_FAILURES), "{what}");
+            assert_eq!(
+                h.starts(),
+                vec![ComputeUnits::NeuralEngine.word(); MAX_FAILURES as usize],
+                "{what}"
+            );
+        }
     }
-    assert!(h.health.gpu_disabled());
-    assert!(wait_until(|| h.first() == GOOD));
-    assert_eq!(h.ranker.device(), LmDevice::Cpu);
-    let mut expected = vec![ComputeUnits::NeuralEngine.word(); MAX_FAILURES as usize];
-    expected.push(ComputeUnits::Cpu.word());
-    assert_eq!(h.starts(), expected);
-    assert!(!h.health.gave_up());
 }
 
 /// 健康な表のモデルの子: 装置は子が知らせたもの（Neural Engine。macOS だけ。Linux の CI では装置の対応が違う）

@@ -42,7 +42,8 @@ pub const ARG_GPU_OFF: &str = "off";
 pub const ARG_GPU_CPU: &str = "cpu";
 
 /// 子の引数: 表のモデルの ID（ADR 0089 §8.1。製品の子。値は `ikari_resource::MODELS` の ID だけ）。
-/// 子は自分の実行ファイルの位置から `../Resources/models/<ID>/` を決める（パスは受けない）
+/// 子は、檻役のコンテナの写し（[`container::preset_copy_dir`]。ADR 0089 §7.2）から読む（パスは受けない）。
+/// Sandbox の外（開発の直の起動）だけ、自分の実行ファイルの位置から `../Resources/models/<ID>/` を読む
 pub const ARG_PRESET: &str = "--preset";
 /// 子の引数: 計算の装置（[`cage::ComputeUnits::word`] の語。ADR 0089 §8.1）。`--preset` と組で使う
 pub const ARG_COMPUTE: &str = "--compute";

@@ -12,6 +12,7 @@
 //!   version=N              Ready の版を N にする
 //!   gpu=fallback           `--gpu on` のとき、GPU で読めず CPU で読み直したことにする
 //!   gpu=unused             `--gpu on` でも、装置を CPU と報告する（GPU のない機械）
+//!   device=unknown         装置を `Unknown` と報告する（実際の装置を判定しない今の reranker の子）
 //!   die_on_gpu=1           `--gpu on` のとき、最初の要求で（答えずに）終わる（GPU のドライバで落ちる子）
 //!   delay_ms=N             採点 1 回に N ms かける
 //!   delay_steps=N          `delay_ms` を N 個の区切り（decode に見立てる）に分け、区切りで取り消しの印を見る（既定 1）
@@ -24,6 +25,8 @@
 //!   later=never            後の形の読み込みの知らせを出さない（`Loaded` が来ない子）
 //!   later_delay_ms=N       後の形の読み込みの知らせを、Ready から N ms あとに出す（既定はすぐ）
 //!   not_ready=<理由>       すべての要求に `NotReady`（loading / too_long / load_failed）を返す
+//!   idle_flood_after=N     N 回目の答えのあと、要求を待たずに大きな枠を書き続ける（unix。書けた枠の数を `<台本>.flood` に書く）
+//!   loaded_flood_after=N   N 回答えたあと、次の要求で、答えずに `Loaded` を書き続ける（締め切りを止めさせない子）
 //!
 //! `--gpu off` で起動したときは装置を CPU と報告する（`--gpu on` は GPU）。
 //! 要求が来たときに `<台本のパス>.die` があれば、答えずに終わる（動いている子を、テストが外から落とす）。
@@ -51,6 +54,13 @@ const DIE_SUFFIX: &str = ".die";
 const STARTS_SUFFIX: &str = ".starts";
 const NEXT_SUFFIX: &str = ".next";
 const INPUTS_SUFFIX: &str = ".inputs";
+const FLOOD_SUFFIX: &str = ".flood";
+/// `idle_flood_after` の枠の点の数（1 枚がパイプの容量に近い大きさになるように）
+#[cfg(unix)]
+const FLOOD_SCORES: usize = 8192;
+/// `idle_flood_after` の、答えを書き終えるまでの待ち
+#[cfg(unix)]
+const FLOOD_DELAY: Duration = Duration::from_millis(100);
 const TRACE_DIR_ENV: &str = "IKARI_LM_HOST_FAKE_TRACE_DIR";
 const INFERENCE_STARTED: &str = "inference-started";
 const INFERENCE_COMPLETED: &str = "inference-completed";
@@ -87,6 +97,7 @@ impl Script {
 struct FakeScorer {
     script: Script,
     inputs: PathBuf,
+    flood: PathBuf,
     die_flag: PathBuf,
     /// `--gpu on` で起動し、台本が `die_on_gpu=1`
     die_now: bool,
@@ -152,6 +163,12 @@ impl ChildScorer for FakeScorer {
             let _ = out.flush();
             thread::sleep(FOREVER);
         }
+        if self.reached("loaded_flood_after") {
+            let mut out = std::io::stdout().lock();
+            let frame = Reply::Loaded.encode();
+            while write_frame(&mut out, &frame).is_ok() && out.flush().is_ok() {}
+            std::process::exit(1);
+        }
         self.record_inference(INFERENCE_STARTED);
         while self.is_held() {
             if cancel.is_cancelled() {
@@ -177,6 +194,9 @@ impl ChildScorer for FakeScorer {
             return Err(ChildScoreError::NotReady(reason));
         }
         self.answered += 1;
+        if self.script.number("idle_flood_after") == Some(self.answered) {
+            flood_idle(self.flood.clone());
+        }
         let scores = candidates
             .iter()
             .map(|c| {
@@ -191,6 +211,31 @@ impl ChildScorer for FakeScorer {
         Ok(scores)
     }
 }
+
+/// 要求を待たずに、取り決めの外の大きな枠を標準出力に書き続ける（本体は標準出力の錠を持ったままなので、fd 1 に
+/// 直に書く）。書けた枠の数を `count` に書く
+#[cfg(unix)]
+fn flood_idle(count: PathBuf) {
+    use std::os::fd::FromRawFd;
+    thread::spawn(move || {
+        thread::sleep(FLOOD_DELAY);
+        // SAFETY: fd 1 はこのプロセスの間開いている。ManuallyDrop で閉じない
+        let mut out = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
+        let frame = Reply::Scores {
+            id: u64::MAX,
+            nll: vec![0.0; FLOOD_SCORES],
+        }
+        .encode();
+        let mut written = 0u64;
+        while write_frame(&mut *out, &frame).is_ok() {
+            written += 1;
+            let _ = std::fs::write(&count, written.to_string());
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn flood_idle(_count: PathBuf) {}
 
 fn not_ready(word: &str) -> Option<NotReadyReason> {
     match word {
@@ -263,6 +308,11 @@ fn main() -> ExitCode {
         path.push(INPUTS_SUFFIX);
         PathBuf::from(path)
     };
+    let flood = {
+        let mut path = model.clone().into_os_string();
+        path.push(FLOOD_SUFFIX);
+        PathBuf::from(path)
+    };
     let mut starts = model.clone().into_os_string();
     starts.push(STARTS_SUFFIX);
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -308,7 +358,9 @@ fn main() -> ExitCode {
                 None if gpu_on => ComputeUnits::Gpu,
                 None => ComputeUnits::Cpu,
             },
-            device: if gpu_on && !fallback {
+            device: if script.is("device", "unknown") {
+                LmDevice::Unknown
+            } else if gpu_on && !fallback {
                 fast
             } else {
                 LmDevice::Cpu
@@ -325,6 +377,7 @@ fn main() -> ExitCode {
         let scorer = FakeScorer {
             script,
             inputs: inputs.clone(),
+            flood: flood.clone(),
             die_flag,
             die_now,
             trace_dir: trace_dir.clone(),

@@ -231,6 +231,45 @@ fn one_child_per_connection() {
     assert_eq!(rig.core.live_children(), 1);
 }
 
+/// 表のモデルの起動（写しの用意と照合）は、ほかの接続の子が生きている間は行わない（ADR 0089 §7.4）
+#[test]
+fn a_preset_launch_is_busy_while_another_child_lives() {
+    let rig = Rig::new(CAT_SCRIPT);
+    let model = File::open(&rig.model).unwrap();
+    let preset = |conn: &Connection| {
+        let (child_in, to_child) = io::pipe().unwrap();
+        let (from_child, child_out) = io::pipe().unwrap();
+        let m = message(wire::OP_LAUNCH, V);
+        m.set_str(
+            wire::KEY_PRESET,
+            ikari_resource::models::RERANKER_130M_R1_ID,
+        );
+        m.set_str(wire::KEY_COMPUTE, ComputeUnits::Cpu.word());
+        m.set_fd(wire::KEY_STDIN, child_in.as_fd());
+        m.set_fd(wire::KEY_STDOUT, child_out.as_fd());
+        (ask(conn, &m), to_child, from_child)
+    };
+    let other = rig.raw();
+    assert_eq!(
+        ask(&other, &message(wire::OP_HELLO, V)),
+        Some(CageReply::Ok)
+    );
+    let (gguf, _in1, _out1) = launch_message(&model);
+    assert_eq!(ask(&other, &gguf), Some(CageReply::Ok));
+    let conn = rig.raw();
+    assert_eq!(ask(&conn, &message(wire::OP_HELLO, V)), Some(CageReply::Ok));
+    let (reply, _in2, _out2) = preset(&conn);
+    assert_eq!(reply, Some(CageReply::Busy));
+    assert_eq!(rig.core.live_children(), 1);
+    // ほかの子が止まれば起動できる
+    let stop = message(wire::OP_STOP, V);
+    assert_eq!(ask(&other, &stop), Some(CageReply::Ok));
+    assert_eq!(rig.core.live_children(), 0);
+    let (reply, _in3, _out3) = preset(&conn);
+    assert_eq!(reply, Some(CageReply::Ok));
+    assert_eq!(rig.core.live_children(), 1);
+}
+
 #[test]
 fn stop_replies_after_kill_and_reap() {
     let rig = Rig::new(CAT_SCRIPT);

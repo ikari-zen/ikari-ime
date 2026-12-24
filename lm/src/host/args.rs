@@ -19,7 +19,7 @@ use crate::host::{ARG_COMPUTE, ARG_GPU, ARG_MODEL, ARG_PRESET};
 pub enum ChildArgs {
     /// gguf（`lm-zenz`）
     Gguf { model: PathBuf, gpu: CageGpu },
-    /// 表のモデル（束の `../Resources/models/<ID>/` から読む）
+    /// 表のモデル（檻役のコンテナの写しから読む。Sandbox の外の開発の起動だけ束の `../Resources/models/<ID>/`）
     Preset {
         model: &'static ModelSpec,
         compute: ComputeUnits,
