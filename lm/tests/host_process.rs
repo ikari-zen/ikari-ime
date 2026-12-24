@@ -866,3 +866,19 @@ fn a_preset_child_reports_the_neural_engine() {
     assert_eq!(h.ranker.device(), LmDevice::NeuralEngine);
     assert_eq!(h.starts(), [ComputeUnits::NeuralEngine.word()]);
 }
+
+/// 表のモデルの子の採点の失敗（Core ML の誤り、有限でない点）は、子の失敗に数える（ADR 0089 §8.2 の 5）。
+/// zenz の子は数えない（`an_inference_error_from_a_live_child_is_not_counted`）
+#[cfg(unix)]
+#[test]
+fn an_inference_error_from_a_preset_child_is_counted() {
+    let h = Harness::preset("fail_infer=1\n", ComputeUnits::Cpu);
+    for n in 1..=MAX_FAILURES {
+        assert_eq!(h.first(), BAD);
+        assert!(wait_until(
+            || h.health.consecutive_failures() == n && h.health.child_id().is_none()
+        ));
+    }
+    assert!(h.health.gave_up());
+    assert_eq!(h.health.spawns(), u64::from(MAX_FAILURES));
+}

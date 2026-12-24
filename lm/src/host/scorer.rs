@@ -582,6 +582,9 @@ struct HostScorer {
     request_deadline: Duration,
     /// 全部の形の読み込み（`Reply::Loaded`）を待つ締め切り（ADR 0089 §8.3 の (2)）。届いたら None
     full_load_until: Option<Instant>,
+    /// 子の採点の失敗（`Failed { kind: Inference }`）を、子の失敗に数える（表のモデルの子。Core ML の誤りや
+    /// 有限でない点は壊れたモデルか装置の印。ADR 0089 §8.2 の 5）。zenz の子は数えない（今までどおり）
+    counts_inference_failures: bool,
     next_id: u64,
     /// 取り消して、返事をまだ読んでいない id（届いたら読み捨てる）
     abandoned: HashSet<u64>,
@@ -678,6 +681,7 @@ impl HostScorer {
                     device,
                     request_deadline: spec.limits.request_deadline,
                     full_load_until: Some(spawned_at + spec.limits.full_load_deadline),
+                    counts_inference_failures: matches!(spec.model, HostModel::Preset(_)),
                     next_id: 0,
                     abandoned: HashSet::new(),
                 })
@@ -824,6 +828,12 @@ impl LmScorer for HostScorer {
                 self.health.record_success();
                 Ok(nll)
             }
+            // 表のモデルの子は、子を回収して数える（速い装置なら、上限で CPU だけの子に替わる）
+            Ok(Reply::Failed {
+                id: got,
+                kind: FailKind::Inference,
+                ..
+            }) if got == id && self.counts_inference_failures => Err(self.fail("inference")),
             Ok(Reply::Failed {
                 id: got,
                 kind: FailKind::Inference,
