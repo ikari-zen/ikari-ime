@@ -558,6 +558,55 @@ final class LockedBox<T: Sendable>: @unchecked Sendable {
         first.stop()
     }
 
+    private func waitUntilListening(_ server: BridgeServer) -> Bool {
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if let client = try? connectClient(server.socketPath) {
+                client.close()
+                return true
+            }
+            usleep(10_000)
+        }
+        return false
+    }
+
+    @Test func theWaitingServerRecreatesAMissingRunDirectory() throws {
+        let directory = try makeTemp()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = makeServer(directory)
+        #expect(first.start() == .listening)
+        let second = makeServer(directory)
+        #expect(second.start() == .waitingForOwner)
+        usleep(200_000)  // 2 つ目が鍵を開いて待ち始めるまで
+        try FileManager.default.removeItem(at: URL(fileURLWithPath: first.socketPath).deletingLastPathComponent())
+        first.stop()
+        #expect(waitUntilListening(second))
+        second.stop()
+    }
+
+    @Test func aReplacedLockFileDoesNotGiveTheSocketToTwoServers() throws {
+        let directory = try makeTemp()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = makeServer(directory)
+        #expect(first.start() == .listening)
+        let second = makeServer(directory)
+        #expect(second.start() == .waitingForOwner)
+        usleep(200_000)  // 2 つ目が鍵を開いて待ち始めるまで
+        let run = URL(fileURLWithPath: first.socketPath).deletingLastPathComponent()
+        try FileManager.default.removeItem(at: run.appendingPathComponent(BridgeServer.lockFileName))
+        let third = makeServer(directory)
+        #expect(third.start() == .listening)
+        let current = try #require(socketNumber(third))
+
+        // 古い鍵が空いても、今の持ち主のソケットには触らない
+        first.stop()
+        usleep(200_000)
+        #expect(socketNumber(third) == current)
+        third.stop()
+        #expect(waitUntilListening(second))
+        second.stop()
+    }
+
     @Test func aLeftoverSocketIsReplacedAtStart() throws {
         let directory = try makeTemp()
         defer { try? FileManager.default.removeItem(at: directory) }

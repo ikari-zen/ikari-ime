@@ -21,6 +21,8 @@ final class BridgeServer: @unchecked Sendable {
     /// ソケットの持ち主を 1 つにする鍵のファイル（ソケットと同じ `run/` の中。中身は書かない）。
     /// 鍵（`flock`）は、持ち主のプロセスが終われば OS が外す
     static let lockFileName = "bridge.lock"
+    /// 鍵のファイルが入れ替わっていたときに、開き直す回数の上限（暫定値。ふつうは 1 回で取れる）
+    private static let lockAttempts = 4
     /// 設定アプリへの書き込みが進まない時間の上限。超えたら接続を閉じる（設定アプリはつなぎ直す。issue #44）。
     /// 暫定値（掃引していない）。相手が一時停止したときに、送る側のスレッドを待たせる上限になる
     static let sendTimeout: Duration = .seconds(2)
@@ -68,6 +70,9 @@ final class BridgeServer: @unchecked Sendable {
     }
 
     var socketPath: String { socketURL.path }
+    private var lockPath: String {
+        socketURL.deletingLastPathComponent().appendingPathComponent(Self.lockFileName).path
+    }
 
     // MARK: 起動と停止
 
@@ -85,30 +90,58 @@ final class BridgeServer: @unchecked Sendable {
     /// 判断の置き場所: ソケットとファイルの鍵は macOS の輸送なので Swift
     @discardableResult
     func start() -> StartResult {
-        guard prepareDirectory(), let descriptor = openLockFile() else { return .failed }
-        if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+        switch acquireOwnership(waiting: false) {
+        case .owned(let descriptor):
             return listen(owning: descriptor) ? .listening : .failed
-        }
-        guard errno == EWOULDBLOCK else {
-            AppContext.log.error("bridge: flock() failed: \(errno)")
-            Darwin.close(descriptor)
+        case .failed:
             return .failed
+        case .busy:
+            break
         }
         AppContext.log.error("bridge: another shell owns the socket; waiting for it to exit")
         let thread = Thread { [self] in
-            while flock(descriptor, LOCK_EX) != 0 {
-                guard errno == EINTR else {
-                    AppContext.log.error("bridge: flock() failed: \(errno)")
-                    Darwin.close(descriptor)
-                    return
-                }
-            }
-            _ = listen(owning: descriptor)
+            if case .owned(let descriptor) = acquireOwnership(waiting: true) { _ = listen(owning: descriptor) }
         }
         thread.name = "ikari.bridge.wait"
         thread.qualityOfService = .utility
         thread.start()
         return .waitingForOwner
+    }
+
+    private enum Acquisition {
+        /// 取れた鍵の記述子
+        case owned(Int32)
+        /// ほかの殻が持っている（`waiting: false` のときだけ）
+        case busy
+        case failed
+    }
+
+    /// `run/` を用意して鍵を取る。取れた鍵が、今そこにある鍵のファイルのものでなければ
+    /// （待っている間に消えた、作り直された）、用意からやり直す
+    private func acquireOwnership(waiting: Bool) -> Acquisition {
+        for _ in 0..<Self.lockAttempts {
+            guard prepareDirectory(), let descriptor = openLockFile() else { return .failed }
+            while flock(descriptor, waiting ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
+                let code = errno
+                if code == EINTR { continue }
+                Darwin.close(descriptor)
+                if code == EWOULDBLOCK { return .busy }
+                AppContext.log.error("bridge: flock() failed: \(code)")
+                return .failed
+            }
+            if isCurrentLockFile(descriptor) { return .owned(descriptor) }
+            Darwin.close(descriptor)
+        }
+        AppContext.log.error("bridge: the lock file keeps changing")
+        return .failed
+    }
+
+    /// 開いている鍵が、今 `run/` にある鍵のファイルと同じものか
+    private func isCurrentLockFile(_ descriptor: Int32) -> Bool {
+        var held = stat()
+        var current = stat()
+        guard fstat(descriptor, &held) == 0, lstat(lockPath, &current) == 0 else { return false }
+        return held.st_dev == current.st_dev && held.st_ino == current.st_ino
     }
 
     /// 鍵を持った状態で、ソケットを作って待ち始める。待たないときは鍵を手放す
@@ -145,9 +178,9 @@ final class BridgeServer: @unchecked Sendable {
             Darwin.close(descriptor)
         }
         active?.close()
-        // 自分のソケットだけを消し、消してから鍵を手放す
+        // 自分のソケットだけを消し（鍵が入れ替わっていれば、ソケットも別の殻のもの）、消してから鍵を手放す
         if owned >= 0 {
-            unlink(socketURL.path)
+            if isCurrentLockFile(owned) { unlink(socketURL.path) }
             Darwin.close(owned)
         }
     }
@@ -209,9 +242,8 @@ final class BridgeServer: @unchecked Sendable {
 
     /// 鍵のファイルを開く（なければ作る）。鍵はまだ取らない
     private func openLockFile() -> Int32? {
-        let path = socketURL.deletingLastPathComponent().appendingPathComponent(Self.lockFileName).path
         let descriptor = open(
-            path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, Self.socketPermissions)
+            lockPath, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, Self.socketPermissions)
         guard descriptor >= 0 else {
             AppContext.log.error("bridge: cannot open the lock file: \(errno)")
             return nil
