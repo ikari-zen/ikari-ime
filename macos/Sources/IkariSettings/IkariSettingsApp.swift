@@ -12,7 +12,11 @@ struct IkariSettingsApp: App {
 
     init() {
         let options = LaunchOptions.parse(Array(CommandLine.arguments.dropFirst()))
+        #if DEBUG
         let connector: any BridgeConnecting = options.fakeBridge ? FakeBridgeConnector() : SocketConnector()
+        #else
+        let connector: any BridgeConnecting = SocketConnector()
+        #endif
         _app = State(
             initialValue: AppModel(connector: connector, dialogs: AppKitDialogs(), initialTab: options.tab ?? .input))
     }
@@ -36,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
+#if DEBUG
 /// `--fake-bridge`: 本物の殻とエンジンなしで画面を確認するための、メモリ上の接続
 struct FakeBridgeConnector: BridgeConnecting {
     func makeTransport() throws -> any BridgeTransport {
@@ -55,3 +60,4 @@ struct FakeBridgeConnector: BridgeConnecting {
         return appSide
     }
 }
+#endif
