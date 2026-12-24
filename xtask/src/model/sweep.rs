@@ -2,20 +2,27 @@
 //!
 //! LM なしの基準（`nolm`）と、構成（`lm.alpha` × `lm.max_total`）ごとに、`eval/sets` の全セット（segments を除く）を
 //! `ikari-eval --ranker full --out-cases` で測り、セットごとの 1 位の数を `summary.tsv` に、比較を Markdown に出す。
-//! 手書きシェルの掃引（2026-12-24）と同じ引数・同じ集計。学習は使わない（`ikari-eval` は一時の学習ストア）。
-//! ユーザーデータには触れない（`ikari-eval` は一時の学習ストアを使う）。
+//! 手書きシェルの掃引（2026-12-24）と同じ引数・同じ集計。学習は使わない（`ikari-eval` は一時の学習ストアを使う）。
+//! ユーザーデータには触れない。
 //! 判断の置き場所: Rust（OS に依存しない）。モデルの名前は引数の `--model-dir` だけで、モデルごとの分岐は持たない。
 //!
-//! 出力の配置（`--out <dir>`）: `res/<構成>/<セット>.tsv`（ケース別。`.done` が終わりの印）、`conf/<構成>.conf`、
-//! `summary.tsv`、`report.md`。
+//! 出力の配置（`--out <dir>`）: `manifest.txt`（測った条件。再開のとき違えば止める）、
+//! `res/<構成>/<セット>.{tsv,md,err,done}`（ケース別、`ikari-eval` の標準出力、標準エラー、終わりの印）、
+//! `conf/<構成>.conf`、`probe/`、`summary.tsv`、`report.md`。
+//!
+//! 古い結果が混ざらないこと: 条件（モデルの中身、辞書、締め切り、セットの中身、git の版）を manifest に書き、
+//! 再開のとき違えば止める。測る前にそのセットの古い結果を消し、`ikari-eval` が 0 か 1 で終わったときだけ `.done` を付ける。
+//! 失敗は数えて、最後に終了コードで返す。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::XtaskError;
-use crate::data::run::repo_root;
+use crate::data::run::{capture, git, repo_root};
+use crate::data::sha256::{sha256_file, sha256_hex};
 
 /// LM なしの基準の名前（`--lm` を付けない `--ranker full`）
 const BASELINE: &str = "nolm";
@@ -26,22 +33,38 @@ const CARRY_PREFIX: &str = "carry-";
 const DEFAULT_PROBE_FILE: &str = "eval/probes/regression-words.tsv";
 const DEFAULT_DICT: &str = "data/build/dict";
 const DEFAULT_COMPUTE: &str = "neural-engine";
+const DEFAULT_SET_TIMEOUT_SECS: &str = "3600";
 /// 製品の締め切り（ADR 0089 §11 の掃引と同じ）
 const LM_BUDGET_MS: &str = "2000";
 const LM_DEADLINE_MS: &str = "2000";
-/// probe は何位まで見るか
 const PROBE_ID_PREFIX: &str = "p";
 /// probe のセットの kind（評価の種別。順位だけ見る）
 const PROBE_KIND: &str = "守る";
 const WORST_SETS_SHOWN: usize = 6;
 const DONE_EXT: &str = "done";
+const MANIFEST_FILE: &str = "manifest.txt";
+/// manifest の、比べない（参考だけの）キーの接頭辞
+const INFO_PREFIX: &str = "info.";
+const SET_KEY_PREFIX: &str = "set.";
 const SUMMARY_HEADER: &str = "config\tset\tn\ttop1\tdev_n\tdev_top1\ttest_n\ttest_top1";
 /// `--out-cases` の列（id kind context reading expected top1 rank cold_ms warm_p99_ms tags split）の位置
+const COL_ID: usize = 0;
+const COL_CONTEXT: usize = 2;
+const COL_READING: usize = 3;
+const COL_EXPECTED: usize = 4;
 const COL_RANK: usize = 6;
 const COL_SPLIT: usize = 10;
 const SPLIT_DEV: &str = "dev";
 const SPLIT_TEST: &str = "test";
 const NOT_FOUND: &str = "圏外";
+/// `ikari-eval` の標準出力の LM の行（`eval/src/report.rs`）の前置きと、時間切れの語
+const LM_LINE_PREFIX: &str = "- LM: 呼び出し ";
+const LM_TIMEOUT_WORD: &str = "時間切れ ";
+/// LM の時間切れの率がこれを超えたら、report.md に注意を出す（表示だけ。測定は止めない）
+const TIMEOUT_WARN_RATE: f64 = 0.01;
+/// `ikari-eval` の終了コード（0 は成功、1 は期待を外した行がある）。これ以外は失敗
+const EXIT_CODES_OK: [i32; 2] = [0, 1];
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// 既定の構成（`lm.alpha`, `lm.max_total`）。2026-12-24 の掃引と同じ
 const DEFAULT_CONFIGS: &str = "a=1.0,t=6000;a=1.5,t=6000;a=2.0,t=6000;a=3.0,t=6000;a=4.0,t=6000;\
      a=2.0,t=12000;a=3.0,t=12000;a=2.0,t=24000;a=3.0,t=24000";
@@ -49,10 +72,10 @@ const DEFAULT_CONFIGS: &str = "a=1.0,t=6000;a=1.5,t=6000;a=2.0,t=6000;a=3.0,t=60
 /// 新しい LM モデルの測定（M6 の掃引）
 #[derive(Debug, clap::Args)]
 pub struct Args {
-    /// モデルのディレクトリ（ikari-reranker。`ikari-eval --lm` にそのまま渡す）
-    #[arg(long)]
-    model_dir: PathBuf,
-    /// 結果を置くディレクトリ（途中で止めても、同じ指定で再開できる）
+    /// モデルのディレクトリ（ikari-reranker。`ikari-eval --lm` に渡す）。`--report-only` のときは要らない
+    #[arg(long, required_unless_present = "report_only")]
+    model_dir: Option<PathBuf>,
+    /// 結果を置くディレクトリ（途中で止めても、同じ指定で再開できる。条件が違えば止まる）
     #[arg(long)]
     out: PathBuf,
     /// 構成の一覧。`a=2.0,t=6000;a=3.0,t=12000` の形（a は lm.alpha、t は lm.max_total）。省略時は 2026-12-24 の掃引と同じ
@@ -74,12 +97,15 @@ pub struct Args {
     /// 付けると、各構成で期待の順位を表に出す（`ikari-eval` に probe のセットを渡して測る。セットの測定と同じ締め切り）
     #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_PROBE_FILE)]
     probe_file: Option<PathBuf>,
-    /// 測らず、あるぶんの結果から表だけ作り直す
+    /// 1 セットの上限の秒数。超えたら `ikari-eval` を止めて、失敗に数える
+    #[arg(long, default_value = DEFAULT_SET_TIMEOUT_SECS)]
+    set_timeout_secs: u64,
+    /// 測らず、あるぶんの結果から表だけ作り直す（manifest がない古い出力でも読める）
     #[arg(long)]
     report_only: bool,
 }
 
-/// 構成 1 つ（`lm.alpha` と `lm.max_total`。文字列のまま持ち、名前と設定ファイルに同じ書式で出す）
+/// 構成 1 つ（`lm.alpha` と `lm.max_total`。正規化した文字列で持ち、名前と設定ファイルに同じ書式で出す）
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Config {
     alpha: String,
@@ -97,7 +123,7 @@ impl Config {
     }
 }
 
-/// `a=2.0,t=6000;a=3.0,t=12000` を読む。
+/// `a=2.0,t=6000;a=3.0,t=12000` を読む。`a=2` と `a=2.0` は同じ構成（alpha は小数の書式に、t は整数に正規化する）。
 fn parse_configs(text: &str) -> Result<Vec<Config>, XtaskError> {
     let mut configs: Vec<Config> = Vec::new();
     for entry in text.split(';').map(str::trim).filter(|e| !e.is_empty()) {
@@ -108,13 +134,24 @@ fn parse_configs(text: &str) -> Result<Vec<Config>, XtaskError> {
                 XtaskError(format!("構成の書き方が違います: {pair}（a=2.0,t=6000）"))
             })?;
             let (key, value) = (key.trim(), value.trim());
-            let valid = !value.is_empty() && value.parse::<f64>().is_ok_and(f64::is_finite);
-            if !valid {
-                return Err(XtaskError(format!("構成の値が数ではありません: {pair}")));
-            }
             match key {
-                "a" => alpha = Some(value.to_owned()),
-                "t" => max_total = Some(value.to_owned()),
+                "a" => {
+                    let v = value
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite() && *v >= 0.0);
+                    let v = v.ok_or_else(|| {
+                        XtaskError(format!("alpha は 0 以上の数でなければなりません: {pair}"))
+                    })?;
+                    alpha = Some(format!("{v:?}"));
+                }
+                "t" => {
+                    let v = value.parse::<u64>().ok().filter(|v| *v > 0);
+                    let v = v.ok_or_else(|| {
+                        XtaskError(format!("t は 1 以上の整数でなければなりません: {pair}"))
+                    })?;
+                    max_total = Some(v.to_string());
+                }
                 other => return Err(XtaskError(format!("構成のキーは a か t だけです: {other}"))),
             }
         }
@@ -134,7 +171,7 @@ fn parse_configs(text: &str) -> Result<Vec<Config>, XtaskError> {
     Ok(configs)
 }
 
-/// セット 1 つの 1 位の数
+/// セット 1 つの 1 位の数と、LM の呼び出しの数
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Tally {
     n: u32,
@@ -143,6 +180,9 @@ struct Tally {
     dev_top1: u32,
     test_n: u32,
     test_top1: u32,
+    /// LM の呼び出しと時間切れ（`ikari-eval` の標準出力から。LM なし・古い出力は 0）
+    lm_calls: u64,
+    lm_timeouts: u64,
 }
 
 /// `--out-cases` の TSV（1 行目はヘッダ）から 1 位の数を数える。7 列目 rank が 1 なら 1 位、11 列目 split で dev・test に分ける。
@@ -168,6 +208,20 @@ fn tally(cases_tsv: &str) -> Tally {
     t
 }
 
+/// `ikari-eval` の標準出力の「- LM: 呼び出し 147 / 時間切れ 0 (0.0%) / …」から（呼び出し, 時間切れ）
+fn parse_lm_line(stdout: &str) -> Option<(u64, u64)> {
+    let line = stdout.lines().find(|l| l.starts_with(LM_LINE_PREFIX))?;
+    let number_after = |key: &str| -> Option<u64> {
+        let rest = &line[line.find(key)? + key.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    Some((
+        number_after(LM_LINE_PREFIX)?,
+        number_after(LM_TIMEOUT_WORD)?,
+    ))
+}
+
 fn summary_line(config: &str, set: &str, t: &Tally) -> String {
     format!(
         "{config}\t{set}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -178,27 +232,33 @@ fn summary_line(config: &str, set: &str, t: &Tally) -> String {
 /// 構成 → セット → 数
 type Results = BTreeMap<String, BTreeMap<String, Tally>>;
 
-/// 比べる表。構成は与えた順、セットは全構成に共通のものだけで比べる。
+/// 比べる表。構成は与えた順、セットは全構成に共通で、n が同じものだけで比べる。
 #[derive(Debug, PartialEq, Eq)]
 struct Comparison {
-    /// 共通のセット（名前順）
+    /// 比べたセット（名前順）
     common: Vec<String>,
     rows: Vec<ComparisonRow>,
     /// 結果が 1 つもなく、比べから外した構成
     empty: Vec<String>,
+    /// 構成によって n が違うので外したセット
+    mismatched: Vec<String>,
+    /// 全構成には揃っていないので外したセット
+    uneven: Vec<String>,
+    /// LM なしの基準の結果がない（差は出せない）
+    no_baseline: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct ComparisonRow {
     config: String,
     total: Tally,
-    /// 基準との差（1 位の数。全体）
-    diff: i64,
-    dev_diff: i64,
-    test_diff: i64,
+    /// 基準との差（1 位の数）。基準がなければ None
+    diff: Option<i64>,
+    dev_diff: Option<i64>,
+    test_diff: Option<i64>,
     /// セットごとの差の、正の合計と負の合計（絶対値）
-    improved: u32,
-    worsened: u32,
+    improved: Option<u32>,
+    worsened: Option<u32>,
     /// 悪化の大きいセット（セット名、差。大きい順、同じなら名前順）
     worst: Vec<(String, i64)>,
 }
@@ -207,16 +267,29 @@ fn compare(order: &[String], results: &Results) -> Comparison {
     let (present, empty): (Vec<&String>, Vec<&String>) = order
         .iter()
         .partition(|c| results.get(*c).is_some_and(|m| !m.is_empty()));
-    let mut common: Option<BTreeSet<&String>> = None;
+    let no_baseline = !present.iter().any(|c| c.as_str() == BASELINE);
+    let mut inter: Option<BTreeSet<&String>> = None;
+    let mut union: BTreeSet<&String> = BTreeSet::new();
     for config in &present {
         let sets: BTreeSet<&String> = results[*config].keys().collect();
-        common = Some(match common {
+        union.extend(sets.iter().copied());
+        inter = Some(match inter {
             None => sets,
             Some(c) => c.intersection(&sets).copied().collect(),
         });
     }
-    let common: Vec<String> = common.unwrap_or_default().into_iter().cloned().collect();
-    let baseline = results.get(BASELINE);
+    let inter = inter.unwrap_or_default();
+    let uneven: Vec<String> = union.difference(&inter).map(|s| (*s).clone()).collect();
+    let mut common = Vec::new();
+    let mut mismatched = Vec::new();
+    for set in inter {
+        let ns: BTreeSet<u32> = present.iter().map(|c| results[*c][set].n).collect();
+        if ns.len() > 1 {
+            mismatched.push(set.clone());
+        } else {
+            common.push(set.clone());
+        }
+    }
     let sum = |config: &str| {
         let mut total = Tally::default();
         for set in &common {
@@ -227,11 +300,14 @@ fn compare(order: &[String], results: &Results) -> Comparison {
                 total.dev_top1 += t.dev_top1;
                 total.test_n += t.test_n;
                 total.test_top1 += t.test_top1;
+                total.lm_calls += t.lm_calls;
+                total.lm_timeouts += t.lm_timeouts;
             }
         }
         total
     };
     let base_total = sum(BASELINE);
+    let baseline = results.get(BASELINE);
     let rows = present
         .iter()
         .map(|config| {
@@ -255,14 +331,15 @@ fn compare(order: &[String], results: &Results) -> Comparison {
             }
             worst.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
             worst.truncate(WORST_SETS_SHOWN);
+            let diff = |a: u32, b: u32| (!no_baseline).then(|| i64::from(a) - i64::from(b));
             ComparisonRow {
                 config: (*config).clone(),
                 total,
-                diff: i64::from(total.top1) - i64::from(base_total.top1),
-                dev_diff: i64::from(total.dev_top1) - i64::from(base_total.dev_top1),
-                test_diff: i64::from(total.test_top1) - i64::from(base_total.test_top1),
-                improved,
-                worsened,
+                diff: diff(total.top1, base_total.top1),
+                dev_diff: diff(total.dev_top1, base_total.dev_top1),
+                test_diff: diff(total.test_top1, base_total.test_top1),
+                improved: (!no_baseline).then_some(improved),
+                worsened: (!no_baseline).then_some(worsened),
                 worst,
             }
         })
@@ -271,11 +348,23 @@ fn compare(order: &[String], results: &Results) -> Comparison {
         common,
         rows,
         empty: empty.into_iter().cloned().collect(),
+        mismatched,
+        uneven,
+        no_baseline,
     }
 }
 
-fn signed(n: i64) -> String {
-    format!("{n:+}")
+fn signed(n: Option<i64>) -> String {
+    n.map_or_else(|| "-".to_owned(), |n| format!("{n:+}"))
+}
+
+fn unsigned(prefix: &str, n: Option<u32>) -> String {
+    n.map_or_else(|| "-".to_owned(), |n| format!("{prefix}{n}"))
+}
+
+/// 時間切れの率（呼び出しが 0 なら None）
+fn timeout_rate(t: &Tally) -> Option<f64> {
+    (t.lm_calls > 0).then(|| t.lm_timeouts as f64 / t.lm_calls as f64)
 }
 
 fn render_comparison(c: &Comparison) -> String {
@@ -284,11 +373,20 @@ fn render_comparison(c: &Comparison) -> String {
         "## 1 位の数の比べ（共通の {} セットだけ）\n\n",
         c.common.len()
     ));
-    out.push_str("| 構成 | 1 位（全体） | LM なしとの差 | dev | dev の差 | test | test の差 | 改善 | 悪化 |\n");
-    out.push_str("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    out.push_str(
+        "| 構成 | 1 位（全体） | LM なしとの差 | dev | dev の差 | test | test の差 | 改善 | 悪化 | LM の呼び出し | 時間切れ |\n",
+    );
+    out.push_str("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
     for r in &c.rows {
+        let (calls, timeouts) = match timeout_rate(&r.total) {
+            Some(rate) => (
+                r.total.lm_calls.to_string(),
+                format!("{} ({:.1}%)", r.total.lm_timeouts, rate * 100.0),
+            ),
+            None => ("-".to_owned(), "-".to_owned()),
+        };
         out.push_str(&format!(
-            "| {} | {} / {} | {} | {} / {} | {} | {} / {} | {} | +{} | -{} |\n",
+            "| {} | {} / {} | {} | {} / {} | {} | {} / {} | {} | {} | {} | {} | {} |\n",
             r.config,
             r.total.top1,
             r.total.n,
@@ -299,15 +397,33 @@ fn render_comparison(c: &Comparison) -> String {
             r.total.test_top1,
             r.total.test_n,
             signed(r.test_diff),
-            r.improved,
-            r.worsened
+            unsigned("+", r.improved),
+            unsigned("-", r.worsened),
+            calls,
+            timeouts,
         ));
+    }
+    if c.no_baseline {
+        out.push_str("\n注意: LM なし（nolm）の結果がないので、差は出せません。\n");
+    }
+    for r in &c.rows {
+        if let Some(rate) = timeout_rate(&r.total).filter(|rate| *rate > TIMEOUT_WARN_RATE) {
+            out.push_str(&format!(
+                "\n注意: {} は LM の時間切れが {:.1}% です（{} / {}）。1 位の数は、LM が間に合わなかった分を含みます。\n",
+                r.config,
+                rate * 100.0,
+                r.total.lm_timeouts,
+                r.total.lm_calls
+            ));
+        }
     }
     out.push_str(&format!(
         "\n## 悪化の大きいセット（LM なしとの 1 位の差。上位 {WORST_SETS_SHOWN}）\n\n"
     ));
     for r in c.rows.iter().filter(|r| r.config != BASELINE) {
-        let worst = if r.worst.is_empty() {
+        let worst = if c.no_baseline {
+            "-".to_owned()
+        } else if r.worst.is_empty() {
             "なし".to_owned()
         } else {
             r.worst
@@ -318,11 +434,18 @@ fn render_comparison(c: &Comparison) -> String {
         };
         out.push_str(&format!("- {}: {worst}\n", r.config));
     }
-    if !c.empty.is_empty() {
-        out.push_str(&format!(
-            "\n結果がないので比べから外した構成: {}\n",
-            c.empty.join("、")
-        ));
+    let notes = [
+        ("結果がないので比べから外した構成", &c.empty),
+        (
+            "構成によって n が違うので比べから外したセット",
+            &c.mismatched,
+        ),
+        ("全構成には揃っていないので比べから外したセット", &c.uneven),
+    ];
+    for (label, names) in notes {
+        if !names.is_empty() {
+            out.push_str(&format!("\n{label}: {}\n", names.join("、")));
+        }
     }
     out
 }
@@ -336,7 +459,8 @@ struct Probe {
     expected: String,
 }
 
-/// probe のファイル（タブ区切り 4 列。`#` で始まる行と空行は飛ばす。左文脈は空でよい）
+/// probe のファイル（タブ区切り 4 列。`#` で始まる行と空行は飛ばす。左文脈は空でよい）。
+/// 期待に `|` は使えない（評価セットでは複数の正解の区切りになるため）。
 fn parse_probes(text: &str) -> Result<Vec<Probe>, XtaskError> {
     let mut probes = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -353,6 +477,12 @@ fn parse_probes(text: &str) -> Result<Vec<Probe>, XtaskError> {
         if reading.is_empty() || expected.is_empty() {
             return Err(XtaskError(format!(
                 "probe の {} 行目の読みと期待は空にできません",
+                i + 1
+            )));
+        }
+        if expected.contains('|') {
+            return Err(XtaskError(format!(
+                "probe の {} 行目の期待に `|` は使えません（評価セットでは複数の正解の区切りです）",
                 i + 1
             )));
         }
@@ -378,21 +508,39 @@ fn probe_set(probes: &[Probe]) -> String {
     text
 }
 
-/// `--out-cases` の TSV から、probe ごとの期待の順位（圏外・空は None）。id は `p<番号>`
-fn probe_ranks(cases_tsv: &str, count: usize) -> Vec<Option<u32>> {
-    let mut ranks = vec![None; count];
+/// `--out-cases` の TSV から、probe ごとの期待の順位（圏外は None）。
+/// 結果の読み・期待・左文脈が probe ファイルと違う、または行数が違うときは、古い結果とみなして誤りにする。
+fn probe_ranks(cases_tsv: &str, probes: &[Probe]) -> Result<Vec<Option<u32>>, String> {
+    let mut ranks = vec![None; probes.len()];
+    let mut seen = 0;
     for line in cases_tsv.lines().skip(1) {
         let fields: Vec<&str> = line.split('\t').collect();
-        let index = fields
-            .first()
-            .and_then(|id| id.strip_prefix(PROBE_ID_PREFIX))
-            .and_then(|n| n.parse::<usize>().ok());
-        let rank = fields.get(COL_RANK).and_then(|r| r.parse().ok());
-        if let Some(slot) = index.and_then(|i| ranks.get_mut(i)) {
-            *slot = rank;
+        let get = |i: usize| fields.get(i).copied().unwrap_or_default();
+        let index = get(COL_ID)
+            .strip_prefix(PROBE_ID_PREFIX)
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|i| *i < probes.len())
+            .ok_or_else(|| format!("知らない id の行があります: {}", get(COL_ID)))?;
+        let p = &probes[index];
+        if get(COL_READING) != p.reading
+            || get(COL_EXPECTED) != p.expected
+            || get(COL_CONTEXT) != p.context
+        {
+            return Err(format!(
+                "{} の読み・期待・左文脈が probe ファイルと違います（古い結果）",
+                p.name
+            ));
         }
+        ranks[index] = get(COL_RANK).parse().ok();
+        seen += 1;
     }
-    ranks
+    if seen != probes.len() {
+        return Err(format!(
+            "結果の行数（{seen}）が probe の数（{}）と違います",
+            probes.len()
+        ));
+    }
+    Ok(ranks)
 }
 
 /// probe の表。行は probe、列は構成。
@@ -433,6 +581,112 @@ fn render_probes(
     out
 }
 
+// ---- manifest（測った条件。再開のとき違えば止める） ----
+
+type Manifest = BTreeMap<String, String>;
+
+fn render_manifest(m: &Manifest) -> String {
+    m.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
+}
+
+fn parse_manifest(text: &str) -> Manifest {
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+}
+
+/// 前回の条件と今回の条件の食い違い（両方にあるキーで値が違うもの。`info.` は参考なので比べない）。
+/// セットが増えるのはよい（片方にしかないキーは食い違いではない）。
+fn manifest_conflicts(old: &Manifest, new: &Manifest) -> Vec<String> {
+    new.iter()
+        .filter(|(k, _)| !k.starts_with(INFO_PREFIX))
+        .filter_map(|(k, v)| {
+            let before = old.get(k)?;
+            (before != v).then(|| format!("{k}: 前回 {before} / 今回 {v}"))
+        })
+        .collect()
+}
+
+/// ディレクトリの中身の指紋（相対パスと各ファイルの sha256 を、パス順に並べて sha256）
+fn hash_tree(dir: &Path) -> std::io::Result<String> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                walk(&path, base, out)?;
+            } else {
+                let rel = path.strip_prefix(base).unwrap_or(&path);
+                out.push((rel.to_string_lossy().into_owned(), path));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files)?;
+    files.sort();
+    let mut digest = String::new();
+    for (rel, path) in files {
+        digest.push_str(&format!("{rel}\0{}\n", sha256_file(&path)?));
+    }
+    Ok(sha256_hex(digest.as_bytes()))
+}
+
+/// 作業ツリーの git の版（未コミットの変更があれば、その差分の指紋も付ける）
+fn git_version(root: &Path) -> String {
+    let head = capture(git(root).args(["rev-parse", "HEAD"]))
+        .map_or_else(|| "unknown".to_owned(), |s| s.trim().to_owned());
+    let diff = capture(git(root).args(["diff", "HEAD"])).unwrap_or_default();
+    if diff.is_empty() {
+        head
+    } else {
+        format!("{head}+{}", &sha256_hex(diff.as_bytes())[..16])
+    }
+}
+
+struct Conditions<'a> {
+    root: &'a Path,
+    model_dir: &'a Path,
+    dict: &'a Path,
+    compute: &'a str,
+    sets: &'a [String],
+}
+
+fn build_manifest(c: &Conditions<'_>) -> Result<Manifest, XtaskError> {
+    let mut m = Manifest::new();
+    let io = |what: &str, path: &Path, e: std::io::Error| {
+        XtaskError(format!("{what}を読めません: {}: {e}", path.display()))
+    };
+    m.insert(
+        format!("{INFO_PREFIX}model_dir"),
+        c.model_dir.display().to_string(),
+    );
+    m.insert(
+        "model_sha256".into(),
+        hash_tree(c.model_dir).map_err(|e| io("モデル", c.model_dir, e))?,
+    );
+    m.insert(format!("{INFO_PREFIX}dict"), c.dict.display().to_string());
+    let build_info = c.dict.join("BUILD_INFO");
+    m.insert(
+        "dict_build_info_sha256".into(),
+        sha256_file(&build_info).map_err(|e| io("辞書の BUILD_INFO ", &build_info, e))?,
+    );
+    m.insert("compute".into(), c.compute.to_owned());
+    m.insert("lm_budget_ms".into(), LM_BUDGET_MS.to_owned());
+    m.insert("lm_deadline_ms".into(), LM_DEADLINE_MS.to_owned());
+    m.insert("eval_git".into(), git_version(c.root));
+    for set in c.sets {
+        let path = c.root.join(SETS_DIR).join(format!("{set}.tsv"));
+        m.insert(
+            format!("{SET_KEY_PREFIX}{set}"),
+            sha256_file(&path).map_err(|e| io("セットを", &path, e))?,
+        );
+    }
+    Ok(m)
+}
+
+// ---- 実行 ----
+
 fn cargo() -> std::ffi::OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
 }
@@ -463,10 +717,9 @@ fn build(root: &Path, package: &str) -> Result<(), XtaskError> {
     }
 }
 
-/// 測るセット（`eval/sets` の名前順。segments は除く）
-fn list_sets(root: &Path, only: &[String], skip_carry: bool) -> Result<Vec<String>, XtaskError> {
-    let dir = root.join(SETS_DIR);
-    let mut names: Vec<String> = fs::read_dir(&dir)
+/// 測るセット（`dir` の名前順。segments は除く）
+fn list_sets(dir: &Path, only: &[String], skip_carry: bool) -> Result<Vec<String>, XtaskError> {
+    let mut names: Vec<String> = fs::read_dir(dir)
         .map_err(|e| XtaskError(format!("{} を読めません: {e}", dir.display())))?
         .filter_map(Result::ok)
         .filter_map(|e| {
@@ -505,77 +758,76 @@ fn read_results(res_dir: &Path, config: &str) -> BTreeMap<String, Tally> {
         ) else {
             continue;
         };
-        map.insert(set.to_owned(), tally(&text));
+        let mut t = tally(&text);
+        if let Some((calls, timeouts)) = fs::read_to_string(path.with_extension("md"))
+            .ok()
+            .and_then(|md| parse_lm_line(&md))
+        {
+            t.lm_calls = calls;
+            t.lm_timeouts = timeouts;
+        }
+        map.insert(set.to_owned(), t);
     }
     map
 }
 
+enum Outcome {
+    Exited(Option<i32>),
+    TimedOut,
+}
+
+/// 子を起こして、上限の時間まで待つ。超えたら kill する（標準出力・標準エラーはファイルに向けておくこと。詰まらない）。
+fn run_with_timeout(command: &mut Command, limit: Duration) -> std::io::Result<Outcome> {
+    let mut child = command.spawn()?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Outcome::Exited(status.code()));
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(Outcome::TimedOut);
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn describe(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Exited(Some(code)) => format!("終了コード {code}"),
+        Outcome::Exited(None) => "シグナルで終了".to_owned(),
+        Outcome::TimedOut => "時間切れ（--set-timeout-secs）".to_owned(),
+    }
+}
+
+fn is_ok(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Exited(Some(code)) if EXIT_CODES_OK.contains(code))
+}
+
+fn create_dir(dir: &Path) -> Result<(), XtaskError> {
+    fs::create_dir_all(dir).map_err(|e| XtaskError(format!("{} を作れません: {e}", dir.display())))
+}
+
+fn write_file(path: &Path, text: &str) -> Result<(), XtaskError> {
+    fs::write(path, text).map_err(|e| XtaskError(format!("{} を書けません: {e}", path.display())))
+}
+
 struct Runner<'a> {
     root: &'a Path,
-    args: &'a Args,
+    model_dir: &'a Path,
+    compute: &'a str,
     dict: PathBuf,
     eval_bin: PathBuf,
     out: PathBuf,
+    timeout: Duration,
+    /// LM ありで終わったセットの数（0 のまま失敗したら、モデルを読めないとみなして止める）
+    lm_successes: usize,
+    /// 失敗の一覧（最後に終了コードで返す）
+    failures: Vec<String>,
 }
 
 impl Runner<'_> {
-    /// 構成 1 つの未完のセットを測る。`config` が None なら LM なしの基準。
-    fn run_config(
-        &self,
-        name: &str,
-        config: Option<&Config>,
-        sets: &[String],
-    ) -> Result<(), XtaskError> {
-        let dir = self.out.join("res").join(name);
-        fs::create_dir_all(&dir)
-            .map_err(|e| XtaskError(format!("{} を作れません: {e}", dir.display())))?;
-        let conf_path = match config {
-            Some(c) => {
-                let conf_dir = self.out.join("conf");
-                fs::create_dir_all(&conf_dir)
-                    .map_err(|e| XtaskError(format!("{} を作れません: {e}", conf_dir.display())))?;
-                let path = conf_dir.join(format!("{name}.conf"));
-                fs::write(&path, c.ranker_config())
-                    .map_err(|e| XtaskError(format!("{} を書けません: {e}", path.display())))?;
-                Some(path)
-            }
-            None => None,
-        };
-        for set in sets {
-            let cases = dir.join(format!("{set}.tsv"));
-            let done = dir.join(format!("{set}.{DONE_EXT}"));
-            if done.exists() {
-                continue;
-            }
-            println!("==> {name} {set}");
-            let mut command = self.eval_command(
-                &Path::new(SETS_DIR).join(format!("{set}.tsv")),
-                conf_path.as_deref(),
-            );
-            let status = command
-                .arg("--out-cases")
-                .arg(&cases)
-                .stdout(Stdio::null())
-                .stderr(
-                    fs::File::create(dir.join(format!("{set}.err")))
-                        .map_or_else(|_| Stdio::null(), Stdio::from),
-                )
-                .status()
-                .map_err(|e| XtaskError(format!("ikari-eval を起動できません: {e}")))?;
-            let produced = fs::metadata(&cases).is_ok_and(|m| m.len() > 0);
-            if produced {
-                // ikari-eval の終了コードは、ゲート（期待を外した行）でも 0 でないことがある。結果の TSV が出ていれば数える
-                fs::write(&done, "")
-                    .map_err(|e| XtaskError(format!("{} を書けません: {e}", done.display())))?;
-            } else {
-                eprintln!(
-                    "warning: {name} {set} の結果が出ませんでした（{status}）。{set}.err を見てください"
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// `ikari-eval` の呼び出し（LM なしの基準は `conf_path` が None）。結果の出し先は呼ぶ側が足す
     fn eval_command(&self, set_path: &Path, conf_path: Option<&Path>) -> Command {
         let mut command = Command::new(&self.eval_bin);
@@ -588,8 +840,8 @@ impl Runner<'_> {
         if let Some(conf) = conf_path {
             command
                 .arg("--lm")
-                .arg(&self.args.model_dir)
-                .args(["--compute", &self.args.compute])
+                .arg(self.model_dir)
+                .args(["--compute", self.compute])
                 .arg("--ranker-config")
                 .arg(conf)
                 .args([
@@ -602,41 +854,130 @@ impl Runner<'_> {
         command
     }
 
-    /// probe を 1 構成で測る（セットの測定と同じ `ikari-eval` と締め切り。結果は `probe/<構成>.tsv`）
+    /// 1 回の測定。古い結果を消してから測り、終了コードが 0 か 1 で、結果が出ていれば true。
+    /// 標準出力は `<base>.md`、標準エラーは `<base>.err`、結果は `<base>.tsv`。
+    fn measure(
+        &mut self,
+        label: &str,
+        set_path: &Path,
+        conf_path: Option<&Path>,
+        base: &Path,
+    ) -> Result<bool, XtaskError> {
+        // 構成の名前は小数点を含む（a2.0_t6000）ので、`with_extension` ではなく後ろに足す
+        let ext = |e: &str| PathBuf::from(format!("{}.{e}", base.display()));
+        for e in ["tsv", DONE_EXT, "md", "err"] {
+            let _ = fs::remove_file(ext(e));
+        }
+        let open = |e: &str| {
+            fs::File::create(ext(e))
+                .map_err(|err| XtaskError(format!("{} を作れません: {err}", ext(e).display())))
+        };
+        let mut command = self.eval_command(set_path, conf_path);
+        command
+            .arg("--out-cases")
+            .arg(ext("tsv"))
+            .stdout(Stdio::from(open("md")?))
+            .stderr(Stdio::from(open("err")?));
+        let outcome = run_with_timeout(&mut command, self.timeout)
+            .map_err(|e| XtaskError(format!("ikari-eval を起動できません: {e}")))?;
+        let produced = fs::metadata(ext("tsv")).is_ok_and(|m| m.len() > 0);
+        if is_ok(&outcome) && produced {
+            return Ok(true);
+        }
+        let reason = format!(
+            "{label}: {}。{} を見てください",
+            describe(&outcome),
+            ext("err").display()
+        );
+        eprintln!("warning: {reason}");
+        if conf_path.is_some() && self.lm_successes == 0 {
+            return Err(XtaskError(format!(
+                "LM ありの最初の測定が失敗しました。モデルを読めない可能性があるので止めます（{reason}）"
+            )));
+        }
+        self.failures.push(reason);
+        Ok(false)
+    }
+
+    /// 構成 1 つの未完のセットを測る。`config` が None なら LM なしの基準。
+    fn run_config(
+        &mut self,
+        name: &str,
+        config: Option<&Config>,
+        sets: &[String],
+    ) -> Result<(), XtaskError> {
+        let dir = self.out.join("res").join(name);
+        create_dir(&dir)?;
+        let conf_path = match config {
+            Some(c) => Some(self.write_conf(name, c)?),
+            None => None,
+        };
+        for set in sets {
+            let base = dir.join(set);
+            if base.with_extension(DONE_EXT).exists() {
+                continue;
+            }
+            println!("==> {name} {set}");
+            let set_path = Path::new(SETS_DIR).join(format!("{set}.tsv"));
+            if self.measure(
+                &format!("{name} {set}"),
+                &set_path,
+                conf_path.as_deref(),
+                &base,
+            )? {
+                write_file(&base.with_extension(DONE_EXT), "")?;
+                if config.is_some() {
+                    self.lm_successes += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn write_conf(&self, name: &str, config: &Config) -> Result<PathBuf, XtaskError> {
+        let conf_dir = self.out.join("conf");
+        create_dir(&conf_dir)?;
+        let path = conf_dir.join(format!("{name}.conf"));
+        write_file(&path, &config.ranker_config())?;
+        Ok(path)
+    }
+
+    /// probe を 1 構成で測る（セットの測定と同じ `ikari-eval` と締め切り。結果は `probe/<構成>.tsv`、標準エラーは `.err`）
     fn run_probes(
-        &self,
+        &mut self,
         name: &str,
         config: Option<&Config>,
         probes: &[Probe],
     ) -> Result<(), XtaskError> {
         let dir = self.out.join("probe");
-        fs::create_dir_all(&dir)
-            .map_err(|e| XtaskError(format!("{} を作れません: {e}", dir.display())))?;
+        create_dir(&dir)?;
         let set_path = dir.join("probes.tsv");
-        fs::write(&set_path, probe_set(probes))
-            .map_err(|e| XtaskError(format!("{} を書けません: {e}", set_path.display())))?;
-        let conf_path = config.map(|_| self.out.join("conf").join(format!("{name}.conf")));
-        let cases = dir.join(format!("{name}.tsv"));
-        let _ = fs::remove_file(&cases);
+        write_file(&set_path, &probe_set(probes))?;
+        let conf_path = match config {
+            Some(c) => Some(self.write_conf(name, c)?),
+            None => None,
+        };
         println!("==> probe {name}");
-        let status = self
-            .eval_command(&set_path, conf_path.as_deref())
-            .arg("--out-cases")
-            .arg(&cases)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|e| XtaskError(format!("ikari-eval を起動できません: {e}")))?;
-        if !fs::metadata(&cases).is_ok_and(|m| m.len() > 0) {
-            eprintln!("warning: probe {name} の結果が出ませんでした（{status}）");
-        }
+        self.measure(
+            &format!("probe {name}"),
+            &set_path,
+            conf_path.as_deref(),
+            &dir.join(name),
+        )?;
         Ok(())
     }
+}
+
+fn absolute(path: &Path) -> Result<PathBuf, XtaskError> {
+    std::path::absolute(path)
+        .map_err(|e| XtaskError(format!("パスを絶対にできません: {}: {e}", path.display())))
 }
 
 pub fn run(args: Args) -> Result<(), XtaskError> {
     let root = repo_root();
     let configs = parse_configs(&args.configs)?;
+    // 作業ディレクトリが変わっても同じものを指すよう、最初に絶対パスにする
+    let out = absolute(&args.out)?;
     let probes = match &args.probe_file {
         Some(path) => {
             let path = if path.is_absolute() {
@@ -650,37 +991,93 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
         }
         None => None,
     };
-    if !args.report_only && !args.model_dir.is_dir() {
-        return Err(XtaskError(format!(
-            "--model-dir がディレクトリではありません: {}",
-            args.model_dir.display()
-        )));
-    }
-    let dict = args.dict.clone().unwrap_or_else(|| root.join(DEFAULT_DICT));
-    let sets = list_sets(&root, &args.sets, args.skip_carry)?;
-    let out = args.out.clone();
-    fs::create_dir_all(&out)
-        .map_err(|e| XtaskError(format!("{} を作れません: {e}", out.display())))?;
+    let mut order = vec![BASELINE.to_owned()];
+    order.extend(configs.iter().map(Config::name));
 
-    let targets = target_dir(&root).join("release");
-    let runner = Runner {
-        root: &root,
-        args: &args,
-        dict,
-        eval_bin: targets.join(format!("ikari-eval{}", std::env::consts::EXE_SUFFIX)),
-        out: out.clone(),
-    };
+    let mut failures = Vec::new();
     if !args.report_only {
+        let model_dir = absolute(args.model_dir.as_deref().unwrap_or(Path::new("")))?;
+        if !model_dir.is_dir() {
+            return Err(XtaskError(format!(
+                "--model-dir がディレクトリではありません: {}",
+                model_dir.display()
+            )));
+        }
+        let dict = match &args.dict {
+            Some(d) => absolute(d)?,
+            None => root.join(DEFAULT_DICT),
+        };
+        let sets = list_sets(&root.join(SETS_DIR), &args.sets, args.skip_carry)?;
+        create_dir(&out)?;
         build(&root, "ikari-eval")?;
+
+        // 条件を書く。前回と違えば止める（古い結果が混ざらないように）
+        let manifest = build_manifest(&Conditions {
+            root: &root,
+            model_dir: &model_dir,
+            dict: &dict,
+            compute: &args.compute,
+            sets: &sets,
+        })?;
+        let manifest_path = out.join(MANIFEST_FILE);
+        let mut merged = manifest.clone();
+        match fs::read_to_string(&manifest_path) {
+            Ok(text) => {
+                let old = parse_manifest(&text);
+                let conflicts = manifest_conflicts(&old, &manifest);
+                if !conflicts.is_empty() {
+                    return Err(XtaskError(format!(
+                        "{} の測定条件が前回と違います。古い結果が混ざるので止めます。別の --out を使ってください:\n  {}",
+                        out.display(),
+                        conflicts.join("\n  ")
+                    )));
+                }
+                merged.extend(old.into_iter().filter(|(k, _)| !manifest.contains_key(k)));
+            }
+            Err(_) => {
+                let has_results =
+                    fs::read_dir(out.join("res")).is_ok_and(|mut d| d.next().is_some());
+                if has_results {
+                    return Err(XtaskError(format!(
+                        "{} に manifest.txt のない結果があります（古い出力）。別の --out を使ってください（表だけなら --report-only）",
+                        out.display()
+                    )));
+                }
+            }
+        }
+        write_file(&manifest_path, &render_manifest(&merged))?;
+
+        let targets = target_dir(&root).join("release");
+        let res_dir = out.join("res");
+        let existing_lm: usize = configs
+            .iter()
+            .map(|c| read_results(&res_dir, &c.name()).len())
+            .sum();
+        let mut runner = Runner {
+            root: &root,
+            model_dir: &model_dir,
+            compute: &args.compute,
+            dict,
+            eval_bin: targets.join(format!("ikari-eval{}", std::env::consts::EXE_SUFFIX)),
+            out: out.clone(),
+            timeout: Duration::from_secs(args.set_timeout_secs),
+            lm_successes: existing_lm,
+            failures: Vec::new(),
+        };
         runner.run_config(BASELINE, None, &sets)?;
         for config in &configs {
             runner.run_config(&config.name(), Some(config), &sets)?;
         }
+        if let Some(probes) = &probes {
+            runner.run_probes(BASELINE, None, probes)?;
+            for config in &configs {
+                runner.run_probes(&config.name(), Some(config), probes)?;
+            }
+        }
+        failures = runner.failures;
     }
 
     // 集計。summary.tsv は終わったセットから毎回作り直す（再開しても同じ並び）
-    let mut order = vec![BASELINE.to_owned()];
-    order.extend(configs.iter().map(Config::name));
     let res_dir = out.join("res");
     let results: Results = order
         .iter()
@@ -694,52 +1091,70 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             summary.push('\n');
         }
     }
+    create_dir(&out)?;
     let summary_path = out.join("summary.tsv");
-    fs::write(&summary_path, summary)
-        .map_err(|e| XtaskError(format!("{} を書けません: {e}", summary_path.display())))?;
+    write_file(&summary_path, &summary)?;
 
     let mut report = render_comparison(&compare(&order, &results));
     if let Some(probes) = &probes {
-        if !args.report_only {
-            runner.run_probes(BASELINE, None, probes)?;
-            for config in &configs {
-                runner.run_probes(&config.name(), Some(config), probes)?;
-            }
-        }
         let mut ranks = BTreeMap::new();
         for name in &order {
-            let text = fs::read_to_string(out.join("probe").join(format!("{name}.tsv")))
-                .unwrap_or_default();
-            if text.is_empty() {
+            let Ok(text) = fs::read_to_string(out.join("probe").join(format!("{name}.tsv"))) else {
+                if !args.report_only {
+                    failures.push(format!("probe {name}: 結果がありません"));
+                }
                 continue;
-            }
-            for (i, rank) in probe_ranks(&text, probes.len()).into_iter().enumerate() {
-                ranks.insert((name.clone(), i), rank);
+            };
+            match probe_ranks(&text, probes) {
+                Ok(list) => {
+                    for (i, rank) in list.into_iter().enumerate() {
+                        ranks.insert((name.clone(), i), rank);
+                    }
+                }
+                Err(message) => failures.push(format!("probe {name}: {message}")),
             }
         }
         report.push('\n');
         report.push_str(&render_probes(probes, &order, &ranks));
     }
+    if !failures.is_empty() {
+        report.push_str(&format!(
+            "\n## 失敗（{} 件）\n\n{}\n",
+            failures.len(),
+            failures
+                .iter()
+                .map(|f| format!("- {f}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
     let report_path = out.join("report.md");
-    fs::write(&report_path, &report)
-        .map_err(|e| XtaskError(format!("{} を書けません: {e}", report_path.display())))?;
+    write_file(&report_path, &report)?;
     println!("\n{report}");
     println!(
         "summary: {}\nreport: {}",
         summary_path.display(),
         report_path.display()
     );
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(XtaskError(format!(
+            "{} 件の測定が失敗しました（report.md の「失敗」）",
+            failures.len()
+        )))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const CASES_HEADER: &str =
+        "id\tkind\tcontext\treading\texpected\ttop1\trank\tcold_ms\twarm_p99_ms\ttags\tsplit\n";
+
     fn cases(rows: &[(&str, &str)]) -> String {
-        let mut text = String::from(
-            "id\tkind\tcontext\treading\texpected\ttop1\trank\tcold_ms\twarm_p99_ms\ttags\tsplit\n",
-        );
+        let mut text = String::from(CASES_HEADER);
         for (rank, split) in rows {
             text.push_str(&format!(
                 "x\t守る\t\tよみ\t語\t語\t{rank}\t1.0\t1.0\tt\t{split}\n"
@@ -748,13 +1163,11 @@ mod tests {
         text
     }
 
-    fn cases_for_probes(rows: &[(&str, &str)]) -> String {
-        let mut text = String::from(
-            "id\tkind\tcontext\treading\texpected\ttop1\trank\tcold_ms\twarm_p99_ms\ttags\tsplit\n",
-        );
-        for (id, rank) in rows {
+    fn probe_cases(rows: &[(&str, &str, &str, &str, &str)]) -> String {
+        let mut text = String::from(CASES_HEADER);
+        for (id, ctx, reading, expected, rank) in rows {
             text.push_str(&format!(
-                "{id}\t守る\t\tよみ\t語\t語\t{rank}\t1\t1\t\tdev\n"
+                "{id}\t守る\t{ctx}\t{reading}\t{expected}\t語\t{rank}\t1\t1\t\tdev\n"
             ));
         }
         text
@@ -777,10 +1190,20 @@ mod tests {
                 dev_n: 2,
                 dev_top1: 1,
                 test_n: 2,
-                test_top1: 1
+                test_top1: 1,
+                ..Tally::default()
             }
         );
         assert_eq!(tally("header only\n"), Tally::default());
+        // CRLF でも数が変わらない
+        assert_eq!(tally(&cases(&[("1", "dev")]).replace('\n', "\r\n")).top1, 1);
+    }
+
+    #[test]
+    fn lm_line_is_parsed() {
+        let md = "# x\n- LM: 呼び出し 147 / 時間切れ 3 (2.0%) / 遅れて届いた結果の利用 0\n";
+        assert_eq!(parse_lm_line(md), Some((147, 3)));
+        assert_eq!(parse_lm_line("- 構成: lm=x\n"), None);
     }
 
     #[test]
@@ -788,10 +1211,7 @@ mod tests {
         let t = Tally {
             n: 70,
             top1: 66,
-            dev_n: 0,
-            dev_top1: 0,
-            test_n: 0,
-            test_top1: 0,
+            ..Tally::default()
         };
         assert_eq!(
             summary_line("nolm", "address-chain", &t),
@@ -825,12 +1245,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_configs_rejects_bad_input() {
+    fn parse_configs_normalizes_and_rejects_bad_input() {
         assert!(parse_configs("").is_err());
         assert!(parse_configs("a=2.0").is_err());
         assert!(parse_configs("a=x,t=1").is_err());
+        assert!(parse_configs("a=-1,t=1").is_err());
+        assert!(parse_configs("a=nan,t=1").is_err());
+        assert!(parse_configs("a=inf,t=1").is_err());
+        assert!(parse_configs("a=1,t=-5").is_err());
+        assert!(parse_configs("a=1,t=0").is_err());
         assert!(parse_configs("b=1,t=1").is_err());
         assert!(parse_configs("a=1,t=1;a=1,t=1").is_err());
+        // a=2 と a=2.0 は同じ構成
+        assert!(parse_configs("a=2,t=6000;a=2.0,t=6000").is_err());
+        assert_eq!(parse_configs("a=2,t=6000").unwrap()[0].name(), "a2.0_t6000");
         assert_eq!(parse_configs(" a=1 , t=2 ; ").unwrap().len(), 1);
     }
 
@@ -842,7 +1270,12 @@ mod tests {
             dev_top1,
             test_n: 4,
             test_top1: top1 - dev_top1,
+            ..Tally::default()
         }
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
     }
 
     #[test]
@@ -857,27 +1290,65 @@ mod tests {
             ]),
         );
         // c は a1 では未実行 → 共通は a と b
+        let mut slow = t(6, 4);
+        slow.lm_calls = 100;
+        slow.lm_timeouts = 5;
         results.insert(
             "a1".into(),
-            BTreeMap::from([("a".into(), t(6, 4)), ("b".into(), t(8, 5))]),
+            BTreeMap::from([("a".into(), slow), ("b".into(), t(8, 5))]),
         );
         results.insert("a2".into(), BTreeMap::new());
-        let order: Vec<String> = ["nolm", "a1", "a2"].iter().map(|s| s.to_string()).collect();
-        let c = compare(&order, &results);
+        let c = compare(&names(&["nolm", "a1", "a2"]), &results);
         assert_eq!(c.common, ["a", "b"]);
         assert_eq!(c.empty, ["a2"]);
+        assert_eq!(c.uneven, ["c"]);
         let a1 = &c.rows[1];
         assert_eq!(
             (a1.total.top1, a1.diff, a1.improved, a1.worsened),
-            (14, 1, 3, 2)
+            (14, Some(1), Some(3), Some(2))
         );
         assert_eq!(a1.worst, [("a".to_owned(), -2)]);
-        assert_eq!(c.rows[0].diff, 0);
+        assert_eq!(c.rows[0].diff, Some(0));
         let md = render_comparison(&c);
         assert!(md.contains("共通の 2 セット"));
         assert!(md.contains("| a1 | 14 / 20 | +1 |"));
+        assert!(md.contains("| 100 | 5 (5.0%) |"));
+        assert!(md.contains("注意: a1 は LM の時間切れが 5.0%"));
+        assert!(!md.contains("注意: nolm"));
         assert!(md.contains("- a1: a (-2)"));
-        assert!(md.contains("比べから外した構成: a2"));
+        assert!(md.contains("結果がないので比べから外した構成: a2"));
+        assert!(md.contains("全構成には揃っていないので比べから外したセット: c"));
+    }
+
+    #[test]
+    fn compare_without_baseline_shows_dashes() {
+        let results = Results::from([("x".into(), BTreeMap::from([("a".into(), t(5, 3))]))]);
+        let c = compare(&names(&["nolm", "x"]), &results);
+        assert!(c.no_baseline);
+        assert_eq!(c.rows[0].diff, None);
+        let md = render_comparison(&c);
+        assert!(md.contains("| x | 5 / 10 | - |"));
+        assert!(md.contains("差は出せません"));
+    }
+
+    #[test]
+    fn compare_drops_sets_with_different_n() {
+        let mut other = t(5, 3);
+        other.n = 11;
+        let results = Results::from([
+            (
+                "nolm".into(),
+                BTreeMap::from([("a".into(), t(5, 3)), ("b".into(), t(5, 3))]),
+            ),
+            (
+                "x".into(),
+                BTreeMap::from([("a".into(), other), ("b".into(), t(6, 3))]),
+            ),
+        ]);
+        let c = compare(&names(&["nolm", "x"]), &results);
+        assert_eq!(c.common, ["b"]);
+        assert_eq!(c.mismatched, ["a"]);
+        assert!(render_comparison(&c).contains("n が違うので比べから外したセット: a"));
     }
 
     #[test]
@@ -892,7 +1363,7 @@ mod tests {
             lm.insert((*name).to_owned(), t(8 - (i as u32 % 4), 4));
         }
         let results = Results::from([("nolm".into(), base), ("x".into(), lm)]);
-        let c = compare(&["nolm".into(), "x".into()], &results);
+        let c = compare(&names(&["nolm", "x"]), &results);
         let worst = &c.rows[1].worst;
         assert_eq!(worst.len(), WORST_SETS_SHOWN);
         assert!(worst.windows(2).all(|w| w[0].1 <= w[1].1));
@@ -909,11 +1380,30 @@ mod tests {
         assert_eq!(probes[1].context, "調べものを");
         assert!(parse_probes("a\tb\tc\n").is_err());
         assert!(parse_probes("a\tb\t\t期待\n").is_err());
+        assert!(parse_probes("a\t\tよみ\tあ|い\n").is_err());
+        // CRLF のファイルでも読める
+        assert_eq!(parse_probes(&text.replace('\n', "\r\n")).unwrap(), probes);
         let set = probe_set(&probes);
         assert!(set.contains("p1\t守る\t\t\t調べものを\tはじめて\t始めて\thajimete\n"));
-        let cases = cases_for_probes(&[("p0", "3"), ("p1", "")]);
-        assert_eq!(probe_ranks(&cases, 2), [Some(3), None]);
-        assert_eq!(probe_ranks("", 2), [None, None]);
+        let ok = probe_cases(&[
+            ("p0", "", "さいこうする", "再考する", "3"),
+            ("p1", "調べものを", "はじめて", "始めて", ""),
+        ]);
+        assert_eq!(probe_ranks(&ok, &probes).unwrap(), [Some(3), None]);
+        // 古い結果（読みが違う、行が足りない、知らない id）は誤り
+        let stale = probe_cases(&[
+            ("p0", "", "さいこう", "再考する", "3"),
+            ("p1", "調べものを", "はじめて", "始めて", "1"),
+        ]);
+        assert!(probe_ranks(&stale, &probes).is_err());
+        assert!(
+            probe_ranks(
+                &probe_cases(&[("p0", "", "さいこうする", "再考する", "3")]),
+                &probes
+            )
+            .is_err()
+        );
+        assert!(probe_ranks(&probe_cases(&[("p9", "", "x", "y", "1")]), &probes).is_err());
         let ranks = BTreeMap::from([
             (("nolm".to_owned(), 0), Some(3)),
             (("nolm".to_owned(), 1), None),
@@ -924,32 +1414,108 @@ mod tests {
     }
 
     #[test]
-    fn read_results_uses_only_done_sets() {
+    fn measure_paths_keep_the_dot_in_config_names() {
+        // 回帰: `with_extension` だと a2.0_t6000.tsv が a2.tsv になる
+        let base = Path::new("/x/probe/a2.0_t6000");
+        assert_eq!(
+            PathBuf::from(format!("{}.{}", base.display(), "tsv")),
+            Path::new("/x/probe/a2.0_t6000.tsv")
+        );
+    }
+
+    #[test]
+    fn manifest_roundtrip_and_conflicts() {
+        let old = Manifest::from([
+            ("model_sha256".to_owned(), "aaa".to_owned()),
+            ("info.model_dir".to_owned(), "/old".to_owned()),
+            ("set.a".to_owned(), "1".to_owned()),
+        ]);
+        assert_eq!(parse_manifest(&render_manifest(&old)), old);
+        // パスの違い（info.）と、セットが増えるのはよい
+        let same = Manifest::from([
+            ("model_sha256".to_owned(), "aaa".to_owned()),
+            ("info.model_dir".to_owned(), "/new".to_owned()),
+            ("set.a".to_owned(), "1".to_owned()),
+            ("set.b".to_owned(), "2".to_owned()),
+        ]);
+        assert!(manifest_conflicts(&old, &same).is_empty());
+        // モデルの中身やセットの中身が違えば止める
+        let changed = Manifest::from([
+            ("model_sha256".to_owned(), "bbb".to_owned()),
+            ("set.a".to_owned(), "9".to_owned()),
+        ]);
+        let conflicts = manifest_conflicts(&old, &changed);
+        assert_eq!(conflicts.len(), 2);
+        assert!(conflicts[0].contains("model_sha256"));
+    }
+
+    #[test]
+    fn hash_tree_depends_on_content_and_names() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("sub")).unwrap();
+        fs::write(dir.path().join("sub/f"), "x").unwrap();
+        let before = hash_tree(dir.path()).unwrap();
+        assert_eq!(hash_tree(dir.path()).unwrap(), before);
+        fs::write(dir.path().join("sub/f"), "y").unwrap();
+        assert_ne!(hash_tree(dir.path()).unwrap(), before);
+    }
+
+    #[test]
+    fn read_results_uses_only_done_sets_and_lm_stats() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("a1");
         fs::create_dir_all(&cfg).unwrap();
         fs::write(cfg.join("s1.tsv"), cases(&[("1", "dev"), ("3", "test")])).unwrap();
         fs::write(cfg.join("s1.done"), "").unwrap();
+        fs::write(
+            cfg.join("s1.md"),
+            "- LM: 呼び出し 10 / 時間切れ 2 (20.0%) / 遅れて届いた結果の利用 0\n",
+        )
+        .unwrap();
         fs::write(cfg.join("s2.tsv"), cases(&[("1", "dev")])).unwrap();
         let map = read_results(dir.path(), "a1");
         assert_eq!(map.keys().collect::<Vec<_>>(), ["s1"]);
         assert_eq!(map["s1"].top1, 1);
+        assert_eq!((map["s1"].lm_calls, map["s1"].lm_timeouts), (10, 2));
         assert!(read_results(dir.path(), "missing").is_empty());
     }
 
     #[test]
     fn list_sets_filters() {
-        let root = repo_root();
-        let all = list_sets(&root, &[], false).unwrap();
-        assert!(all.contains(&"weekday".to_owned()));
-        assert!(!all.contains(&EXCLUDED_SET.to_owned()));
-        assert!(all.iter().any(|s| s.starts_with(CARRY_PREFIX)));
-        let no_carry = list_sets(&root, &[], true).unwrap();
-        assert!(!no_carry.iter().any(|s| s.starts_with(CARRY_PREFIX)));
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["weekday", "verbs", "segments", "carry-chat"] {
+            fs::write(dir.path().join(format!("{name}.tsv")), "").unwrap();
+        }
+        fs::write(dir.path().join("README.md"), "").unwrap();
+        let all = list_sets(dir.path(), &[], false).unwrap();
+        assert_eq!(all, ["carry-chat", "verbs", "weekday"]);
         assert_eq!(
-            list_sets(&root, &["weekday".to_owned()], false).unwrap(),
+            list_sets(dir.path(), &[], true).unwrap(),
+            ["verbs", "weekday"]
+        );
+        assert_eq!(
+            list_sets(dir.path(), &names(&["weekday"]), false).unwrap(),
             ["weekday"]
         );
-        assert!(list_sets(&root, &["nonexistent".to_owned()], false).is_err());
+        assert!(list_sets(dir.path(), &names(&["segments"]), false).is_err());
+        assert!(list_sets(dir.path(), &names(&["nonexistent"]), false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_kills_the_child_and_exit_codes_are_judged() {
+        let mut sleeper = Command::new("sleep");
+        sleeper.arg("30");
+        let started = Instant::now();
+        let outcome = run_with_timeout(&mut sleeper, Duration::from_millis(300)).unwrap();
+        assert!(matches!(outcome, Outcome::TimedOut));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(!is_ok(&outcome));
+        for (code, ok) in [(0, true), (1, true), (2, false), (137, false)] {
+            let mut sh = Command::new("sh");
+            sh.args(["-c", &format!("exit {code}")]);
+            let outcome = run_with_timeout(&mut sh, Duration::from_secs(10)).unwrap();
+            assert_eq!(is_ok(&outcome), ok, "exit {code}");
+        }
     }
 }
