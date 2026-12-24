@@ -16,6 +16,7 @@ use crate::XtaskError;
 pub(crate) mod fetch;
 pub(crate) mod pack;
 pub(crate) mod stage;
+pub(crate) mod sweep;
 pub(crate) mod ustar;
 
 /// ikari-reranker のアーカイブと束への配置
@@ -58,6 +59,8 @@ enum Command {
         #[arg(long)]
         id: Option<String>,
     },
+    /// 新しいモデルの測定（M6 の掃引、回帰の目印の語、比較の表。ADR 0089 §11。docs/model-sweep.md）
+    Sweep(sweep::Args),
 }
 
 pub fn run(args: Args) -> Result<(), XtaskError> {
@@ -81,6 +84,7 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             }
             Ok(())
         }
+        Command::Sweep(args) => sweep::run(args),
     }
 }
 
