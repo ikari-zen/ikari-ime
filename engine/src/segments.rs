@@ -42,6 +42,8 @@ pub(crate) trait SegConv: Send {
         left: &[ikari_core::SegmentChoice],
         deadline: Option<Instant>,
     ) -> Result<Option<Chunk>, SegmentError>;
+    /// 文節 `seg` の列を捨てる（まだ返していないものだけ。次に開くときに作り直す）
+    fn discard_list(&mut self, seg: usize);
     fn origin(&self) -> SegmentedOrigin;
     /// 確定（ADR 0006 §6.1）。学習の事象は変えた文節ごとと読み全体。secure なら空
     fn commit(&self, choices: &[ikari_core::SegmentChoice]) -> Result<SegmentCommit, SegmentError>;
@@ -127,6 +129,10 @@ impl SegConv for RealSeg {
                 candidates: page.candidates.to_vec(),
                 has_next: page.has_next,
             }))
+    }
+
+    fn discard_list(&mut self, seg: usize) {
+        self.seg.discard_list(seg);
     }
 
     fn origin(&self) -> SegmentedOrigin {
@@ -236,6 +242,19 @@ impl SegEntry {
         self.seg.remove(first, count).map_err(fail_of)?;
         self.lists.drain(first..first + count);
         Ok(())
+    }
+
+    /// 文節 `seg` の列をまだ作り始めていないか
+    fn is_unmade(&self, seg: usize) -> bool {
+        self.lists.get(seg).is_some_and(|l| l.next_chunk == 0)
+    }
+
+    /// 文節 `seg` の列を捨てて、作り始める前に戻す。まだ返していない列にだけ使う
+    fn discard_list(&mut self, seg: usize) {
+        if let Some(list) = self.lists.get_mut(seg) {
+            *list = SegList::default();
+            self.seg.discard_list(seg);
+        }
     }
 
     /// 文節 `seg` の生成済みの列を、少なくとも `need` 件まで（作れる限り）伸ばす
@@ -656,8 +675,14 @@ impl crate::Inner {
             // 左の選択は、返した時点の 0 番（表示している表記）。殻が選び直す前に作るので
             let left = vec![ikari_core::SegmentChoice::Candidate(0); seg];
             let deadline = Instant::now() + self.lm_budget.max;
+            let unmade = entry.is_unmade(seg);
             let built = entry.segment_page(seg, 0, job.page_size, &left, Some(deadline));
             job.ctl.building.store(NOT_BUILDING, Ordering::Release);
+            // 作っている途中で止められた列は、LM なしの順のことがある。ここで作り始めた（まだ誰にも返して
+            // いない）ものは捨てて、次に開くときか、出し直した先読みで作り直す
+            if unmade && job.ctl.is_cancelled() {
+                entry.discard_list(seg);
+            }
             if built.is_err() {
                 return;
             }

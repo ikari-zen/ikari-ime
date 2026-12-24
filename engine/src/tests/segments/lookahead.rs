@@ -218,17 +218,22 @@ fn moving_to_another_segment_stops_the_lookahead_and_then_resumes_it() {
         started.elapsed()
     );
     assert_eq!(page.candidates[0].surface, mock_surface("し", 0));
-    // 止めた先読みは改めて依頼され、作ってある文節は作り直さない
+    // 止めた先読みは改めて依頼される。返した文節 2 は作り直さず、止めたとき LM なしで作りかけた文節 1 は
+    // 捨てて、LM つきで作り直す
     seam.set_delay(Duration::ZERO);
     wait_until(|| e.inner.lookahead.is_idle(sk(1)));
-    let made_once = |seg| {
+    let made = |seg| {
         chunk_calls(&seam, seg)
             .iter()
             .filter(|c| c.index == 0)
             .count()
     };
-    assert_eq!(made_once(1), 1);
-    assert_eq!(made_once(2), 1);
+    assert_eq!(made(1), 2);
+    assert!(
+        chunk_calls(&seam, 1).iter().all(|c| !c.without_waiting()),
+        "only the lookahead made segment 1"
+    );
+    assert_eq!(made(2), 1);
 }
 
 #[test]

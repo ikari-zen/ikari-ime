@@ -310,6 +310,10 @@ impl SegConv for MockSeg {
         }))
     }
 
+    fn discard_list(&mut self, seg: usize) {
+        self.lists[seg] = None;
+    }
+
     fn origin(&self) -> SegmentedOrigin {
         self.origin
     }
