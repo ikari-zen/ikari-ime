@@ -54,8 +54,11 @@ stage_bundled_data() { # <data のディレクトリ> <dest> <一覧>
     cp "$src/build/dict/$file" "$dest/dict/$file"
   done
   cp "$src/raw/zenz/$model" "$dest/models/$model"
-  if [[ -f "$BUNDLED_NOTICE_DIR/NOTICE.txt" ]]; then cp "$BUNDLED_NOTICE_DIR/NOTICE.txt" "$dest/NOTICE.txt"; fi
-  if [[ -d "$BUNDLED_NOTICE_DIR/licenses" ]]; then cp -R "$BUNDLED_NOTICE_DIR/licenses" "$dest/licenses"; fi
+  # 表示と許諾文は配布の条件。無いまま配る物ができないよう、無ければ止める
+  [[ -f "$BUNDLED_NOTICE_DIR/NOTICE.txt" ]] || die "同梱データの NOTICE.txt がありません: $BUNDLED_NOTICE_DIR/NOTICE.txt"
+  [[ -n "$(find "$BUNDLED_NOTICE_DIR/licenses" -type f 2>/dev/null | head -n 1)" ]] || die "同梱データの許諾文（licenses/）がありません: $BUNDLED_NOTICE_DIR/licenses"
+  cp "$BUNDLED_NOTICE_DIR/NOTICE.txt" "$dest/NOTICE.txt"
+  cp -R "$BUNDLED_NOTICE_DIR/licenses" "$dest/licenses"
 
   # 一覧は、元のファイルから数える（コピーの壊れも見つかる）。置いた物は、元のファイルと同じ相対パスで並べる
   : >"$list"
