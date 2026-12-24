@@ -6,6 +6,7 @@
 
 pub mod ab;
 pub mod ajimee;
+pub mod align;
 pub mod boundary;
 pub mod carry;
 pub mod compare;
@@ -17,6 +18,7 @@ pub mod reach;
 pub mod reading;
 pub mod replay;
 pub mod report;
+pub mod resolve_keys;
 pub mod rss;
 pub mod run;
 pub mod scenario;

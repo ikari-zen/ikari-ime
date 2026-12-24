@@ -60,6 +60,20 @@ pub fn build(
     Ok((ranker, handle))
 }
 
+/// `LmScorer`（`LmLoader` 経由）から `LmParts` を組み立てる（ADR 0088 §6.2。feature `dev-knobs` だけ）。
+/// `Reuse.lm` に渡すと、モデルを読み直さずにこの部品を使う。`ZenzHandle` は外から作れないので、この関数を通せば
+/// `LmParts` の中の `Ranker` は常に ikari の `ZenzRanker` になる。人工の遅延の包みも `build` と同じに掛ける
+#[cfg(feature = "dev-knobs")]
+pub fn parts_from_scorer(loader: LmLoader, cfg: ZenzConfig, input: ikari_lm::LmInput) -> LmParts {
+    let loader = ikari_lm::delay::DelayedScorer::wrap_loader(loader, cfg.debug_infer);
+    let ranker = Arc::new(ZenzRanker::with_input(loader, cfg, input));
+    let handle = Arc::new(ZenzHandle {
+        ranker: Arc::clone(&ranker),
+        host: None,
+    });
+    (ranker, handle)
+}
+
 #[cfg(feature = "lm")]
 fn in_process_loader(path: &Path, gpu: bool) -> Result<LmLoader, StackError> {
     Ok(ikari_lm::LlamaScorer::loader_with(path, gpu))

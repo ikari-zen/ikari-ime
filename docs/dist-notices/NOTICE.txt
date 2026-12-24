@@ -25,7 +25,7 @@ ikari-ime 本体のソースコード・バイナリ（Apache License 2.0）と�
   - 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja
   - 条文: https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt
 - 組み込み元と各表示:
-  1) SudachiDict Full（small_lex / core_lex / notcore_lex、20260723）
+  1) SudachiDict Full（small_lex / core_lex / notcore_lex、20261015）
      - ライセンス: Apache License 2.0（licenses/APACHE-2.0.txt）
      - 著作権: Copyright (c) 2017-2023 Works Applications Co., Ltd.
      - 出典: http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw/
@@ -57,7 +57,7 @@ ikari-ime 本体のソースコード・バイナリ（Apache License 2.0）と�
 - ライセンス: Apache License 2.0（licenses/APACHE-2.0.txt）
   （UniDic 由来の表示を含む: licenses/SUDACHIDICT-LEGAL.txt）
 - 著作権: Copyright (c) 2017-2023 Works Applications Co., Ltd.
-- 出典: SudachiDict Full 20260723（matrix.def）
+- 出典: SudachiDict Full 20261015（matrix.def）
   http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw/
 - 加工: コスト調整およびバイナリ形式への変換
 
