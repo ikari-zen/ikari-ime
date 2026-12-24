@@ -37,16 +37,24 @@ pub fn is_provisional(model: &ModelSpec) -> bool {
 
 /// `dir` が表と完全に合っているか（ファイルの並びと、ファイルごとの大きさと sha256。余分なファイルがあれば合わない）
 pub fn is_present(model: &ModelSpec, dir: &Path) -> bool {
+    files_present(model.files.iter(), dir)
+}
+
+/// `dir` の中身が `files` と完全に合っているか（[`is_present`] の本体。`files` は表の並び）
+pub(crate) fn files_present<'a>(
+    files: impl Iterator<Item = &'a ikari_resource::ModelFile> + Clone,
+    dir: &Path,
+) -> bool {
     let mut found = Vec::new();
     if collect(dir, "", &mut found).is_err() {
         return false;
     }
     found.sort();
-    let want: Vec<&str> = model.files.iter().map(|f| f.path).collect();
+    let want: Vec<&str> = files.clone().map(|f| f.path).collect();
     if found != want {
         return false;
     }
-    model.files.iter().all(|f| {
+    files.into_iter().all(|f| {
         let path = dir.join(f.path);
         std::fs::metadata(&path).is_ok_and(|m| m.len() == f.size)
             && sha256_file(&path).is_ok_and(|got| got == f.sha256)

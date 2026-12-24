@@ -1,10 +1,14 @@
 //! `cargo xtask model stage`（ADR 0089 §7、§17 の `build.sh` の変更）。データの場所のモデルを表と照らし、
 //! 束の `Resources/models/<ID>/` へ 1 回だけ写す（写し直すと Core ML のコンパイルの結果が使われない。ADR 0089 §7）。
 //! 表に無いファイルがあれば止める。
+//!
+//! 表の値が暫定（[`PROVISIONAL_SHA256`]）のファイル（`pack` の前の表示と出どころの 4 ファイル）は、照らせないので
+//! 写さず、無くてよい（警告を出す。開発の束だけ。配る物は `scan-product` の表との照合と、取得の暫定の拒否で止まる）。
 
 use std::path::{Path, PathBuf};
 
-use ikari_resource::{MODELS, ModelFormat, ModelSpec, model_by_id};
+use ikari_resource::models::PROVISIONAL_SHA256;
+use ikari_resource::{MODELS, ModelFile, ModelFormat, ModelSpec, model_by_id};
 
 use super::fetch;
 use crate::XtaskError;
@@ -36,6 +40,19 @@ pub fn stage(model: &'static ModelSpec, data: &Path, dest: &Path) -> Result<Path
     if model.format != ModelFormat::CoreMlReranker {
         return Err(err(format!("{}: reranker の行ではありません", model.id)));
     }
+    let skipped: Vec<&str> = model
+        .files
+        .iter()
+        .filter(|f| f.sha256 == PROVISIONAL_SHA256)
+        .map(|f| f.path)
+        .collect();
+    if !skipped.is_empty() {
+        eprintln!(
+            "warning: {}: 表の値が暫定のファイルは写しません（開発の束だけ）: {}",
+            model.id,
+            skipped.join(", ")
+        );
+    }
     let src = fetch::model_dir(model, data);
     if !src.is_dir() {
         return Err(err(format!(
@@ -43,14 +60,14 @@ pub fn stage(model: &'static ModelSpec, data: &Path, dest: &Path) -> Result<Path
             src.display()
         )));
     }
-    if !fetch::is_present(model, &src) {
+    if !fetch::files_present(stage_files(model), &src) {
         return Err(err(format!(
             "{} が表と合いません（足りない・多い・中身が違う）。取り直してください",
             src.display()
         )));
     }
     let target = dest.join(model.id);
-    if fetch::is_present(model, &target) {
+    if fetch::files_present(stage_files(model), &target) {
         return Ok(target);
     }
     std::fs::create_dir_all(dest).map_err(|e| err(format!("{}: {e}", dest.display())))?;
@@ -69,7 +86,7 @@ fn copy_verified(
     target: &Path,
 ) -> Result<(), XtaskError> {
     let _ = std::fs::remove_dir_all(tmp);
-    for f in model.files {
+    for f in stage_files(model) {
         let to = tmp.join(f.path);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)
@@ -77,13 +94,21 @@ fn copy_verified(
         }
         std::fs::copy(src.join(f.path), &to).map_err(|e| err(format!("{}: {e}", to.display())))?;
     }
-    if !fetch::is_present(model, tmp) {
+    if !fetch::files_present(stage_files(model), tmp) {
         return Err(err("写した物が表と合いません"));
     }
     if target.exists() {
         std::fs::remove_dir_all(target).map_err(|e| err(format!("{}: {e}", target.display())))?;
     }
     std::fs::rename(tmp, target).map_err(|e| err(format!("{}: {e}", target.display())))
+}
+
+/// 写して照らすファイル（表の値が暫定でない物。表の並び）
+fn stage_files(model: &ModelSpec) -> impl Iterator<Item = &ModelFile> + Clone {
+    model
+        .files
+        .iter()
+        .filter(|f| f.sha256 != PROVISIONAL_SHA256)
 }
 
 fn err(message: impl Into<String>) -> XtaskError {
@@ -194,5 +219,29 @@ mod tests {
         assert!(!dest.join(row.id).join("old.txt").exists());
         assert!(fetch::is_present(row, &dest.join(row.id)));
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1);
+    }
+
+    /// 表の値が暫定のファイルは、元に無くてよく、写さない（開発の束。モジュールの説明）
+    #[test]
+    fn provisional_files_are_not_required_nor_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, dest) = (dir.path().join("data"), dir.path().join("dest"));
+        let row = fake_row(&FILES);
+        let mut files = row.files.to_vec();
+        files.push(ModelFile {
+            path: "z-notice.txt",
+            sha256: PROVISIONAL_SHA256,
+            size: 1,
+        });
+        let row: &'static ModelSpec = Box::leak(Box::new(ModelSpec {
+            files: Box::leak(files.into_boxed_slice()),
+            ..*row
+        }));
+        put_source(&data, row);
+        let target = stage(row, &data, &dest).unwrap();
+        assert!(target.join("a.txt").is_file());
+        assert!(!target.join("z-notice.txt").exists());
+        // 束の照合（scan-product）は表の全部で見るので、開発の束は合わない
+        assert!(!fetch::is_present(row, &target));
     }
 }
