@@ -24,6 +24,10 @@ pub fn build(
     if let Some(spec) = isolation.preset {
         return build_preset(spec, kv, host, isolation);
     }
+    // ikari-reranker のモデルのディレクトリ（評価と CLI の `--lm`。ADR 0089 §8.7）は同じプロセスで読む
+    if host.is_none() && path.is_dir() {
+        return build_reranker_in_process(path, kv);
+    }
     if host.is_none() && !cfg!(feature = "lm-zenz") {
         return Err(StackError::LmNotBuilt);
     }
@@ -133,6 +137,51 @@ fn build_preset(
     Ok((ranker, handle))
 }
 
+/// 同じプロセスで ikari-reranker を読む（feature `lm-reranker`、macOS だけ）。表の行はディレクトリの名前（表の ID）で
+/// 引き、無ければ表の reranker の行（入出力の版は読み込みで照らす）
+fn build_reranker_in_process(
+    dir: &Path,
+    kv: &BTreeMap<String, String>,
+) -> Result<LmParts, StackError> {
+    #[cfg(all(feature = "lm-reranker", target_vendor = "apple"))]
+    {
+        use ikari_resource::models::{RERANKER_130M_R1_ID, model_by_id};
+        let spec = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(model_by_id)
+            .filter(|s| matches!(s.profile, ModelProfileKind::Reranker(_)))
+            .or_else(|| model_by_id(RERANKER_130M_R1_ID))
+            .ok_or_else(|| StackError::Open("LM: no reranker row in the model table".into()))?;
+        let ModelProfileKind::Reranker(profile) = spec.profile else {
+            return Err(StackError::Open("LM: not a reranker row".into()));
+        };
+        let mut cfg = LmRankerConfig::from_kv(kv).map_err(|e| config_err("lm", e))?;
+        apply_reranker_profile(&mut cfg, &profile, kv);
+        let compute = kv
+            .get(lm_keys::COMPUTE)
+            .and_then(|w| ComputeUnits::from_word(w))
+            .unwrap_or(PRESET_DEFAULT_COMPUTE);
+        let loader = ikari_lm::reranker::in_process_loader(spec, dir.to_path_buf(), compute);
+        #[cfg(feature = "dev-knobs")]
+        let loader = ikari_lm::delay::DelayedScorer::wrap_loader(loader, cfg.debug_infer);
+        let ranker = Arc::new(LmRanker::with_input(loader, cfg, LmInput::Raw));
+        let handle = Arc::new(LmWorkerHandle {
+            ranker: Arc::clone(&ranker),
+            host: None,
+        });
+        Ok((ranker, handle))
+    }
+    #[cfg(not(all(feature = "lm-reranker", target_vendor = "apple")))]
+    {
+        let _ = (dir, kv);
+        Err(StackError::Open(
+            "LM: this build has no ikari-reranker (build with the `lm-reranker` feature on macOS)"
+                .into(),
+        ))
+    }
+}
+
 /// 表の reranker の行の値を、設定（`lm.*`）で指定されていない欄に入れる。候補の数は reranker の上限を超えない
 fn apply_reranker_profile(
     cfg: &mut LmRankerConfig,
@@ -222,6 +271,10 @@ impl LmHandle for LmWorkerHandle {
         if let Some(host) = &self.host {
             host.reset();
         }
+    }
+
+    fn full_load(&self) -> Option<crate::LmFullLoad> {
+        self.host.as_ref().and_then(|h| h.full_load())
     }
 }
 

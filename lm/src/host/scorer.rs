@@ -178,6 +178,44 @@ pub struct HostHealth {
     /// 檻役が写しを用意できないと答えた（`CageReply::ModelUnavailable`）。装置を替えても直らないので、
     /// 試し直さずに諦める（§8.3 の作り直しの時まで）
     model_unavailable: AtomicBool,
+    /// 表のモデルの子の、全部の形の読み込みの決着（[`FullLoad`]）。数と、最後の決着の語の番号と、起動からの時間
+    full_loads: AtomicU64,
+    last_full_load: AtomicU8,
+    last_full_load_micros: AtomicU64,
+}
+
+/// 表のモデルの子の、全部の形（L まで）の読み込みの決着（自己診断のログの `lm_full_load`。ADR 0089 §8.3 の (2)）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FullLoadOutcome {
+    /// `Loaded` が届いた
+    Loaded,
+    /// `Failed { id: 0, kind: Load }` が届いた
+    Failed,
+    /// 全部の読み込みの締め切りを越えた
+    Deadline,
+}
+
+impl FullLoadOutcome {
+    const ALL: [FullLoadOutcome; 3] = [Self::Loaded, Self::Failed, Self::Deadline];
+
+    /// ログの固定の語
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Loaded => "loaded",
+            Self::Failed => "failed",
+            Self::Deadline => "deadline",
+        }
+    }
+}
+
+/// 最後の決着（[`HostHealth::full_load`]）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FullLoad {
+    /// 決着の通し番号（1 から。変わったら新しい決着）
+    pub seq: u64,
+    pub outcome: FullLoadOutcome,
+    /// 子の起動から決着までの時間（マイクロ秒。締め切りのときは、越えたと気づいた時点）
+    pub micros: u64,
 }
 
 impl HostHealth {
@@ -194,7 +232,40 @@ impl HostHealth {
             no_cage: AtomicBool::new(false),
             load_failures: AtomicU32::new(0),
             model_unavailable: AtomicBool::new(false),
+            full_loads: AtomicU64::new(0),
+            last_full_load: AtomicU8::new(0),
+            last_full_load_micros: AtomicU64::new(0),
         }
+    }
+
+    /// 表のモデルの子の、最後の全部の読み込みの決着（無ければ None。zenz の子は記録しない）
+    pub fn full_load(&self) -> Option<FullLoad> {
+        let seq = self.full_loads.load(Ordering::Acquire);
+        if seq == 0 {
+            return None;
+        }
+        let outcome =
+            *FullLoadOutcome::ALL.get(usize::from(self.last_full_load.load(Ordering::Acquire)))?;
+        Some(FullLoad {
+            seq,
+            outcome,
+            micros: self.last_full_load_micros.load(Ordering::Acquire),
+        })
+    }
+
+    /// 決着を記録する（LM のワーカーのスレッドだけが呼ぶ。読み手は数の変化で新しい決着を知る）
+    fn record_full_load(&self, outcome: FullLoadOutcome, since_spawn: Duration) {
+        let index = FullLoadOutcome::ALL
+            .iter()
+            .position(|o| *o == outcome)
+            .and_then(|i| u8::try_from(i).ok())
+            .unwrap_or(0);
+        self.last_full_load.store(index, Ordering::Release);
+        self.last_full_load_micros.store(
+            u64::try_from(since_spawn.as_micros()).unwrap_or(u64::MAX),
+            Ordering::Release,
+        );
+        self.full_loads.fetch_add(1, Ordering::AcqRel);
     }
 
     /// 檻役の口が無くて、子を起動しなかった状態か（口が届けば戻る）
@@ -586,6 +657,8 @@ struct HostScorer {
     /// 子の採点の失敗（`Failed { kind: Inference }`）を、子の失敗に数える（表のモデルの子。Core ML の誤りや
     /// 有限でない点は壊れたモデルか装置の印。ADR 0089 §8.2 の 5）。zenz の子は数えない（今までどおり）
     counts_inference_failures: bool,
+    /// 子を起こした時刻（全部の読み込みの決着の時間を測る）
+    spawned_at: Instant,
     /// 生の入力（`ScoreInput::Raw`）で送る左文脈の末尾の文字数（表の reranker の `left_send_chars`。ADR 0089 §8.2 の 1）。
     /// None は生の入力を受けない子（zenz）
     raw_left_chars: Option<usize>,
@@ -686,6 +759,7 @@ impl HostScorer {
                     request_deadline: spec.limits.request_deadline,
                     full_load_until: Some(spawned_at + spec.limits.full_load_deadline),
                     counts_inference_failures: matches!(spec.model, HostModel::Preset(_)),
+                    spawned_at,
                     raw_left_chars: raw_left_chars(&spec.model),
                     next_id: 0,
                     abandoned: HashSet::new(),
@@ -716,10 +790,19 @@ impl HostScorer {
 
     /// 後の形の読み込みの失敗（知らせ、または全部の読み込みの締め切りを越えた。ADR 0089 §8.3 の (2)）:
     /// 子を起こし直し、採点の成功で戻らない数に数える。この変換は LM なし
-    fn later_load_failed(&mut self) -> LmError {
+    fn later_load_failed(&mut self, outcome: FullLoadOutcome) -> LmError {
+        self.note_full_load(outcome);
         self.drop_child();
         self.health.record_load_failure();
         LmError::Inference("lm host: later load failed".to_owned())
+    }
+
+    /// 全部の読み込みの決着を記録する（表のモデルの子だけ。締め切りを止める）
+    fn note_full_load(&mut self, outcome: FullLoadOutcome) {
+        if self.full_load_until.take().is_some() && self.counts_inference_failures {
+            self.health
+                .record_full_load(outcome, self.spawned_at.elapsed());
+        }
     }
 
     /// 採点の前に、届いている知らせ（`Loaded`、`Failed { id: 0, kind: Load }`）を読み、全部の読み込みの締め切りを
@@ -735,14 +818,14 @@ impl HostScorer {
             match live.try_recv() {
                 Ok(None) => break,
                 Ok(Some(Reply::Loaded)) => {
-                    self.full_load_until = None;
+                    self.note_full_load(FullLoadOutcome::Loaded);
                     return Ok(());
                 }
                 Ok(Some(Reply::Failed {
                     id: 0,
                     kind: FailKind::Load,
                     ..
-                })) => return Err(self.later_load_failed()),
+                })) => return Err(self.later_load_failed(FullLoadOutcome::Failed)),
                 // 取り消した要求の返事が遅れて届いた
                 Ok(Some(
                     Reply::Scores { id: got, .. }
@@ -757,7 +840,7 @@ impl HostScorer {
             .full_load_until
             .is_some_and(|until| Instant::now() >= until)
         {
-            return Err(self.later_load_failed());
+            return Err(self.later_load_failed(FullLoadOutcome::Deadline));
         }
         Ok(())
     }
@@ -866,6 +949,7 @@ impl HostScorer {
             })
         };
         let until = Instant::now() + self.request_deadline;
+        let mut loaded_meanwhile = false;
         let outcome = loop {
             let left = until.saturating_duration_since(Instant::now());
             match live.recv_any(left) {
@@ -873,7 +957,7 @@ impl HostScorer {
                 // 前の要求の待ちの合図が遅れて届いた
                 Ok(Err(_)) => {}
                 // 全部の形の読み込みが済んだ（版 3）。締め切りを止める
-                Ok(Ok(Reply::Loaded)) => self.full_load_until = None,
+                Ok(Ok(Reply::Loaded)) => loaded_meanwhile = true,
                 Ok(Ok(
                     Reply::Scores { id: got, .. }
                     | Reply::Failed { id: got, .. }
@@ -884,13 +968,16 @@ impl HostScorer {
             }
         };
         drop(hook);
+        if loaded_meanwhile {
+            self.note_full_load(FullLoadOutcome::Loaded);
+        }
         match outcome {
             // 後の形（L）の読み込みの失敗の知らせ（版 3。`FailKind::Load` の説明）
             Ok(Reply::Failed {
                 id: 0,
                 kind: FailKind::Load,
                 ..
-            }) => Err(self.later_load_failed()),
+            }) => Err(self.later_load_failed(FullLoadOutcome::Failed)),
             Ok(Reply::Scores { id: got, nll }) if got == id && nll.len() == candidates.len() => {
                 self.health.record_success();
                 Ok(nll)

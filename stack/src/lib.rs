@@ -21,7 +21,10 @@ pub use ikari_lm::cancel as lm_cancel;
 pub use ikari_lm::host::cage as lm_cage;
 /// 別プロセスの LM（`ikari-lm-host`）の実行ファイルの名前（Windows は `.exe` つき）
 pub use ikari_lm::host::host_exe_name as lm_host_exe_name;
-pub use ikari_lm::host::{HostCage, HostLauncher, LmIsolation, ModelHandle as LmModelHandle};
+pub use ikari_lm::host::{
+    FullLoad as LmFullLoad, FullLoadOutcome as LmFullLoadOutcome, HostCage, HostLauncher,
+    LmIsolation, ModelHandle as LmModelHandle,
+};
 /// LM の計測の型と記録（エンジンが `ikari-lm` を直接知らずに使う。ADR 0061）
 pub use ikari_lm::trace as lm_trace;
 pub use ikari_lm::{CancelToken, LmDevice, LmTrace};
@@ -364,6 +367,10 @@ pub trait LmHandle: Send + Sync {
     }
     /// 子の失敗の数えを作り直す（`HostHealth::reset`。ADR 0089 §8.3）。子を使わない実装は何もしない
     fn reset_health(&self) {}
+    /// 表のモデルの子の、最後の全部の読み込みの決着（`HostHealth::full_load`。自己診断のログ）。無ければ None
+    fn full_load(&self) -> Option<LmFullLoad> {
+        None
+    }
 }
 
 /// 推論と読み込みの所要（`ikari_lm::LmTimings` の写し。評価が `ikari-lm` を知らずに使うため）

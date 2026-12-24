@@ -20,7 +20,7 @@ ikari-import.workspace = true
 # zenz（llama.cpp）を使う。cmake が必要（ADR 0002 §13.2）
 lm-zenz = ["ikari-stack/lm-zenz"]
 # ikari-reranker（Core ML）を同じプロセスで読む開発用の宣言（ADR 0089 §8.7、§17 R）。中身は実装のレーン A で入る。今は空
-lm-reranker = []
+lm-reranker = ["ikari-stack/lm-reranker"]
 lm-metal = ["lm-zenz", "ikari-stack/lm-metal"]
 
 [dev-dependencies]

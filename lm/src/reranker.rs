@@ -6,10 +6,14 @@
 //!   読み手の誤りを §8.2 の 5 の表のとおり返事にする。
 //! - XL は読まない（0.1.0。§8.2 の 4）。XL が要る長さの入力は「読みが長すぎる」と同じ扱い（`NotReady(TooLong)`）。
 //!
+//! - 同じプロセス（評価と CLI。stack の `lm-reranker`）: [`in_process_loader`] が全部の形（XL を除く）を読み終えてから
+//!   [`RerankerScorer`] を返す（測定に読み込み中の `NotReady` を混ぜない）。整えは `normalize_raw` で行う。
+//!
 //! 実際の装置（`ReadyInfo::device`）は、Core ML の計算の計画（`MLComputePlan`）で決める予定（ADR 0089 §16 の S3）。
 //! 今は判定しないので `Unknown`。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ikari_reranker::{LoadOptions, NotReady, Reranker, ScoreError, Units};
 use ikari_resource::{ModelProfileKind, ModelSpec};
@@ -20,7 +24,7 @@ use crate::host::cage::ComputeUnits;
 use crate::host::proto::{NotReadyReason, ScoreInput};
 use crate::host::{ChildScoreError, ChildScorer, LaterLoad, ReadyInfo};
 use crate::placement::GpuState;
-use crate::scorer::LmDevice;
+use crate::scorer::{LmDevice, LmLoader, LmScorer, NormalizedRaw, RAW_UNSUPPORTED};
 
 /// 入力の種類が合わないときの文（固定）
 const INPUT_KIND_MISMATCH: &str = "input kind does not match the model";
@@ -119,6 +123,76 @@ pub fn load_child(
         devices: String::new(),
     };
     Ok((Box::new(RerankerChild { rr }), info))
+}
+
+/// 同じプロセスの採点（評価と CLI）。生の入力だけを受ける
+pub struct RerankerScorer {
+    rr: Reranker,
+    compute: ComputeUnits,
+}
+
+impl LmScorer for RerankerScorer {
+    fn nll(&mut self, _: &str, _: &[String], _: &CancelToken) -> Result<Vec<f32>, LmError> {
+        Err(LmError::Inference(RAW_UNSUPPORTED.to_owned()))
+    }
+
+    fn normalize_raw(
+        &mut self,
+        left_context: &str,
+        reading: &str,
+    ) -> Result<NormalizedRaw, LmError> {
+        Ok(NormalizedRaw {
+            left_context: ikari_reranker::normalize_left(left_context),
+            reading: ikari_reranker::normalize_reading(reading),
+        })
+    }
+
+    fn nll_raw(
+        &mut self,
+        input: &NormalizedRaw,
+        candidates: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, LmError> {
+        if cancel.is_cancelled() {
+            return Err(LmError::Cancelled);
+        }
+        let cands: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        self.rr
+            .score(&input.left_context, &input.reading, &cands)
+            .map(|s| s.scores)
+            .map_err(|e| match child_error(e) {
+                ChildScoreError::NotReady(reason) => {
+                    LmError::Inference(format!("reranker not ready: {reason:?}"))
+                }
+                ChildScoreError::Inference(word) => LmError::Inference(word),
+                ChildScoreError::Cancelled => LmError::Cancelled,
+            })
+    }
+
+    /// 要求した装置（実際の装置は S3 まで判定しない。CPU だけを求めたときは CPU）
+    fn device(&self) -> LmDevice {
+        match self.compute {
+            ComputeUnits::Cpu => LmDevice::Cpu,
+            ComputeUnits::NeuralEngine | ComputeUnits::Gpu => LmDevice::Unknown,
+        }
+    }
+}
+
+/// 同じプロセスで `dir` のモデルを読む loader（評価と CLI）。後の形の読み込みまで待ち、失敗なら読み込みの失敗にする
+pub fn in_process_loader(
+    spec: &'static ModelSpec,
+    dir: PathBuf,
+    compute: ComputeUnits,
+) -> LmLoader {
+    Arc::new(move || {
+        let opts = load_options(spec, compute)?;
+        let (mut rr, _report) = Reranker::load(&dir, &opts, Box::new(|_| {}))
+            .map_err(|e| LmError::Load(load_error_word(&e).to_owned()))?;
+        if !rr.wait_background().is_empty() {
+            return Err(LmError::Load("reranker later load failed".to_owned()));
+        }
+        Ok(Box::new(RerankerScorer { rr, compute }) as Box<dyn LmScorer>)
+    })
 }
 
 /// 読み込みの誤りの固定の語（Core ML の文はパスを含みうるので、親に送らない）

@@ -51,8 +51,11 @@ pub struct SetupOptions {
     pub default_vectors: Option<PathBuf>,
     /// `key=value` の行の設定
     pub ranker_config: Option<PathBuf>,
-    /// zenz の GGUF（feature `lm-zenz` が要る）
+    /// LM のモデル: ikari-reranker のモデルのディレクトリ（feature `lm-reranker`、macOS）か、zenz の GGUF（feature
+    /// `lm-zenz` だけ）。ADR 0089 §8.7
     pub lm: Option<PathBuf>,
+    /// LM の計算の装置（`--compute`）。None なら ikari-reranker は neural-engine、zenz は gpu
+    pub compute: Option<ikari_stack::lm_cage::ComputeUnits>,
     /// LM を別プロセス（`ikari-lm-host`）で動かすときの実行ファイル。None なら同じプロセス
     pub lm_host: Option<PathBuf>,
     pub lm_budget_ms: Option<u64>,
@@ -214,7 +217,7 @@ pub fn build(
             budget_ms: opts.lm_budget_ms,
             idle_unload_secs: None,
             idle_unload_gpu_secs: None,
-            compute: None,
+            compute: opts.compute,
         },
         mode: AssemblyMode::Eval,
         no_analyzer: opts.no_analyzer,
@@ -300,7 +303,8 @@ fn map_stack_error(e: StackError) -> SetupError {
             "--ranker topic needs vectors.bin (--vectors, or <dict>/vectors.bin)".into(),
         ),
         StackError::LmNotBuilt => SetupError::Config(
-            "--lm needs a build with the `lm-zenz` feature: cargo build -p ikari-eval --features lm-metal (requires cmake)"
+            "--lm with a GGUF needs a build with the `lm-zenz` feature: cargo build -p ikari-eval --features lm-metal (requires cmake). \
+             An ikari-reranker model directory needs --features lm-reranker (macOS)"
                 .into(),
         ),
         StackError::LmModelNotFound(path) => {

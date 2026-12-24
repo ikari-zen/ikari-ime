@@ -167,13 +167,17 @@ pub(crate) struct EngineArgs {
     /// Ranker の重みの上書き（key=value の行）
     #[arg(long)]
     pub(crate) ranker_config: Option<PathBuf>,
-    /// zenz の GGUF（feature lm が要る）。付けると LM つきの数値になる（参考）
+    /// LM のモデル: ikari-reranker のモデルのディレクトリ（feature lm-reranker、macOS）か、zenz の GGUF（feature
+    /// lm-zenz だけ）。付けると LM つきの数値になる（参考）
     #[arg(long)]
     pub(crate) lm: Option<PathBuf>,
     /// LM を別プロセスで動かす（`ikari-lm-host` の実行ファイル。製品のエンジンと同じ経路。ADR 0060 Q4）。
     /// 付けなければ同じプロセス（feature lm が要る）
     #[arg(long, requires = "lm")]
     pub(crate) lm_host: Option<PathBuf>,
+    /// LM の計算の装置（neural-engine / gpu / cpu）。省略時は ikari-reranker は neural-engine、zenz は gpu
+    #[arg(long, requires = "lm", value_parser = parse_compute)]
+    pub(crate) compute: Option<ikari_stack::lm_cage::ComputeUnits>,
     /// LM の待ち時間の上限（ms）
     #[arg(long)]
     pub(crate) lm_budget_ms: Option<u64>,
@@ -343,6 +347,9 @@ pub(crate) struct RunArgs {
     /// 付けなければ同じプロセス（feature lm が要る）
     #[arg(long, requires = "lm")]
     pub(crate) lm_host: Option<PathBuf>,
+    /// LM の計算の装置（neural-engine / gpu / cpu）。省略時は ikari-reranker は neural-engine、zenz は gpu
+    #[arg(long, requires = "lm", value_parser = parse_compute)]
+    pub(crate) compute: Option<ikari_stack::lm_cage::ComputeUnits>,
     /// LM の待ち時間の上限（ms）。省略時は LmRankerConfig の既定（300ms）。実際の待ちは変換1回の締め切りで決まる
     #[arg(long)]
     pub(crate) lm_budget_ms: Option<u64>,
@@ -369,6 +376,12 @@ pub(crate) struct RunArgs {
     /// 住所 ↔ 郵便番号の表（postal.tsv）。既定は `<dict>/postal.tsv`（なければ郵便番号の候補は出ない。ADR 0032）
     #[arg(long)]
     pub(crate) postal: Option<PathBuf>,
+}
+
+/// `--compute` の値（`neural-engine` / `gpu` / `cpu`）
+fn parse_compute(value: &str) -> Result<ikari_stack::lm_cage::ComputeUnits, String> {
+    ikari_stack::lm_cage::ComputeUnits::from_word(value)
+        .ok_or_else(|| "expected neural-engine, gpu or cpu".to_owned())
 }
 
 #[cfg(test)]
