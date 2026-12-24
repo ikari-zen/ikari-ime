@@ -43,7 +43,7 @@ mod args;
 
 use args::{
     AlignArgs, Cli, Command, EngineArgs, OpsArgs, ReachArgs, ReadingArgs, ReplayArgs,
-    ResolveKeysArgs, RunArgs, SegmentsArgs, SetFormat, SplitArg,
+    ResolveKeysArgs, RetentionArgs, RunArgs, SegmentsArgs, SetFormat, SplitArg,
 };
 
 const DICT_DIR_ENV: &str = "IKARI_DICT_DIR";
@@ -114,6 +114,7 @@ fn run_main() -> Result<ExitCode, Box<dyn Error>> {
         Some(Command::Align(args)) => run_align(args),
         Some(Command::ResolveKeys(args)) => run_resolve_keys(args),
         Some(Command::Replay(args)) => run_replay_mode(args),
+        Some(Command::Retention(args)) => run_retention(args),
         None => run_eval(cli.run),
     }
 }
@@ -357,9 +358,20 @@ fn run_scenario_mode(
         store
             .recent()
             .set_clock(RecentClock::Manual(manual_clock.clone()));
+        if let Some(max) = args.learning_max_rows {
+            store.set_max_rows_for_eval(max);
+        }
     }
+    let save_store = setup.store.clone();
     let mut host = ConverterHost {
         manual_clock: Some(manual_clock),
+        on_save: Some(Box::new(move || {
+            if let Some(store) = &save_store
+                && let Err(e) = store.save()
+            {
+                eprintln!("warning: save failed: {e}");
+            }
+        })),
         converter: &setup.converter,
         lm_deadline: args.lm_deadline_ms.map(std::time::Duration::from_millis),
         carry: Some(args.carry_params()),
@@ -491,6 +503,70 @@ fn open_engine_setup(args: &EngineArgs) -> Result<Setup, Box<dyn Error>> {
         ),
     };
     Ok(build(loaded.dict, loaded.grammar, &opts)?)
+}
+
+fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
+    use ikari_eval::retention::{
+        Retention, RetentionConfig, items_from_cases, manual_clock, render,
+    };
+    args.engine.ranker = RankerSet::Full;
+    let mut cases = Vec::new();
+    for p in &args.sets {
+        cases.extend(load_cases(&read_file(p)?).map_err(|e| format!("{}: {e}", p.display()))?);
+    }
+    let items = items_from_cases(&cases);
+    let setup = open_engine_setup(&args.engine)?;
+    let store = setup
+        .store
+        .clone()
+        .ok_or("the full ranker has no learning store")?;
+    let clock = manual_clock(&store);
+    let caps = args
+        .caps
+        .iter()
+        .map(|c| {
+            if c == "max" {
+                Ok(usize::MAX)
+            } else {
+                c.parse::<usize>().map_err(|e| format!("--caps {c}: {e}"))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let cfg = RetentionConfig {
+        targets: args.targets,
+        caps,
+        ks: args.ks.clone(),
+        commits_per_day: args.commits_per_day,
+        save_every: args.save_every,
+        max_rank: args.max_rank,
+    };
+    let runner = Retention {
+        converter: &setup.converter,
+        store: &store,
+        vectors: setup.vectors.as_deref(),
+        clock,
+    };
+    let (targets, used) = runner.pick_targets(&items, cfg.targets, cfg.max_rank);
+    let fillers = &items[used..];
+    eprintln!(
+        "targets={} fillers={} (pool of readings)",
+        targets.len(),
+        fillers.len()
+    );
+    let results: Vec<_> = cfg
+        .caps
+        .iter()
+        .map(|&cap| {
+            eprintln!("cap={cap}");
+            runner.run_cap(cap, &targets, fillers, &cfg, None)
+        })
+        .collect();
+    let label = format!(
+        "ranker=full・LM なし・現行の刈り込み（last_day の古い順）、{}",
+        setup.description
+    );
+    print!("{}", render(&results, &cfg, targets.len(), &label));
+    Ok(ExitCode::SUCCESS)
 }
 
 fn split_sel(arg: SplitArg) -> SplitSel {

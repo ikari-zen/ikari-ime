@@ -38,6 +38,35 @@ pub(crate) enum Command {
     ResolveKeys(ResolveKeysArgs),
     /// 打鍵の間隔と Space までの間を再生して、LM が付く率を測る（ADR 0065 §3.4。実時間で流れる）
     Replay(ReplayArgs),
+    /// 学習の上限での刈り込みが、先に学習した項目をどれだけ残すかを測る（評価専用。LM なし。実機の学習は使わない）
+    Retention(RetentionArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct RetentionArgs {
+    /// 構成（`--ranker` は無視して full にする。学習が要るため）
+    #[command(flatten)]
+    pub(crate) engine: EngineArgs,
+    /// 確定の流れに使う評価セット（複数可。順に並べて使う）
+    #[arg(long = "set", default_values = ["eval/sets/homophones-ext.tsv", "eval/sets/hiragana.tsv"])]
+    pub(crate) sets: Vec<PathBuf>,
+    /// ターゲット（最初に学習する項目）の数
+    #[arg(long, default_value_t = 40)]
+    pub(crate) targets: usize,
+    /// 行数の上限（カンマ区切り。`max` は刈らない基準）
+    #[arg(long, value_delimiter = ',', default_values = ["max", "20000", "10000", "5000", "2000", "1000", "500"])]
+    pub(crate) caps: Vec<String>,
+    /// ターゲットのあとの確定の回数 K（カンマ区切り）
+    #[arg(long, value_delimiter = ',', default_values_t = [50usize, 100, 200, 400, 800])]
+    pub(crate) ks: Vec<usize>,
+    /// 1 日あたりの確定の回数
+    #[arg(long, default_value_t = 50)]
+    pub(crate) commits_per_day: usize,
+    /// 何回の確定ごとに保存するか
+    #[arg(long, default_value_t = 10)]
+    pub(crate) save_every: usize,
+    #[arg(long, default_value_t = 50)]
+    pub(crate) max_rank: usize,
 }
 
 #[derive(clap::Args, Debug)]
@@ -318,6 +347,9 @@ pub(crate) struct RunArgs {
     /// 学習のシナリオ（TSV: step, context, reading, surface）。一時的なユーザーディレクトリで実行する
     #[arg(long)]
     pub(crate) scenario: Option<PathBuf>,
+    /// 学習の行数の上限を替える（評価専用。製品は 20 万行固定）。`save` の step で刈り込みが走る。シナリオだけに効く
+    #[arg(long)]
+    pub(crate) learning_max_rows: Option<usize>,
     /// 取り込んだ文章の評価用 2 割から作ったケースを評価する（ユーザーディレクトリ）。--set の代わりになる
     #[arg(long)]
     pub(crate) ingest_holdout: Option<PathBuf>,
