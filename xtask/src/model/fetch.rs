@@ -45,9 +45,39 @@ pub(crate) fn files_present<'a>(
     files: impl Iterator<Item = &'a ikari_resource::ModelFile> + Clone,
     dir: &Path,
 ) -> bool {
+    files_present_inner(files, dir, None)
+}
+
+/// OS やファイル管理の道具が勝手に作るファイルの名前（パスの最後の部分）。元の照合では余分に数えない
+pub(crate) const IGNORABLE_NAMES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
+
+/// 余分に数えないパスか（`extra_paths` の完全一致、または [`IGNORABLE_NAMES`] と AppleDouble（`._` で始まる名前））
+fn is_ignorable(path: &str, extra_paths: &[&str]) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    extra_paths.contains(&path) || IGNORABLE_NAMES.contains(&name) || name.starts_with("._")
+}
+
+/// [`files_present`] の本体。`dir` の側に `extra_paths`（表の暫定のパスなど）と [`IGNORABLE_NAMES`] があっても余分に数えない
+/// （`files` の側は表の並びのまま、全部が合うこと）。配る物の照合（[`is_present`]）には使わない
+pub(crate) fn files_present_ignoring<'a>(
+    files: impl Iterator<Item = &'a ikari_resource::ModelFile> + Clone,
+    dir: &Path,
+    extra_paths: &[&str],
+) -> bool {
+    files_present_inner(files, dir, Some(extra_paths))
+}
+
+fn files_present_inner<'a>(
+    files: impl Iterator<Item = &'a ikari_resource::ModelFile> + Clone,
+    dir: &Path,
+    ignore: Option<&[&str]>,
+) -> bool {
     let mut found = Vec::new();
     if collect(dir, "", &mut found).is_err() {
         return false;
+    }
+    if let Some(extra_paths) = ignore {
+        found.retain(|p| !is_ignorable(p, extra_paths));
     }
     found.sort();
     let want: Vec<&str> = files.clone().map(|f| f.path).collect();

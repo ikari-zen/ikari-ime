@@ -60,7 +60,8 @@ pub fn stage(model: &'static ModelSpec, data: &Path, dest: &Path) -> Result<Path
             src.display()
         )));
     }
-    if !fetch::files_present(stage_files(model), &src) {
+    // 元は、暫定のファイル（写さない。学習側の書き出しをそのまま置いたときにある）と `.DS_Store` などを余分に数えない
+    if !fetch::files_present_ignoring(stage_files(model), &src, &skipped) {
         return Err(err(format!(
             "{} が表と合いません（足りない・多い・中身が違う）。取り直してください",
             src.display()
@@ -243,5 +244,54 @@ mod tests {
         assert!(!target.join("z-notice.txt").exists());
         // 束の照合（scan-product）は表の全部で見るので、開発の束は合わない
         assert!(!fetch::is_present(row, &target));
+    }
+
+    fn row_with_provisional() -> &'static ModelSpec {
+        let row = fake_row(&FILES);
+        let mut files = row.files.to_vec();
+        files.push(ModelFile {
+            path: "z-notice.txt",
+            sha256: PROVISIONAL_SHA256,
+            size: 1,
+        });
+        Box::leak(Box::new(ModelSpec {
+            files: Box::leak(files.into_boxed_slice()),
+            ..*row
+        }))
+    }
+
+    /// 学習側の書き出しをそのまま置いた（暫定のファイルが元にある）ときも、写せて、暫定のファイルは写さない
+    #[test]
+    fn provisional_files_present_in_the_source_are_ignored_and_not_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, dest) = (dir.path().join("data"), dir.path().join("dest"));
+        let row = row_with_provisional();
+        put_source(&data, row);
+        std::fs::write(fetch::model_dir(row, &data).join("z-notice.txt"), "any").unwrap();
+        let target = stage(row, &data, &dest).unwrap();
+        assert!(target.join("a.txt").is_file());
+        assert!(!target.join("z-notice.txt").exists());
+    }
+
+    #[test]
+    fn junk_files_in_the_source_are_ignored_but_other_extras_still_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, dest) = (dir.path().join("data"), dir.path().join("dest"));
+        let row = fake_row(&FILES);
+        put_source(&data, row);
+        let src = fetch::model_dir(row, &data);
+        std::fs::write(src.join(".DS_Store"), "x").unwrap();
+        std::fs::write(src.join("sub/.DS_Store"), "x").unwrap();
+        std::fs::write(src.join("sub/._b.bin"), "x").unwrap();
+        let target = stage(row, &data, &dest).unwrap();
+        assert!(!target.join(".DS_Store").exists());
+        assert!(!target.join("sub/.DS_Store").exists());
+        assert!(fetch::is_present(row, &target));
+        // 無視してよい名前以外の余分は止める
+        std::fs::write(src.join("extra.txt"), "x").unwrap();
+        assert!(stage(row, &data, &dest.join("two")).is_err());
+        // 配る物の照合（is_present）は無視しない
+        std::fs::remove_file(src.join("extra.txt")).unwrap();
+        assert!(!fetch::is_present(row, &src));
     }
 }
