@@ -153,12 +153,21 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) -> Result<(), XtaskError> 
 /// 非公開の語の一覧を読む（1 行 1 語。空行と `#` の行は読み飛ばす）
 fn read_deny_words(path: &Path) -> Result<Vec<String>, XtaskError> {
     let text = std::fs::read_to_string(path).map_err(|e| io_err(path, e))?;
-    Ok(text
+    // 先頭の BOM は外す（付いていると 1 語目が当たらない）
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let words: Vec<String> = text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(str::to_owned)
-        .collect())
+        .collect();
+    if words.is_empty() {
+        return Err(err(format!(
+            "{} に語がありません（走査を飛ばすときは --no-deny-words）",
+            path.display()
+        )));
+    }
+    Ok(words)
 }
 
 /// 探す語の並び（UTF-8、UTF-16LE、UTF-16BE の順）。UTF-16 の文書の中の語も見逃さない
@@ -294,10 +303,10 @@ pub fn pack(request: &PackRequest) -> Result<PackOutput, XtaskError> {
 
     // 3. manifest: 名前、精度、一覧が実物と合う
     let manifest_path = root.join(MANIFEST_NAME);
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(&manifest_path).map_err(|e| io_err(&manifest_path, e))?,
-    )
-    .map_err(|e| err(format!("manifest.json を読めません: {e}")))?;
+    // 1 回だけ読む。検査した一覧と tar に入る manifest は、このバイト列で同じ
+    let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| io_err(&manifest_path, e))?;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| err(format!("manifest.json を読めません: {e}")))?;
     if manifest.get("name").and_then(|v| v.as_str()) != Some(top.as_str()) {
         return Err(err(
             "manifest.json の name が最上位のディレクトリの名前と違います",
@@ -333,7 +342,7 @@ pub fn pack(request: &PackRequest) -> Result<PackOutput, XtaskError> {
     let tmp = request
         .out
         .join(format!(".pack.{}.tmp", std::process::id()));
-    let built = build_tar(&tmp, top, &root, &found, &declared, &deny);
+    let built = build_tar(&tmp, top, &root, &found, &declared, &manifest_bytes, &deny);
     let files = match built {
         Ok(files) => files,
         Err(e) => {
@@ -362,18 +371,30 @@ fn build_tar(
     root: &Path,
     found: &[String],
     declared: &[PackedFile],
+    manifest_bytes: &[u8],
     deny: &[String],
 ) -> Result<Vec<PackedFile>, XtaskError> {
-    let file = File::create(tmp).map_err(|e| io_err(tmp, e))?;
+    // 同名の残りやリンクは（たどらず）消し、新しく作るときだけ開く
+    super::fetch::remove_leftover(tmp)?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)
+        .map_err(|e| io_err(tmp, e))?;
     let mut writer = Writer::new(BufWriter::new(file));
     let mut files = Vec::new();
     let mut problems = Vec::new();
     for path in found {
         let full = root.join(path);
         let mut bytes = Vec::new();
-        File::open(&full)
-            .and_then(|mut f| f.read_to_end(&mut bytes))
-            .map_err(|e| io_err(&full, e))?;
+        if path == MANIFEST_NAME {
+            // 検査に使った 1 回目のバイト列をそのまま tar に入れる
+            bytes.extend_from_slice(manifest_bytes);
+        } else {
+            File::open(&full)
+                .and_then(|mut f| f.read_to_end(&mut bytes))
+                .map_err(|e| io_err(&full, e))?;
+        }
         for what in leaks(path.as_bytes(), deny) {
             problems.push(format!("{path}（ファイル名）: {what}"));
         }
@@ -668,6 +689,57 @@ mod tests {
             br#"{"a": "\u0061cme"}"#.to_vec(),
             Some("acme"),
         );
+    }
+
+    #[test]
+    fn the_manifest_in_the_tar_is_the_one_that_was_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_export(&dir.path().join("from"), "int8", |_, _| {});
+        let packed = pack(&request(dir.path(), "out")).unwrap();
+        let on_disk = fs::read(dir.path().join("from").join(TOP).join(MANIFEST_NAME)).unwrap();
+        let tar = fs::read(&packed.tar).unwrap();
+        assert!(tar.windows(on_disk.len()).any(|w| w == on_disk.as_slice()));
+    }
+
+    #[test]
+    fn an_empty_deny_list_is_an_error_and_a_bom_is_stripped() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.txt");
+        fs::write(&empty, "# only a comment\n\n").unwrap();
+        assert!(read_deny_words(&empty).is_err());
+        let bom = dir.path().join("bom.txt");
+        fs::write(&bom, "\u{feff}acme\nother\n").unwrap();
+        assert_eq!(read_deny_words(&bom).unwrap(), ["acme", "other"]);
+        // 1 語目が BOM 付きでも当たる
+        let from = dir.path().join("from");
+        fake_export(&from, "int8", |p, b| {
+            if p == "README.md" {
+                b.extend_from_slice(b" Acme");
+            }
+        });
+        let mut req = request(dir.path(), "out");
+        req.deny = DenyWords::File(bom);
+        assert!(pack(&req).unwrap_err().to_string().contains("1 語目"));
+        req.deny = DenyWords::File(empty);
+        assert!(pack(&req).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_temporary_tar_name_is_replaced_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_export(&dir.path().join("from"), "int8", |_, _| {});
+        let out = dir.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        let outside = dir.path().join("outside.txt");
+        fs::write(&outside, "keep").unwrap();
+        std::os::unix::fs::symlink(
+            &outside,
+            out.join(format!(".pack.{}.tmp", std::process::id())),
+        )
+        .unwrap();
+        pack(&request(dir.path(), "out")).unwrap();
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
     }
 
     #[test]
