@@ -9,6 +9,9 @@ default = []
 # llama.cpp を使う実装を有効にする。cmake と Xcode のコマンドラインツールが必要。
 # 無効のときは llama.cpp をビルドしない（`cargo build --workspace` を軽く保つ）。
 llama = ["dep:llama-cpp-2"]
+# ikari-reranker（Core ML）による採点（ADR 0089 §8）。macOS だけで効く（ほかの OS では何も足さない）。
+# C++ の SentencePiece をビルドする（ソースは reranker-spm/fetch.sh で取る）。製品の子（ikari-lm-host）はこれだけで作る
+reranker = ["dep:ikari-reranker", "ikari-reranker/coreml"]
 metal = ["llama", "llama-cpp-2/metal"]
 # Vulkan（Windows。ADR 0059 §2.2）。バックエンドを別の DLL にして exe の隣の `backends\` から読む。
 # ビルドに Vulkan SDK（`VULKAN_SDK`）が要る。`metal` とは同時に付けない。`llama` だけのビルドは SDK が要らない
@@ -24,11 +27,11 @@ dev-knobs = []
 name = "devices"
 required-features = ["llama"]
 
-# LM の推論を担う別プロセス（ADR 0060 Q4）。エンジンが標準入出力のパイプで採点を頼む。llama.cpp が要る
+# LM の推論を担う別プロセス（ADR 0060 Q4）。エンジンが標準入出力のパイプで採点を頼む。gguf（zenz）は feature `llama`、
+# 表のモデル（ikari-reranker）は feature `reranker` で読める。どちらも無いビルドは、読み込みの失敗を返すだけ
 [[bin]]
 name = "ikari-lm-host"
 path = "src/bin/ikari-lm-host.rs"
-required-features = ["llama"]
 
 # macOS の LM の檻役（ADR 0077。`IkariLMCage.xpc` の実行ファイル）。llama.cpp は要らない。macOS 以外では何もしない
 [[bin]]
@@ -54,6 +57,10 @@ libc = "0.2"
 # libxpc のハンドラの block（檻役と、エンジンの側の檻役への口。`src/host/cage/` の下だけが使う。ADR 0077 §3.4）
 [target.'cfg(target_vendor = "apple")'.dependencies]
 block2 = "0.6"
+
+# ikari-reranker（feature `reranker`。`src/reranker.rs` だけが使う。macOS）
+[target.'cfg(target_os = "macos")'.dependencies]
+ikari-reranker = { workspace = true, optional = true }
 
 # Job Object、低い整合性、AppContainer（子の檻。`src/host/os.rs` の下だけが使う）。Win32 の宣言だけ
 [target.'cfg(windows)'.dependencies]

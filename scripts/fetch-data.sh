@@ -1,7 +1,7 @@
 #!/bin/bash
 # 辞書とモデルの元データを data/raw/ に取得する（開発の道具。製品は通信しない: NFR-17）。
 #
-#   scripts/fetch-data.sh [--data <data のディレクトリ>] [--only sudachi|chive|zenz|ajimee|emoji|abr|postal|webwords]... [--check]
+#   scripts/fetch-data.sh [--data <data のディレクトリ>] [--only sudachi|chive|zenz|reranker|ajimee|emoji|abr|postal|webwords]... [--check]
 #
 #   --data   出力先（既定: このリポジトリの data/）。data/raw/ の下に置く
 #   --only   指定したものだけ取得する（複数指定できる。既定はすべて）
@@ -18,6 +18,8 @@
 #   zenz     zenz-v3.2-small Q5_K_M（GGUF）
 #            配布元: https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf
 #            ライセンス: CC BY-SA 4.0（2026-11-22 確認）。表示の条件は THIRD_PARTY_NOTICES.md
+#   reranker ikari-reranker（Core ML。GitHub Release の tar を表の sha256 で照合して data/raw/models/<ID>/ へ。ADR 0089 §5.2）。
+#            表の値が暫定の間は、--only reranker と名指しした場合だけ試みる（既定の「すべて」では飛ばす）
 #   emoji    iamcal/emoji-data の emoji.json（コミット固定。画像は取らない。ADR 0027 §5.2）
 #            配布元: https://github.com/iamcal/emoji-data
 #            ライセンス: MIT（Copyright (c) 2013 Cal Henderson。THIRD_PARTY_NOTICES.md）

@@ -244,6 +244,16 @@ pub fn all_specs() -> Vec<SettingSpec> {
             EngineRestart,
         ),
         spec(
+            KEY_ENGINE_LM_COMPUTE,
+            // 書ける語の全部（macOS の `cpu` は開発者向け。画面に出す選択肢は `lm_compute_general_choices`・
+            // `lm_compute_developer_choices`）
+            SettingKind::Enum {
+                choices: lm_compute_choices().to_vec(),
+            },
+            Sec::LanguageModel,
+            EngineRestart,
+        ),
+        spec(
             KEY_EMOJI_SHORTCODE,
             SettingKind::Bool,
             Sec::EmojiShortcode,
@@ -309,11 +319,24 @@ pub fn specs_for(screen: SettingsScreen) -> Vec<SettingSpec> {
         .collect()
 }
 
+/// 書き出しに使う macOS の `engine.lm_compute` の選択肢と既定（`ikari_resource::platform` の macOS 側と同じ）
+const MACOS_LM_COMPUTE_CHOICES: [&str; 3] = ["neural-engine", "gpu", "cpu"];
+const MACOS_LM_COMPUTE_DEFAULT: &str = "neural-engine";
+
 /// 一覧の書き出し（1 行 1 件、タブ区切り）。両 OS の画面のテストが読む。
 /// 列: キー、種類、節、画面、既定値（なしは空）、反映。
+///
+/// 書き出しは macOS の画面のためのもの（golden は macOS 用のファイル）なので、OS で選択肢が変わる
+/// `engine.lm_compute` は、どの OS で書き出しても macOS の選択肢と既定で出す（実際の出し分けは変えない）。
 pub fn specs_tsv() -> String {
     let mut out = String::new();
-    for spec in all_specs() {
+    for mut spec in all_specs() {
+        if spec.key == KEY_ENGINE_LM_COMPUTE {
+            spec.kind = SettingKind::Enum {
+                choices: MACOS_LM_COMPUTE_CHOICES.to_vec(),
+            };
+            spec.default = Some(MACOS_LM_COMPUTE_DEFAULT.to_string());
+        }
         let kind = match &spec.kind {
             SettingKind::Bool => "bool".to_string(),
             SettingKind::Int { min, max } => format!("int:{min}..{max}"),
@@ -496,6 +519,12 @@ mod tests {
                 SettingKind::Int { min, max } => {
                     if default == min.to_string() { max } else { min }.to_string()
                 }
+                // 装置の選択肢は、使える語のうち既定でない 1 つに変えて確かめる（エンジンを起こし直す）
+                SettingKind::Enum { choices } if spec.key == KEY_ENGINE_LM_COMPUTE => choices
+                    .iter()
+                    .find(|c| Some(**c) != spec.default.as_deref())
+                    .expect("another choice")
+                    .to_string(),
                 // 選択肢、リスト、キー割り当てはエンジンに関わらない
                 _ => {
                     assert_eq!(spec.reflect, Reflect::Immediate, "{}", spec.key);

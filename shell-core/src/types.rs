@@ -297,6 +297,8 @@ pub enum LmDeviceInfo {
     Unspecified,
     Cpu,
     Gpu,
+    /// ikari-reranker の Neural Engine（ADR 0089 §8.2）
+    NeuralEngine,
 }
 
 /// 1 回の変換の LM の様子（`engine.proto` の `LmReport` の写し。ADR 0061 §6.2）。時間は us。
@@ -315,6 +317,9 @@ pub struct LmReportInfo {
     pub convert_wait_micros: u32,
     #[serde(default)]
     pub device: LmDeviceInfo,
+    /// 要求した装置（エンジンの設定値 `engine.lm_compute`。ADR 0089 §0 の 16）。古いエンジンは `Unspecified`
+    #[serde(default)]
+    pub requested_device: LmDeviceInfo,
     #[serde(default)]
     pub calls: u32,
     #[serde(default)]
@@ -633,6 +638,8 @@ pub struct SettingsSnapshot {
     pub engine_lm_deadline_ms: u32,
     /// `engine.convert_wait_ms`
     pub engine_convert_wait_ms: u32,
+    /// `engine.lm_compute`（語。`neural-engine`・`gpu`・`cpu`。ADR 0089 §8.6。この OS で書けない語は読まずに既定）
+    pub engine_lm_compute: String,
     /// `emoji.shortcode`
     pub emoji_shortcode: bool,
     /// `emoji.shortcode_exclude`

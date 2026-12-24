@@ -1700,6 +1700,12 @@ public nonisolated struct Ikari_Shell_V1_SettingsSnapshot: @unchecked Sendable {
     set {_uniqueStorage()._developerLmStatus = newValue}
   }
 
+  /// `engine.lm_compute` の語（`neural-engine`・`gpu`・`cpu`。ADR 0089 §8.6。追加だけ。空は未指定で、読む側は既定）
+  public var engineLmCompute: String {
+    get {_storage._engineLmCompute}
+    set {_uniqueStorage()._engineLmCompute = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2386,7 +2392,7 @@ nonisolated extension Ikari_Shell_V1_MenuCommand: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.command {
           hadOneofValue = true
-          if case .setProfileDomain(let m) = current {v = m}
+          if case .setProfileDomain(let m) = current {v = m; self.command = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2399,7 +2405,7 @@ nonisolated extension Ikari_Shell_V1_MenuCommand: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.command {
           hadOneofValue = true
-          if case .openSettings(let m) = current {v = m}
+          if case .openSettings(let m) = current {v = m; self.command = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2754,7 +2760,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .key(let m) = current {v = m}
+          if case .key(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2767,7 +2773,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .activate(let m) = current {v = m}
+          if case .activate(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2780,7 +2786,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .deactivate(let m) = current {v = m}
+          if case .deactivate(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2793,7 +2799,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .menuCommand(let m) = current {v = m}
+          if case .menuCommand(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2806,7 +2812,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .settingsFileChanged(let m) = current {v = m}
+          if case .settingsFileChanged(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2819,7 +2825,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .timer(let m) = current {v = m}
+          if case .timer(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2832,7 +2838,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .bridgeFrame(let m) = current {v = m}
+          if case .bridgeFrame(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2845,7 +2851,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .inputModeChanged(let m) = current {v = m}
+          if case .inputModeChanged(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2858,7 +2864,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .commitComposition(let m) = current {v = m}
+          if case .commitComposition(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2871,7 +2877,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .panelShown(let m) = current {v = m}
+          if case .panelShown(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2884,7 +2890,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .panelHidden(let m) = current {v = m}
+          if case .panelHidden(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2897,7 +2903,7 @@ nonisolated extension Ikari_Shell_V1_ShellEvent: SwiftProtobuf.Message, SwiftPro
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .bridgeClosed(let m) = current {v = m}
+          if case .bridgeClosed(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3284,7 +3290,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .passThrough(let m) = current {v = m}
+          if case .passThrough(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3297,7 +3303,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .consume(let m) = current {v = m}
+          if case .consume(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3310,7 +3316,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .setMarkedText(let m) = current {v = m}
+          if case .setMarkedText(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3323,7 +3329,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .commit(let m) = current {v = m}
+          if case .commit(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3336,7 +3342,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .showCandidates(let m) = current {v = m}
+          if case .showCandidates(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3349,7 +3355,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .moveSelection(let m) = current {v = m}
+          if case .moveSelection(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3362,7 +3368,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .hideCandidates(let m) = current {v = m}
+          if case .hideCandidates(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3375,7 +3381,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .restore(let m) = current {v = m}
+          if case .restore(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3388,7 +3394,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .resolveStrayMarkedText(let m) = current {v = m}
+          if case .resolveStrayMarkedText(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3401,7 +3407,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .prefetch(let m) = current {v = m}
+          if case .prefetch(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3414,7 +3420,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .showMenu(let m) = current {v = m}
+          if case .showMenu(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3427,7 +3433,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .scheduleTimer(let m) = current {v = m}
+          if case .scheduleTimer(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3440,7 +3446,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .cancelTimer(let m) = current {v = m}
+          if case .cancelTimer(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3453,7 +3459,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .bridgeReply(let m) = current {v = m}
+          if case .bridgeReply(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3466,7 +3472,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .openSettings(let m) = current {v = m}
+          if case .openSettings(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3479,7 +3485,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .selectMode(let m) = current {v = m}
+          if case .selectMode(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3492,7 +3498,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .bridgeClose(let m) = current {v = m}
+          if case .bridgeClose(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3505,7 +3511,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .deleteText(let m) = current {v = m}
+          if case .deleteText(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3518,7 +3524,7 @@ nonisolated extension Ikari_Shell_V1_ShellAction: SwiftProtobuf.Message, SwiftPr
         var hadOneofValue = false
         if let current = self.action {
           hadOneofValue = true
-          if case .showLearningQuarantineNotice(let m) = current {v = m}
+          if case .showLearningQuarantineNotice(let m) = current {v = m; self.action = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3883,7 +3889,7 @@ nonisolated extension Ikari_Shell_V1_PanelPlacement: SwiftProtobuf.Message, Swif
 
 nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SettingsSnapshot"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_method\0\u{3}keymap_preset\0\u{3}keymap_overrides\0\u{3}paging_wrap\0\u{3}page_size\0\u{3}engine_lm\0\u{3}engine_idle_unload_secs\0\u{3}engine_lm_deadline_ms\0\u{3}engine_convert_wait_ms\0\u{4}\u{2}emoji_shortcode\0\u{3}emoji_shortcode_exclude\0\u{3}emoji_small_letters\0\u{3}postal_japanese\0\u{3}postal_english\0\u{3}postal_te_prefix\0\u{3}unicode_notation\0\u{3}date_weekday_dates\0\u{3}candidate_hide_when_confident\0\u{3}clause_min_chars\0\u{3}developer_lm_status\0\u{b}context_shared_exclude\0\u{c}\u{a}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_method\0\u{3}keymap_preset\0\u{3}keymap_overrides\0\u{3}paging_wrap\0\u{3}page_size\0\u{3}engine_lm\0\u{3}engine_idle_unload_secs\0\u{3}engine_lm_deadline_ms\0\u{3}engine_convert_wait_ms\0\u{4}\u{2}emoji_shortcode\0\u{3}emoji_shortcode_exclude\0\u{3}emoji_small_letters\0\u{3}postal_japanese\0\u{3}postal_english\0\u{3}postal_te_prefix\0\u{3}unicode_notation\0\u{3}date_weekday_dates\0\u{3}candidate_hide_when_confident\0\u{3}clause_min_chars\0\u{3}developer_lm_status\0\u{3}engine_lm_compute\0\u{b}context_shared_exclude\0\u{c}\u{a}\u{1}")
 
   fileprivate class _StorageClass {
     var _inputMethod: Ikari_Shell_V1_InputMethodKind = .unspecified
@@ -3906,6 +3912,7 @@ nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, Sw
     var _candidateHideWhenConfident: Bool = false
     var _clauseMinChars: UInt32 = 0
     var _developerLmStatus: Bool = false
+    var _engineLmCompute: String = String()
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -3936,6 +3943,7 @@ nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, Sw
       _candidateHideWhenConfident = source._candidateHideWhenConfident
       _clauseMinChars = source._clauseMinChars
       _developerLmStatus = source._developerLmStatus
+      _engineLmCompute = source._engineLmCompute
     }
   }
 
@@ -3974,6 +3982,7 @@ nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, Sw
         case 19: try { try decoder.decodeSingularBoolField(value: &_storage._candidateHideWhenConfident) }()
         case 20: try { try decoder.decodeSingularUInt32Field(value: &_storage._clauseMinChars) }()
         case 21: try { try decoder.decodeSingularBoolField(value: &_storage._developerLmStatus) }()
+        case 22: try { try decoder.decodeSingularStringField(value: &_storage._engineLmCompute) }()
         default: break
         }
       }
@@ -4042,6 +4051,9 @@ nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, Sw
       if _storage._developerLmStatus != false {
         try visitor.visitSingularBoolField(value: _storage._developerLmStatus, fieldNumber: 21)
       }
+      if !_storage._engineLmCompute.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._engineLmCompute, fieldNumber: 22)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -4071,6 +4083,7 @@ nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, Sw
         if _storage._candidateHideWhenConfident != rhs_storage._candidateHideWhenConfident {return false}
         if _storage._clauseMinChars != rhs_storage._clauseMinChars {return false}
         if _storage._developerLmStatus != rhs_storage._developerLmStatus {return false}
+        if _storage._engineLmCompute != rhs_storage._engineLmCompute {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -4282,7 +4295,7 @@ nonisolated extension Ikari_Shell_V1_SettingsRewrite: SwiftProtobuf.Message, Swi
         var hadOneofValue = false
         if let current = self.result {
           hadOneofValue = true
-          if case .issuesAdded(let m) = current {v = m}
+          if case .issuesAdded(let m) = current {v = m; self.result = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {

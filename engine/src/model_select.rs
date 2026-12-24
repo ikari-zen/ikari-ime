@@ -21,8 +21,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ikari_resource::models::{RERANKER_130M_R1_ID, model_by_id};
 use ikari_resource::{
-    KNOWN_MODELS, ModelList, ModelPreset, ResourceError, UserModelId, preset_by_id,
+    KNOWN_MODELS, ModelList, ModelPreset, ModelSpec, ResourceError, UserModelId, preset_by_id,
     verify_open_expected,
 };
 use ikari_stack::{HostCage, LmModelHandle, PromptFormat};
@@ -106,6 +107,35 @@ pub(crate) struct ResolvedModel {
     pub(crate) loading: Option<UserModelId>,
     /// 読むモデルを置いていた場所（ADR 0080 §3.2 の状態）。LM なしなら None
     pub(crate) location: Option<LocationKind>,
+    /// 表のモデル（ikari-reranker。ADR 0089 §8.1）。Some なら `model` は None で、エンジンはファイルを開かない
+    /// （檻役が束から写して照らす）
+    pub(crate) preset: Option<&'static ModelSpec>,
+}
+
+/// macOS の製品（`lm-zenz` なし）の LM は、表の ikari-reranker だけ（ADR 0089 §0 の 1・§6）。`lm-zenz` のビルド、
+/// Windows（0.2.0 までは zenz）、試験は今までどおり gguf を解決する
+fn product_uses_reranker() -> bool {
+    cfg!(all(
+        target_vendor = "apple",
+        not(feature = "lm-zenz"),
+        not(test)
+    ))
+}
+
+/// 表の reranker の行（LM を使わないときは None。ファイルは開かず、照合は檻役が行う）
+fn resolve_reranker(lm_requested: bool) -> ResolvedModel {
+    let preset = lm_requested
+        .then(|| model_by_id(RERANKER_130M_R1_ID))
+        .flatten();
+    ResolvedModel {
+        model: None,
+        format: None,
+        rejects: Vec::new(),
+        origin: ModelOrigin::Preset,
+        loading: None,
+        location: preset.map(|_| LocationKind::Bundled),
+        preset,
+    }
 }
 
 /// 起動のときに読むモデルを決める。`user_models_allowed` は [`user_models_offered`] の値。
@@ -116,6 +146,9 @@ pub(crate) fn resolve_model(
     settings: &Settings,
     user_models_allowed: bool,
 ) -> ResolvedModel {
+    if product_uses_reranker() {
+        return resolve_reranker(lm_requested);
+    }
     let models = locations.user().models_dir();
     let dirs: ModelDirs = locations
         .iter()
@@ -179,6 +212,7 @@ fn resolve_preset(
         origin: ModelOrigin::Preset,
         loading: None,
         location,
+        preset: None,
     }
 }
 
@@ -228,6 +262,7 @@ fn resolve_user(
         origin,
         loading: None,
         location: None,
+        preset: None,
     };
     if origin == ModelOrigin::User && !user_models_allowed {
         return no_lm(ModelReject::NoCage);
@@ -253,6 +288,7 @@ fn resolve_user(
         origin,
         loading: (origin == ModelOrigin::User).then_some(id),
         location: Some(LocationKind::User),
+        preset: None,
     }
 }
 
@@ -559,5 +595,24 @@ mod tests {
         assert_eq!(r.origin, ModelOrigin::Preset);
         let preset = ModelChoice::parse("zenz-small").unwrap();
         assert!(matches!(preset, ModelChoice::Preset(p) if p.file_name == MODEL_FILE_NAME));
+    }
+}
+
+#[cfg(test)]
+mod reranker_tests {
+    use super::*;
+
+    /// macOS の製品は表の reranker を選び、ファイルを開かない（檻役が束から写して照らす）
+    #[test]
+    fn the_product_reranker_is_resolved_without_opening_a_file() {
+        let r = resolve_reranker(true);
+        assert_eq!(r.preset.map(|p| p.id), Some(RERANKER_130M_R1_ID));
+        assert!(r.model.is_none());
+        assert_eq!(r.origin, ModelOrigin::Preset);
+        assert_eq!(cage_for(r.origin), HostCage::Standard);
+        assert!(r.rejects.is_empty());
+        let off = resolve_reranker(false);
+        assert!(off.preset.is_none());
+        assert!(off.location.is_none());
     }
 }

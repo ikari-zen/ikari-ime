@@ -4,8 +4,8 @@
 //! - 倍率 `scale`（`k`）: 実際にかかった時間の `k − 1` 倍を足す（長い入力ほど遅い、を真似る）
 //! - 固定 `extra`（`d`）: 1 回の採点ごとに固定の時間を足す
 //!
-//! 指定は `--ranker-config` の `zenz.debug_infer_scale` と `zenz.debug_infer_extra_ms`（[`ZenzConfig::from_kv`]）。
-//! 製品のエンジンは `zenz.*` を設定ファイルから読まず、この feature も付けないので、利用者の設定からは届かない。
+//! 指定は `--ranker-config` の `lm.debug_infer_scale` と `lm.debug_infer_extra_ms`（[`LmRankerConfig::from_kv`]）。
+//! 製品のエンジンは `lm.*` を設定ファイルから読まず、この feature も付けないので、利用者の設定からは届かない。
 //!
 //! 包みは、別プロセスの子の中ではなく、親の側（[`LmLoader`] が返す scorer）に置く。往復を含めて遅くなり、
 //! 子との取り決めは変えない。

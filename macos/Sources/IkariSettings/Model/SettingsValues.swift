@@ -24,6 +24,12 @@ struct SettingsValues: Equatable, Sendable {
     static let clauseMinCharsRange = SettingsCore.range(SettingsCore.constants.clauseMinChars)
     /// `paging.size` の範囲
     static let pageSizeRange = SettingsCore.range(SettingsCore.constants.pageSize)
+    /// 画面の「計算の装置」に常に出す語（shell-core が決める。macOS は Neural Engine と GPU。ADR 0089 §8.6）
+    static let lmComputeChoices = SettingsCore.constants.lmComputeChoices
+    /// 開発者向け（`developer.lm_status` がオンのとき）を含む語（CPU も出る）
+    static let lmComputeDeveloperChoices = SettingsCore.constants.lmComputeDeveloperChoices
+    /// 製品の LM の名前（shell-core が表の `display_name` から返す。ADR 0089 §14）
+    static let lmDisplayName = SettingsCore.constants.lmDisplayName
     /// 何も書いていないときの値
     static let defaults = SettingsValues(message: SettingsCore.constants.defaults)
 
@@ -37,6 +43,8 @@ struct SettingsValues: Equatable, Sendable {
     var idleUnloadSecs = 0
     var lmDeadlineMs = 0
     var convertWaitMs = 0
+    /// `engine.lm_compute`。計算の装置の語（`neural-engine`・`gpu`・`cpu`）
+    var lmCompute = ""
     /// `clause.min_chars`。文節ごとの削除で、消す文字がこの数に満たなければ前の文節まで広げる
     var clauseMinChars = 0
     /// `emoji.shortcode`。絵文字のショートコード（`:eyes:`）のオン・オフ
@@ -88,6 +96,7 @@ struct SettingsValues: Equatable, Sendable {
         idleUnloadSecs = Int(message.engineIdleUnloadSecs)
         lmDeadlineMs = Int(message.engineLmDeadlineMs)
         convertWaitMs = Int(message.engineConvertWaitMs)
+        lmCompute = message.engineLmCompute
         clauseMinChars = Int(message.clauseMinChars)
         emojiShortcode = message.emojiShortcode
         emojiShortcodeExclude = message.emojiShortcodeExclude
@@ -99,6 +108,13 @@ struct SettingsValues: Equatable, Sendable {
         dateWeekdayDates = message.dateWeekdayDates
         candidateHideWhenConfident = message.candidateHideWhenConfident
         developerLmStatus = message.developerLmStatus
+    }
+
+    /// 画面に出す装置の語。開発者向けがオフでも、今の値が一般の選択肢にないとき（手で `cpu` と書いた）は、
+    /// 選択肢から消えて Picker が壊れないように足す
+    var lmComputeOptions: [String] {
+        let words = developerLmStatus ? Self.lmComputeDeveloperChoices : Self.lmComputeChoices
+        return words.contains(lmCompute) || lmCompute.isEmpty ? words : words + [lmCompute]
     }
 
     /// `keymap_overrides` の「割り当てを外す」の値（shell-core の `VALUE_NONE`。proto の約束）

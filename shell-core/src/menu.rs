@@ -83,7 +83,7 @@ mod title {
     pub const KEYMAP_ATOK: &str = "キー割り当て: ATOK 風";
     pub const INPUT_ROMAJI: &str = "入力方式: ローマ字";
     pub const INPUT_KANA: &str = "入力方式: かな";
-    pub const LM: &str = "LM（zenz）で並べ替える";
+    pub const LM: &str = "LM で並べ替える";
     pub const LM_LOADING: &str = "（読み込み中）";
     pub const LM_UNAVAILABLE: &str = "（使えません）";
     pub const DOMAIN_PREFIX: &str = "分野: ";
@@ -264,7 +264,7 @@ mod tests {
         model
             .items
             .iter()
-            .find(|i| i.title.starts_with("LM（zenz）"))
+            .find(|i| i.title.starts_with("LM で並べ替える"))
             .unwrap()
     }
 
@@ -284,7 +284,7 @@ mod tests {
                 "入力方式: ローマ字",
                 "入力方式: かな",
                 "",
-                "LM（zenz）で並べ替える",
+                "LM で並べ替える",
                 "",
                 "分野: IT・ソフトウェア",
                 "分野: インフラ・クラウド（たまに）",
@@ -362,24 +362,21 @@ mod tests {
         let title = |lm: bool, st: Option<EngineLmState>| lm_item(&with(lm, st)).title.clone();
         assert_eq!(
             title(true, Some(EngineLmState::Loading)),
-            "LM（zenz）で並べ替える（読み込み中）"
+            "LM で並べ替える（読み込み中）"
         );
         assert_eq!(
             title(true, Some(EngineLmState::Failed)),
-            "LM（zenz）で並べ替える（使えません）"
+            "LM で並べ替える（使えません）"
         );
-        assert_eq!(
-            title(true, Some(EngineLmState::Ready)),
-            "LM（zenz）で並べ替える"
-        );
+        assert_eq!(title(true, Some(EngineLmState::Ready)), "LM で並べ替える");
         assert_eq!(
             title(true, Some(EngineLmState::Unspecified)),
-            "LM（zenz）で並べ替える"
+            "LM で並べ替える"
         );
         // 切っているときは、古い状態が残っていても添えない
         assert_eq!(
             title(false, Some(EngineLmState::Loading)),
-            "LM（zenz）で並べ替える"
+            "LM で並べ替える"
         );
     }
 

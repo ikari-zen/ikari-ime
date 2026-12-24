@@ -2,12 +2,13 @@
 //!
 //! 役割の分け方:
 //! - [`HostScorer`] は、子 1 つの一生。子が死んだ・固まった・壊れた返事をしたら、子を回収して `alive() == false` になる。
-//!   `ZenzRanker` のワーカーはそれを捨て、次の要求で loader を呼ぶ。
+//!   `LmRanker` のワーカーはそれを捨て、次の要求で loader を呼ぶ。
 //! - loader（[`host_loader`]）は、子を起動して `Ready` を待つ。起動し直すか諦めるかは [`HostHealth`] が数える。
 //!
-//! 断念の前の試し直し（2026-11-15 ユーザー決定）: GPU を使ってよい設定で、連続失敗が上限に達したら、
-//! すぐには諦めず、数を 0 に戻して、以後の子を CPU だけ（`--gpu cpu`）で起動する。CPU の子でも上限に達したら諦める。
-//! 子が「GPU に載せていない」と知らせていたとき（GPU のない機械、設定がオフ）は、試し直さずに諦める。
+//! 断念の前の試し直し（2026-11-15 ユーザー決定）: gguf（zenz。開発用）の子だけ。GPU を使ってよい設定で、連続失敗が
+//! 上限に達したら、すぐには諦めず、数を 0 に戻して、以後の子を CPU だけ（`--gpu cpu`）で起動する。CPU の子でも上限に
+//! 達したら諦める。子が「GPU に載せていない」と知らせていたとき（GPU のない機械、設定がオフ）は、試し直さずに諦める。
+//! 表のモデル（製品の reranker）の子は、上限に達したら CPU の子で試し直さずに諦める（LM なし、辞書の順。ユーザー決定）。
 //!
 //! 数えるもの（連続失敗）: 起動できない、`Ready` が締め切りまでに来ない、版が違う、読み込みの失敗、
 //! 子が終わった、返事が締め切りまでに来ない、壊れた返事。採点が 1 回成功したら 0 に戻す。
@@ -28,36 +29,48 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::cancel::CancelToken;
 use crate::error::LmError;
+use ikari_resource::ModelSpec;
+
+use crate::host::cage::{CageRefused, CageReply, ComputeUnits, preset_child_args};
 use crate::host::launch::HostLauncher;
 use crate::host::model::ModelHandle;
-use crate::host::os::{self, Cage, CageState, ChildProc};
+use crate::host::os::{self, Cage, CageState, CageTarget, ChildProc};
 use crate::host::proto::{
-    FailKind, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request, read_frame, write_frame,
+    FailKind, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request, ScoreInput, read_frame,
+    write_frame,
 };
 use crate::host::{ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL};
 use crate::placement::{self, GpuState};
-use crate::scorer::{LmDevice, LmLoader, LmScorer};
+use crate::prompt::tail_chars;
+use crate::scorer::{LmDevice, LmLoader, LmScorer, NormalizedRaw, RAW_UNSUPPORTED};
 
 /// 仮置き（計測で決めた値ではない。ADR 0060 Q4 の (3)）: 起動から `Ready` までの上限。
 /// モデルの読み込みを含む。N150 の VM の Vulkan で読み込みが約 12 秒だった（ADR 0059）ので、それより十分長くする。
 /// 既存の `warm_up` の待ちの上限（60 秒）に合わせた
 const DEFAULT_READY_DEADLINE: Duration = Duration::from_secs(60);
 /// 仮置き（同上）: 採点 1 回（書き込みから返事まで）の上限。固まった子を見つけるためのもので、変換の待ち
-/// （`ZenzConfig::budget`。300ms まで）とは別。N150 の VM の Vulkan で最初の 1 回が約 6 秒だった（ADR 0059）ので、
+/// （`LmRankerConfig::budget`。300ms まで）とは別。N150 の VM の Vulkan で最初の 1 回が約 6 秒だった（ADR 0059）ので、
 /// それより十分長くする
 const DEFAULT_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
-/// 仮置き（同上）: 連続でこの回数失敗したら、子の起動を諦める。GPU を使う設定では、GPU の子でこの回数、
+/// 仮置き（同上）: 連続でこの回数失敗したら、子の起動を諦める。gguf の子で GPU を使う設定では、GPU の子でこの回数、
 /// そのあと CPU の子でこの回数（合わせて 2 倍）
 const DEFAULT_MAX_FAILURES: u32 = 3;
+/// 暫定（ADR 0089 §8.3 の (2)、§11。S2 の実測で改める）: 全部の形（L・XL）の読み込みの上限。reranker だけが使う
+/// （zenz の子は `Ready` の時点で読み込みが済んでいる）。S1 の参考値は全部で 80〜100 秒
+const DEFAULT_FULL_LOAD_DEADLINE: Duration = Duration::from_secs(300);
 
 /// 檻役の口が無いときに `lm_load` のログへ足す固定の語
 const NO_CAGE_NOTE: &str = "host_no_cage=1";
+
+/// 子 → 親の受け口に溜める枠の上限。取り決めでは、待っている返事は今の要求の 1 枚と、`Loaded`（または
+/// `Failed { id: 0 }`）と、取り消した要求の遅れた返事だけなので、小さくてよい（計測で決めた値ではない）
+const REPLY_QUEUE_BOUND: usize = 4;
 
 const READER_THREAD_NAME: &str = "ikari-lm-host-read";
 const WRITER_THREAD_NAME: &str = "ikari-lm-host-write";
@@ -68,12 +81,16 @@ const INVALID_DEVICES: &str = "invalid";
 /// 締め切りと、諦めるまでの回数
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostLimits {
-    /// 起動から `Ready`（モデルの読み込みが済んだ）までの上限
+    /// 起動から `Ready`（モデルの読み込みが済んだ。reranker は M の形。ADR 0089 §8.3 の (1)）までの上限
     pub ready_deadline: Duration,
+    /// 起動から全部の形の読み込みが済む（`Reply::Loaded`）までの上限（reranker だけ。ADR 0089 §8.3 の (2)）。
+    /// 越えたら、L の読み込みの失敗（`Failed { id: 0, kind: Load }`）と同じに扱う（子を起こし直し、成功で戻らない数に
+    /// 数える。`HostHealth::record_load_failure`）。締め切りは採点の始めに見る
+    pub full_load_deadline: Duration,
     /// 採点 1 回の上限（要求の書き込みと、返事の読みを含む）
     pub request_deadline: Duration,
-    /// 連続でこの回数失敗したら、以後は子を起動しない（1 以上）。GPU を使う設定では、先に CPU だけの子に
-    /// 切り替えて、もう一度この回数まで試す
+    /// 連続でこの回数失敗したら、以後は子を起動しない（1 以上）。gguf の子で GPU を使う設定では、先に CPU だけの
+    /// 子に切り替えて、もう一度この回数まで試す（表のモデルの子は切り替えない）
     pub max_failures: u32,
 }
 
@@ -81,10 +98,21 @@ impl Default for HostLimits {
     fn default() -> Self {
         Self {
             ready_deadline: DEFAULT_READY_DEADLINE,
+            full_load_deadline: DEFAULT_FULL_LOAD_DEADLINE,
             request_deadline: DEFAULT_REQUEST_DEADLINE,
             max_failures: DEFAULT_MAX_FAILURES,
         }
     }
+}
+
+/// 子に読ませるモデル（ADR 0089 §8.1）
+#[derive(Clone, Debug)]
+pub enum HostModel {
+    /// gguf（`lm-zenz`）。照合のときに開いたハンドル（FC-3。`model` の説明）。子には fd（檻役）かパス（直接）で渡す
+    Gguf(ModelHandle),
+    /// 表のモデル（製品の ikari-reranker）。エンジンは ID と装置だけを送り、ファイルを開かない。
+    /// 起動は実装のレーン A が足す（今は読み込みの失敗を返す）
+    Preset(&'static ModelSpec),
 }
 
 /// 子の起動のしかた
@@ -92,10 +120,11 @@ impl Default for HostLimits {
 pub struct HostSpec {
     /// 子の実行ファイル。絶対パスで渡す（PATH から探さない）
     pub program: PathBuf,
-    /// モデル（GGUF）。照合のときに開いたハンドル（FC-3。`model` の説明）
-    pub model: ModelHandle,
-    /// GPU を使ってよいか（設定 `engine.lm_gpu`）
-    pub use_gpu: bool,
+    pub model: HostModel,
+    /// 計算の装置の要求（設定 `engine.lm_compute`。ADR 0089 §8.1、§8.6）。gguf（zenz）は `Gpu` を子の `--gpu on`、
+    /// `Cpu` を `--gpu off` に写す（今までの `engine.lm_gpu` の `on` / `off` と同じ意味。`Cpu` でも Metal のビルドは
+    /// GPU に載せる。`NeuralEngine` は `Gpu` と同じに扱う）
+    pub compute: ComputeUnits,
     pub limits: HostLimits,
     /// 子にかける檻（モデルの出どころで選ぶ）
     pub cage: HostCage,
@@ -134,13 +163,13 @@ pub struct HostHealth {
     max_failures: u32,
     consecutive_failures: AtomicU32,
     spawns: AtomicU64,
-    /// GPU を使ってよい設定か（`HostSpec::use_gpu`）
+    /// 上限で CPU だけの子に切り替えるか（gguf の子で、`HostSpec::compute` が `Cpu` でない。[`HostSpec::cpu_retry`]）
     use_gpu: bool,
     /// 以後は CPU だけで起動する。子が GPU での読み込みに失敗して CPU で読み直した（ADR 0059 §2.4 と同じ扱い）か、
     /// GPU を使う子が連続で失敗して上限に達した
     gpu_failed: AtomicBool,
-    /// `--gpu on` で起動した子が、GPU に載せていないと知らせた（GPU がない、環境変数でオフ）。
-    /// CPU で試し直しても同じなので、上限に達したら諦める
+    /// GPU を求めて起動した gguf の子が、GPU に載せていないと知らせた（GPU がない、
+    /// 環境変数でオフ。[`accel_unused`]）。CPU で試し直しても同じなので、上限に達したら諦める
     gpu_unused: AtomicBool,
     /// 今の子の pid（いなければ 0）
     child_id: AtomicU32,
@@ -148,6 +177,50 @@ pub struct HostHealth {
     cage: AtomicU8,
     /// 檻役の口が無くて起動しなかった（ADR 0077 §3.3 の「檻なし」。失敗には数えない）
     no_cage: AtomicBool,
+    /// 後の形（L）の読み込みの失敗の数（ADR 0089 §8.3 の (2)）。M の採点の成功では戻らない
+    /// （戻すと、M が動く子を起こし直すたびに L で落ちて、いつまでも諦めない）
+    load_failures: AtomicU32,
+    /// 檻役が写しを用意できないと答えた（`CageReply::ModelUnavailable`）。装置を替えても直らないので、
+    /// 試し直さずに諦める（§8.3 の作り直しの時まで）
+    model_unavailable: AtomicBool,
+    /// 表のモデルの子の、全部の形の読み込みの決着（[`FullLoad`]）。数と、最後の決着の語の番号と、起動からの時間
+    full_loads: AtomicU64,
+    last_full_load: AtomicU8,
+    last_full_load_micros: AtomicU64,
+}
+
+/// 表のモデルの子の、全部の形（L まで）の読み込みの決着（自己診断のログの `lm_full_load`。ADR 0089 §8.3 の (2)）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FullLoadOutcome {
+    /// `Loaded` が届いた
+    Loaded,
+    /// `Failed { id: 0, kind: Load }` が届いた
+    Failed,
+    /// 全部の読み込みの締め切りを越えた
+    Deadline,
+}
+
+impl FullLoadOutcome {
+    const ALL: [FullLoadOutcome; 3] = [Self::Loaded, Self::Failed, Self::Deadline];
+
+    /// ログの固定の語
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Loaded => "loaded",
+            Self::Failed => "failed",
+            Self::Deadline => "deadline",
+        }
+    }
+}
+
+/// 最後の決着（[`HostHealth::full_load`]）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FullLoad {
+    /// 決着の通し番号（1 から。変わったら新しい決着）
+    pub seq: u64,
+    pub outcome: FullLoadOutcome,
+    /// 子の起動から決着までの時間（マイクロ秒。締め切りのときは、越えたと気づいた時点）
+    pub micros: u64,
 }
 
 impl HostHealth {
@@ -162,7 +235,42 @@ impl HostHealth {
             child_id: AtomicU32::new(0),
             cage: AtomicU8::new(cage_index(CageState::Unknown)),
             no_cage: AtomicBool::new(false),
+            load_failures: AtomicU32::new(0),
+            model_unavailable: AtomicBool::new(false),
+            full_loads: AtomicU64::new(0),
+            last_full_load: AtomicU8::new(0),
+            last_full_load_micros: AtomicU64::new(0),
         }
+    }
+
+    /// 表のモデルの子の、最後の全部の読み込みの決着（無ければ None。zenz の子は記録しない）
+    pub fn full_load(&self) -> Option<FullLoad> {
+        let seq = self.full_loads.load(Ordering::Acquire);
+        if seq == 0 {
+            return None;
+        }
+        let outcome =
+            *FullLoadOutcome::ALL.get(usize::from(self.last_full_load.load(Ordering::Acquire)))?;
+        Some(FullLoad {
+            seq,
+            outcome,
+            micros: self.last_full_load_micros.load(Ordering::Acquire),
+        })
+    }
+
+    /// 決着を記録する（LM のワーカーのスレッドだけが呼ぶ。読み手は数の変化で新しい決着を知る）
+    fn record_full_load(&self, outcome: FullLoadOutcome, since_spawn: Duration) {
+        let index = FullLoadOutcome::ALL
+            .iter()
+            .position(|o| *o == outcome)
+            .and_then(|i| u8::try_from(i).ok())
+            .unwrap_or(0);
+        self.last_full_load.store(index, Ordering::Release);
+        self.last_full_load_micros.store(
+            u64::try_from(since_spawn.as_micros()).unwrap_or(u64::MAX),
+            Ordering::Release,
+        );
+        self.full_loads.fetch_add(1, Ordering::AcqRel);
     }
 
     /// 檻役の口が無くて、子を起動しなかった状態か（口が届けば戻る）
@@ -185,13 +293,38 @@ impl HostHealth {
         self.gpu_failed.load(Ordering::Acquire)
     }
 
-    /// 連続失敗が上限に達し、もう子を起動しない状態か（エンジンを起動し直すまで続く）
+    /// もう子を起動しない状態か（エンジンを起動し直すまで続く）。連続失敗か L の読み込みの失敗が上限に達した、
+    /// または檻役がモデルを用意できないと答えた
     pub fn gave_up(&self) -> bool {
         self.consecutive_failures() >= self.max_failures
+            || self.load_failures.load(Ordering::Acquire) >= self.max_failures
+            || self.model_unavailable.load(Ordering::Acquire)
     }
 
     pub fn consecutive_failures(&self) -> u32 {
         self.consecutive_failures.load(Ordering::Acquire)
+    }
+
+    /// 後の形（L）の読み込みの失敗の数（ADR 0089 §8.3 の (2)。採点の成功では戻らない）
+    pub fn load_failures(&self) -> u32 {
+        self.load_failures.load(Ordering::Acquire)
+    }
+
+    /// 檻役が写しを用意できないと答えて諦めたか（`CageReply::ModelUnavailable`）。エンジン（レーン B）は、これで
+    /// 諦めた理由を見分けて `HelloReply.lm_failure = LM_FAILURE_MODEL_UNAVAILABLE` を入れる
+    pub fn model_unavailable(&self) -> bool {
+        self.model_unavailable.load(Ordering::Acquire)
+    }
+
+    /// 数え（連続失敗、L の読み込みの失敗、モデルを用意できない）を戻して、また子を起動できるようにする。
+    /// 呼ぶのはエンジン（レーン B）: ADR 0089 §8.3 の作り直しのとき、`engine.lm_compute` を切り替えたとき。
+    /// 時間がたったら戻すか（とその間隔）は決まっていない（値は計測で決める）。CPU だけの子への切り替え
+    /// （[`Self::gpu_disabled`]）と、装置に載せていない印は戻さない（装置を替えるなら、新しい `HostSpec` で
+    /// `host_loader` を作り直す）
+    pub fn reset(&self) {
+        self.consecutive_failures.store(0, Ordering::Release);
+        self.load_failures.store(0, Ordering::Release);
+        self.model_unavailable.store(false, Ordering::Release);
     }
 
     /// 子を起動しようとした回数（起動に失敗したものも含む）
@@ -210,12 +343,15 @@ impl HostHealth {
     /// `lm_load` のログに足す固定の語（数だけ）
     pub fn log_note(&self) -> String {
         let note = format!(
-            "host=on host_spawns={} host_failures={} host_gave_up={} host_gpu_off={} box={}",
+            "host=on host_spawns={} host_failures={} host_gave_up={} host_gpu_off={} box={} \
+             host_load_failures={} host_model_unavailable={}",
             self.spawns(),
             self.consecutive_failures(),
             u8::from(self.gave_up()),
             u8::from(self.gpu_disabled()),
-            self.cage().word()
+            self.cage().word(),
+            self.load_failures(),
+            u8::from(self.model_unavailable()),
         );
         if self.no_cage() {
             format!("{note} {NO_CAGE_NOTE}")
@@ -224,16 +360,35 @@ impl HostHealth {
         }
     }
 
-    /// 失敗を 1 つ数える。GPU を使う子で上限に達したら、諦める前に、CPU だけの子に切り替えて数を戻す。
+    /// 失敗を 1 つ数える。gguf の GPU の子で上限に達したら、諦める前に、CPU だけの子に切り替えて数を戻す。
     /// 呼ぶのは LM のワーカーのスレッドだけ（同時には呼ばれない）
     fn record_failure(&self) {
-        let failures = self.consecutive_failures.fetch_add(1, Ordering::AcqRel) + 1;
+        self.count(&self.consecutive_failures);
+    }
+
+    /// 後の形（L）の読み込みの失敗を 1 つ数える（`Failed { id: 0, kind: Load }`、または全部の読み込みの締め切りを
+    /// 越えた。ADR 0089 §8.3 の (2)）。数え方は [`Self::record_failure`] と同じ（gguf の GPU の子は、上限で CPU だけの子に
+    /// 切り替える）だが、採点の成功では戻らない。子を起こし直すのは呼び出し側
+    fn record_load_failure(&self) {
+        self.count(&self.load_failures);
+    }
+
+    /// 檻役が写しを用意できないと答えた（`CageReply::ModelUnavailable`）。装置の試し直しに流さず、諦める
+    fn record_model_unavailable(&self) {
+        self.model_unavailable.store(true, Ordering::Release);
+    }
+
+    fn count(&self, counter: &AtomicU32) {
+        let failures = counter.fetch_add(1, Ordering::AcqRel) + 1;
         let gpu_in_use = self.use_gpu
             && !self.gpu_failed.load(Ordering::Acquire)
             && !self.gpu_unused.load(Ordering::Acquire);
         if failures >= self.max_failures && gpu_in_use {
+            // CPU だけの子に切り替えて、もう一度上限まで試す（gguf の子だけ）。どちらの数で上限に達しても、
+            // 二つの数をともに戻す（片方だけ戻すと、もう片方の残りで CPU の子を試す前に諦めてしまう）
             self.gpu_failed.store(true, Ordering::Release);
             self.consecutive_failures.store(0, Ordering::Release);
+            self.load_failures.store(0, Ordering::Release);
         }
     }
 
@@ -262,19 +417,49 @@ fn cage_for(spec: &HostSpec) -> HostCage {
     spec.cage
 }
 
-/// 檻の求めに合わせて子を起動する（このファイルの先頭の説明）
+/// 求めた速い装置（`asked`。CPU を求めた・CPU に切り替えたあとは None）に、子が載せていないか。
+/// 載せていなければ、CPU で試し直しても同じなので、上限で切り替えずに諦める（`HostHealth.gpu_unused`）
+fn accel_unused(asked: Option<LmDevice>, got: LmDevice) -> bool {
+    asked.is_some_and(|want| got != want)
+}
+
+impl HostSpec {
+    /// CPU の子への切り替えのために、実際の装置と比べる速い装置（gguf の子で GPU を使ってよいときだけ。
+    /// `NeuralEngine` も GPU に写す）。表のモデルの子は切り替えないので比べない（実際の装置は今は `Unknown`）
+    fn requested_accel(&self) -> Option<LmDevice> {
+        self.cpu_retry().then_some(LmDevice::Gpu)
+    }
+
+    /// 上限で CPU だけの子に切り替えるか（gguf（zenz。開発用）の子で、GPU を使ってよい設定のときだけ。
+    /// 表のモデルの子は切り替えずに諦める）
+    fn cpu_retry(&self) -> bool {
+        matches!(self.model, HostModel::Gguf(_)) && self.gguf_uses_gpu()
+    }
+
+    /// gguf（zenz）の子に GPU を使ってよいと伝えるか（`compute` の説明）
+    fn gguf_uses_gpu(&self) -> bool {
+        self.compute != ComputeUnits::Cpu
+    }
+}
+
+/// 檻の求めに合わせて子を起動する（このファイルの先頭の説明）。表のモデル（`CageTarget::Preset`）は檻役か直接の起動だけ
+/// （モデルのファイルを開かないので、段 2 の許可の出し入れは無い。直接の起動は開発と試験）
 fn spawn_caged(
     spec: &HostSpec,
+    target: CageTarget<'_>,
     args: &[OsString],
 ) -> std::io::Result<(ChildProc, os::ToChild, os::FromChild)> {
-    // 檻役に頼む（macOS の段 2。ADR 0077）。中身は D-3-mac（今は起動しない）
+    // 檻役に頼む（macOS の段 2。ADR 0077）
     if let HostLauncher::Cage(slot) = &spec.launcher {
-        return os::spawn_via_cage(slot, &spec.model, args, cage_for(spec));
+        return os::spawn_via_cage(slot, target, args, cage_for(spec));
     }
+    let CageTarget::Gguf(model) = target else {
+        return os::spawn(&spec.program, args, Cage::Standard);
+    };
     // 同梱の場所のモデルは、許可を足さずに読める（足す権限も無い。`ModelHandle::needs_cage_grant`）
-    let grant = spec.model.needs_cage_grant();
+    let grant = model.needs_cage_grant();
     let container = Cage::AppContainer {
-        readable: grant.then(|| spec.model.path()),
+        readable: grant.then(|| model.path()),
     };
     match cage_for(spec) {
         HostCage::Standard => os::spawn(&spec.program, args, Cage::Standard),
@@ -284,7 +469,7 @@ fn spawn_caged(
             Err(_) => {
                 // 許可を外せなくても段 1 を試す（読めなければ、読み込みの失敗に数えられる）
                 if grant {
-                    let _ = os::revoke_cage_read(spec.model.path());
+                    let _ = os::revoke_cage_read(model.path());
                 }
                 os::spawn(&spec.program, args, Cage::Standard)
             }
@@ -297,10 +482,10 @@ fn cage_missing(launcher: &HostLauncher) -> bool {
     matches!(launcher, HostLauncher::Cage(slot) if slot.current().is_none())
 }
 
-/// 子を起動して採点を頼む loader（`ZenzRanker::new` に渡す）と、子の様子。
+/// 子を起動して採点を頼む loader（`LmRanker::new` に渡す）と、子の様子。
 /// 子は、loader が呼ばれたとき（最初の要求、アイドルの解放のあと、子が死んだあと）に起動する。
 pub fn host_loader(spec: HostSpec) -> (LmLoader, Arc<HostHealth>) {
-    let health = Arc::new(HostHealth::new(spec.limits.max_failures, spec.use_gpu));
+    let health = Arc::new(HostHealth::new(spec.limits.max_failures, spec.cpu_retry()));
     let loader: LmLoader = {
         let health = Arc::clone(&health);
         Arc::new(move || {
@@ -340,6 +525,30 @@ impl RecvError {
     }
 }
 
+/// 子を起動できなかった理由
+enum SpawnFailure {
+    /// 檻役が写しを用意できないと答えた（`CageReply::ModelUnavailable`。試し直さない）
+    ModelUnavailable,
+    /// 檻役が、ほかの子が生きているので今は起こせないと答えた（`CageReply::Busy`）。子の失敗ではないので数えず、
+    /// 次の要求でまた起こす（檻役の口が無いときと同じ）
+    Busy,
+    Other(String),
+}
+
+impl SpawnFailure {
+    fn of(e: std::io::Error) -> SpawnFailure {
+        match CageRefused::of(&e) {
+            Some(CageRefused {
+                reply: Some(CageReply::ModelUnavailable),
+            }) => SpawnFailure::ModelUnavailable,
+            Some(CageRefused {
+                reply: Some(CageReply::Busy),
+            }) => SpawnFailure::Busy,
+            _ => SpawnFailure::Other(format!("spawn: {e}")),
+        }
+    }
+}
+
 /// 生きている子と、そのパイプ。捨てると子を kill して wait する（`ChildProc` の Drop）。
 /// 書き込みのスレッドは送り口が閉じて、読み取りのスレッドは子の出力が閉じて終わる。
 struct Live {
@@ -348,26 +557,27 @@ struct Live {
     to_child: Sender<Vec<u8>>,
     from_child: Receiver<Incoming>,
     /// 取り消しの合図で、待っている受け口を起こすための送り口。これを持つので、子の出力が閉じたことは
-    /// 読み取りのスレッドが `Incoming::Closed` で知らせる
-    wake: Sender<Incoming>,
+    /// 読み取りのスレッドが `Incoming::Closed` で知らせる。満杯なら送らない（待つ側が印を見る）
+    wake: SyncSender<Incoming>,
 }
 
 impl Live {
-    /// `gpu` は `--gpu` の値（[`ARG_GPU_ON`] / [`ARG_GPU_OFF`] / [`ARG_GPU_CPU`]）
-    fn spawn(spec: &HostSpec, gpu: &str, health: &HostHealth) -> Result<Live, String> {
-        let args: [OsString; 4] = [
-            ARG_MODEL.into(),
-            spec.model.path().as_os_str().to_owned(),
-            ARG_GPU.into(),
-            gpu.into(),
-        ];
+    /// `args` は子の引数（gguf は `--model <パス> --gpu <語>`、表のモデルは [`preset_child_args`]）
+    fn spawn(
+        spec: &HostSpec,
+        target: CageTarget<'_>,
+        args: &[OsString],
+        health: &HostHealth,
+    ) -> Result<Live, SpawnFailure> {
         let (proc, mut stdin, mut stdout) =
-            spawn_caged(spec, &args).map_err(|e| format!("spawn: {e}"))?;
+            spawn_caged(spec, target, args).map_err(SpawnFailure::of)?;
         health.set_cage(proc.cage());
 
         // パイプの読み書きには締め切りがないので、スレッドに任せて、チャネルの `recv_timeout` で待つ。
         // 書き込みが詰まっても（子が読まない）、返事が来ないので要求の締め切りで気づき、子を kill する。
-        let (reply_tx, from_child) = mpsc::channel::<Incoming>();
+        // 上限つき: 採点の無い間は誰も読まないので、上限が無いと、枠を書き続ける子が親のメモリを使い切れる。
+        // 満杯なら読み取りのスレッドが止まり、子の書き込みはパイプで詰まる（次の要求で取り決めの外の枠に気づいて捨てる）
+        let (reply_tx, from_child) = mpsc::sync_channel::<Incoming>(REPLY_QUEUE_BOUND);
         let wake = reply_tx.clone();
         let reader = thread::Builder::new()
             .name(READER_THREAD_NAME.to_owned())
@@ -398,7 +608,7 @@ impl Live {
             });
         // スレッドを作れなかったときは、`proc` の Drop が子を回収する
         if reader.is_err() || writer.is_err() {
-            return Err("io thread".to_owned());
+            return Err(SpawnFailure::Other("io thread".to_owned()));
         }
         Ok(Live {
             proc,
@@ -416,6 +626,21 @@ impl Live {
             Ok(Incoming::Malformed) => Err(RecvError::Malformed),
             Ok(Incoming::Closed) | Err(RecvTimeoutError::Disconnected) => Err(RecvError::Closed),
             Err(RecvTimeoutError::Timeout) => Err(RecvError::Timeout),
+        }
+    }
+
+    /// 届いている返事を待たずに 1 つ取る（無ければ None）。取り消しの合図は読み捨てる
+    fn try_recv(&self) -> Result<Option<Reply>, RecvError> {
+        loop {
+            match self.from_child.try_recv() {
+                Ok(Incoming::Reply(reply)) => return Ok(Some(reply)),
+                Ok(Incoming::Cancelled(_)) => {}
+                Ok(Incoming::Malformed) => return Err(RecvError::Malformed),
+                Ok(Incoming::Closed) | Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(RecvError::Closed);
+                }
+                Err(mpsc::TryRecvError::Empty) => return Ok(None),
+            }
         }
     }
 
@@ -438,6 +663,16 @@ struct HostScorer {
     health: Arc<HostHealth>,
     device: LmDevice,
     request_deadline: Duration,
+    /// 全部の形の読み込み（`Reply::Loaded`）を待つ締め切り（ADR 0089 §8.3 の (2)）。届いたら None
+    full_load_until: Option<Instant>,
+    /// 子の採点の失敗（`Failed { kind: Inference }`）を、子の失敗に数える（表のモデルの子。Core ML の誤りや
+    /// 有限でない点は壊れたモデルか装置の印。ADR 0089 §8.2 の 5）。zenz の子は数えない（今までどおり）
+    counts_inference_failures: bool,
+    /// 子を起こした時刻（全部の読み込みの決着の時間を測る）
+    spawned_at: Instant,
+    /// 生の入力（`ScoreInput::Raw`）で送る左文脈の末尾の文字数（表の reranker の `left_send_chars`。ADR 0089 §8.2 の 1）。
+    /// None は生の入力を受けない子（zenz）
+    raw_left_chars: Option<usize>,
     next_id: u64,
     /// 取り消して、返事をまだ読んでいない id（届いたら読み捨てる）
     abandoned: HashSet<u64>,
@@ -461,25 +696,59 @@ impl HostScorer {
             health.record_failure();
             LmError::Load(format!("lm host: {what}"))
         };
-        let gpu_was_disabled = spec.use_gpu && health.gpu_disabled();
-        let gpu_arg = match (spec.use_gpu, gpu_was_disabled) {
-            (true, false) => ARG_GPU_ON,
-            (true, true) => ARG_GPU_CPU,
-            (false, _) => ARG_GPU_OFF,
+        let use_gpu = spec.gguf_uses_gpu();
+        let gpu_was_disabled = spec.cpu_retry() && health.gpu_disabled();
+        let spawned = match &spec.model {
+            HostModel::Gguf(model) => {
+                let gpu_arg = match (use_gpu, gpu_was_disabled) {
+                    (true, false) => ARG_GPU_ON,
+                    (true, true) => ARG_GPU_CPU,
+                    (false, _) => ARG_GPU_OFF,
+                };
+                let args: [OsString; 4] = [
+                    ARG_MODEL.into(),
+                    model.path().as_os_str().to_owned(),
+                    ARG_GPU.into(),
+                    gpu_arg.into(),
+                ];
+                Live::spawn(spec, CageTarget::Gguf(model), &args, health)
+            }
+            // 表のモデル（ADR 0089 §8.1）: ID と装置だけを送る。装置は設定のまま（CPU の子に切り替えない）
+            HostModel::Preset(model) => {
+                let args = preset_child_args(model, spec.compute);
+                Live::spawn(spec, CageTarget::Preset(model, spec.compute), &args, health)
+            }
         };
-        let live = Live::spawn(spec, gpu_arg, health).map_err(|e| failed(&e))?;
+        let live = spawned.map_err(|e| match e {
+            SpawnFailure::ModelUnavailable => {
+                health.record_model_unavailable();
+                LmError::Load("lm host: model unavailable".to_owned())
+            }
+            SpawnFailure::Busy => LmError::Load("lm host: cage busy".to_owned()),
+            SpawnFailure::Other(e) => failed(&e),
+        })?;
+        let spawned_at = Instant::now();
         // ここから先の失敗では、`live` を捨てて子を回収する
         match live.recv(spec.limits.ready_deadline) {
+            // `requested`（子が受けた装置）は読まない。画面の「要求した装置」はエンジンの設定値から入れる
+            // （`proto::Reply::Ready` の説明）。子の報せと設定が食い違うかのログはレーン A が足す
             Ok(Reply::Ready {
                 version: PROTOCOL_VERSION,
                 device,
                 gpu,
                 devices,
+                ..
             }) => {
-                if gpu == GpuState::FallbackLoadFailed {
+                if gpu == GpuState::FallbackLoadFailed && spec.cpu_retry() {
                     health.gpu_failed.store(true, Ordering::Release);
                 }
-                if gpu_arg == ARG_GPU_ON && device != LmDevice::Gpu {
+                // 求めた装置と実際の装置の一致で見る（gguf の子だけ。`requested_accel` の説明）
+                let asked = if gpu_was_disabled {
+                    None
+                } else {
+                    spec.requested_accel()
+                };
+                if accel_unused(asked, device) {
                     health.gpu_unused.store(true, Ordering::Release);
                 }
                 // 同じプロセスで読んだときと同じ記録を残す（`lm_load` のログ、ADR 0061 の表示が読む）
@@ -495,6 +764,10 @@ impl HostScorer {
                     health: Arc::clone(health),
                     device,
                     request_deadline: spec.limits.request_deadline,
+                    full_load_until: Some(spawned_at + spec.limits.full_load_deadline),
+                    counts_inference_failures: matches!(spec.model, HostModel::Preset(_)),
+                    spawned_at,
+                    raw_left_chars: raw_left_chars(&spec.model),
                     next_id: 0,
                     abandoned: HashSet::new(),
                 })
@@ -521,6 +794,74 @@ impl HostScorer {
             self.health.child_id.store(0, Ordering::Release);
         }
     }
+
+    /// 後の形の読み込みの失敗（知らせ、または全部の読み込みの締め切りを越えた。ADR 0089 §8.3 の (2)）:
+    /// 子を起こし直し、採点の成功で戻らない数に数える。この変換は LM なし
+    fn later_load_failed(&mut self, outcome: FullLoadOutcome) -> LmError {
+        self.note_full_load(outcome);
+        self.drop_child();
+        self.health.record_load_failure();
+        LmError::Inference("lm host: later load failed".to_owned())
+    }
+
+    /// 全部の読み込みの決着を記録する（表のモデルの子だけ。締め切りを止める）
+    fn note_full_load(&mut self, outcome: FullLoadOutcome) {
+        if self.full_load_until.take().is_some() && self.counts_inference_failures {
+            self.health
+                .record_full_load(outcome, self.spawned_at.elapsed());
+        }
+    }
+
+    /// 採点の前に、届いている知らせ（`Loaded`、`Failed { id: 0, kind: Load }`）を読み、全部の読み込みの締め切りを
+    /// 見る。締め切りは採点のときにだけ見る（採点の無い間に越えても、次の採点で同じに扱う）
+    fn settle_later_load(&mut self) -> Result<(), LmError> {
+        if self.full_load_until.is_none() {
+            return Ok(());
+        }
+        loop {
+            let Some(live) = self.live.as_ref() else {
+                return Ok(());
+            };
+            match live.try_recv() {
+                Ok(None) => break,
+                Ok(Some(Reply::Loaded)) => {
+                    self.note_full_load(FullLoadOutcome::Loaded);
+                    return Ok(());
+                }
+                Ok(Some(Reply::Failed {
+                    id: 0,
+                    kind: FailKind::Load,
+                    ..
+                })) => return Err(self.later_load_failed(FullLoadOutcome::Failed)),
+                // 取り消した要求の返事が遅れて届いた
+                Ok(Some(
+                    Reply::Scores { id: got, .. }
+                    | Reply::Failed { id: got, .. }
+                    | Reply::NotReady { id: got, .. },
+                )) if self.abandoned.remove(&got) => {}
+                Ok(Some(_)) => return Err(self.fail("unexpected reply")),
+                Err(e) => return Err(self.fail(e.word())),
+            }
+        }
+        if self
+            .full_load_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            return Err(self.later_load_failed(FullLoadOutcome::Deadline));
+        }
+        Ok(())
+    }
+}
+
+/// 表の reranker の子に送る左文脈の文字数（それ以外は None）
+fn raw_left_chars(model: &HostModel) -> Option<usize> {
+    match model {
+        HostModel::Preset(spec) => match spec.profile {
+            ikari_resource::ModelProfileKind::Reranker(p) => Some(p.left_send_chars),
+            ikari_resource::ModelProfileKind::Zenz(_) => None,
+        },
+        HostModel::Gguf(_) => None,
+    }
 }
 
 impl LmScorer for HostScorer {
@@ -530,23 +871,79 @@ impl LmScorer for HostScorer {
         candidates: &[String],
         cancel: &CancelToken,
     ) -> Result<Vec<f32>, LmError> {
-        let Some(live) = self.live.as_ref() else {
-            return Err(LmError::Inference("lm host: child is gone".to_owned()));
+        self.request(ScoreInput::Prompt(prompt.to_owned()), candidates, cancel)
+    }
+
+    /// 送る量を切るだけ（かなと左文脈の整えは子の中の reranker のコードが行う。エンジンに入れない。ADR 0089 §8.2 の 1）
+    fn normalize_raw(
+        &mut self,
+        left_context: &str,
+        reading: &str,
+    ) -> Result<NormalizedRaw, LmError> {
+        let Some(chars) = self.raw_left_chars else {
+            return Err(LmError::Inference(RAW_UNSUPPORTED.to_owned()));
         };
+        Ok(NormalizedRaw {
+            left_context: tail_chars(left_context, chars).to_owned(),
+            reading: reading.to_owned(),
+        })
+    }
+
+    fn nll_raw(
+        &mut self,
+        input: &NormalizedRaw,
+        candidates: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, LmError> {
+        if self.raw_left_chars.is_none() {
+            return Err(LmError::Inference(RAW_UNSUPPORTED.to_owned()));
+        }
+        // 空の読み・表記は子が採点しない（入力で決まる）。送らず、数えず、子もそのまま（この変換だけ LM なし）
+        if input.reading.is_empty() || candidates.iter().any(String::is_empty) {
+            return Err(LmError::NotReady);
+        }
+        let input = ScoreInput::Raw {
+            left: input.left_context.clone(),
+            reading: input.reading.clone(),
+        };
+        self.request(input, candidates, cancel)
+    }
+
+    fn device(&self) -> LmDevice {
+        self.device
+    }
+
+    fn alive(&self) -> bool {
+        self.live.is_some()
+    }
+}
+
+impl HostScorer {
+    /// 子に採点を 1 回頼んで、返事を待つ
+    fn request(
+        &mut self,
+        input: ScoreInput,
+        candidates: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, LmError> {
         if cancel.is_cancelled() {
             return Err(LmError::Cancelled);
         }
+        self.settle_later_load()?;
+        let Some(live) = self.live.as_ref() else {
+            return Err(LmError::Inference("lm host: child is gone".to_owned()));
+        };
         self.next_id += 1;
         let id = self.next_id;
         let frame = Request::Score {
             id,
-            prompt: prompt.to_owned(),
+            input,
             candidates: candidates.to_vec(),
         }
         .encode();
         // 大きすぎる要求は入力で決まる。子のせいではないので、送らず、数えない
         if frame.len() > MAX_FRAME_BYTES {
-            return Err(LmError::Inference("lm host: request too large".to_owned()));
+            return Err(LmError::NotReady);
         }
         // 送れないのは、書き込みのスレッドが終わったとき（子のパイプが閉じた）だけ
         if live.to_child.send(frame).is_err() {
@@ -559,33 +956,68 @@ impl LmScorer for HostScorer {
             let wake = live.wake.clone();
             cancel.on_cancel(move || {
                 let _ = to_child.send(Request::Cancel { id }.encode());
-                let _ = wake.send(Incoming::Cancelled(id));
+                // 詰まらせない（満杯でも、待つ側は届いた物を読むたびに印を見る）
+                let _ = wake.try_send(Incoming::Cancelled(id));
             })
         };
         let until = Instant::now() + self.request_deadline;
+        let mut loaded_meanwhile = false;
         let outcome = loop {
-            let left = until.saturating_duration_since(Instant::now());
-            match live.recv_any(left) {
+            // 締め切りは毎回の頭で見る（届いている物があると、残り 0 の待ちでも返るので、待ちだけでは抜けない）
+            let now = Instant::now();
+            if now >= until {
+                break Err(Some(RecvError::Timeout));
+            }
+            // 起こす合図は受け口が満杯だと届かないので、印も見る
+            if cancel.is_cancelled() {
+                break Err(None);
+            }
+            match live.recv_any(until - now) {
                 Ok(Err(got)) if got == id => break Err(None),
                 // 前の要求の待ちの合図が遅れて届いた
                 Ok(Err(_)) => {}
-                Ok(Ok(Reply::Scores { id: got, .. } | Reply::Failed { id: got, .. }))
-                    if self.abandoned.remove(&got) => {}
+                // 全部の形の読み込みが済んだ（版 3）。締め切りを止める。来るのは 1 回だけなので、2 枚目と、
+                // 締め切りを止めたあとの物は、下の `unexpected reply` で子を捨てる
+                Ok(Ok(Reply::Loaded)) if !loaded_meanwhile && self.full_load_until.is_some() => {
+                    loaded_meanwhile = true;
+                }
+                Ok(Ok(
+                    Reply::Scores { id: got, .. }
+                    | Reply::Failed { id: got, .. }
+                    | Reply::NotReady { id: got, .. },
+                )) if self.abandoned.remove(&got) => {}
                 Ok(Ok(reply)) => break Ok(reply),
                 Err(e) => break Err(Some(e)),
             }
         };
         drop(hook);
+        if loaded_meanwhile {
+            self.note_full_load(FullLoadOutcome::Loaded);
+        }
         match outcome {
+            // 後の形（L）の読み込みの失敗の知らせ（版 3。`FailKind::Load` の説明）
+            Ok(Reply::Failed {
+                id: 0,
+                kind: FailKind::Load,
+                ..
+            }) => Err(self.later_load_failed(FullLoadOutcome::Failed)),
             Ok(Reply::Scores { id: got, nll }) if got == id && nll.len() == candidates.len() => {
                 self.health.record_success();
                 Ok(nll)
             }
+            // 表のモデルの子は、子を回収して数える（上限で諦める）
+            Ok(Reply::Failed {
+                id: got,
+                kind: FailKind::Inference,
+                ..
+            }) if got == id && self.counts_inference_failures => Err(self.fail("inference")),
             Ok(Reply::Failed {
                 id: got,
                 kind: FailKind::Inference,
                 message,
             }) if got == id => Err(LmError::Inference(message)),
+            // その長さの形がまだ読み込み中（版 3。失敗に数えない。この変換は LM なし）
+            Ok(Reply::NotReady { id: got, .. }) if got == id => Err(LmError::NotReady),
             // 子が先に気づいた（取り消しは失敗に数えない）
             Ok(Reply::Failed {
                 id: got,
@@ -600,14 +1032,6 @@ impl LmScorer for HostScorer {
             }
             Err(Some(e)) => Err(self.fail(e.word())),
         }
-    }
-
-    fn device(&self) -> LmDevice {
-        self.device
-    }
-
-    fn alive(&self) -> bool {
-        self.live.is_some()
     }
 }
 
@@ -676,7 +1100,8 @@ mod tests {
         assert!(h.gave_up());
         assert_eq!(
             h.log_note(),
-            "host=on host_spawns=0 host_failures=2 host_gave_up=1 host_gpu_off=0 box=unknown"
+            "host=on host_spawns=0 host_failures=2 host_gave_up=1 host_gpu_off=0 box=unknown \
+             host_load_failures=0 host_model_unavailable=0"
         );
     }
 
@@ -704,6 +1129,133 @@ mod tests {
         assert!(!h.gpu_disabled());
     }
 
+    /// L の読み込みの失敗は、M の採点の成功で戻らない（ADR 0089 §8.3 の (2)）。GPU の子は CPU で試し直してから諦める
+    #[test]
+    fn later_load_failures_are_not_reset_by_success() {
+        let h = HostHealth::new(2, true);
+        h.record_load_failure();
+        h.record_success();
+        h.record_load_failure();
+        assert!(h.gpu_disabled());
+        assert!(!h.gave_up());
+        h.record_load_failure();
+        h.record_success();
+        h.record_load_failure();
+        assert!(h.gave_up());
+        assert_eq!(h.consecutive_failures(), 0);
+    }
+
+    /// 檻役が写しを用意できないときは、装置を替えて試し直さず、その場で諦める。エンジンは理由を見分けられる
+    #[test]
+    fn an_unavailable_model_gives_up_without_a_device_retry() {
+        let h = HostHealth::new(3, true);
+        assert!(!h.model_unavailable());
+        h.record_model_unavailable();
+        assert!(h.gave_up());
+        assert!(h.model_unavailable());
+        assert!(!h.gpu_disabled());
+        assert_eq!(h.consecutive_failures(), 0);
+        assert!(h.log_note().contains("host_model_unavailable=1"));
+    }
+
+    /// CPU への切り替えでは、二つの数をともに戻す（片方の残りで CPU の子を試す前に諦めない）
+    #[test]
+    fn the_cpu_switch_resets_both_counts() {
+        let h = HostHealth::new(2, true);
+        h.record_failure();
+        h.record_load_failure();
+        h.record_load_failure();
+        assert!(h.gpu_disabled());
+        assert_eq!((h.consecutive_failures(), h.load_failures()), (0, 0));
+        assert!(!h.gave_up());
+        // 逆の向き（連続失敗の側で上限）でも、もう片方は残らない
+        let h = HostHealth::new(2, true);
+        h.record_load_failure();
+        h.record_failure();
+        h.record_failure();
+        assert!(h.gpu_disabled());
+        assert_eq!((h.consecutive_failures(), h.load_failures()), (0, 0));
+    }
+
+    /// 数えの作り直し: 三つの数を戻し、CPU への切り替えは戻さない
+    #[test]
+    fn reset_clears_the_counts_but_not_the_cpu_switch() {
+        let h = HostHealth::new(1, true);
+        h.record_failure();
+        assert!(h.gpu_disabled());
+        h.record_failure();
+        h.record_load_failure();
+        h.record_model_unavailable();
+        assert!(h.gave_up());
+        h.reset();
+        assert!(!h.gave_up());
+        assert_eq!((h.consecutive_failures(), h.load_failures()), (0, 0));
+        assert!(!h.model_unavailable());
+        assert!(h.gpu_disabled());
+    }
+
+    /// 求めた装置と実際の装置の一致で見る（gguf の子の CPU への切り替えの対象か）
+    #[test]
+    fn the_accelerator_is_unused_only_when_the_child_did_not_get_what_was_asked() {
+        use LmDevice::{Cpu, Gpu, Unknown};
+        assert!(!accel_unused(Some(Gpu), Gpu));
+        assert!(accel_unused(Some(Gpu), Cpu));
+        assert!(accel_unused(Some(Gpu), Unknown));
+        assert!(!accel_unused(None, Cpu));
+        assert!(!accel_unused(None, Unknown));
+    }
+
+    #[test]
+    fn the_requested_accelerator_follows_the_model_and_the_setting() {
+        let preset = |compute| HostSpec {
+            model: HostModel::Preset(&ikari_resource::MODELS[0]),
+            compute,
+            ..spec_with(HostLauncher::Direct)
+        };
+        // 表のモデルの子は CPU の子に切り替えないので、装置を比べない
+        for compute in [
+            ComputeUnits::NeuralEngine,
+            ComputeUnits::Gpu,
+            ComputeUnits::Cpu,
+        ] {
+            assert_eq!(preset(compute).requested_accel(), None);
+            assert!(!preset(compute).cpu_retry());
+        }
+        // gguf は Neural Engine を求めても GPU に写す
+        let gguf = |compute| HostSpec {
+            compute,
+            ..spec_with(HostLauncher::Direct)
+        };
+        assert_eq!(
+            gguf(ComputeUnits::NeuralEngine).requested_accel(),
+            Some(LmDevice::Gpu)
+        );
+        assert_eq!(gguf(ComputeUnits::Cpu).requested_accel(), None);
+        assert!(gguf(ComputeUnits::Gpu).cpu_retry());
+        assert!(!gguf(ComputeUnits::Cpu).cpu_retry());
+    }
+
+    #[test]
+    fn a_model_unavailable_refusal_is_told_apart_from_other_spawn_errors() {
+        let unavailable = CageRefused {
+            reply: Some(CageReply::ModelUnavailable),
+        };
+        assert!(matches!(
+            SpawnFailure::of(unavailable.into_io()),
+            SpawnFailure::ModelUnavailable
+        ));
+        for other in [
+            CageRefused {
+                reply: Some(CageReply::SpawnFailed),
+            }
+            .into_io(),
+            CageRefused { reply: None }.into_io(),
+            std::io::Error::other("model-unavailable"),
+        ] {
+            assert!(matches!(SpawnFailure::of(other), SpawnFailure::Other(_)));
+        }
+    }
+
     #[test]
     fn devices_from_the_child_are_checked_before_logging() {
         assert_eq!(
@@ -716,14 +1268,53 @@ mod tests {
         assert_eq!(sanitize_devices(&"a".repeat(129)), "invalid");
     }
 
+    /// 子のいない採点役（送る前に返す道の試験）
+    fn idle_scorer(raw_left_chars: Option<usize>) -> HostScorer {
+        HostScorer {
+            live: None,
+            health: Arc::new(HostHealth::new(3, true)),
+            device: LmDevice::Unknown,
+            request_deadline: Duration::from_secs(1),
+            full_load_until: None,
+            counts_inference_failures: true,
+            spawned_at: Instant::now(),
+            raw_left_chars,
+            next_id: 0,
+            abandoned: HashSet::new(),
+        }
+    }
+
+    /// 空の読み・表記は送らず、子の失敗にも数えない
+    #[test]
+    fn an_empty_raw_input_is_not_sent_and_not_counted() {
+        let mut s = idle_scorer(Some(128));
+        let cancel = CancelToken::new();
+        let raw = |reading: &str| NormalizedRaw {
+            left_context: "文脈".to_owned(),
+            reading: reading.to_owned(),
+        };
+        for (reading, cands) in [("", vec!["良".to_owned()]), ("よみ", vec![String::new()])] {
+            assert_eq!(
+                s.nll_raw(&raw(reading), &cands, &cancel),
+                Err(LmError::NotReady)
+            );
+        }
+        assert_eq!(s.health.consecutive_failures(), 0);
+        // 空でなければ送ろうとする（子がいないので、ここでは子がいないという誤り）
+        assert!(matches!(
+            s.nll_raw(&raw("よみ"), &["良".to_owned()], &cancel),
+            Err(LmError::Inference(_))
+        ));
+    }
+
     fn spec_with(launcher: HostLauncher) -> HostSpec {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("model.gguf");
         std::fs::write(&path, b"GGUF").unwrap();
         HostSpec {
             program: PathBuf::from("/nonexistent/ikari-lm-host"),
-            model: ModelHandle::open(&path).unwrap(),
-            use_gpu: false,
+            model: HostModel::Gguf(ModelHandle::open(&path).unwrap()),
+            compute: ComputeUnits::Cpu,
             limits: HostLimits::default(),
             cage: HostCage::Standard,
             launcher,
@@ -743,6 +1334,97 @@ mod tests {
         assert!(!health.gave_up());
         assert!(health.no_cage());
         assert!(health.log_note().ends_with(NO_CAGE_NOTE));
+    }
+
+    /// 檻役が写しを用意できないと断った（`model-unavailable`）: 装置の試し直しに流さず、その場で諦める。
+    /// 表のモデルは、ID と装置だけを檻役に送る（fd を付けない）
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_model_unavailable_refusal_gives_up_at_once_and_busy_is_not_counted() {
+        use crate::host::cage::{
+            CAGE_PROTOCOL_VERSION, CageChild, CageClient, CageLaunch, CageModel, HelloAnswer,
+            PeerCheck,
+        };
+        use std::sync::Mutex;
+
+        #[derive(Debug)]
+        struct Refusing {
+            reply: CageReply,
+            launched: Mutex<Vec<(&'static str, ComputeUnits)>>,
+        }
+        impl CageClient for Refusing {
+            fn hello(&self) -> std::io::Result<HelloAnswer> {
+                Ok(HelloAnswer {
+                    peer: PeerCheck::Verified,
+                    reply: Some(CageReply::Ok),
+                    version: Some(u64::from(CAGE_PROTOCOL_VERSION)),
+                })
+            }
+            fn launch(&self, launch: CageLaunch) -> std::io::Result<Box<dyn CageChild>> {
+                if let CageModel::Preset { model, compute } = launch.model {
+                    self.launched.lock().unwrap().push((model.id, compute));
+                }
+                Err(CageRefused {
+                    reply: Some(self.reply),
+                }
+                .into_io())
+            }
+        }
+
+        let client = Arc::new(Refusing {
+            reply: CageReply::ModelUnavailable,
+            launched: Mutex::default(),
+        });
+        let slot = Arc::new(CageSlot::default());
+        slot.attach_unverified(client.clone()).unwrap();
+        let model =
+            ikari_resource::models::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID)
+                .unwrap();
+        let spec = HostSpec {
+            model: HostModel::Preset(model),
+            compute: ComputeUnits::NeuralEngine,
+            ..spec_with(HostLauncher::Cage(slot))
+        };
+        let (loader, health) = host_loader(spec);
+        assert!(loader().is_err());
+        assert!(health.model_unavailable());
+        assert!(health.gave_up());
+        // 装置の試し直し（CPU だけの子）に流さない
+        assert!(!health.gpu_disabled());
+        assert_eq!(health.consecutive_failures(), 0);
+        assert!(loader().is_err());
+        assert_eq!(health.spawns(), 1);
+        assert_eq!(
+            *client.launched.lock().unwrap(),
+            [(model.id, ComputeUnits::NeuralEngine)]
+        );
+        // 作り直し（`reset`）で、もう一度試す
+        health.reset();
+        assert!(loader().is_err());
+        assert_eq!(health.spawns(), 2);
+
+        // 檻役が `busy`（ほかの子が生きている）と答えたときは数えず、諦めない。次の要求でまた起こす
+        let busy = Arc::new(Refusing {
+            reply: CageReply::Busy,
+            launched: Mutex::default(),
+        });
+        let slot = Arc::new(CageSlot::default());
+        slot.attach_unverified(busy.clone()).unwrap();
+        let (loader, health) = host_loader(HostSpec {
+            model: HostModel::Preset(model),
+            compute: ComputeUnits::NeuralEngine,
+            ..spec_with(HostLauncher::Cage(slot))
+        });
+        for _ in 0..(DEFAULT_MAX_FAILURES * 2) {
+            assert!(loader().is_err());
+        }
+        assert_eq!(health.consecutive_failures(), 0);
+        assert!(!health.gave_up());
+        assert!(!health.model_unavailable());
+        assert_eq!(
+            busy.launched.lock().unwrap().len(),
+            (DEFAULT_MAX_FAILURES * 2) as usize
+        );
     }
 
     #[test]

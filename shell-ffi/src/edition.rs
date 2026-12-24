@@ -1,5 +1,5 @@
 //! 版と、画面に出してよい機能の口（ヘッダの `ikari_settings_edition_capabilities`。ADR 0080 §7.2）。
-//! 形と値は Windows の `edition_abi.rs` と同じ。
+//! Windows の `edition_abi.rs` と同じ形だったが、「URL から取る」の印は 0.1.0 で macOS の口から外した（ADR 0089 §0 の 14）。
 //!
 //! 判断の置き場所: Rust（`shell-core` の `edition::capabilities_for`）。ここは入力のうち OS の入口でしか分からないもの
 //! （`ikari-data` が束の中にあるか）を調べて渡すだけ。Swift は値でボタンを出す・出さないを決めるだけ。
@@ -20,8 +20,6 @@ pub const IKARI_EDITION_OFFLINE: i32 = 1;
 pub struct IkariEditionCapabilities {
     /// `IKARI_EDITION_*`
     pub edition: i32,
-    /// 「URL から取る」
-    pub url_model_fetch: u8,
     /// 「新しい版を確認」
     pub version_check: u8,
     /// 「ファイルから取り込む」
@@ -35,7 +33,6 @@ impl From<Capabilities> for IkariEditionCapabilities {
                 Edition::Normal => IKARI_EDITION_NORMAL,
                 Edition::Offline => IKARI_EDITION_OFFLINE,
             },
-            url_model_fetch: u8::from(c.url_model_fetch),
             version_check: u8::from(c.version_check),
             file_import: u8::from(c.file_import),
         }
@@ -99,7 +96,6 @@ mod tests {
     fn outside_the_bundle_network_features_are_hidden() {
         let mut out = IkariEditionCapabilities {
             edition: -1,
-            url_model_fetch: 9,
             version_check: 9,
             file_import: 9,
         };
@@ -117,7 +113,6 @@ mod tests {
             out,
             IkariEditionCapabilities {
                 edition,
-                url_model_fetch: 0,
                 version_check: 0,
                 file_import: 1,
             }
@@ -128,7 +123,6 @@ mod tests {
     fn conversion_keeps_every_flag() {
         let c = Capabilities {
             edition: Edition::Normal,
-            url_model_fetch: true,
             version_check: false,
             file_import: true,
         };
@@ -136,7 +130,6 @@ mod tests {
             IkariEditionCapabilities::from(c),
             IkariEditionCapabilities {
                 edition: IKARI_EDITION_NORMAL,
-                url_model_fetch: 1,
                 version_check: 0,
                 file_import: 1,
             }

@@ -13,6 +13,7 @@
 //! `--macos-app <ikari.app> --edition normal|offline` は、配る macOS の束を、版ごとに調べる（`macos.rs`。ADR 0080 §7.4）。
 
 mod macos;
+mod models;
 mod stage;
 
 use std::path::{Path, PathBuf};
@@ -39,10 +40,11 @@ pub const DEV_STRINGS: &[&str] = &[
 /// 測定ツールだけが読む OpenVINO の DLL の名前。製品の crate はこの crate に依存しない
 pub const PROBE_MARKS: &[&str] = &["ikari-npu-probe", "ikari_npu_probe", "openvino_c"];
 
-/// 製品に入れてはいけない、LM の開発用の口（ADR 0088 §5）の印。生の入力を受けない scorer の誤りの文と、
-/// 開発用の採点の crate の名前（大文字小文字を区別せず、`-`・`_` の形と型の名前をまとめて捕まえる）。
+/// 製品に入れてはいけない、LM の開発用の口（ADR 0088 §5）の印。開発用の採点の crate の名前（大文字小文字を
+/// 区別せず、`-`・`_` の形と型の名前をまとめて捕まえる）。生の入力の口の誤りの文は、口が製品に入った
+/// （表の reranker の子。ADR 0089 §8.2・§9）ので外した。
 /// 印に入れるのは crate の名前・型の名前・識別子の文字列だけ（数値や構造を推測できる語は入れない）
-pub const DEV_LM_MARKS: &[&str] = &["raw input is not supported", DEV_LM_CRATE_WORD];
+pub const DEV_LM_MARKS: &[&str] = &[DEV_LM_CRATE_WORD];
 
 /// 開発用の非公開の採点の crate の名前の語（`Cargo.lock` の検査も使う。ADR 0088 §4 の 2）
 pub const DEV_LM_CRATE_WORD: &str = "susanoo";
@@ -267,7 +269,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     find(haystack, needle, false)
 }
 
-fn find(haystack: &[u8], needle: &[u8], ignore_case: bool) -> bool {
+pub(crate) fn find(haystack: &[u8], needle: &[u8], ignore_case: bool) -> bool {
     let Some(&first) = needle.first() else {
         return true;
     };
@@ -332,12 +334,10 @@ mod tests {
     #[test]
     fn dev_lm_marks_are_found() {
         assert!(find_dev_lm(b"MZ ikari-lm-host plain").is_empty());
-        let mut bytes = b"..Raw Input Is Not Supported..".to_vec();
-        bytes.extend(utf16le("ikari_SusaNoo_x"));
-        assert_eq!(
-            find_dev_lm(&bytes),
-            ["raw input is not supported", "susanoo"]
-        );
+        // 生の入力の口の誤りの文は製品に入る（ADR 0089 §9）ので印にしない
+        assert!(find_dev_lm(b"..raw input is not supported..").is_empty());
+        let bytes = utf16le("ikari_SusaNoo_x");
+        assert_eq!(find_dev_lm(&bytes), ["susanoo"]);
         assert_eq!(check_bytes(Path::new("e.exe"), b"ikari-SUSANOO").len(), 1);
     }
 
