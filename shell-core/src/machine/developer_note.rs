@@ -25,6 +25,8 @@ const TEXT_UNAVAILABLE: &str = "使えない";
 const DEVICE_GPU: &str = "GPU";
 const DEVICE_CPU: &str = "CPU";
 const DEVICE_NEURAL_ENGINE: &str = "Neural Engine";
+/// 実際の装置が分からないとき、要求した装置のあとに足す
+const ACTUAL_UNKNOWN: &str = "実際は不明";
 /// 要求した装置と実際の装置が違うときだけ、実際のあとに足す（文言は案。ADR 0089 §0 の 16）
 const REQUESTED_PREFIX: &str = "要求";
 
@@ -82,12 +84,16 @@ fn millis(micros: u32) -> u32 {
     micros.saturating_add(MICROS_PER_MILLI / 2) / MICROS_PER_MILLI
 }
 
-/// 実際の装置。要求した装置が分かっていて違うときは「CPU（要求 Neural Engine）」。実際が分からなければ空
+/// 実際の装置。要求した装置が分かっていて違うときは「CPU（要求 Neural Engine）」。実際が分からないときは、
+/// 要求した装置だけ「要求 Neural Engine（実際は不明）」。どちらも分からなければ空
 fn device_with_request(report: &LmReportInfo) -> String {
     let actual = device_text(report.device);
     let requested = device_text(report.requested_device);
     if actual.is_empty() {
-        return String::new();
+        if requested.is_empty() {
+            return String::new();
+        }
+        return format!("{REQUESTED_PREFIX} {requested}（{ACTUAL_UNKNOWN}）");
     }
     if requested.is_empty() || report.requested_device == report.device {
         return actual.to_owned();
@@ -149,8 +155,14 @@ mod tests {
             lm_status_line(&r),
             "LM 時間切れ 42ms / 締め切り 300ms CPU（要求 Neural Engine）"
         );
-        // 実際が分からないときは何も足さない
+        // 実際が分からないときは、要求した装置だけ出す
         r.device = LmDeviceInfo::Unspecified;
+        assert_eq!(
+            lm_status_line(&r),
+            "LM 時間切れ 42ms / 締め切り 300ms 要求 Neural Engine（実際は不明）"
+        );
+        // 要求も分からなければ何も足さない
+        r.requested_device = LmDeviceInfo::Unspecified;
         assert_eq!(lm_status_line(&r), "LM 時間切れ 42ms / 締め切り 300ms");
     }
 

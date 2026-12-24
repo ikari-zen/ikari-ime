@@ -37,6 +37,8 @@ pub fn lm_cpu_notice(
     if lm_enabled && state == EngineLmState::Loading {
         return Some(LM_LOADING_NOTICE);
     }
+    // 実際の装置が分からない間（Unspecified）は出さない。CPU と決めつけて「使えない」と言わないため
+    // （開発者向けの 1 行は、この間も要求した装置を出す）
     if !(lm_enabled && state == EngineLmState::Ready && device == LmDeviceInfo::Cpu) {
         return None;
     }
