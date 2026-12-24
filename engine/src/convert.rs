@@ -1,7 +1,7 @@
 //! 変換の要求（先行計算、変換、ページ、確定、取り消し、終了）。
 
 use ikari_stack::lm_cage::ComputeUnits;
-use ikari_stack::{LmDevice, LmTrace};
+use ikari_stack::{CancelToken, LmDevice, LmTrace};
 
 use super::*;
 
@@ -10,6 +10,9 @@ use super::*;
 #[cfg(test)]
 pub(crate) const DEFAULT_CONVERT_WAIT: Duration =
     Duration::from_millis(settings::DEFAULT_CONVERT_WAIT_MS as u64);
+
+/// 変換したばかりの区切りの版（コアの `Converter::segment`）
+const INITIAL_LAYOUT_REV: u32 = 0;
 
 pub(crate) fn candidate_kind(origin: CandidateOrigin) -> pb::CandidateKind {
     match origin {
@@ -138,7 +141,7 @@ pub(crate) fn check_reading(reading: &str) -> Result<(), Fail> {
 /// `index` ページ目（1 ページ `page_size` 件）の候補と、次のページがあるか。
 /// 変換の内部のページの大きさと独立に、生成済みの列を切り出す。
 pub(crate) fn page_candidates(
-    conv: &SharedConversion,
+    entry: &mut SegEntry,
     index: usize,
     page_size: usize,
     deadline: Option<Instant>,
@@ -147,7 +150,6 @@ pub(crate) fn page_candidates(
         .checked_mul(page_size)
         .ok_or(Fail::bad("page index out of range"))?;
     let end = start + page_size;
-    let mut entry = lock_mutex(conv);
     let conv = entry.whole_mut();
     // 次のページがあるかを正確に返すため、end の次の 1 件まで生成する
     let mut chunk = 0;
@@ -188,11 +190,10 @@ pub(crate) fn is_confident(gap: i32, lm_applied: bool) -> bool {
     gap >= threshold
 }
 
-/// 読み全体の候補の、1 位と 2 位のスコアの差（`page_candidates` のあとに呼ぶ）。
+/// 読み全体の候補の、1 位と 2 位のスコアの差（`page_candidates` のあとに、同じロックの中で呼ぶ）。
 /// 候補が 1 件だけ（次もない）なら None（一覧を出す意味がないので confident）
-fn top_gap(conv: &SharedConversion, has_next: bool) -> Gap {
-    let mut entry = lock_mutex(conv);
-    match entry.whole_mut().generated() {
+fn top_gap(entry: &SegEntry, has_next: bool) -> Gap {
+    match entry.whole().generated() {
         [first, second, ..] => Gap::Known(second.score.saturating_sub(first.score)),
         [_] if !has_next => Gap::Single,
         _ => Gap::Unknown,
@@ -294,7 +295,19 @@ impl Inner {
             reading: p.reading,
             context_rev: p.context_rev,
         };
-        if lock_mutex(&self.cache).find(&key).is_some() {
+        let cached = lock_mutex(&self.cache).find(&key);
+        if let Some(cached) = cached {
+            // 前の読みに戻った。上で止めた（または前に止めた）文節 0 の先読みを出し直す（#753）。
+            // 計算中なら、先行計算が終わったときに依頼する。待たない
+            if let Some((conv, ..)) = cached.wait_ready(Instant::now()) {
+                self.lookahead.submit(LookJob::first_segment(
+                    session,
+                    conv,
+                    MAX_PAGE_SIZE as usize,
+                    INITIAL_LAYOUT_REV,
+                    CancelToken::new(),
+                ));
+            }
             return ack;
         }
         let stack = self.stack();
@@ -403,8 +416,14 @@ impl Inner {
             }
         };
 
-        let (candidates, has_next) = page_candidates(&conv, 0, page_size, Some(Instant::now()))?;
-        let gap = top_gap(&conv, has_next);
+        // 前の変換の先読みと、先行計算が Ready にしたあとに文節 0 を作っている先読みを止める（#753。
+        // 文節 0 はこの下で LM なしで作る。ADR 0006 §3.4）。このあとに来る文節 0 の依頼が割り込んで
+        // LM を待たせないよう、ロックは文節 0 ができるまで放さない
+        self.lookahead.forget_session(session);
+        let (mut entry, _) = self.lock_conversion(session, &conv, None);
+        let (candidates, has_next) =
+            page_candidates(&mut entry, 0, page_size, Some(Instant::now()))?;
+        let gap = top_gap(&entry, has_next);
         let (confident, gap_note) = match gap {
             Gap::Known(g) => (is_confident(g, lm_applied), g.to_string()),
             Gap::Single => (true, "na".to_string()),
@@ -412,13 +431,18 @@ impl Inner {
         };
         let conversion_id = self.next_conversion.fetch_add(1, Ordering::Relaxed);
         let layout = {
-            let mut entry = lock_mutex(&conv);
             let layout = entry.layout().clone();
             // 1 文節なら、文節 0 の列は読み全体の列そのもの（ADR 0006 §2.3）
-            let (page0, page0_next) = if layout.spans.len() == 1 {
-                (candidates.clone(), has_next)
+            let (page0, page0_next, page0_lm) = if layout.spans.len() == 1 {
+                (candidates.clone(), has_next, lm_applied)
             } else {
-                entry.segment_page(0, 0, page_size, &[], Some(Instant::now()))?
+                // 文節 0 の列は読み全体とは別に作るので、LM が効いたかも別に見る（先読みが作ったか、
+                // 届いていた LM の結果でここで作ったか。#753）
+                let before = self.lm_stats();
+                let (page, next) =
+                    entry.segment_page(0, 0, page_size, &[], Some(Instant::now()))?;
+                let applied = entry.list_lm_applied(0) || self.lm_applied_since(before);
+                (page, next, applied)
             };
             layout_reply(
                 conversion_id,
@@ -429,15 +453,15 @@ impl Inner {
                     page_index: 0,
                     candidates: page0,
                     has_next: page0_next,
-                    lm_applied,
+                    lm_applied: page0_lm,
                     engine_micros: micros_u32(started),
                 }),
                 micros_u32(started),
             )
         };
-        // 前の変換の先読みは捨てる。2 文節以上なら、返事のあとに文節 1 以降の 1 ページ目を裏で作る
-        // （秘密の入力は先読みしない。ADR 0006 §3.4、§5.3）
-        self.lookahead.forget_session(session);
+        drop(entry);
+        // 2 文節以上なら、返事のあとに文節 1 以降の 1 ページ目を裏で作る（秘密の入力は先読みしない。
+        // ADR 0006 §3.4、§5.3）
         if !secure && layout.segments.len() >= 2 {
             self.lookahead.submit(LookJob::new(
                 session,
@@ -533,20 +557,20 @@ impl Inner {
         if index > MAX_PAGE_INDEX {
             return Err(Fail::bad("page index out of range"));
         }
-        let (conv, page_size, _) = lock_mutex(&self.conversions)
+        let (conv, page_size, session) = lock_mutex(&self.conversions)
             .get(conn, p.conversion_id)
             .ok_or(UNKNOWN_CONVERSION)?;
-        let (budget, layout) = {
-            let entry = lock_mutex(&conv);
-            (
-                self.lm_budget.for_reading(entry.whole().reading()),
-                entry.layout().clone(),
-            )
-        };
-        let before = self.lm_stats();
-        // 次のページの生成には、そのときまでに届いた LM の結果を使ってよい
-        let (candidates, has_next) =
-            page_candidates(&conv, index, page_size, Some(Instant::now() + budget))?;
+        // 文節の先読みがロックを持っていれば止める（#751）
+        let goes_on = AfterRequest::GoesOn;
+        let (layout, before, (candidates, has_next)) =
+            self.with_conversion(session, &conv, page_size, None, goes_on, |entry| {
+                let budget = self.lm_budget.for_reading(entry.whole().reading());
+                let before = self.lm_stats();
+                // 次のページの生成には、そのときまでに届いた LM の結果を使ってよい
+                let deadline = Some(Instant::now() + budget);
+                let page = page_candidates(entry, index, page_size, deadline)?;
+                Ok((entry.layout().clone(), before, page))
+            })?;
         Ok(envelope::Body::PageReply(pb::ConvertReply {
             conversion_id: p.conversion_id,
             page_index: p.index,
@@ -573,23 +597,25 @@ impl Inner {
         conn: ConnectionId,
         c: pb::Commit,
     ) -> Result<(envelope::Body, Option<String>), Fail> {
-        let (conv, _, session) = lock_mutex(&self.conversions)
+        let (conv, page_size, session) = lock_mutex(&self.conversions)
             .get(conn, c.conversion_id)
             .ok_or(UNKNOWN_CONVERSION)?;
         let index = usize::try_from(c.candidate_index).unwrap_or(usize::MAX);
-        let (event, reading, surface) = {
-            let entry = lock_mutex(&conv);
-            let conv = entry.whole();
-            let candidate = conv
-                .generated()
-                .get(index)
-                .ok_or(Fail::bad("candidate index out of range"))?;
-            (
-                conv.commit(index),
-                conv.reading().to_owned(),
-                candidate.surface.clone(),
-            )
-        };
+        // 文節の先読みがロックを持っていれば止める（#751。確定は LM を使わない）
+        let ends = AfterRequest::Ends;
+        let (event, reading, surface) =
+            self.with_conversion(session, &conv, page_size, None, ends, |entry| {
+                let conv = entry.whole();
+                let candidate = conv
+                    .generated()
+                    .get(index)
+                    .ok_or(Fail::bad("candidate index out of range"))?;
+                Ok((
+                    conv.commit(index),
+                    conv.reading().to_owned(),
+                    candidate.surface.clone(),
+                ))
+            })?;
         lock_mutex(&self.conversions).remove(conn, c.conversion_id);
         // secure の確定は `commit` が None を返す（学習も履歴もしない。NFR-18）
         let mut note = None;
