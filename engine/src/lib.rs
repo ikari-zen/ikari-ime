@@ -60,7 +60,7 @@ use ikari_proto::SCHEMA_VERSION;
 use ikari_proto::v1 as pb;
 use ikari_proto::v1::{Envelope, ErrorCode, ErrorReply, LmState, envelope};
 use ikari_runmark::RunMark;
-use ikari_stack::lm_cage::CageSlot;
+use ikari_stack::lm_cage::{CageSlot, ComputeUnits};
 use ikari_stack::{
     DictSetReject, LmIsolation, LmOverrides, LmStats, ProfileSel, RankerSet, Reuse, Stack,
     StackError, StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
@@ -381,7 +381,11 @@ impl Engine {
             None,
             lm_cage_slot,
             loading_mark,
-            Some(OpenedData { locations, status }),
+            Some(OpenedData {
+                locations,
+                status,
+                lm_compute: settings.lm_compute_or_default(),
+            }),
         );
         engine
             .inner
@@ -449,6 +453,7 @@ impl Engine {
             None => (None, None),
         };
         let watch = data_dir.as_deref().map(DataWatch::new).map(Mutex::new);
+        let lm_compute = opened.as_ref().map(|o| o.lm_compute);
         let (locations, data_status) = opened.map(|o| (o.locations, o.status)).unzip();
         let emoji_choice = match &locations {
             Some(locations) => {
@@ -496,6 +501,7 @@ impl Engine {
             loading_mark,
             locations,
             data_status,
+            lm_compute,
         });
         diag::set_panic_log(&inner.log);
         // 前回の終わり方は、このエンジンの最初の行にする（ワーカーを起こす前に書く）
@@ -544,6 +550,8 @@ impl Engine {
 struct OpenedData {
     locations: DataLocations,
     status: DataStatus,
+    /// 設定 `engine.lm_compute`（使えない値は既定に倒したあと）。画面とエンジンの proto の「要求した装置」に入れる
+    lm_compute: ComputeUnits,
 }
 
 /// 選んだ辞書の組
@@ -748,6 +756,8 @@ struct Inner {
     locations: Option<DataLocations>,
     /// どちらの場所の辞書とモデルを使っているか（`open` のときだけ）
     data_status: Option<DataStatus>,
+    /// 要求した装置（設定 `engine.lm_compute`。`open` のときだけ。ADR 0089 §0 の 16）。None なら未指定と報せる
+    lm_compute: Option<ComputeUnits>,
 }
 
 /// 起動時にデータ用フォルダ（本体、backups、logs）を 0700、中のファイルを 0600 にする。

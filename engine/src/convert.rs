@@ -1,5 +1,6 @@
 //! 変換の要求（先行計算、変換、ページ、確定、取り消し、終了）。
 
+use ikari_stack::lm_cage::ComputeUnits;
 use ikari_stack::{LmDevice, LmTrace};
 
 use super::*;
@@ -57,6 +58,16 @@ fn micros_of(d: Duration) -> u32 {
     saturating_u32(u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
 }
 
+/// 要求した装置（設定 `engine.lm_compute`）を proto の装置に。None は未指定
+pub(crate) fn proto_requested(requested: Option<ComputeUnits>) -> pb::LmDevice {
+    match requested {
+        Some(ComputeUnits::NeuralEngine) => pb::LmDevice::NeuralEngine,
+        Some(ComputeUnits::Gpu) => pb::LmDevice::Gpu,
+        Some(ComputeUnits::Cpu) => pb::LmDevice::Cpu,
+        None => pb::LmDevice::Unspecified,
+    }
+}
+
 pub(crate) fn proto_device(d: LmDevice) -> pb::LmDevice {
     match d {
         LmDevice::Cpu => pb::LmDevice::Cpu,
@@ -81,6 +92,7 @@ pub(crate) fn build_lm_report(
     verdict: pb::LmVerdict,
     trace: &LmTrace,
     device: LmDevice,
+    requested: Option<ComputeUnits>,
     lm_state: LmState,
     lm_deadline: Duration,
     convert_wait: Duration,
@@ -92,8 +104,7 @@ pub(crate) fn build_lm_report(
         lm_deadline_micros: micros_of(lm_deadline),
         convert_wait_micros: micros_of(convert_wait),
         device: proto_device(device) as i32,
-        // 要求した装置はレーン B が入れる（ADR 0089 §0 の 16）。今は未指定
-        requested_device: pb::LmDevice::Unspecified as i32,
+        requested_device: proto_requested(requested) as i32,
         calls: trace.calls,
         timeouts: trace.timeouts,
         late_hits: trace.late_hits,
@@ -445,6 +456,7 @@ impl Inner {
             lm_verdict(lm_state, secure, outcome, lm_applied, lm_trace.calls),
             &lm_trace,
             lm_device,
+            self.lm_requested_compute(),
             lm_state,
             self.lm_budget.max,
             self.convert_wait,

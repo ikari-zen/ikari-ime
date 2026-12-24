@@ -357,6 +357,13 @@ pub trait LmHandle: Send + Sync {
     fn devices(&self) -> Option<String> {
         None
     }
+    /// 檻役が「モデルを用意できない」と断って、子の監督が諦めたか（ADR 0089 §8.1、§8.3。`HostHealth::model_unavailable`）。
+    /// 子を使わない実装は偽
+    fn model_unavailable(&self) -> bool {
+        false
+    }
+    /// 子の失敗の数えを作り直す（`HostHealth::reset`。ADR 0089 §8.3）。子を使わない実装は何もしない
+    fn reset_health(&self) {}
 }
 
 /// 推論と読み込みの所要（`ikari_lm::LmTimings` の写し。評価が `ikari-lm` を知らずに使うため）

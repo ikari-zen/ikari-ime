@@ -147,4 +147,14 @@ impl LmHandle for LmWorkerHandle {
     fn devices(&self) -> Option<String> {
         ikari_lm::devices()
     }
+
+    fn model_unavailable(&self) -> bool {
+        self.host.as_ref().is_some_and(|h| h.model_unavailable())
+    }
+
+    fn reset_health(&self) {
+        if let Some(host) = &self.host {
+            host.reset();
+        }
+    }
 }

@@ -51,10 +51,9 @@ impl Inner {
             lm_cage: crate::lm_cage::hello_lm_cage(&self.lm_cage) as i32,
             dict_source: dict_source as i32,
             dict_date,
-            // 要求した装置はレーン B が入れる（ADR 0089 §8.2 の 2）。今は未指定
-            lm_requested_device: pb::LmDevice::Unspecified as i32,
-            // 失敗の理由はレーン B が入れる（ADR 0089 §7.2 の 5）。今は未指定
-            lm_failure: pb::LmFailure::Unspecified as i32,
+            // 設定値（`engine.lm_compute`）。子の報せではない（ADR 0089 §8.2 の 2）
+            lm_requested_device: convert::proto_requested(self.lm_requested_compute()) as i32,
+            lm_failure: self.lm_failure() as i32,
         })
     }
 

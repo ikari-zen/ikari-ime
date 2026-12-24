@@ -1,6 +1,7 @@
 //! LM の状態の問い合わせと、モデルの暖機（別スレッド）。
 
 use ikari_stack::LmDevice;
+use ikari_stack::lm_cage::ComputeUnits;
 
 use super::*;
 
@@ -39,6 +40,34 @@ impl Inner {
             .lm
             .as_ref()
             .map_or(LmDevice::Unknown, |lm| lm.device())
+    }
+
+    /// 要求した装置（設定 `engine.lm_compute`。`open` で作ったエンジンだけ。ADR 0089 §0 の 16）
+    pub(crate) fn lm_requested_compute(&self) -> Option<ComputeUnits> {
+        self.lm_compute
+    }
+
+    /// LM が使えない理由（`HelloReply.lm_failure`。ADR 0089 §7.2 の 5）。檻役が「モデルを用意できない」と断って
+    /// 監督が諦めたときだけ `MODEL_UNAVAILABLE`。それ以外は未指定
+    pub(crate) fn lm_failure(&self) -> pb::LmFailure {
+        if self
+            .stack()
+            .lm
+            .as_ref()
+            .is_some_and(|lm| lm.model_unavailable())
+        {
+            pb::LmFailure::ModelUnavailable
+        } else {
+            pb::LmFailure::Unspecified
+        }
+    }
+
+    /// 子の失敗の数えを作り直し、読み込みをもう一度始める（ADR 0089 §8.3。`engine.lm_compute` を切り替えたとき・
+    /// 檻役の口が付け直されたとき。時間がたったら戻すかと間隔は決めていない）
+    pub(crate) fn reset_lm_health(&self) {
+        if let Some(lm) = self.stack().lm.clone() {
+            lm.reset_health();
+        }
     }
 
     pub(crate) fn lm_stats(&self) -> Option<LmStats> {
