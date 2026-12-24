@@ -121,7 +121,7 @@ private struct Rig {
             driver.bridgeClosed(connection: connection)
         }
         driver.bridge = server
-        #expect(server.start())
+        #expect(server.start() == .listening)
     }
 
     /// shell-core のキューの上でイベントを渡す
@@ -503,5 +503,120 @@ final class LockedBox<T: Sendable>: @unchecked Sendable {
         FileManager.default.createFile(atPath: file.path, contents: Data())
         #expect(!BridgeServer.isOwnedRealDirectory(file.path))
         #expect(!BridgeServer.isOwnedRealDirectory(root.appendingPathComponent("none").path))
+    }
+}
+
+@Suite struct BridgeOwnershipTests {
+    /// ソケットのパスには長さの上限があるので、短い名前にする
+    private func makeTemp() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ikari-own-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func makeServer(_ directory: URL) -> BridgeServer {
+        BridgeServer(directory: directory, signing: .adhoc, peerValidator: { _ in true })
+    }
+
+    private func socketNumber(_ server: BridgeServer) -> UInt64? {
+        var info = stat()
+        return lstat(server.socketPath, &info) == 0 ? UInt64(info.st_ino) : nil
+    }
+
+    @Test func theSecondServerLeavesTheSocketAloneAndTakesOverLater() throws {
+        let directory = try makeTemp()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = makeServer(directory)
+        #expect(first.start() == .listening)
+        let original = try #require(socketNumber(first))
+
+        let second = makeServer(directory)
+        #expect(second.start() == .waitingForOwner)
+        #expect(socketNumber(first) == original)
+
+        // 持ち主が終わったら引き継ぐ（鍵を持つので、3 つ目は待たされる）
+        first.stop()
+        let deadline = Date().addingTimeInterval(15)
+        while socketNumber(second) == nil, Date() < deadline { usleep(10_000) }
+        #expect(socketNumber(second) != nil)
+        let third = makeServer(directory)
+        #expect(third.start() == .waitingForOwner)
+        third.stop()
+        second.stop()
+    }
+
+    @Test func stoppingAWaitingServerDoesNotTouchTheSocket() throws {
+        let directory = try makeTemp()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = makeServer(directory)
+        #expect(first.start() == .listening)
+        let original = try #require(socketNumber(first))
+        let second = makeServer(directory)
+        #expect(second.start() == .waitingForOwner)
+        second.stop()
+        #expect(socketNumber(first) == original)
+        first.stop()
+    }
+
+    private func waitUntilListening(_ server: BridgeServer) -> Bool {
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if let client = try? connectClient(server.socketPath) {
+                client.close()
+                return true
+            }
+            usleep(10_000)
+        }
+        return false
+    }
+
+    @Test func theWaitingServerRecreatesAMissingRunDirectory() throws {
+        let directory = try makeTemp()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = makeServer(directory)
+        #expect(first.start() == .listening)
+        let second = makeServer(directory)
+        #expect(second.start() == .waitingForOwner)
+        usleep(200_000)  // 2 つ目が鍵を開いて待ち始めるまで
+        try FileManager.default.removeItem(at: URL(fileURLWithPath: first.socketPath).deletingLastPathComponent())
+        first.stop()
+        #expect(waitUntilListening(second))
+        second.stop()
+    }
+
+    @Test func aReplacedLockFileDoesNotGiveTheSocketToTwoServers() throws {
+        let directory = try makeTemp()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = makeServer(directory)
+        #expect(first.start() == .listening)
+        let second = makeServer(directory)
+        #expect(second.start() == .waitingForOwner)
+        usleep(200_000)  // 2 つ目が鍵を開いて待ち始めるまで
+        let run = URL(fileURLWithPath: first.socketPath).deletingLastPathComponent()
+        try FileManager.default.removeItem(at: run.appendingPathComponent(BridgeServer.lockFileName))
+        let third = makeServer(directory)
+        #expect(third.start() == .listening)
+        let current = try #require(socketNumber(third))
+
+        // 古い鍵が空いても、今の持ち主のソケットには触らない
+        first.stop()
+        usleep(200_000)
+        #expect(socketNumber(third) == current)
+        third.stop()
+        #expect(waitUntilListening(second))
+        second.stop()
+    }
+
+    @Test func aLeftoverSocketIsReplacedAtStart() throws {
+        let directory = try makeTemp()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let server = makeServer(directory)
+        let run = URL(fileURLWithPath: server.socketPath).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        #expect(FileManager.default.createFile(atPath: server.socketPath, contents: Data()))
+        #expect(server.start() == .listening)
+        let type = try FileManager.default.attributesOfItem(atPath: server.socketPath)[.type] as? FileAttributeType
+        #expect(type == .typeSocket)
+        server.stop()
     }
 }

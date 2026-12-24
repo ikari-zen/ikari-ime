@@ -172,12 +172,18 @@ fn read_prev(path: &Path) -> Option<PrevExit> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         _ => {}
     }
-    let mut file = match File::open(path) {
+    let mut file = match open_prev(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => return Some(PrevExit::UNKNOWN),
     };
-    let mtime = file.metadata().and_then(|m| m.modified()).ok();
+    let Ok(metadata) = file.metadata() else {
+        return Some(PrevExit::UNKNOWN);
+    };
+    if !metadata.is_file() {
+        return Some(PrevExit::UNKNOWN);
+    }
+    let mtime = metadata.modified().ok();
     let mut body = String::new();
     let read = (&mut file)
         .take(MAX_MARK_BYTES + 1)
@@ -186,6 +192,18 @@ fn read_prev(path: &Path) -> Option<PrevExit> {
         return Some(PrevExit::UNKNOWN);
     }
     Some(judge(&body, mtime))
+}
+
+/// 前回の印を読むために開く。Unix では、リンクを辿らず、通常のファイル以外（FIFO など）でも待たされない
+fn open_prev(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options.open(path)
 }
 
 /// 印の中身から判定する（ADR 0051 §3.1）。最後の `exit=` の行で決め、なければ `Unknown`。
@@ -268,14 +286,7 @@ fn recreate(path: &Path) -> Option<File> {
     if fs::metadata(path).is_ok_and(|m| !m.is_file()) {
         return None;
     }
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(PRIVATE_FILE_MODE);
-    }
-    let mut file = options.open(path).ok()?;
+    let mut file = create_mark(path).ok()?;
     let start_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -283,10 +294,36 @@ fn recreate(path: &Path) -> Option<File> {
         .unwrap_or(0);
     file.write_all(format!("{VERSION_KEY}{FORMAT_VERSION} {START_KEY}{start_ms}\n").as_bytes())
         .ok()?;
-    // 1 行目のあとは追記にする（シグナルの処理の `write(2)` も、`finish_clean` も末尾に足す）。
-    // O_TRUNC と O_APPEND を同時に付けられないので、開き直す
-    drop(file);
-    OpenOptions::new().append(true).open(path).ok()
+    Some(file)
+}
+
+/// 空の印を追記で開く（シグナルの処理の `write(2)` も、`finish_clean` も末尾に足す）。
+/// 前の印は消してから、必ず新しいファイルとして作る（既にあるものの中身には書かない）
+#[cfg(unix)]
+fn create_mark(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .mode(PRIVATE_FILE_MODE)
+        .open(path)
+}
+
+/// 空の印を追記で開く。空にする指定と追記は同時に付けられないので、開き直す
+#[cfg(not(unix))]
+fn create_mark(path: &Path) -> std::io::Result<File> {
+    drop(
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?,
+    );
+    OpenOptions::new().append(true).open(path)
 }
 
 /// 終わらせるシグナルと致命的なシグナルの処理を入れる（Unix はシグナル、Windows は未処理の例外とコンソールの通知。`signal_win`。プロセスの入口で 1 回）。
@@ -424,6 +461,56 @@ mod tests {
         ] {
             assert_eq!(exit_of(Some(body)), Some(Exit::Unknown), "{body:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn begin_replaces_the_entry_instead_of_writing_through_it() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        fs::write(&other, "v=1 start_ms=1\nexit=clean\n").unwrap();
+        let path = dir.path().join("test.run");
+
+        for hard in [false, true] {
+            let _ = fs::remove_file(&path);
+            if hard {
+                fs::hard_link(&other, &path).unwrap();
+            } else {
+                symlink(&other, &path).unwrap();
+            }
+            let (mark, prev) = RunMark::begin(&path);
+            // シンボリックリンクの先は読まない
+            let want = if hard { Exit::Clean } else { Exit::Unknown };
+            assert_eq!(prev.map(|p| p.exit), Some(want));
+            mark.finish_clean();
+            assert_eq!(
+                fs::read_to_string(&other).unwrap(),
+                "v=1 start_ms=1\nexit=clean\n"
+            );
+            let meta = fs::symlink_metadata(&path).unwrap();
+            assert!(meta.is_file());
+            assert_eq!(meta.permissions().mode() & 0o777, PRIVATE_FILE_MODE);
+            assert!(fs::read_to_string(&path).unwrap().ends_with("exit=clean\n"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn begin_does_not_wait_on_a_fifo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.run");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (mark, prev) = RunMark::begin(&path);
+        assert_eq!(prev.map(|p| p.exit), Some(Exit::Unknown));
+        assert!(mark.file.is_some());
+        assert!(fs::symlink_metadata(&path).unwrap().is_file());
     }
 
     #[test]

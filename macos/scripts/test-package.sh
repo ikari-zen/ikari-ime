@@ -381,6 +381,15 @@ for extra in "" --dmg; do
   fi
 done
 
+# --distribution は release だけ（開発用のコードを配らない。#768）
+if out="$("$IKARI_SCRIPTS_DIR/build.sh" --signing adhoc --distribution --debug 2>&1)"; then
+  fail "--distribution --debug が通ってしまった"
+elif [[ "$out" == *"--distribution は --debug と一緒に使えません"* ]]; then
+  echo "ok: --distribution --debug は落ちる"
+else
+  fail "--distribution --debug の理由が想定と違う: $out"
+fi
+
 if out="$("$IKARI_SCRIPTS_DIR/build.sh" --edition nope 2>&1)"; then
   fail "--edition nope が通ってしまった"
 elif [[ "$out" == *"--edition は normal か offline"* ]]; then
