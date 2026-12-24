@@ -362,6 +362,9 @@ mod tests {
         let other = dir.0.join("other");
         fs::write(&other, "paging.size\t5\n").unwrap();
         std::os::unix::fs::symlink(&other, dir.file()).unwrap();
+        // 以前の決まった形の名前が使われていても、それには書かず、消しもしない
+        let taken = format!("settings.tsv.tmp-{}", std::process::id());
+        std::os::unix::fs::symlink(&other, dir.0.join(&taken)).unwrap();
         let (mut store, _) = SettingsStore::open(dir.file());
         store
             .update(vec![entry("paging.size", "7")], vec![])
@@ -374,7 +377,7 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         names.sort();
-        assert_eq!(names, ["other", "settings.tsv"]);
+        assert_eq!(names, ["other", "settings.tsv", taken.as_str()]);
     }
 
     #[test]
