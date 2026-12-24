@@ -208,9 +208,9 @@ pub const PROVISIONAL_SHA256: &str =
 /// 値が未確定の大きさの印（同上）
 pub const PROVISIONAL_SIZE: u64 = 1;
 
-/// ikari-reranker 130m（int8）のファイル。**暫定**: Core ML の 4 ファイルと tokenizer の値は学習側の書き出し
-/// （`ikari-reranker-130m-r1`。2026-12-24）を測った値（改名の詰め替えで変わらない。ADR 0089 §1.3）。
-/// 残り（2 つの JSON と表示の 4 ファイル）は `pack` のあとに貼る
+/// ikari-reranker 130m（int8）のファイル。**暫定**: 子が読む 7 ファイル（[`RERANKER_MODEL_FILES`]）の値は、学習側の
+/// 書き出し（`ikari-reranker-130m-r1` の int8。2026-12-24）を測った値（改名の詰め替えで変わらない。ADR 0089 §1.3）。
+/// 残り（表示と出どころの 4 ファイル）は `pack` のあとに貼る
 const RERANKER_130M_R1_FILES: &[ModelFile] = &[
     ModelFile {
         path: "LICENSE.txt",
@@ -249,13 +249,13 @@ const RERANKER_130M_R1_FILES: &[ModelFile] = &[
     },
     ModelFile {
         path: "ikari-reranker-coreml.json",
-        sha256: PROVISIONAL_SHA256,
-        size: PROVISIONAL_SIZE,
+        sha256: "0fa2b4aad3ea966445a1dbd646326fda8658f47a434f5abfc70d6ebde4122a64",
+        size: 5_014,
     },
     ModelFile {
         path: "ikari-reranker-model.json",
-        sha256: PROVISIONAL_SHA256,
-        size: PROVISIONAL_SIZE,
+        sha256: "5a47773d23848d8f1f29eaa7a720b81d8d9927ed649ef4e75d81534dba87217a",
+        size: 1_827,
     },
     ModelFile {
         path: "manifest.json",
