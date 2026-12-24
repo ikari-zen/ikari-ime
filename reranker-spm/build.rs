@@ -4,12 +4,29 @@
 //! ソースの場所: 環境変数 [`SRC_ENV`] があればそこ、無ければ `$HOME/` の下の [`DEFAULT_SRC_UNDER_HOME`]
 //! （`fetch.sh` の既定と同じ。リポジトリの外に置き、worktree の間で共有する）。
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 /// ソースの場所を変える環境変数
 const SRC_ENV: &str = "IKARI_SPM_SRC";
 /// ホームの下の既定の場所（`fetch.sh` の置き場の既定の `src` と同じ）
 const DEFAULT_SRC_UNDER_HOME: &str = "Library/Caches/ikari-ime-build/spm-0.2.3/src";
+
+/// 共有のビルドの置き場（ホームの下。`src` の隣）。worktree と profile をまたいで C++ の成果物を使い回す
+const SHARED_BUILD_UNDER_HOME: &str = "Library/Caches/ikari-ime-build/spm-0.2.3/build";
+/// 共有のビルドを使わず、cargo の `OUT_DIR` の中でビルドする（従来どおり）ようにする環境変数。`0` で無効
+const SHARED_ENV: &str = "IKARI_SPM_SHARED_BUILD";
+/// 共有のビルドの鍵に混ぜる、ビルドの結果を変えうる環境変数（cmake と cc が読むもの）
+const KEY_ENVS: [&str; 8] = [
+    "OPT_LEVEL",
+    "DEBUG",
+    "TARGET",
+    "MACOSX_DEPLOYMENT_TARGET",
+    "SDKROOT",
+    "CC",
+    "CXX",
+    "CMAKE_GENERATOR",
+];
 
 /// `fetch.sh` が展開済みのソースに書く、固定の印のファイル名（`src/` の直下）
 const PIN_FILE: &str = ".sources.pin";
@@ -73,6 +90,64 @@ fn check_pin(src: &Path) {
     );
 }
 
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
+    for b in bytes {
+        h = (h ^ u64::from(*b)).wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+/// 共有のビルドの置き場の名前。成果物を変えうるものを全部混ぜる: 固定の印（ソースの commit と sha256）、
+/// `cpp/` の中身、この build.rs（define の一覧）、ソースの場所、旗に効く環境変数。
+/// どれか 1 つでも違えば別の置き場になる（古い成果物を誤って使わない）
+fn shared_key(src: &Path) -> String {
+    let mut h = FNV_OFFSET;
+    let mut feed = |label: &str, bytes: &[u8]| {
+        h = fnv(h, label.as_bytes());
+        h = fnv(h, &(bytes.len() as u64).to_le_bytes());
+        h = fnv(h, bytes);
+    };
+    feed("src", src.to_string_lossy().as_bytes());
+    feed(
+        "pin",
+        &std::fs::read(src.join(PIN_FILE)).expect("印を読めない"),
+    );
+    feed("build.rs", include_bytes!("build.rs"));
+    for file in ["CMakeLists.txt", "bridge.cc", "sources.tsv"] {
+        let bytes = std::fs::read(Path::new("cpp").join(file)).expect("cpp/ を読めない");
+        feed(file, &bytes);
+    }
+    for name in KEY_ENVS {
+        println!("cargo:rerun-if-env-changed={name}");
+        let v = std::env::var(name).unwrap_or_default();
+        feed(name, v.as_bytes());
+    }
+    format!("{h:016x}")
+}
+
+/// 共有のビルドの置き場と、同時に 2 つの cargo が同じ置き場で cmake を流さないための排他（返す `File` を持つ間、ロック）。
+/// 使わない設定なら `None`（`OUT_DIR` でビルドする）
+fn shared_build(src: &Path) -> Option<(PathBuf, File)> {
+    if std::env::var(SHARED_ENV).as_deref() == Ok("0") {
+        return None;
+    }
+    println!("cargo:rerun-if-env-changed={SHARED_ENV}");
+    let home = std::env::var_os("HOME")?;
+    let root = PathBuf::from(home).join(SHARED_BUILD_UNDER_HOME);
+    let dir = root.join(shared_key(src));
+    std::fs::create_dir_all(&dir).ok()?;
+    let lock = File::options()
+        .create(true)
+        .append(true)
+        .open(root.join(format!("{}.lock", dir.file_name()?.to_string_lossy())))
+        .ok()?;
+    lock.lock().ok()?;
+    Some((dir, lock))
+}
+
 fn source_root() -> PathBuf {
     if let Some(dir) = std::env::var_os(SRC_ENV) {
         return PathBuf::from(dir);
@@ -109,7 +184,13 @@ fn main() {
         unsafe { std::env::remove_var(name) };
     }
 
-    let dst = cmake::Config::new("cpp")
+    // 共有の置き場が使えなければ、従来どおり cargo の OUT_DIR の中でビルドする
+    let shared = shared_build(&src);
+    let mut config = cmake::Config::new("cpp");
+    if let Some((dir, _)) = &shared {
+        config.out_dir(dir);
+    }
+    let dst = config
         .profile("Release")
         .define("SPM_SOURCE_DIR", dir("sentencepiece"))
         .define("FETCHCONTENT_FULLY_DISCONNECTED", "ON")
@@ -124,6 +205,8 @@ fn main() {
         .define("CMAKE_DISABLE_FIND_PACKAGE_OpenMP", "ON")
         .build_target("spm_bridge")
         .build();
+    // ロックはここまで持つ（cmake が終わったら放す）
+    drop(shared);
 
     let mut libs = Vec::new();
     static_libs(&dst.join("build"), &mut libs);
