@@ -6,6 +6,11 @@
 //!   受けた fd は [`probe_fd`] と [`check_launch_fds`] で確かめてから起動する。子は接続ごとに 1 つ、全体で
 //!   [`MAX_CHILDREN_TOTAL`] まで。接続が無効になったら、その接続の子を止めて回収する。
 //! - 相手の確認は、口ごとの署名要件（束の Info.plist。無ければ、その口の接続をすべて断る）。
+//! - 表のモデル（版 2。ADR 0089 §7.2・§8.1）: `launch` に `preset`（表の ID）と `compute`（装置の語）が来たら、ID を表で
+//!   検査し、子を起こす前に自分の束の `Resources/models/<ID>/` から自分のコンテナの写しを用意して照らす
+//!   （[`crate::host::preset_copy::prepare`]）。できなければ子を起こさず `model-unavailable`。引数は
+//!   [`super::preset_child_args`] で組む（パスは受けない・渡さない）。モデルの fd は受けない。
+//!   判断の置き場所: Rust（写しと照合は表で決まったことを行うだけ。いつ起動し・止め・諦めるかはエンジンのまま）。
 
 use std::ffi::{CStr, CString};
 use std::io;
@@ -18,10 +23,14 @@ use super::client::XpcCageClient;
 use super::spawn::{self, CagedChild};
 use super::xpc::{self, Connection, Kind, Obj, RawObj};
 use super::{
-    CAGE_PROTOCOL_VERSION, CageGpu, CageReply, CageSession, MAX_CHILDREN_TOTAL, check_launch_fds,
-    probe_fd, wire,
+    CAGE_PROTOCOL_VERSION, CageGpu, CageReply, CageSession, ComputeUnits, FdRole,
+    MAX_CHILDREN_TOTAL, check_launch_fds, child_args, fd_allowed, preset_child_args, probe_fd,
+    wire,
 };
 use crate::host::HOST_EXE_STEM;
+use crate::host::container::container_data_dir;
+use crate::host::preset_copy;
+use ikari_resource::{MODELS_DIR, ModelFormat, ModelSpec, model_by_id};
 
 /// 檻役の判断を持たない芯（子の起動、数え方、回収）。テストはプロセスの中の匿名の口でこれを動かす
 #[derive(Debug)]
@@ -122,6 +131,9 @@ impl CageCore {
         if state.child.as_ref().is_some_and(|c| !c.is_reaped()) {
             return Answer::of(CageReply::Busy);
         }
+        if message.has(wire::KEY_PRESET) {
+            return self.launch_preset(state, message);
+        }
         let Some(gpu) = message
             .get_str(wire::KEY_GPU)
             .as_deref()
@@ -140,6 +152,80 @@ impl CageCore {
         if !fds_are_allowed(&stdin, &stdout, &model) {
             return Answer::of(CageReply::BadRequest);
         }
+        self.start(state, &child_args(gpu), &stdin, &stdout, Some(&model))
+    }
+
+    /// 表のモデルの起動（モジュールの説明）。モデルの fd が付いていれば形の違い
+    fn launch_preset(&self, state: &mut PeerState, message: &Obj) -> Answer {
+        let spec = message
+            .get_str(wire::KEY_PRESET)
+            .as_deref()
+            .and_then(model_by_id)
+            .filter(|m| m.format == ModelFormat::CoreMlReranker);
+        let compute = message
+            .get_str(wire::KEY_COMPUTE)
+            .as_deref()
+            .and_then(ComputeUnits::from_word);
+        let (Some(spec), Some(compute)) = (spec, compute) else {
+            return Answer::of(CageReply::BadRequest);
+        };
+        if message.has(wire::KEY_MODEL) || message.has(wire::KEY_GPU) {
+            return Answer::of(CageReply::BadRequest);
+        }
+        let fds = (
+            message.dup_fd(wire::KEY_STDIN),
+            message.dup_fd(wire::KEY_STDOUT),
+        );
+        let (Some(stdin), Some(stdout)) = fds else {
+            return Answer::of(CageReply::BadRequest);
+        };
+        if !pipes_are_allowed(&stdin, &stdout) {
+            return Answer::of(CageReply::BadRequest);
+        }
+        if self.program.is_none() {
+            return Answer::of(CageReply::SpawnFailed);
+        }
+        if let Err(reply) = self.prepare_copy(spec) {
+            return Answer::of(reply);
+        }
+        self.start(
+            state,
+            &preset_child_args(spec, compute),
+            &stdin,
+            &stdout,
+            None,
+        )
+    }
+
+    /// 子を起こす前に、写しを用意して照らす。Sandbox の外（開発の起動）では写さない（子は束を直に読む）。
+    /// 檻の中なのにコンテナの場所を求められない・写せない・束が表と合わないときは `model-unavailable`
+    fn prepare_copy(&self, spec: &'static ModelSpec) -> Result<(), CageReply> {
+        let data = match container_data_dir() {
+            Ok(Some(data)) => data,
+            Ok(None) => return Ok(()),
+            Err(_) => return Err(CageReply::ModelUnavailable),
+        };
+        let models = self.bundle_models().ok_or(CageReply::ModelUnavailable)?;
+        preset_copy::prepare(&models, &data, spec)
+            .map(|_| ())
+            .map_err(|_| CageReply::ModelUnavailable)
+    }
+
+    /// 自分の束の `Resources/models`（子の実行ファイルの `../Resources/models`）
+    fn bundle_models(&self) -> Option<PathBuf> {
+        let macos = self.program.as_deref()?.parent()?;
+        Some(macos.parent()?.join("Resources").join(MODELS_DIR))
+    }
+
+    /// 数を確かめて子を起こす（確かめ済みの fd と、固定の語から組んだ引数）
+    fn start(
+        &self,
+        state: &mut PeerState,
+        args: &[std::ffi::OsString],
+        stdin: &OwnedFd,
+        stdout: &OwnedFd,
+        model: Option<&OwnedFd>,
+    ) -> Answer {
         let Some(program) = self.program.as_deref() else {
             return Answer::of(CageReply::SpawnFailed);
         };
@@ -152,10 +238,10 @@ impl CageCore {
         let released = self.released();
         match spawn::spawn(
             program,
-            gpu,
+            args,
             stdin.as_fd(),
             stdout.as_fd(),
-            model.as_fd(),
+            model.map(AsFd::as_fd),
             released,
         ) {
             Ok(child) => {
@@ -190,6 +276,14 @@ fn fds_are_allowed(stdin: &OwnedFd, stdout: &OwnedFd, model: &OwnedFd) -> bool {
         probe_fd(model.as_fd()),
     ) {
         (Ok(i), Ok(o), Ok(m)) => check_launch_fds(i, o, m).is_ok(),
+        _ => false,
+    }
+}
+
+/// 表のモデルの起動で受けた 2 つの fd（パイプ）を確かめる。取れなければ通さない
+fn pipes_are_allowed(stdin: &OwnedFd, stdout: &OwnedFd) -> bool {
+    match (probe_fd(stdin.as_fd()), probe_fd(stdout.as_fd())) {
+        (Ok(i), Ok(o)) => fd_allowed(FdRole::Stdin, i) && fd_allowed(FdRole::Stdout, o),
         _ => false,
     }
 }

@@ -1,9 +1,10 @@
 //! 檻役が子を起動し、見張り、止めて回収する（macOS。ADR 0077 §3.2 の起動の規則）。
 //!
-//! - 子に付ける fd は [`CHILD_FDS`]（0・1・3）だけ（`POSIX_SPAWN_CLOEXEC_DEFAULT`）。環境変数は空。
+//! - 子に付ける fd は [`CHILD_FDS`]（0・1・3。表のモデルは 0・1 だけ）だけ（`POSIX_SPAWN_CLOEXEC_DEFAULT`）。環境変数は空。
 //!   標準エラー（fd 2）には、親の fd を付けず、`/dev/null` を開く（空いたままだと、子が次に開くファイルが fd 2 になり、
 //!   標準エラーへの書き込みがそのファイルへ向かう）。
-//!   引数は [`child_args`] だけ。実行ファイルは絶対パスで、PATH から探さない。
+//!   引数は [`child_args`]（gguf）か [`preset_child_args`]（表のモデル）だけ（呼ぶ側が組む）。実行ファイルは絶対パスで、
+//!   PATH から探さない。
 //! - 子ごとに見張りのスレッドを 1 つ置き、終わったら回収する（ゾンビを残さない）。止めるときは、回収の前に
 //!   印の錠の下で SIGKILL を送る（回収した pid には送らない）。
 
@@ -17,7 +18,9 @@ use std::ptr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 
-use crate::host::cage::{CHILD_FDS, CHILD_MODEL_FD, CageGpu, child_args};
+use crate::host::cage::{CHILD_FDS, CHILD_MODEL_FD};
+#[cfg(doc)]
+use crate::host::cage::{child_args, preset_child_args};
 
 /// 子の標準エラーの番号（[`CHILD_FDS`] に入れず、`/dev/null` を開く）
 const CHILD_STDERR_FD: RawFd = 2;
@@ -109,17 +112,18 @@ impl CagedChild {
 /// 契約: `Err` を返したときは `on_reaped` を呼ばない（子はいない。数やトランザクションを戻すのは呼び出し側）。
 /// `Ok` のときだけ、子を回収した時に見張りのスレッドが 1 回呼ぶ。
 ///
-/// `stdin`・`stdout`・`model` は、確かめ済みの fd（[`super::check_launch_fds`]）
+/// `stdin`・`stdout`・`model` は、確かめ済みの fd（[`super::check_launch_fds`]）。`model` は gguf だけ（表のモデルは
+/// fd を付けない。子の fd 3 は空いたまま）。`args` は檻役が固定の語から組んだもの
 pub(super) fn spawn(
     program: &Path,
-    gpu: CageGpu,
+    args: &[std::ffi::OsString],
     stdin: BorrowedFd<'_>,
     stdout: BorrowedFd<'_>,
-    model: BorrowedFd<'_>,
+    model: Option<BorrowedFd<'_>>,
     on_reaped: OnReaped,
 ) -> io::Result<Arc<CagedChild>> {
     let words: Vec<CString> = iter::once(program.as_os_str().to_owned())
-        .chain(child_args(gpu))
+        .chain(args.iter().cloned())
         .map(|w| c_string(&w))
         .collect::<io::Result<_>>()?;
     let mut argv: Vec<*mut libc::c_char> = words.iter().map(|w| w.as_ptr().cast_mut()).collect();
@@ -127,7 +131,10 @@ pub(super) fn spawn(
     // 子の環境変数は固定の空
     let envp: [*mut libc::c_char; 1] = [ptr::null_mut()];
 
-    let staged = [stage(stdin)?, stage(stdout)?, stage(model)?];
+    let mut staged = vec![stage(stdin)?, stage(stdout)?];
+    if let Some(model) = model {
+        staged.push(stage(model)?);
+    }
     let mut actions = FileActions::new()?;
     for (from, to) in staged.iter().zip(CHILD_FDS) {
         actions.dup2(from.as_raw_fd(), to)?;
@@ -299,10 +306,10 @@ mod tests {
         let hook = Arc::clone(&calls);
         let r = spawn(
             Path::new("/nonexistent/ikari-cage-test-child"),
-            CageGpu::Off,
+            &crate::host::cage::child_args(crate::host::cage::CageGpu::Off),
             null.as_fd(),
             null.as_fd(),
-            null.as_fd(),
+            Some(null.as_fd()),
             Box::new(move || {
                 hook.fetch_add(1, Ordering::SeqCst);
             }),

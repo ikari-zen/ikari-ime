@@ -15,6 +15,7 @@ pub mod container;
 mod launch;
 mod model;
 mod os;
+pub mod preset_copy;
 pub mod proto;
 mod scorer;
 mod serve;

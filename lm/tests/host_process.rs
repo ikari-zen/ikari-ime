@@ -135,6 +135,54 @@ impl Harness {
         cage: HostCage,
         missing: bool,
     ) -> Harness {
+        Harness::build(
+            script,
+            gguf_compute(use_gpu),
+            base,
+            cage,
+            missing,
+            HostLimits::default().full_load_deadline,
+            false,
+        )
+    }
+
+    /// 全部の形の読み込みの締め切り（`HostLimits::full_load_deadline`）を `full_load` にする
+    fn full_load(script: &str, use_gpu: bool, full_load: Duration) -> Harness {
+        Harness::build(
+            script,
+            gguf_compute(use_gpu),
+            LmRankerConfig::default(),
+            HostCage::Standard,
+            false,
+            full_load,
+            false,
+        )
+    }
+
+    /// 表のモデル（`HostModel::Preset`）の子。偽の子は台本の場所を引数で受けるので、台本を足して起動する包みの
+    /// シェルを置き、それを子の実行ファイルにする（unix だけ）
+    #[cfg(unix)]
+    fn preset(script: &str, compute: ComputeUnits) -> Harness {
+        Harness::build(
+            script,
+            compute,
+            LmRankerConfig::default(),
+            HostCage::Standard,
+            false,
+            HostLimits::default().full_load_deadline,
+            true,
+        )
+    }
+
+    fn build(
+        script: &str,
+        compute: ComputeUnits,
+        base: LmRankerConfig,
+        cage: HostCage,
+        missing: bool,
+        full_load_deadline: Duration,
+        preset: bool,
+    ) -> Harness {
         warm_up_exe();
         let dir = tempfile::tempdir().unwrap();
         // 子は低い整合性で動く（ADR 0072）。旗のファイル（`.starts`）を書けるよう、このフォルダだけ低いラベルにする
@@ -150,15 +198,23 @@ impl Harness {
         }
         let path = dir.path().join("script.txt");
         let model = script_model(&path, script, missing);
+        let (program, model) = if preset {
+            (
+                preset_wrapper(dir.path(), &path),
+                HostModel::Preset(&ikari_resource::MODELS[0]),
+            )
+        } else {
+            (fake_host(), HostModel::Gguf(model))
+        };
         let (loader, health) = host_loader(HostSpec {
-            program: fake_host(),
-            model: HostModel::Gguf(model),
-            compute: gguf_compute(use_gpu),
+            program,
+            model,
+            compute,
             limits: HostLimits {
                 ready_deadline: ikari_testtime::ms(READY_DEADLINE_MS),
+                full_load_deadline,
                 request_deadline: ikari_testtime::ms(REQUEST_DEADLINE_MS),
                 max_failures: MAX_FAILURES,
-                ..HostLimits::default()
             },
             cage,
             launcher: HostLauncher::Direct,
@@ -205,6 +261,26 @@ impl Harness {
     fn child(&self) -> u32 {
         self.health.child_id().expect("a child is running")
     }
+}
+
+/// 偽の子に台本の場所を足して起動する包みのシェル（表のモデルの子の引数には `--model` が無い）
+#[cfg(unix)]
+fn preset_wrapper(dir: &Path, script: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let wrapper = dir.join("fake-preset-host");
+    let body = format!(
+        "#!/bin/sh\nexec '{}' --model '{}' \"$@\"\n",
+        fake_host().display(),
+        script.display()
+    );
+    std::fs::write(&wrapper, body).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    wrapper
+}
+
+#[cfg(not(unix))]
+fn preset_wrapper(_dir: &Path, _script: &Path) -> PathBuf {
+    unreachable!("preset children are tested on unix only")
 }
 
 /// `reading` を 1 回並べ替えて、1 位の表記を返す（[`Harness::first`] の中身。別のスレッドからも呼べる）
@@ -665,4 +741,128 @@ fn a_preferred_appcontainer_is_used_when_it_can_be_set_up() {
     } else {
         assert!(!note.contains("box=appcontainer"), "{note}");
     }
+}
+
+/// 後の形（L）の読み込みの失敗の知らせ（`Failed { id: 0, kind: Load }`。ADR 0089 §8.3 の (2)）: 子を起こし直し、
+/// 連続失敗とは別に数える。上限で諦める（GPU を使わない設定。CPU への切り替えは下の別のテスト）
+#[test]
+fn a_later_load_failure_restarts_the_child_and_gives_up_at_the_limit() {
+    let h = Harness::with(
+        &format!("{HEALTHY}later=fail\n"),
+        false,
+        LmRankerConfig::default(),
+    );
+    for n in 1..=MAX_FAILURES {
+        let spawns = h.health.spawns();
+        assert_eq!(h.first(), BAD);
+        assert!(wait_until(
+            || h.health.load_failures() == n || (n == MAX_FAILURES && h.health.gave_up())
+        ));
+        assert!(wait_until(|| h.health.child_id().is_none()));
+        assert_eq!(h.health.spawns(), spawns + 1);
+    }
+    assert!(h.health.gave_up());
+    assert_eq!(h.health.consecutive_failures(), 0);
+    assert_eq!(h.first(), BAD);
+    assert_eq!(h.health.spawns(), u64::from(MAX_FAILURES));
+}
+
+/// 後の読み込みの失敗の数は、採点の成功で戻らない（M で答え続ける子が L で落ち続けても、いつか諦める）
+#[test]
+fn a_success_on_the_first_shape_does_not_reset_the_later_load_failures() {
+    let delay = 300;
+    let h = Harness::with(
+        &format!("{HEALTHY}later=fail\nlater_delay_ms={delay}\n"),
+        false,
+        LmRankerConfig::default(),
+    );
+    // 知らせの前は、M の形で答える
+    assert_eq!(h.first(), GOOD);
+    thread::sleep(ikari_testtime::ms(delay * 2));
+    assert_eq!(h.first(), BAD);
+    assert!(wait_until(|| h.health.load_failures() == 1));
+    // 次の子も、知らせの前は答える。成功しても数は戻らない
+    assert_eq!(h.first(), GOOD);
+    assert_eq!(h.health.load_failures(), 1);
+    assert_eq!(h.health.consecutive_failures(), 0);
+    assert_eq!(h.health.spawns(), 2);
+}
+
+/// 全部の形の読み込み（`Loaded`）が締め切りまでに来なければ、L の読み込みの失敗と同じに扱う
+#[test]
+fn a_child_that_never_finishes_loading_is_restarted_at_the_full_load_deadline() {
+    let deadline = ikari_testtime::ms(300);
+    let h = Harness::full_load(&format!("{HEALTHY}later=never\n"), false, deadline);
+    assert_eq!(h.first(), GOOD);
+    let old = h.child();
+    thread::sleep(deadline * 2);
+    assert_eq!(h.first(), BAD);
+    assert!(wait_until(|| h.health.load_failures() == 1));
+    assert!(wait_until(|| !pid_alive(old)));
+    assert_eq!(h.health.consecutive_failures(), 0);
+}
+
+/// `Loaded` が締め切りの前に届けば、締め切りを過ぎても子はそのまま
+#[test]
+fn a_child_that_finished_loading_is_kept_past_the_full_load_deadline() {
+    let deadline = ikari_testtime::ms(300);
+    let h = Harness::full_load(&format!("{HEALTHY}later_delay_ms=50\n"), false, deadline);
+    assert_eq!(h.first(), GOOD);
+    let pid = h.child();
+    thread::sleep(deadline * 2);
+    assert_eq!(h.first(), GOOD);
+    assert_eq!(h.child(), pid);
+    assert_eq!(h.health.load_failures(), 0);
+    assert_eq!(h.health.spawns(), 1);
+}
+
+/// `NotReady`（その長さの形がまだ・長すぎる・読めなかった）は、どの理由でも失敗に数えず、子も替えない
+#[test]
+fn not_ready_replies_are_not_counted_and_keep_the_child() {
+    for reason in ["loading", "too_long", "load_failed"] {
+        let h = Harness::new(&format!("{HEALTHY}not_ready={reason}\n"));
+        for _ in 0..(MAX_FAILURES + 1) {
+            assert_eq!(h.first(), BAD, "{reason}");
+        }
+        assert_eq!(h.health.spawns(), 1, "{reason}");
+        assert_eq!(h.health.consecutive_failures(), 0, "{reason}");
+        assert_eq!(h.health.load_failures(), 0, "{reason}");
+        assert!(pid_alive(h.child()), "{reason}");
+        assert!(!h.health.gave_up(), "{reason}");
+    }
+}
+
+/// 表のモデルの子は `--preset <ID> --compute <装置>` で起動し、Neural Engine の子が上限まで落ちたら、
+/// CPU だけの子に切り替わる（ADR 0089 §8.2 の 5）
+#[cfg(unix)]
+#[test]
+fn a_neural_engine_child_that_keeps_crashing_is_replaced_by_a_cpu_child() {
+    let h = Harness::preset(
+        &format!("{HEALTHY}die_on_gpu=1\n"),
+        ComputeUnits::NeuralEngine,
+    );
+    for n in 1..=MAX_FAILURES {
+        assert_eq!(h.first(), BAD);
+        let expected = if n == MAX_FAILURES { 0 } else { n };
+        assert!(wait_until(
+            || h.health.consecutive_failures() == expected && h.health.child_id().is_none()
+        ));
+    }
+    assert!(h.health.gpu_disabled());
+    assert!(wait_until(|| h.first() == GOOD));
+    assert_eq!(h.ranker.device(), LmDevice::Cpu);
+    let mut expected = vec![ComputeUnits::NeuralEngine.word(); MAX_FAILURES as usize];
+    expected.push(ComputeUnits::Cpu.word());
+    assert_eq!(h.starts(), expected);
+    assert!(!h.health.gave_up());
+}
+
+/// 健康な表のモデルの子: 装置は子が知らせたもの（Neural Engine）
+#[cfg(unix)]
+#[test]
+fn a_preset_child_reports_the_neural_engine() {
+    let h = Harness::preset(HEALTHY, ComputeUnits::NeuralEngine);
+    assert_eq!(h.first(), GOOD);
+    assert_eq!(h.ranker.device(), LmDevice::NeuralEngine);
+    assert_eq!(h.starts(), [ComputeUnits::NeuralEngine.word()]);
 }
