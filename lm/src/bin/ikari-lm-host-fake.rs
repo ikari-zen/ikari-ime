@@ -56,8 +56,10 @@ const NEXT_SUFFIX: &str = ".next";
 const INPUTS_SUFFIX: &str = ".inputs";
 const FLOOD_SUFFIX: &str = ".flood";
 /// `idle_flood_after` の枠の点の数（1 枚がパイプの容量に近い大きさになるように）
+#[cfg(unix)]
 const FLOOD_SCORES: usize = 8192;
 /// `idle_flood_after` の、答えを書き終えるまでの待ち
+#[cfg(unix)]
 const FLOOD_DELAY: Duration = Duration::from_millis(100);
 const TRACE_DIR_ENV: &str = "IKARI_LM_HOST_FAKE_TRACE_DIR";
 const INFERENCE_STARTED: &str = "inference-started";
