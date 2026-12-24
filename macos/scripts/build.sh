@@ -2,12 +2,15 @@
 # ikari.app をビルドして署名する（ADR 0004 §9.2）。
 #
 #   macos/scripts/build.sh [--signing team|adhoc] [--release|--debug] [--edition normal|offline] [--data-dir <data>] [--dmg]
-#                          [--no-lm] [--skip-rust] [--allow-stub] [--frameworks-only] [--distribution]
+#                          [--no-lm] [--lm-zenz] [--skip-rust] [--allow-stub] [--frameworks-only] [--distribution]
 #
 #   --signing team   Apple Development 証明書（チームID（`lib.sh` の `TEAM_ID`））で署名する。既定
 #   --signing adhoc  ad-hoc 署名（署名要件は identifier の一致だけになる）
 #   --release/--debug  Swift のビルド種別（Rust は常に release）。既定は release
 #   --no-lm          llama.cpp（Metal）を入れない（cmake が使えないとき、LM が要らないとき）。LM の子（ikari-lm-host）も、檻役（IkariLMCage.xpc）も作らない
+#   --lm-zenz        LM の子に、製品の ikari-reranker（Core ML）に加えて、開発用の zenz（llama.cpp、Metal）も入れる（ADR 0089 §0 の 1）。
+#                    付けなければ、子は ikari-reranker だけ（llama.cpp なし）。reranker の子は SentencePiece の C++ のソースが要る
+#                    （無ければ reranker-spm/fetch.sh で取る。場所は IKARI_SPM_SRC、既定は ~/Library/Caches/ikari-ime-build/spm-0.2.3/src）
 #   --skip-rust      cargo と XCFramework の作成を飛ばし、macos/Frameworks/ にあるものを使う（ikari-data は target/data/ のビルド済みを使う）
 #   --allow-stub     XCFramework がなくてもビルドする（FFI なしのスタブのエンジンになる。インストールしてはいけない）。
 #                    檻役の bin（ikari-lm-cage）が無いときは、これを付けても失敗する（--no-lm を付けるか、--skip-rust を外す）
@@ -41,6 +44,7 @@ DISTRIBUTION=0
 EDITION=normal
 DATA_DIR=""
 STAGE_MODELS=0
+LM_ZENZ=0
 MAKE_DMG=0
 # 値を取るオプションに値が無いときは、使い方を出して 64（EX_USAGE）で終わる（shift で黙って終わらせない）
 need_value() {
@@ -64,6 +68,7 @@ while [[ $# -gt 0 ]]; do
     --data-dir) need_value "$@"; DATA_DIR="$2"; shift ;;
     --data-dir=*) DATA_DIR="${1#--data-dir=}" ;;
     --stage-models) STAGE_MODELS=1 ;;
+    --lm-zenz) LM_ZENZ=1 ;;
     --dmg) MAKE_DMG=1 ;;
     -h | --help) sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) parse_common_flag "$1" || die "不明な引数: $1" ;;
@@ -238,13 +243,24 @@ build_rust() {
   check_native_libs "$reported"
 
   if [[ "$WITH_LM" == 1 ]]; then
-    log "cargo build: $LM_HOST_NAME (features: metal)"
+    # 製品の子は ikari-reranker だけ（llama.cpp なし。ADR 0089 §0 の 1）。--lm-zenz のときだけ zenz（Metal）も入れる
+    local lm_features=reranker
+    [[ "$LM_ZENZ" == 0 ]] || lm_features=reranker,metal
+    # SentencePiece の C++ のソース（ikari-reranker-spm の build.rs はビルド中に通信しない）。無いときだけ取る
+    # （取り直すと展開し直すので、C++ を組み直さないよう、あるときは触らない）
+    local spm_src="${IKARI_SPM_SRC:-$HOME/Library/Caches/ikari-ime-build/spm-0.2.3/src}"
+    if [[ ! -d "$spm_src" ]]; then
+      [[ -z "${IKARI_SPM_SRC:-}" ]] || die "IKARI_SPM_SRC（$spm_src）がありません（reranker-spm/fetch.sh <置き場> で作る）"
+      log "SentencePiece のソースを取る（reranker-spm/fetch.sh）"
+      "$IKARI_ROOT/reranker-spm/fetch.sh" || die "SentencePiece のソースを取れません"
+    fi
+    log "cargo build: $LM_HOST_NAME (features: $lm_features)"
     # llama.cpp の cpp-httplib は、Homebrew の OpenSSL が見つかると HTTPS 対応で組む。ikari は llama の HTTP を使わない
     # （モデルは自分で読む）ので、OpenSSL を探させない。探させると、ランナーのイメージの更新で OpenSSL の版が変わったとき、
     # CMake のキャッシュに残った古い絶対パスのせいで `OpenSSL::SSL` が作られず落ちる（2026-12-18 の PR #717 の CI）。
     # `CMAKE_` で始まる環境変数は llama-cpp-sys-2 の build.rs が CMake に渡す。
     (cd "$IKARI_ROOT" && CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE CARGO_TARGET_DIR="$IKARI_ROOT/target/lm" cargo build --release --locked \
-      --target "$RUST_TARGET" -p ikari-lm --bin "$LM_HOST_NAME" --features metal)
+      --target "$RUST_TARGET" -p ikari-lm --bin "$LM_HOST_NAME" --features "$lm_features")
     [[ -x "$LM_HOST_BUILT" ]] || die "$LM_HOST_BUILT がありません"
   fi
 
