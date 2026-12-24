@@ -110,10 +110,15 @@ expect 2 "コマンド内の環境変数では回避できない" "IKARI_ALLOW_U
 # PATH に gh がなくても、足した検索先から見つける（VS Code をログイン時に起動した場合の PATH）
 EXTRA_BIN="$TMP/extra-bin"; mkdir -p "$EXTRA_BIN"; cp "$FAKE_BIN/gh" "$EXTRA_BIN/gh"
 rm -rf "$IKARI_CHECK_RECORD_DIR"; check_record_write "$REPO" 0 full 2>/dev/null
-got=0
-jq -n --arg c "gh pr merge 5 --squash" --arg d "$REPO" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' \
-  | IKARI_HOOK_EXTRA_PATH="$EXTRA_BIN" PATH="/usr/bin:/bin" "$GUARD" 2> "$TMP/guard.err" || got=$?
-[[ "$got" -eq 0 ]] || fail "guard: PATH に gh がなくても検索先から見つける（期待 0、実際 ${got}）: $(cat "$TMP/guard.err")"
+# /usr/bin や /bin に本物の gh がある環境（GitHub のランナーなど）では、本物が先に見つかるので、最初のケースは飛ばす
+if PATH="/usr/bin:/bin" command -v gh >/dev/null 2>&1; then
+  echo "==> /usr/bin か /bin に gh があるので、足した検索先から見つけるケースは飛ばす"
+else
+  got=0
+  jq -n --arg c "gh pr merge 5 --squash" --arg d "$REPO" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' \
+    | IKARI_HOOK_EXTRA_PATH="$EXTRA_BIN" PATH="/usr/bin:/bin" "$GUARD" 2> "$TMP/guard.err" || got=$?
+  [[ "$got" -eq 0 ]] || fail "guard: PATH に gh がなくても検索先から見つける（期待 0、実際 ${got}）: $(cat "$TMP/guard.err")"
+fi
 got=0
 jq -n --arg c "gh pr merge 5 --squash" --arg d "$REPO" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' \
   | IKARI_HOOK_EXTRA_PATH="$TMP/nowhere" PATH="/usr/bin:/bin" "$GUARD" 2> "$TMP/guard.err" || got=$?
