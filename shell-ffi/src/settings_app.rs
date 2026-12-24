@@ -126,6 +126,7 @@ pub fn handle(body: app::app_request::Body) -> Reply {
                 request.lm_enabled,
                 lm_state_from_pb(request.lm),
                 lm_device_from_pb(request.device),
+                lm_device_from_pb(request.requested_device),
             )
             .unwrap_or_default()
             .to_owned(),
@@ -196,6 +197,7 @@ fn values_to_pb(values: &SettingsValues) -> pb::SettingsSnapshot {
         engine_idle_unload_secs: values.idle_unload_secs,
         engine_lm_deadline_ms: values.lm_deadline_ms,
         engine_convert_wait_ms: values.convert_wait_ms,
+        engine_lm_compute: values.lm_compute.clone(),
         emoji_shortcode: values.emoji_shortcode,
         emoji_shortcode_exclude: values.emoji_shortcode_exclude.clone(),
         emoji_small_letters: values.emoji_small_letters,
@@ -254,6 +256,7 @@ fn intent_from_pb(kind: Option<app::intent::Kind>) -> Result<SettingsIntent, i32
         K::LmEnabled(v) => I::LmEnabled(v),
         K::IdleUnloadSecs(v) => I::IdleUnloadSecs(v),
         K::LmDeadlineMs(v) => I::LmDeadlineMs(v),
+        K::LmCompute(word) => I::LmCompute(word),
         K::ConvertWaitMs(v) => I::ConvertWaitMs(v),
         K::ClauseMinChars(v) => I::ClauseMinChars(v),
         K::PostalJapanese(v) => I::PostalJapanese(v),
@@ -404,6 +407,15 @@ fn constants() -> app::Constants {
         clause_min_chars: Some(range_to_pb(
             &(i64::from(CLAUSE_MIN_CHARS_MIN)..=i64::from(CLAUSE_MIN_CHARS_MAX)),
         )),
+        lm_compute_choices: settings::lm_compute_general_choices()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        lm_compute_developer_choices: settings::lm_compute_developer_choices()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        lm_display_name: settings::lm_display_name().to_owned(),
         max_import_bytes: MAX_IMPORT_BYTES,
     }
 }
@@ -433,11 +445,20 @@ mod tests {
     }
 
     fn notice(lm_enabled: bool, lm: engine::LmState, device: engine::LmDevice) -> String {
+        notice_for(lm_enabled, lm, device, engine::LmDevice::Unspecified)
+    }
+
+    fn notice_for(
+        lm_enabled: bool,
+        lm: engine::LmState,
+        device: engine::LmDevice,
+        requested: engine::LmDevice,
+    ) -> String {
         let Out::Text(text) = call(In::LmNotice(app::LmNoticeRequest {
             lm_enabled,
             lm: lm.into(),
             device: device.into(),
-            requested_device: engine::LmDevice::Unspecified.into(),
+            requested_device: requested.into(),
         })) else {
             panic!("expected text");
         };
@@ -445,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn lm_notice_is_shown_only_for_an_enabled_ready_lm_on_the_cpu() {
+    fn lm_notice_is_shown_only_for_a_loading_lm_or_a_ready_one_on_the_cpu() {
         use engine::{LmDevice, LmState};
         assert_eq!(
             notice(true, LmState::LmReady, LmDevice::Cpu),
@@ -454,9 +475,92 @@ mod tests {
         assert_eq!(notice(true, LmState::LmReady, LmDevice::Gpu), "");
         assert_eq!(notice(false, LmState::LmReady, LmDevice::Cpu), "");
         assert_eq!(notice(true, LmState::LmDisabled, LmDevice::Cpu), "");
-        assert_eq!(notice(true, LmState::LmLoading, LmDevice::Cpu), "");
+        assert_eq!(
+            notice(true, LmState::LmLoading, LmDevice::Cpu),
+            settings::LM_LOADING_NOTICE
+        );
+        assert_eq!(notice(false, LmState::LmLoading, LmDevice::Cpu), "");
         assert_eq!(notice(true, LmState::LmFailed, LmDevice::Cpu), "");
         assert_eq!(notice(true, LmState::LmReady, LmDevice::Unspecified), "");
+    }
+
+    /// Neural Engine を求めて CPU のときだけ、新しい文（ADR 0089 §0 の 16）。GPU を求めた、または要求が不明なら今までの文
+    #[test]
+    fn lm_notice_names_the_neural_engine_when_that_was_requested() {
+        use engine::{LmDevice, LmState};
+        assert_eq!(
+            notice_for(
+                true,
+                LmState::LmReady,
+                LmDevice::Cpu,
+                LmDevice::NeuralEngine
+            ),
+            settings::LM_NEURAL_ENGINE_UNAVAILABLE_NOTICE
+        );
+        assert_eq!(
+            notice_for(true, LmState::LmReady, LmDevice::Cpu, LmDevice::Gpu),
+            settings::LM_CPU_NOTICE
+        );
+        assert_eq!(
+            notice_for(true, LmState::LmReady, LmDevice::Cpu, LmDevice::Cpu),
+            ""
+        );
+        assert_eq!(
+            notice_for(
+                true,
+                LmState::LmReady,
+                LmDevice::NeuralEngine,
+                LmDevice::NeuralEngine
+            ),
+            ""
+        );
+    }
+
+    /// 計算の装置: 選択肢は Rust が返し、macOS の CPU は開発者向けだけ。書き換えは使える語だけ
+    #[test]
+    fn lm_compute_choices_and_intent_come_from_rust() {
+        let Out::Constants(constants) = call(In::Constants(pb::Empty {})) else {
+            panic!("expected constants");
+        };
+        let defaults = constants.defaults.unwrap();
+        assert!(
+            constants
+                .lm_compute_choices
+                .contains(&defaults.engine_lm_compute)
+        );
+        assert_eq!(
+            constants.lm_compute_choices.contains(&"cpu".to_owned()),
+            !cfg!(target_vendor = "apple")
+        );
+        assert!(
+            constants
+                .lm_compute_developer_choices
+                .contains(&"cpu".to_owned())
+        );
+        let plan = |word: &str| {
+            let Out::Planned(planned) = call(In::Plan(app::Plan {
+                entries: Default::default(),
+                presets: presets(),
+                intent: Some(app::Intent {
+                    kind: Some(app::intent::Kind::LmCompute(word.to_owned())),
+                }),
+            })) else {
+                panic!("expected planned");
+            };
+            planned.result
+        };
+        use app::planned::Result as R;
+        // 既定と同じ語と使えない語は何も送らない。cpu は書ける
+        assert!(matches!(
+            plan(&defaults.engine_lm_compute),
+            Some(R::Unchanged(_))
+        ));
+        assert!(matches!(plan("quantum"), Some(R::Unchanged(_))));
+        let Some(R::Changes(cpu)) = plan("cpu") else {
+            panic!("cpu is writable");
+        };
+        assert_eq!(cpu.set.len(), 1);
+        assert_eq!(cpu.set[0].key, "engine.lm_compute");
     }
 
     fn call(body: In) -> Out {

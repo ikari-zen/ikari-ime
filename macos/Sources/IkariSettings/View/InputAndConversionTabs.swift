@@ -242,16 +242,28 @@ struct ConversionTab: View {
                 )
                 .font(.caption).foregroundStyle(.secondary)
             }
-            Section("言語モデル（zenz）") {
+            Section("言語モデル（\(SettingsValues.lmDisplayName)）") {
                 Toggle(
                     "言語モデルで候補を並べ替える",
                     isOn: .asyncSetter(get: { model.values.lmEnabled }, set: model.setLMEnabled))
-                Text("切り替えると変換エンジンを起こし直します。読み込み中の数秒は、辞書だけで変換します。")
+                Text("切り替えると変換エンジンを起こし直します。読み込み中は、辞書だけで変換します。")
                     .font(.caption).foregroundStyle(.secondary)
                 if let notice = model.lmNotice {
                     Label(notice, systemImage: "info.circle")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Picker(
+                    "計算の装置",
+                    selection: .asyncSetter(get: { model.values.lmCompute }, set: model.setLMCompute)
+                ) {
+                    ForEach(model.values.lmComputeOptions, id: \.self) { Text(Self.computeLabel($0)).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .disabled(!model.values.lmEnabled)
+                Text(
+                    "通常は Neural Engine のままで構いません。Neural Engine の使用率が高いときの逃げ道として GPU を選べます。切り替えるとエンジンを起こし直し、しばらく（GPU へは数秒から十数秒）言語モデルの並べ替えが効かず、辞書の順で変換します。最初に読み込むときだけ、さらに時間がかかります。"
+                )
+                .font(.caption).foregroundStyle(.secondary)
                 Picker(
                     "使っていないとき解放するまでの時間",
                     selection: .asyncSetter(get: { model.values.idleUnloadSecs }, set: model.setIdleUnloadSecs)
@@ -314,6 +326,16 @@ struct ConversionTab: View {
     private var idleOptions: [Int] {
         Self.idleChoices.contains(model.values.idleUnloadSecs)
             ? Self.idleChoices : (Self.idleChoices + [model.values.idleUnloadSecs]).sorted()
+    }
+
+    /// 装置の語の表示名（語は shell-core が返す。ここは見た目だけ）
+    static func computeLabel(_ word: String) -> String {
+        switch word {
+        case "neural-engine": return "Neural Engine（既定）"
+        case "gpu": return "GPU"
+        case "cpu": return "CPU（開発者向け）"
+        default: return word
+        }
     }
 
     static func idleLabel(_ seconds: Int) -> String {

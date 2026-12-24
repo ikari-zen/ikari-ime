@@ -37,7 +37,9 @@ pub use admin::{
 };
 pub use chord::KeyChord;
 pub use defaults::*;
-pub use lm_notice::{LM_CPU_NOTICE, lm_cpu_notice};
+pub use lm_notice::{
+    LM_CPU_NOTICE, LM_LOADING_NOTICE, LM_NEURAL_ENGINE_UNAVAILABLE_NOTICE, lm_cpu_notice,
+};
 pub use parse::{
     effective_entries, engine_settings_differ, is_acceptable, is_known_key, parse_bundle_id_list,
 };

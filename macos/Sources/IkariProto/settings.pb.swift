@@ -749,6 +749,15 @@ public nonisolated struct Ikari_Settings_V1_Intent: Sendable {
     set {kind = .developerLmStatus(newValue)}
   }
 
+  /// 計算の装置の語（`engine.lm_compute`。ADR 0089 §8.6。この OS で書けない語は何もしない。追加だけ）
+  public var lmCompute: String {
+    get {
+      if case .lmCompute(let v)? = kind {return v}
+      return String()
+    }
+    set {kind = .lmCompute(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Kind: Equatable, Sendable {
@@ -775,6 +784,8 @@ public nonisolated struct Ikari_Settings_V1_Intent: Sendable {
     case clauseMinChars(Int64)
     /// 開発者向け: 候補窓に LM の様子を出す（ADR 0061）
     case developerLmStatus(Bool)
+    /// 計算の装置の語（`engine.lm_compute`。ADR 0089 §8.6。この OS で書けない語は何もしない。追加だけ）
+    case lmCompute(String)
 
   }
 
@@ -1314,6 +1325,15 @@ public nonisolated struct Ikari_Settings_V1_Constants: Sendable {
   public var hasClauseMinChars: Bool {self._clauseMinChars != nil}
   /// Clears the value of `clauseMinChars`. Subsequent reads from it will return its default value.
   public mutating func clearClauseMinChars() {self._clauseMinChars = nil}
+
+  /// 設定画面の「計算の装置」に出す語（Rust が決める。ADR 0089 §8.6、§19 の Q2。追加だけ）。
+  /// 一般は macOS で Neural Engine と GPU、開発者向け（`developer.lm_status` がオンのとき）は CPU も足す
+  public var lmComputeChoices: [String] = []
+
+  public var lmComputeDeveloperChoices: [String] = []
+
+  /// 設定画面とバージョン表示に出す LM の名前（表の display_name。Rust が返し、Swift はそれを出す。ADR 0089 §14。追加だけ）
+  public var lmDisplayName: String = String()
 
   /// インポートのファイルの上限（バイト）
   public var maxImportBytes: UInt64 = 0
@@ -2020,7 +2040,7 @@ nonisolated extension Ikari_Settings_V1_KeymapIntent: SwiftProtobuf.Message, Swi
 
 nonisolated extension Ikari_Settings_V1_Intent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Intent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_method\0\u{3}keymap_preset\0\u{3}paging_wrap\0\u{3}page_size\0\u{3}lm_enabled\0\u{3}idle_unload_secs\0\u{3}lm_deadline_ms\0\u{3}convert_wait_ms\0\u{3}postal_japanese\0\u{3}postal_english\0\u{3}postal_te_prefix\0\u{3}candidate_hide_when_confident\0\u{3}unicode_notation\0\u{3}date_weekday_dates\0\u{3}emoji_small_letters\0\u{3}emoji_shortcode\0\u{4}\u{4}add_emoji_shortcode_exclude\0\u{3}remove_emoji_shortcode_exclude\0\u{3}reset_emoji_shortcode_exclude\0\u{1}keymap\0\u{3}clause_min_chars\0\u{3}developer_lm_status\0\u{b}add_shared_exclude\0\u{b}remove_shared_exclude\0\u{b}reset_shared_exclude\0\u{c}\u{11}\u{1}\u{c}\u{12}\u{1}\u{c}\u{13}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_method\0\u{3}keymap_preset\0\u{3}paging_wrap\0\u{3}page_size\0\u{3}lm_enabled\0\u{3}idle_unload_secs\0\u{3}lm_deadline_ms\0\u{3}convert_wait_ms\0\u{3}postal_japanese\0\u{3}postal_english\0\u{3}postal_te_prefix\0\u{3}candidate_hide_when_confident\0\u{3}unicode_notation\0\u{3}date_weekday_dates\0\u{3}emoji_small_letters\0\u{3}emoji_shortcode\0\u{4}\u{4}add_emoji_shortcode_exclude\0\u{3}remove_emoji_shortcode_exclude\0\u{3}reset_emoji_shortcode_exclude\0\u{1}keymap\0\u{3}clause_min_chars\0\u{3}developer_lm_status\0\u{3}lm_compute\0\u{b}add_shared_exclude\0\u{b}remove_shared_exclude\0\u{b}reset_shared_exclude\0\u{c}\u{11}\u{1}\u{c}\u{12}\u{1}\u{c}\u{13}\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2214,6 +2234,14 @@ nonisolated extension Ikari_Settings_V1_Intent: SwiftProtobuf.Message, SwiftProt
           self.kind = .developerLmStatus(v)
         }
       }()
+      case 26: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.kind != nil {try decoder.handleConflictingOneOf()}
+          self.kind = .lmCompute(v)
+        }
+      }()
       default: break
       }
     }
@@ -2312,6 +2340,10 @@ nonisolated extension Ikari_Settings_V1_Intent: SwiftProtobuf.Message, SwiftProt
     case .developerLmStatus?: try {
       guard case .developerLmStatus(let v)? = self.kind else { preconditionFailure() }
       try visitor.visitSingularBoolField(value: v, fieldNumber: 25)
+    }()
+    case .lmCompute?: try {
+      guard case .lmCompute(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 26)
     }()
     case nil: break
     }
@@ -3254,7 +3286,7 @@ nonisolated extension Ikari_Settings_V1_IntRange: SwiftProtobuf.Message, SwiftPr
 
 nonisolated extension Ikari_Settings_V1_Constants: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Constants"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}defaults\0\u{3}page_size\0\u{3}idle_unload_secs\0\u{3}lm_deadline_ms\0\u{3}convert_wait_ms\0\u{3}max_import_bytes\0\u{3}clause_min_chars\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}defaults\0\u{3}page_size\0\u{3}idle_unload_secs\0\u{3}lm_deadline_ms\0\u{3}convert_wait_ms\0\u{3}max_import_bytes\0\u{3}clause_min_chars\0\u{3}lm_compute_choices\0\u{3}lm_compute_developer_choices\0\u{3}lm_display_name\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3269,6 +3301,9 @@ nonisolated extension Ikari_Settings_V1_Constants: SwiftProtobuf.Message, SwiftP
       case 5: try { try decoder.decodeSingularMessageField(value: &self._convertWaitMs) }()
       case 6: try { try decoder.decodeSingularUInt64Field(value: &self.maxImportBytes) }()
       case 7: try { try decoder.decodeSingularMessageField(value: &self._clauseMinChars) }()
+      case 8: try { try decoder.decodeRepeatedStringField(value: &self.lmComputeChoices) }()
+      case 9: try { try decoder.decodeRepeatedStringField(value: &self.lmComputeDeveloperChoices) }()
+      case 10: try { try decoder.decodeSingularStringField(value: &self.lmDisplayName) }()
       default: break
       }
     }
@@ -3300,6 +3335,15 @@ nonisolated extension Ikari_Settings_V1_Constants: SwiftProtobuf.Message, SwiftP
     try { if let v = self._clauseMinChars {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
     } }()
+    if !self.lmComputeChoices.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.lmComputeChoices, fieldNumber: 8)
+    }
+    if !self.lmComputeDeveloperChoices.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.lmComputeDeveloperChoices, fieldNumber: 9)
+    }
+    if !self.lmDisplayName.isEmpty {
+      try visitor.visitSingularStringField(value: self.lmDisplayName, fieldNumber: 10)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3310,6 +3354,9 @@ nonisolated extension Ikari_Settings_V1_Constants: SwiftProtobuf.Message, SwiftP
     if lhs._lmDeadlineMs != rhs._lmDeadlineMs {return false}
     if lhs._convertWaitMs != rhs._convertWaitMs {return false}
     if lhs._clauseMinChars != rhs._clauseMinChars {return false}
+    if lhs.lmComputeChoices != rhs.lmComputeChoices {return false}
+    if lhs.lmComputeDeveloperChoices != rhs.lmComputeDeveloperChoices {return false}
+    if lhs.lmDisplayName != rhs.lmDisplayName {return false}
     if lhs.maxImportBytes != rhs.maxImportBytes {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true

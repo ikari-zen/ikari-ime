@@ -130,14 +130,17 @@ enum SettingsCore {
         return text
     }
 
-    /// LM が CPU で動いているときの案内の文（出さないなら nil）。出すかどうかと文は shell-core が決める（#425）
+    /// LM が CPU で動いているときの案内の文（出さないなら nil）。出すかどうかと文は shell-core が決める（#425）。
+    /// 要求した装置（`Hello` の `lmRequestedDevice`）で文が変わる（ADR 0089 §0 の 16）
     static func lmNotice(
-        enabled: Bool, state: Ikari_Engine_V1_LmState, device: Ikari_Engine_V1_LmDevice
+        enabled: Bool, state: Ikari_Engine_V1_LmState, device: Ikari_Engine_V1_LmDevice,
+        requestedDevice: Ikari_Engine_V1_LmDevice
     ) -> String? {
         var request = Ikari_Settings_V1_LmNoticeRequest()
         request.lmEnabled = enabled
         request.lm = state
         request.device = device
+        request.requestedDevice = requestedDevice
         guard let text = text(.lmNotice(request)), !text.isEmpty else { return nil }
         return text
     }

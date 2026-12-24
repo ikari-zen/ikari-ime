@@ -24,12 +24,13 @@ const TEXT_UNAVAILABLE: &str = "使えない";
 
 const DEVICE_GPU: &str = "GPU";
 const DEVICE_CPU: &str = "CPU";
-/// 文言は案（表示はレーン B が要求と実際の 2 つに改める。ADR 0089 §0 の 16）
 const DEVICE_NEURAL_ENGINE: &str = "Neural Engine";
+/// 要求した装置と実際の装置が違うときだけ、実際のあとに足す（文言は案。ADR 0089 §0 の 16）
+const REQUESTED_PREFIX: &str = "要求";
 
 /// 候補窓の下に出す 1 行。判定が不明（`Unspecified`）なら空（行を出さない）
 pub(super) fn lm_status_line(report: &LmReportInfo) -> String {
-    let device = device_text(report.device);
+    let device = device_with_request(report);
     let with_device = |text: String| {
         if device.is_empty() {
             text
@@ -81,6 +82,19 @@ fn millis(micros: u32) -> u32 {
     micros.saturating_add(MICROS_PER_MILLI / 2) / MICROS_PER_MILLI
 }
 
+/// 実際の装置。要求した装置が分かっていて違うときは「CPU（要求 Neural Engine）」。実際が分からなければ空
+fn device_with_request(report: &LmReportInfo) -> String {
+    let actual = device_text(report.device);
+    let requested = device_text(report.requested_device);
+    if actual.is_empty() {
+        return String::new();
+    }
+    if requested.is_empty() || report.requested_device == report.device {
+        return actual.to_owned();
+    }
+    format!("{actual}（{REQUESTED_PREFIX} {requested}）")
+}
+
 fn device_text(device: LmDeviceInfo) -> &'static str {
     match device {
         LmDeviceInfo::Gpu => DEVICE_GPU,
@@ -119,6 +133,25 @@ mod tests {
         let mut r = report(LmVerdictInfo::NotScored);
         r.device = LmDeviceInfo::Unspecified;
         assert_eq!(lm_status_line(&r), "LM 採点なし");
+    }
+
+    #[test]
+    fn shows_the_requested_device_only_when_it_differs_from_the_actual_one() {
+        let mut r = report(LmVerdictInfo::TimedOut);
+        // 古いエンジン（要求が分からない）と、一致のときは実際だけ
+        assert_eq!(lm_status_line(&r), "LM 時間切れ 42ms / 締め切り 300ms GPU");
+        r.requested_device = LmDeviceInfo::Gpu;
+        assert_eq!(lm_status_line(&r), "LM 時間切れ 42ms / 締め切り 300ms GPU");
+        // 食い違い: 実機のログで、要求と実際が食い違うことがあった
+        r.requested_device = LmDeviceInfo::NeuralEngine;
+        r.device = LmDeviceInfo::Cpu;
+        assert_eq!(
+            lm_status_line(&r),
+            "LM 時間切れ 42ms / 締め切り 300ms CPU（要求 Neural Engine）"
+        );
+        // 実際が分からないときは何も足さない
+        r.device = LmDeviceInfo::Unspecified;
+        assert_eq!(lm_status_line(&r), "LM 時間切れ 42ms / 締め切り 300ms");
     }
 
     #[test]

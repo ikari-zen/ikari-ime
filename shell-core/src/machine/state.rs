@@ -42,6 +42,16 @@ pub struct ConversionPage {
     pub lm_report: Option<LmReportInfo>,
 }
 
+/// proto の装置を殻の型に（知らない値は `Unspecified`）
+fn device_info(value: i32) -> LmDeviceInfo {
+    match v1::LmDevice::try_from(value) {
+        Ok(v1::LmDevice::Cpu) => LmDeviceInfo::Cpu,
+        Ok(v1::LmDevice::Gpu) => LmDeviceInfo::Gpu,
+        Ok(v1::LmDevice::NeuralEngine) => LmDeviceInfo::NeuralEngine,
+        Ok(v1::LmDevice::Unspecified) | Err(_) => LmDeviceInfo::Unspecified,
+    }
+}
+
 impl LmReportInfo {
     /// `ConvertReply.lm_report` の写し。範囲外・未知の列挙は `Unspecified`（表示だけに使うので、落とさない）
     pub(crate) fn from_reply(reply: &v1::LmReport) -> Self {
@@ -60,12 +70,8 @@ impl LmReportInfo {
             infer_micros: reply.infer_micros,
             lm_deadline_micros: reply.lm_deadline_micros,
             convert_wait_micros: reply.convert_wait_micros,
-            device: match v1::LmDevice::try_from(reply.device) {
-                Ok(v1::LmDevice::Cpu) => LmDeviceInfo::Cpu,
-                Ok(v1::LmDevice::Gpu) => LmDeviceInfo::Gpu,
-                Ok(v1::LmDevice::NeuralEngine) => LmDeviceInfo::NeuralEngine,
-                Ok(v1::LmDevice::Unspecified) | Err(_) => LmDeviceInfo::Unspecified,
-            },
+            device: device_info(reply.device),
+            requested_device: device_info(reply.requested_device),
             calls: reply.calls,
             timeouts: reply.timeouts,
             late_hits: reply.late_hits,

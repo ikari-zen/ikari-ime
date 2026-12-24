@@ -244,6 +244,16 @@ pub fn all_specs() -> Vec<SettingSpec> {
             EngineRestart,
         ),
         spec(
+            KEY_ENGINE_LM_COMPUTE,
+            // 書ける語の全部（macOS の `cpu` は開発者向け。画面に出す選択肢は `lm_compute_general_choices`・
+            // `lm_compute_developer_choices`）
+            SettingKind::Enum {
+                choices: lm_compute_choices().to_vec(),
+            },
+            Sec::LanguageModel,
+            EngineRestart,
+        ),
+        spec(
             KEY_EMOJI_SHORTCODE,
             SettingKind::Bool,
             Sec::EmojiShortcode,
@@ -496,6 +506,12 @@ mod tests {
                 SettingKind::Int { min, max } => {
                     if default == min.to_string() { max } else { min }.to_string()
                 }
+                // 装置の選択肢は、使える語のうち既定でない 1 つに変えて確かめる（エンジンを起こし直す）
+                SettingKind::Enum { choices } if spec.key == KEY_ENGINE_LM_COMPUTE => choices
+                    .iter()
+                    .find(|c| Some(**c) != spec.default.as_deref())
+                    .expect("another choice")
+                    .to_string(),
                 // 選択肢、リスト、キー割り当てはエンジンに関わらない
                 _ => {
                     assert_eq!(spec.reflect, Reflect::Immediate, "{}", spec.key);
