@@ -26,6 +26,7 @@ const TYPE_OFFSET: usize = 156;
 const LINK_OFFSET: usize = 157;
 const MAGIC_OFFSET: usize = 257;
 const VERSION_OFFSET: usize = 263;
+#[cfg(test)]
 const UNAME_OFFSET: usize = 265;
 const PREFIX_OFFSET: usize = 345;
 const PREFIX_LEN: usize = 155;

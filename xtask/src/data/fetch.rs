@@ -38,8 +38,6 @@ const EMOJI_URL_BASE: &str = "https://raw.githubusercontent.com/iamcal/emoji-dat
 /// 更新するときは、新しい zip を測り、`abr-mirror-<日付>` の Release を作り、下の URL と sha256 を直す
 const ABR_MIRROR_BASE: &str =
     "https://github.com/ikari-zen/ikari-ime/releases/download/abr-mirror-20261025";
-const ZENZ_URL: &str =
-    "https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/main/ggml-model-Q5_K_M.gguf";
 
 // sha256（ダウンロードしたファイルと、展開したあとのファイル。small / core / notcore は 20261015 を 2026-12-19 に取得して測った。matrix は 2026-10-12 に手元の data/raw/ から取った（20261015 の matrix.def もバイト単位で同一））
 const SHA_SMALL_LEX_ZIP: &str = "e14eb78decd7b059218735738a626c618388da3f1faedb62e5509a1ca1657041";
@@ -54,7 +52,6 @@ const SHA_NOTCORE_LEX_CSV: &str =
 const SHA_MATRIX_DEF: &str = "b20e0da1ed5472e0be2e5cb3c716672fd788e1701e08d54624b58ba52d73d927";
 const SHA_CHIVE_TAR: &str = "885c7db3b8cd8ad1311ac32eafc874007f45010791b3c1f1e934a2aa0c7d22b0";
 const SHA_CHIVE_TXT: &str = "bd1807016d6bf1813021bc9f12b32e71a2ff1121b1fefe0b1b55ddab345503e0";
-const SHA_ZENZ_SMALL: &str = "29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673";
 /// 2026-10-18 に取得
 const SHA_EMOJI_JSON: &str = "8736d721991e48c41c57acc46b65e5d32258a45e4bcdebcc6012f420f81e775d";
 /// 2026-10-25 に取得（2026-10-22 の d613bb1c… から更新。辞書は同一: ADR 0030 §14）
@@ -77,8 +74,8 @@ const AJIMEE_LICENSE_FILE: &str = "LICENSE.txt";
 const AJIMEE_REQUIRED_KEYS: [&str; 2] = ["input", "expected_output"];
 
 const CURL_RETRY: &str = "3";
-const GROUPS: [&str; 8] = [
-    "sudachi", "chive", "zenz", "ajimee", "emoji", "abr", "postal", "webwords",
+const GROUPS: [&str; 9] = [
+    "sudachi", "chive", "zenz", "reranker", "ajimee", "emoji", "abr", "postal", "webwords",
 ];
 /// 外来語の一覧の資産（xz）の拡張子。展開後のファイル名の後ろに付けて置く
 const WEBWORDS_ARCHIVE_SUFFIX: &str = ".xz";
@@ -89,7 +86,7 @@ pub struct Args {
     /// 出力先（既定: このリポジトリの data/）。data/raw/ の下に置く
     #[arg(long)]
     data: Option<PathBuf>,
-    /// 指定したものだけ取得する（複数指定できる。既定はすべて）。sudachi / chive / zenz / ajimee / emoji / abr / postal / webwords
+    /// 指定したものだけ取得する（複数指定できる。既定はすべて）。sudachi / chive / zenz / reranker / ajimee / emoji / abr / postal / webwords
     #[arg(long)]
     only: Vec<String>,
     /// 通信せず、あるべきファイルがあり sha256 が合っているかだけを確かめる（足りなければ終了コード 1）
@@ -315,6 +312,9 @@ impl Fetcher<'_> {
         if self.wanted("zenz") {
             self.fetch_zenz()?;
         }
+        if self.wanted("reranker") {
+            self.fetch_reranker()?;
+        }
         if self.wanted("emoji") {
             self.fetch_emoji()?;
         }
@@ -444,9 +444,41 @@ impl Fetcher<'_> {
         )
     }
 
+    /// zenz の取得元・ファイル名・sha256 は、モデルの表（`ikari_resource::MODELS`）から読む（ADR 0089 §5.2）
     fn fetch_zenz(&mut self) -> Result<(), Failure> {
-        let path = self.raw.join("zenz").join(self.get("ZENZ_MODEL_FILE")?);
-        self.ensure(&path, SHA_ZENZ_SMALL, ZENZ_URL)
+        let spec = ikari_resource::model_by_id(ikari_resource::ZENZ_SMALL_ID)
+            .ok_or_else(|| Failure::new("表に zenz の行がありません"))?;
+        let (Some(source), [file]) = (spec.source, spec.files) else {
+            return Err(Failure::new("表の zenz の行に取得元がありません"));
+        };
+        let path = self.raw.join("zenz").join(file.path);
+        self.ensure(&path, file.sha256, source.url())
+    }
+
+    /// ikari-reranker は、表の行の取得元から取る（`cargo xtask model` の中身。ADR 0089 §5.2）。
+    /// `--check` は通信せず、置き場所のファイルが表と合っているかだけを見る
+    fn fetch_reranker(&mut self) -> Result<(), Failure> {
+        let data = self.raw.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let explicit = self.only.iter().any(|o| o == "reranker");
+        for spec in
+            crate::model::stage::models_for(None).map_err(|e| Failure::new(e.to_string()))?
+        {
+            // 表の値が暫定の間（ADR 0089 §11）は、名指しされたときだけ試みる（既定の「全部」を落とさない）
+            if crate::model::fetch::is_provisional(spec) && !explicit {
+                log(&format!("{}: 表の値が暫定のため飛ばします", spec.id));
+                continue;
+            }
+            let dir = crate::model::fetch::model_dir(spec, &data);
+            if crate::model::fetch::is_present(spec, &dir) {
+                Self::ok(&dir);
+            } else if self.check_only {
+                self.report_missing(&dir);
+            } else {
+                crate::model::fetch::fetch(spec, &data).map_err(|e| Failure::new(e.to_string()))?;
+                println!("downloaded {}", dir.display());
+            }
+        }
+        Ok(())
     }
 
     fn fetch_emoji(&mut self) -> Result<(), Failure> {
@@ -597,7 +629,6 @@ mod tests {
             SHA_MATRIX_DEF,
             SHA_CHIVE_TAR,
             SHA_CHIVE_TXT,
-            SHA_ZENZ_SMALL,
             SHA_EMOJI_JSON,
             SHA_ABR_ZIP,
             SHA_ABR_CSV,
@@ -630,7 +661,7 @@ mod tests {
         // sha256("abc")
         let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert!(has_valid(&file, abc));
-        assert!(!has_valid(&file, SHA_ZENZ_SMALL));
+        assert!(!has_valid(&file, SHA_CHIVE_TAR));
         assert!(!has_valid(&dir.path().join("none"), abc));
     }
 

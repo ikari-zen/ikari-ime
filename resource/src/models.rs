@@ -8,8 +8,7 @@
 //! 読み手（`engine` の `model_check`・`model_select`、`fetch`、`xtask`）が [`MODELS`] に移ったら消す（レーン B・C）。
 //!
 //! inbox が受けるモデルは、この表にあるものだけ（gguf の中身は llama.cpp のパーサに渡り、こちらは検査していない）。
-//! zenz の取得元の URL と sha256 は `xtask/src/data/fetch.rs` にも残る（ADR 0089 §5.2 で表に寄せて消す。レーン C）。
-//! それまでは、このファイルのテストが fetch.rs の定数と一致することを確かめる。
+//! 取得元の URL と sha256 は、この表だけが持つ（xtask の取得もここから読む。ADR 0089 §5.2）。
 //!
 //! reranker の行（`ikari-reranker-130m-r1`）は、学習側の書き出し（E2）と `pack` の値が決まるまで**入れない**
 //! （ADR 0089 §17 の順）。型と検査（[`check_spec`]）だけを先に置く。
@@ -37,7 +36,7 @@ pub const ZENZ_SMALL_SHA256: &str =
 /// 配布元のファイルの大きさ（バイト）
 pub const ZENZ_SMALL_SIZE: u64 = 73_871_936;
 
-/// zenz-v3.2 small の取得元（`xtask/src/data/fetch.rs` の `ZENZ_URL` と同じ）
+/// zenz-v3.2 small の取得元（xtask の取得はここから読む）
 pub const ZENZ_SMALL_URL: &str =
     "https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/main/ggml-model-Q5_K_M.gguf";
 
@@ -199,18 +198,116 @@ const ZENZ_SMALL_FILES: &[ModelFile] = &[ModelFile {
     size: ZENZ_SMALL_SIZE,
 }];
 
-/// アプリに埋めたモデルの表（唯一。ADR 0060 §5、ADR 0089 §6）。足すときは評価してユーザーに聞く（CLAUDE.md）
-pub const MODELS: &[ModelSpec] = &[ModelSpec {
-    id: ZENZ_SMALL_ID,
-    display_name: "zenz-v3.2 small",
-    format: ModelFormat::Gguf,
-    files: ZENZ_SMALL_FILES,
-    source: Some(ModelSource::File {
-        url: ZENZ_SMALL_URL,
-        host: "huggingface.co",
-    }),
-    profile: ModelProfileKind::Zenz(ZENZ_V3_2_SMALL_PROFILE),
-}];
+/// ikari-reranker の ID（モデル名と同じ。ADR 0089 §3）
+pub const RERANKER_130M_R1_ID: &str = "ikari-reranker-130m-r1";
+
+/// **暫定（ADR 0089 §11・§17。E2 の改名後の書き出しと `cargo xtask model pack` の値が決まるまで）**。
+/// 値が未確定の欄の印。正しい sha256 の形だが、どのバイト列とも合わないので、取得と束への配置は止まる
+pub const PROVISIONAL_SHA256: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+/// 値が未確定の大きさの印（同上）
+pub const PROVISIONAL_SIZE: u64 = 1;
+
+/// ikari-reranker 130m（int8）のファイル。**暫定**: Core ML の 4 ファイルと tokenizer の値は学習側の書き出し
+/// （`ikari-reranker-130m-r1`。2026-12-24）を測った値（改名の詰め替えで変わらない。ADR 0089 §1.3）。
+/// 残り（2 つの JSON と表示の 4 ファイル）は `pack` のあとに貼る
+const RERANKER_130M_R1_FILES: &[ModelFile] = &[
+    ModelFile {
+        path: "LICENSE.txt",
+        sha256: PROVISIONAL_SHA256,
+        size: PROVISIONAL_SIZE,
+    },
+    ModelFile {
+        path: "NOTICE.txt",
+        sha256: PROVISIONAL_SHA256,
+        size: PROVISIONAL_SIZE,
+    },
+    ModelFile {
+        path: "README.md",
+        sha256: PROVISIONAL_SHA256,
+        size: PROVISIONAL_SIZE,
+    },
+    ModelFile {
+        path: "compiled/ikari-reranker-int8.mlmodelc/analytics/coremldata.bin",
+        sha256: "e4914419c703452a219ebd68bb5cc00c68e9d93cd856d180dc6872aab01cbeb2",
+        size: 243,
+    },
+    ModelFile {
+        path: "compiled/ikari-reranker-int8.mlmodelc/coremldata.bin",
+        sha256: "64356c606d22d360a91cd0ca8be19b75cc36327c8384c1601cf8d7862876a68d",
+        size: 929,
+    },
+    ModelFile {
+        path: "compiled/ikari-reranker-int8.mlmodelc/model.mil",
+        sha256: "4bc5c94520ac30bf3fbe5a019be5dcd6c5a15f7d547b59e1d98e5c980b2c3e37",
+        size: 2_797_312,
+    },
+    ModelFile {
+        path: "compiled/ikari-reranker-int8.mlmodelc/weights/weight.bin",
+        sha256: "af3ba0f20bb2182e7e879b87c5e5fcb6bca70bd7f3e1fef1e71562b012638353",
+        size: 132_894_272,
+    },
+    ModelFile {
+        path: "ikari-reranker-coreml.json",
+        sha256: PROVISIONAL_SHA256,
+        size: PROVISIONAL_SIZE,
+    },
+    ModelFile {
+        path: "ikari-reranker-model.json",
+        sha256: PROVISIONAL_SHA256,
+        size: PROVISIONAL_SIZE,
+    },
+    ModelFile {
+        path: "manifest.json",
+        sha256: PROVISIONAL_SHA256,
+        size: PROVISIONAL_SIZE,
+    },
+    ModelFile {
+        path: "tokenizer.model",
+        sha256: "008293028e1a9d9a1038d9b63d989a2319797dfeaa03f171093a57b33a3a8277",
+        size: 1_831_879,
+    },
+];
+
+/// ikari-reranker 130m の Release の tar（ADR 0089 §4）。**暫定**（同上）
+const RERANKER_130M_R1_URL: &str = "https://github.com/ikari-zen/ikari-reranker/releases/download/130m-r1/ikari-reranker-130m-r1-int8.tar";
+
+/// アプリに埋めたモデルの表（唯一。ADR 0060 §5、ADR 0089 §6）。足すときは評価してユーザーに聞く（CLAUDE.md）。
+/// reranker の行の値は**暫定**（ADR 0089 §11。表とコードの注記）: `alpha` 3.0、締め切りは今の値、sha256 と大きさは
+/// [`PROVISIONAL_SHA256`] の欄が `pack` のあとに決まる
+pub const MODELS: &[ModelSpec] = &[
+    ModelSpec {
+        id: ZENZ_SMALL_ID,
+        display_name: "zenz-v3.2 small",
+        format: ModelFormat::Gguf,
+        files: ZENZ_SMALL_FILES,
+        source: Some(ModelSource::File {
+            url: ZENZ_SMALL_URL,
+            host: "huggingface.co",
+        }),
+        profile: ModelProfileKind::Zenz(ZENZ_V3_2_SMALL_PROFILE),
+    },
+    ModelSpec {
+        id: RERANKER_130M_R1_ID,
+        display_name: "ikari-reranker 130m",
+        format: ModelFormat::CoreMlReranker,
+        files: RERANKER_130M_R1_FILES,
+        source: Some(ModelSource::Tar {
+            url: RERANKER_130M_R1_URL,
+            host: RERANKER_SOURCE_HOST,
+            sha256: PROVISIONAL_SHA256,
+            size: PROVISIONAL_SIZE,
+        }),
+        profile: ModelProfileKind::Reranker(RerankerProfile {
+            inputs_version: 2,
+            max_candidates: RERANKER_MAX_CANDIDATES_LIMIT,
+            left_send_chars: 128,
+            alpha: 3.0,
+            ready_deadline_ms: 60_000,
+            full_load_deadline_ms: 300_000,
+        }),
+    },
+];
 
 /// ID から表の行を引く
 pub fn model_by_id(id: &str) -> Option<&'static ModelSpec> {
@@ -408,15 +505,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preset_url_matches_xtask_fetch_table() {
-        let fetch = include_str!("../../xtask/src/data/fetch.rs");
-        assert!(
-            fetch.contains(&format!("\"{ZENZ_SMALL_URL}\";")),
-            "xtask の ZENZ_URL と食い違っています"
-        );
-    }
-
-    #[test]
     fn presets_are_known_models_with_https_urls() {
         for p in MODEL_PRESETS {
             assert!(p.url.starts_with("https://"), "{}", p.id);
@@ -432,17 +520,6 @@ mod tests {
         }
         assert!(preset_by_id(ZENZ_SMALL_ID).is_some());
         assert!(preset_by_id("nope").is_none());
-    }
-
-    /// 固定表が 2 か所に分かれている間の取り違えを防ぐ（xtask は変えない契約のため、ソースの文字列で照合）
-    #[test]
-    fn sha256_matches_xtask_fetch_table() {
-        let fetch = include_str!("../../xtask/src/data/fetch.rs");
-        let want = format!("const SHA_ZENZ_SMALL: &str = \"{ZENZ_SMALL_SHA256}\";");
-        assert!(
-            fetch.contains(&want),
-            "xtask の SHA_ZENZ_SMALL と食い違っています"
-        );
     }
 
     #[test]
@@ -505,14 +582,20 @@ mod tests {
         }
     }
 
-    /// 製品の LM の行は、値が決まるまで表に無い（ADR 0089 §17）。足すときはこの試験を改める
+    /// 製品の LM の行は暫定の値で入っている（ADR 0089 §11）。値が決まったら [`PROVISIONAL_SHA256`] が表に無くなる
     #[test]
-    fn no_reranker_row_until_the_values_are_measured() {
-        assert!(
-            MODELS
-                .iter()
-                .all(|m| m.format != ModelFormat::CoreMlReranker)
-        );
+    fn the_reranker_row_is_well_formed_and_provisional_values_are_marked() {
+        let row = model_by_id(RERANKER_130M_R1_ID).unwrap();
+        check_spec(row).unwrap();
+        assert_eq!(row.format, ModelFormat::CoreMlReranker);
+        for f in row.files {
+            assert_eq!(
+                f.sha256 == PROVISIONAL_SHA256,
+                f.size == PROVISIONAL_SIZE,
+                "{}",
+                f.path
+            );
+        }
     }
 
     #[test]

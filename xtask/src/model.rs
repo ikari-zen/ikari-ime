@@ -1,16 +1,13 @@
 //! `cargo xtask model`（ADR 0089 §5。レーン C）。ikari-reranker のアーカイブを作る（`pack`）、データの場所から束へ写す
 //! （`stage`）。取る（`fetch`）は `cargo xtask data fetch --only reranker` から呼ぶ（入口は `data` のまま）。
 //!
-//! **契約（ADR 0089 §17 の 0）**: ここにあるのは引数と関数の型だけ。中身は未実装で、呼ぶと誤り（[`NOT_YET`]）を返す。
+//! 契約（ADR 0089 §17 の 0。PR #738）の引数と関数の型のまま、中身を書いた（レーン C）。
 //! 判断の置き場所: Rust（`build.sh` と `release.yml` はこれを呼ぶだけ。シェルは判断しない）。
 //!
 //! 約束（中身を書くレーン C が守る）:
 //! - 表は `ikari_resource::MODELS` の 1 つだけ。パス・sha256・大きさ・取得元はそこから読む（ここに書き写さない）
 //! - モデルのディレクトリには、表の `files` だけがある（余分なファイルがあれば止める。ADR 0089 §5.2）
 //! - `pack` は入力を書き換えない。`stage` は表と照らしてから写し、写した先を書き換えない（ADR 0089 §7）
-
-// 契約の段では、呼び出し側（`data fetch --only reranker`、`build.sh`）と中身がまだ無い
-#![allow(dead_code)]
 
 use std::path::PathBuf;
 
@@ -20,9 +17,6 @@ pub(crate) mod fetch;
 pub(crate) mod pack;
 pub(crate) mod stage;
 pub(crate) mod ustar;
-
-/// 契約の段の、未実装の誤りの文
-pub(crate) const NOT_YET: &str = "cargo xtask model: 未実装です（ADR 0089 §17 のレーン C）";
 
 /// ikari-reranker のアーカイブと束への配置
 #[derive(Debug, clap::Args)]
