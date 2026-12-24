@@ -212,14 +212,28 @@ fn tally(cases_tsv: &str) -> Tally {
     t
 }
 
-/// LM が働いていない結果の理由（LM の呼び出しが 0、または全部時間切れ）。働いていれば None
+/// セット単位で「LM が働いていない」とみなす、全部時間切れの呼び出しの数の下限（これ未満は偶然が多いので注意に回す）。
+/// 呼び出しが 0 件のセットは、LM を使わない正当なセット（候補が 1 つだけなど）がありうるので失敗にしない。
+const SET_ALL_TIMEOUT_MIN_CALLS: u64 = 20;
+
+/// セット 1 つの結果が「LM が働いていない」理由（呼び出しが十分あって全部時間切れ）。働いている・判断できなければ None
 fn lm_not_working(stats: Option<(u64, u64)>) -> Option<String> {
     match stats {
-        None | Some((0, _)) => Some("LM の呼び出しが 0 件".to_owned()),
-        Some((calls, timeouts)) if timeouts >= calls => {
+        Some((calls, timeouts)) if calls >= SET_ALL_TIMEOUT_MIN_CALLS && timeouts >= calls => {
             Some(format!("{calls} 件の呼び出しが全部時間切れ"))
         }
-        Some(_) => None,
+        _ => None,
+    }
+}
+
+/// 構成の全セットの合計で「LM が働いていない」理由（呼び出しが 0 件、または全部時間切れ）
+fn lm_config_not_working(calls: u64, timeouts: u64) -> Option<String> {
+    if calls == 0 {
+        Some("構成の全セットで LM の呼び出しが 0 件".to_owned())
+    } else if timeouts >= calls {
+        Some(format!("構成の {calls} 件の呼び出しが全部時間切れ"))
+    } else {
+        None
     }
 }
 
@@ -889,6 +903,8 @@ struct Runner<'a> {
     timeout: Duration,
     /// LM ありで終わったセットの数（0 のまま失敗したら、モデルを読めないとみなして止める）
     lm_successes: usize,
+    /// LM が働いていた構成の数（最初の構成が働いていなければ、モデルを読めないとみなして止める）
+    lm_working_configs: usize,
     /// 失敗の一覧（最後に終了コードで返す）
     failures: Vec<String>,
 }
@@ -1008,6 +1024,25 @@ impl Runner<'_> {
                 if config.is_some() {
                     self.lm_successes += 1;
                 }
+            }
+        }
+        if config.is_some() {
+            let results = read_results(&self.out.join("res"), name);
+            let calls: u64 = results.values().map(|t| t.lm_calls).sum();
+            let timeouts: u64 = results.values().map(|t| t.lm_timeouts).sum();
+            if let Some(why) =
+                lm_config_not_working(calls, timeouts).filter(|_| !results.is_empty())
+            {
+                let reason = format!("{name}: LM が働いていません（{why}）");
+                eprintln!("warning: {reason}");
+                if self.lm_working_configs == 0 {
+                    return Err(XtaskError(format!(
+                        "最初の LM 構成が働いていません。モデルを読めない可能性があるので止めます（{reason}）"
+                    )));
+                }
+                self.failures.push(reason);
+            } else {
+                self.lm_working_configs += 1;
             }
         }
         Ok(())
@@ -1179,6 +1214,7 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             out: out.clone(),
             timeout: Duration::from_secs(args.set_timeout_secs),
             lm_successes: existing_lm,
+            lm_working_configs: 0,
             failures: Vec::new(),
         };
         runner.run_config(BASELINE, None, &sets)?;
@@ -1546,11 +1582,16 @@ mod tests {
 
     #[test]
     fn lm_not_working_is_detected() {
-        assert!(lm_not_working(None).is_some());
-        assert!(lm_not_working(Some((0, 0))).is_some());
-        assert!(lm_not_working(Some((10, 10))).is_some());
-        assert!(lm_not_working(Some((10, 9))).is_none());
-        assert!(lm_not_working(Some((147, 0))).is_none());
+        // セット単位: 呼び出し 0 件は正当（失敗にしない）。少数の全部時間切れは注意に回す
+        assert!(lm_not_working(None).is_none());
+        assert!(lm_not_working(Some((0, 0))).is_none());
+        assert!(lm_not_working(Some((5, 5))).is_none());
+        assert!(lm_not_working(Some((20, 20))).is_some());
+        assert!(lm_not_working(Some((147, 146))).is_none());
+        // 構成単位
+        assert!(lm_config_not_working(0, 0).is_some());
+        assert!(lm_config_not_working(30, 30).is_some());
+        assert!(lm_config_not_working(1000, 3).is_none());
     }
 
     #[test]
