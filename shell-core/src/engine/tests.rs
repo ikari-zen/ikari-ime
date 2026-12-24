@@ -574,6 +574,73 @@ fn an_engine_that_opened_late_gets_hello_and_sessions_before_the_next_request() 
 }
 
 #[test]
+fn availability_follows_the_replies() {
+    let h = Harness::new();
+    assert_eq!(h.link.availability(), EngineAvailability::Unknown);
+    h.respond(|_| Some(error_reply(v1::ErrorCode::EngineNotReady)));
+    let _ = h.link.hello("1.0", SEC);
+    assert_eq!(h.link.availability(), EngineAvailability::NotReady);
+    // 時間切れ 1 回では変えない
+    h.respond(|_| None);
+    let _ = h.link.convert(sample_request(), MS);
+    assert_eq!(h.link.availability(), EngineAvailability::NotReady);
+    // 開けたら戻る
+    h.respond(|env| default_response(env, "1.0"));
+    h.link.convert(sample_request(), SEC).unwrap();
+    assert_eq!(h.link.availability(), EngineAvailability::Available);
+}
+
+#[test]
+fn availability_is_suspended_only_while_resting() {
+    let h = Harness::new();
+    h.link.hello("1.0", SEC).unwrap();
+    for _ in 0..CRASH_LIMIT {
+        h.down(DownKind::Interrupted);
+    }
+    assert_eq!(h.link.availability(), EngineAvailability::Suspended);
+    // 休んでいる間の要求は断られる。休みが明けても、返事が来るまでは使えるとは言わない
+    assert_eq!(
+        h.link.convert(sample_request(), SEC),
+        Err(EngineError::Unavailable)
+    );
+    h.clock.advance(SUSPENSION);
+    assert_eq!(h.link.availability(), EngineAvailability::Unreachable);
+    h.link.convert(sample_request(), SEC).unwrap();
+    assert_eq!(h.link.availability(), EngineAvailability::Available);
+}
+
+/// つながらないトランスポート
+struct NoTransport;
+
+impl EngineTransport for NoTransport {
+    fn connect(&self) -> Result<TransportHandle, TransportError> {
+        Err(TransportError::Unavailable)
+    }
+    fn request(
+        &self,
+        _: TransportHandle,
+        _: &[u8],
+        _: Duration,
+    ) -> Result<Vec<u8>, TransportError> {
+        Err(TransportError::Unavailable)
+    }
+    fn post(&self, _: TransportHandle, _: &[u8]) {}
+    fn close(&self, _: TransportHandle) {}
+    fn pid(&self, _: TransportHandle) -> Option<i32> {
+        None
+    }
+}
+
+#[test]
+fn availability_is_unreachable_without_a_connection_unless_we_asked_it_to_exit() {
+    let link = EngineLink::new(Box::new(NoTransport), Arc::new(FakeClock::default()));
+    link.shutdown(v1::ShutdownReason::SettingsChanged);
+    assert_eq!(link.availability(), EngineAvailability::Unknown);
+    let _ = link.hello("1.0", SEC);
+    assert_eq!(link.availability(), EngineAvailability::Unreachable);
+}
+
+#[test]
 fn unknown_session_resends_hello_and_sessions_then_retries_once() {
     // 後から開いたエンジンは、ENGINE_NOT_READY ではなく UNKNOWN_SESSION を返す（実機で起きた）
     let h = Harness::new();
