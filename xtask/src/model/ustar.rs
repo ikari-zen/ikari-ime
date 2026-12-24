@@ -97,27 +97,7 @@ impl<W: Write> Writer<W> {
         Self { out }
     }
 
-    /// 通常のファイル 1 つを足す。`path` の中身をちょうど `size` バイト書く（変わっていたら誤り）
-    pub fn append_file(&mut self, name: &str, path: &Path, size: u64) -> Result<(), XtaskError> {
-        let header = header_for(name, size)?;
-        self.out
-            .write_all(&header)
-            .map_err(|e| io_err("tar を書けません", e))?;
-        let mut file = File::open(path).map_err(|e| io_err(&path.display().to_string(), e))?;
-        let copied = io::copy(&mut (&mut file).take(size), &mut self.out)
-            .map_err(|e| io_err("tar を書けません", e))?;
-        let mut extra = [0u8; 1];
-        if copied != size || file.read(&mut extra).map_err(|e| io_err("読めません", e))? != 0 {
-            return Err(err(format!(
-                "読んでいる間にファイルの大きさが変わりました: {}",
-                path.display()
-            )));
-        }
-        self.pad(size)
-    }
-
-    /// 小さな中身を直に足す（試験用）
-    #[cfg(test)]
+    /// 中身を足す（1 回読んだバイト列をそのまま書く。`pack` が走査と sha256 に使ったものと同じ）
     pub fn append_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<(), XtaskError> {
         let header = header_for(name, bytes.len() as u64)?;
         let w = |e| io_err("tar を書けません", e);
