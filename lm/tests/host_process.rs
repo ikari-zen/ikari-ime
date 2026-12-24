@@ -876,6 +876,36 @@ fn a_neural_engine_child_that_keeps_crashing_is_replaced_by_a_cpu_child() {
     assert!(!h.health.gave_up());
 }
 
+/// 実際の装置を `Unknown` と知らせる表のモデルの子（実際の装置を判定しない今の reranker の子）でも、速い装置の子が
+/// 上限まで失敗したら CPU だけの子に切り替わり、CPU の子でも上限まで失敗したら諦める（ADR 0089 §8.2 の 5、§8.3）。
+/// 失敗は、`Ready` のあとの L の読み込みの失敗と、採点の失敗（`Failed { Inference }`）の両方で見る
+#[cfg(unix)]
+#[test]
+fn an_unknown_device_preset_child_still_gets_the_cpu_retry_then_gives_up() {
+    for failure in ["later=fail\n", "fail_infer=1\n"] {
+        let h = Harness::preset(
+            &format!("{HEALTHY}device=unknown\n{failure}"),
+            ComputeUnits::NeuralEngine,
+        );
+        for _ in 0..(MAX_FAILURES * 2) {
+            assert!(!h.health.gave_up(), "{failure}");
+            let spawns = h.health.spawns();
+            assert_eq!(h.first(), BAD, "{failure}");
+            assert!(
+                wait_until(|| h.health.spawns() == spawns + 1 && h.health.child_id().is_none()),
+                "{failure}"
+            );
+        }
+        assert!(wait_until(|| h.health.gave_up()), "{failure}");
+        assert!(h.health.gpu_disabled(), "{failure}");
+        let mut expected = vec![ComputeUnits::NeuralEngine.word(); MAX_FAILURES as usize];
+        expected.extend(vec![ComputeUnits::Cpu.word(); MAX_FAILURES as usize]);
+        assert_eq!(h.starts(), expected, "{failure}");
+        assert_eq!(h.first(), BAD, "{failure}");
+        assert_eq!(h.health.spawns(), u64::from(MAX_FAILURES * 2), "{failure}");
+    }
+}
+
 /// 健康な表のモデルの子: 装置は子が知らせたもの（Neural Engine。macOS だけ。Linux の CI では装置の対応が違う）
 #[cfg(target_os = "macos")]
 #[test]

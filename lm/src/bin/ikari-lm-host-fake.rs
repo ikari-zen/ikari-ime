@@ -12,6 +12,7 @@
 //!   version=N              Ready の版を N にする
 //!   gpu=fallback           `--gpu on` のとき、GPU で読めず CPU で読み直したことにする
 //!   gpu=unused             `--gpu on` でも、装置を CPU と報告する（GPU のない機械）
+//!   device=unknown         装置を `Unknown` と報告する（実際の装置を判定しない今の reranker の子）
 //!   die_on_gpu=1           `--gpu on` のとき、最初の要求で（答えずに）終わる（GPU のドライバで落ちる子）
 //!   delay_ms=N             採点 1 回に N ms かける
 //!   delay_steps=N          `delay_ms` を N 個の区切り（decode に見立てる）に分け、区切りで取り消しの印を見る（既定 1）
@@ -308,7 +309,9 @@ fn main() -> ExitCode {
                 None if gpu_on => ComputeUnits::Gpu,
                 None => ComputeUnits::Cpu,
             },
-            device: if gpu_on && !fallback {
+            device: if script.is("device", "unknown") {
+                LmDevice::Unknown
+            } else if gpu_on && !fallback {
                 fast
             } else {
                 LmDevice::Cpu

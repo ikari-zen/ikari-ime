@@ -413,8 +413,13 @@ fn cage_for(spec: &HostSpec) -> HostCage {
 }
 
 /// 求めた速い装置（`asked`。CPU を求めた・CPU に切り替えたあとは None）に、子が載せていないか。
-/// 載せていなければ、CPU で試し直しても同じなので、上限で切り替えずに諦める（`HostHealth.gpu_unused`）
-fn accel_unused(asked: Option<LmDevice>, got: LmDevice) -> bool {
+/// 載せていなければ、CPU で試し直しても同じなので、上限で切り替えずに諦める（`HostHealth.gpu_unused`）。
+/// `unknown_is_unclear`: 実際の装置が `Unknown` でも「載っていない」と数えない（表のモデルの子。Core ML の計算の計画で
+/// 判定するまで（ADR 0089 §16 の S3）は、いつも `Unknown` を返す。数えると CPU の子への切り替えが働かない）
+fn accel_unused(asked: Option<LmDevice>, got: LmDevice, unknown_is_unclear: bool) -> bool {
+    if unknown_is_unclear && got == LmDevice::Unknown {
+        return false;
+    }
     asked.is_some_and(|want| got != want)
 }
 
@@ -741,7 +746,8 @@ impl HostScorer {
                 } else {
                     spec.requested_accel()
                 };
-                if accel_unused(asked, device) {
+                let preset = matches!(spec.model, HostModel::Preset(_));
+                if accel_unused(asked, device, preset) {
                     health.gpu_unused.store(true, Ordering::Release);
                 }
                 // 同じプロセスで読んだときと同じ記録を残す（`lm_load` のログ、ADR 0061 の表示が読む）
@@ -1177,14 +1183,19 @@ mod tests {
     #[test]
     fn the_accelerator_is_unused_only_when_the_child_did_not_get_what_was_asked() {
         use LmDevice::{Cpu, Gpu, NeuralEngine, Unknown};
-        assert!(!accel_unused(Some(NeuralEngine), NeuralEngine));
-        assert!(!accel_unused(Some(Gpu), Gpu));
-        assert!(accel_unused(Some(NeuralEngine), Cpu));
-        assert!(accel_unused(Some(NeuralEngine), Gpu));
-        assert!(accel_unused(Some(Gpu), Cpu));
-        assert!(accel_unused(Some(Gpu), Unknown));
-        assert!(!accel_unused(None, Cpu));
-        assert!(!accel_unused(None, Unknown));
+        for preset in [false, true] {
+            assert!(!accel_unused(Some(NeuralEngine), NeuralEngine, preset));
+            assert!(!accel_unused(Some(Gpu), Gpu, preset));
+            assert!(accel_unused(Some(NeuralEngine), Cpu, preset));
+            assert!(accel_unused(Some(NeuralEngine), Gpu, preset));
+            assert!(accel_unused(Some(Gpu), Cpu, preset));
+            assert!(!accel_unused(None, Cpu, preset));
+            assert!(!accel_unused(None, Unknown, preset));
+        }
+        // gguf の子の `Unknown` は載っていない。表のモデルの子の `Unknown` は不明（不一致としない）
+        assert!(accel_unused(Some(Gpu), Unknown, false));
+        assert!(!accel_unused(Some(Gpu), Unknown, true));
+        assert!(!accel_unused(Some(NeuralEngine), Unknown, true));
     }
 
     #[test]
