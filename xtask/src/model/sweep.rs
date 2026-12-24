@@ -3,7 +3,7 @@
 //! LM なしの基準（`nolm`）と、構成（`lm.alpha` × `lm.max_total`）ごとに、`eval/sets` の全セット（segments を除く）を
 //! `ikari-eval --ranker full --out-cases` で測り、セットごとの 1 位の数を `summary.tsv` に、比較を Markdown に出す。
 //! 手書きシェルの掃引（2026-12-24）と同じ引数・同じ集計。学習は使わない（`ikari-eval` は一時の学習ストア）。
-//! ユーザーデータには触れない（probe の CLI は空の一時ディレクトリを `--user-dir` に渡す）。
+//! ユーザーデータには触れない（`ikari-eval` は一時の学習ストアを使う）。
 //! 判断の置き場所: Rust（OS に依存しない）。モデルの名前は引数の `--model-dir` だけで、モデルごとの分岐は持たない。
 //!
 //! 出力の配置（`--out <dir>`）: `res/<構成>/<セット>.tsv`（ケース別。`.done` が終わりの印）、`conf/<構成>.conf`、
@@ -30,7 +30,9 @@ const DEFAULT_COMPUTE: &str = "neural-engine";
 const LM_BUDGET_MS: &str = "2000";
 const LM_DEADLINE_MS: &str = "2000";
 /// probe は何位まで見るか
-const PROBE_CANDIDATES: &str = "50";
+const PROBE_ID_PREFIX: &str = "p";
+/// probe のセットの kind（評価の種別。順位だけ見る）
+const PROBE_KIND: &str = "守る";
 const WORST_SETS_SHOWN: usize = 6;
 const DONE_EXT: &str = "done";
 const SUMMARY_HEADER: &str = "config\tset\tn\ttop1\tdev_n\tdev_top1\ttest_n\ttest_top1";
@@ -69,7 +71,7 @@ pub struct Args {
     #[arg(long)]
     dict: Option<PathBuf>,
     /// 回帰の目印の語のファイル（TSV。列: 名前、左文脈、読み、期待）。値を省略すると eval/probes/regression-words.tsv。
-    /// 付けると、各構成で ikari CLI を呼んで期待の順位を表に出す
+    /// 付けると、各構成で期待の順位を表に出す（`ikari-eval` に probe のセットを渡して測る。セットの測定と同じ締め切り）
     #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_PROBE_FILE)]
     probe_file: Option<PathBuf>,
     /// 測らず、あるぶんの結果から表だけ作り直す
@@ -364,13 +366,33 @@ fn parse_probes(text: &str) -> Result<Vec<Probe>, XtaskError> {
     Ok(probes)
 }
 
-/// `ikari --format tsv` の出力（1 列目が順位、2 列目が表記）から、期待の順位
-fn rank_of(cli_tsv: &str, expected: &str) -> Option<u32> {
-    cli_tsv.lines().find_map(|line| {
-        let mut cols = line.split('\t');
-        let rank = cols.next()?.parse::<u32>().ok()?;
-        (cols.next()? == expected).then_some(rank)
-    })
+/// probe を `ikari-eval` の評価セット（TSV）にする。id は `p<番号>`
+fn probe_set(probes: &[Probe]) -> String {
+    let mut text = String::from("id\tkind\ttags\tprofile\tcontext\treading\texpected\tnote\n");
+    for (i, p) in probes.iter().enumerate() {
+        text.push_str(&format!(
+            "{PROBE_ID_PREFIX}{i}\t{PROBE_KIND}\t\t\t{}\t{}\t{}\t{}\n",
+            p.context, p.reading, p.expected, p.name
+        ));
+    }
+    text
+}
+
+/// `--out-cases` の TSV から、probe ごとの期待の順位（圏外・空は None）。id は `p<番号>`
+fn probe_ranks(cases_tsv: &str, count: usize) -> Vec<Option<u32>> {
+    let mut ranks = vec![None; count];
+    for line in cases_tsv.lines().skip(1) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let index = fields
+            .first()
+            .and_then(|id| id.strip_prefix(PROBE_ID_PREFIX))
+            .and_then(|n| n.parse::<usize>().ok());
+        let rank = fields.get(COL_RANK).and_then(|r| r.parse().ok());
+        if let Some(slot) = index.and_then(|i| ranks.get_mut(i)) {
+            *slot = rank;
+        }
+    }
+    ranks
 }
 
 /// probe の表。行は probe、列は構成。
@@ -526,27 +548,10 @@ impl Runner<'_> {
                 continue;
             }
             println!("==> {name} {set}");
-            let mut command = Command::new(&self.eval_bin);
-            command
-                .current_dir(self.root)
-                .args(["--ranker", "full", "--set"])
-                .arg(Path::new(SETS_DIR).join(format!("{set}.tsv")))
-                .arg("--dict")
-                .arg(&self.dict);
-            if let Some(conf) = &conf_path {
-                command
-                    .arg("--lm")
-                    .arg(&self.args.model_dir)
-                    .args(["--compute", &self.args.compute])
-                    .arg("--ranker-config")
-                    .arg(conf)
-                    .args([
-                        "--lm-budget-ms",
-                        LM_BUDGET_MS,
-                        "--lm-deadline-ms",
-                        LM_DEADLINE_MS,
-                    ]);
-            }
+            let mut command = self.eval_command(
+                &Path::new(SETS_DIR).join(format!("{set}.tsv")),
+                conf_path.as_deref(),
+            );
             let status = command
                 .arg("--out-cases")
                 .arg(&cases)
@@ -571,49 +576,61 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// probe 1 件の期待の順位
-    fn probe_rank(
-        &self,
-        cli_bin: &Path,
-        config: Option<&Config>,
-        conf_path: Option<&Path>,
-        user_dir: &Path,
-        p: &Probe,
-    ) -> Result<Option<u32>, XtaskError> {
-        let mut command = Command::new(cli_bin);
+    /// `ikari-eval` の呼び出し（LM なしの基準は `conf_path` が None）。結果の出し先は呼ぶ側が足す
+    fn eval_command(&self, set_path: &Path, conf_path: Option<&Path>) -> Command {
+        let mut command = Command::new(&self.eval_bin);
         command
             .current_dir(self.root)
+            .args(["--ranker", "full", "--set"])
+            .arg(set_path)
             .arg("--dict")
-            .arg(&self.dict)
-            .arg("--user-dir")
-            .arg(user_dir)
-            .args([
-                "--ranker",
-                "full",
-                "--format",
-                "tsv",
-                "-n",
-                PROBE_CANDIDATES,
-            ])
-            .args(["--context", &p.context]);
-        if let (Some(_), Some(conf)) = (config, conf_path) {
+            .arg(&self.dict);
+        if let Some(conf) = conf_path {
             command
                 .arg("--lm")
                 .arg(&self.args.model_dir)
                 .args(["--compute", &self.args.compute])
                 .arg("--ranker-config")
                 .arg(conf)
-                .args(["--lm-budget-ms", LM_BUDGET_MS]);
+                .args([
+                    "--lm-budget-ms",
+                    LM_BUDGET_MS,
+                    "--lm-deadline-ms",
+                    LM_DEADLINE_MS,
+                ]);
         }
-        let output = command
-            .arg(&p.reading)
+        command
+    }
+
+    /// probe を 1 構成で測る（セットの測定と同じ `ikari-eval` と締め切り。結果は `probe/<構成>.tsv`）
+    fn run_probes(
+        &self,
+        name: &str,
+        config: Option<&Config>,
+        probes: &[Probe],
+    ) -> Result<(), XtaskError> {
+        let dir = self.out.join("probe");
+        fs::create_dir_all(&dir)
+            .map_err(|e| XtaskError(format!("{} を作れません: {e}", dir.display())))?;
+        let set_path = dir.join("probes.tsv");
+        fs::write(&set_path, probe_set(probes))
+            .map_err(|e| XtaskError(format!("{} を書けません: {e}", set_path.display())))?;
+        let conf_path = config.map(|_| self.out.join("conf").join(format!("{name}.conf")));
+        let cases = dir.join(format!("{name}.tsv"));
+        let _ = fs::remove_file(&cases);
+        println!("==> probe {name}");
+        let status = self
+            .eval_command(&set_path, conf_path.as_deref())
+            .arg("--out-cases")
+            .arg(&cases)
+            .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .output()
-            .map_err(|e| XtaskError(format!("ikari を起動できません: {e}")))?;
-        Ok(rank_of(
-            &String::from_utf8_lossy(&output.stdout),
-            &p.expected,
-        ))
+            .status()
+            .map_err(|e| XtaskError(format!("ikari-eval を起動できません: {e}")))?;
+        if !fs::metadata(&cases).is_ok_and(|m| m.len() > 0) {
+            eprintln!("warning: probe {name} の結果が出ませんでした（{status}）");
+        }
+        Ok(())
     }
 }
 
@@ -683,29 +700,21 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
 
     let mut report = render_comparison(&compare(&order, &results));
     if let Some(probes) = &probes {
-        let mut ranks = BTreeMap::new();
         if !args.report_only {
-            build(&root, "ikari-cli")?;
-            let cli_bin = targets.join(format!("ikari{}", std::env::consts::EXE_SUFFIX));
-            // ユーザーデータに触れない: 空の一時ディレクトリを渡す
-            let user_dir = out.join("probe-user");
-            fs::create_dir_all(&user_dir)
-                .map_err(|e| XtaskError(format!("{} を作れません: {e}", user_dir.display())))?;
-            let mut all: Vec<(String, Option<&Config>)> = vec![(BASELINE.to_owned(), None)];
-            all.extend(configs.iter().map(|c| (c.name(), Some(c))));
-            for (name, config) in &all {
-                let conf_path = config.map(|_| out.join("conf").join(format!("{name}.conf")));
-                if let (Some(c), Some(path)) = (config, &conf_path) {
-                    fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-                        .and_then(|()| fs::write(path, c.ranker_config()))
-                        .map_err(|e| XtaskError(format!("{} を書けません: {e}", path.display())))?;
-                }
-                for (i, p) in probes.iter().enumerate() {
-                    println!("==> probe {name} {}", p.name);
-                    let rank =
-                        runner.probe_rank(&cli_bin, *config, conf_path.as_deref(), &user_dir, p)?;
-                    ranks.insert((name.clone(), i), rank);
-                }
+            runner.run_probes(BASELINE, None, probes)?;
+            for config in &configs {
+                runner.run_probes(&config.name(), Some(config), probes)?;
+            }
+        }
+        let mut ranks = BTreeMap::new();
+        for name in &order {
+            let text = fs::read_to_string(out.join("probe").join(format!("{name}.tsv")))
+                .unwrap_or_default();
+            if text.is_empty() {
+                continue;
+            }
+            for (i, rank) in probe_ranks(&text, probes.len()).into_iter().enumerate() {
+                ranks.insert((name.clone(), i), rank);
             }
         }
         report.push('\n');
@@ -734,6 +743,18 @@ mod tests {
         for (rank, split) in rows {
             text.push_str(&format!(
                 "x\t守る\t\tよみ\t語\t語\t{rank}\t1.0\t1.0\tt\t{split}\n"
+            ));
+        }
+        text
+    }
+
+    fn cases_for_probes(rows: &[(&str, &str)]) -> String {
+        let mut text = String::from(
+            "id\tkind\tcontext\treading\texpected\ttop1\trank\tcold_ms\twarm_p99_ms\ttags\tsplit\n",
+        );
+        for (id, rank) in rows {
+            text.push_str(&format!(
+                "{id}\t守る\t\tよみ\t語\t語\t{rank}\t1\t1\t\tdev\n"
             ));
         }
         text
@@ -888,10 +909,11 @@ mod tests {
         assert_eq!(probes[1].context, "調べものを");
         assert!(parse_probes("a\tb\tc\n").is_err());
         assert!(parse_probes("a\tb\t\t期待\n").is_err());
-        let cli =
-            "1\t催行する\t1\t2\tdictionary\tx\n2\t再興する\t1\t2\td\tx\n3\t再考する\t1\t2\td\tx\n";
-        assert_eq!(rank_of(cli, "再考する"), Some(3));
-        assert_eq!(rank_of(cli, "無い"), None);
+        let set = probe_set(&probes);
+        assert!(set.contains("p1\t守る\t\t\t調べものを\tはじめて\t始めて\thajimete\n"));
+        let cases = cases_for_probes(&[("p0", "3"), ("p1", "")]);
+        assert_eq!(probe_ranks(&cases, 2), [Some(3), None]);
+        assert_eq!(probe_ranks("", 2), [None, None]);
         let ranks = BTreeMap::from([
             (("nolm".to_owned(), 0), Some(3)),
             (("nolm".to_owned(), 1), None),
