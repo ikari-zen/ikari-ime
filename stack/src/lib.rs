@@ -64,7 +64,6 @@ pub mod lm_keys {
     /// 前置き（他の Ranker の設定には渡さない）
     pub const PREFIX: &str = "lm.";
     pub const ALPHA: &str = "lm.alpha";
-    pub const WEIGHT: &str = "lm.weight";
     pub const MAX_CANDIDATES: &str = "lm.max_candidates";
     pub const MAX_TOTAL: &str = "lm.max_total";
     pub const BUDGET_MS: &str = "lm.budget_ms";
@@ -91,9 +90,8 @@ pub mod lm_keys {
     pub const RANKER_NAME: &str = "lm";
 
     /// 全部のキー（試験が重なりと前置きを見る）
-    pub const ALL: [&str; 14] = [
+    pub const ALL: [&str; 13] = [
         ALPHA,
-        WEIGHT,
         MAX_CANDIDATES,
         MAX_TOTAL,
         BUDGET_MS,

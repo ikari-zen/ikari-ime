@@ -363,7 +363,7 @@ ranker の設定のキー（`--ranker-config` と stack の kv。`git grep '"zen
 
 | 今 | 改め | 備考 |
 | --- | --- | --- |
-| `zenz.alpha`、`zenz.weight`、`zenz.max_candidates`、`zenz.max_total`、`zenz.budget_ms` | `lm.alpha`、`lm.weight`、`lm.max_candidates`、`lm.max_total`、`lm.budget_ms` | |
+| `zenz.alpha`、`zenz.max_candidates`、`zenz.max_total`、`zenz.budget_ms` | `lm.alpha`、`lm.max_candidates`、`lm.max_total`、`lm.budget_ms` | `weight` は main に読む所がない（空のキーだった）ので、契約の `lm_keys` から外した |
 | `zenz.idle_unload_secs`、`zenz.idle_unload_gpu_secs` | `lm.idle_unload_secs`、`lm.idle_unload_gpu_secs` | 後者は zenz の GPU だけの値。reranker では使わない |
 | `zenz.gpu` | **`lm.compute`**（`neural-engine`・`gpu`・`cpu`。zenz は `gpu`・`cpu`） | `lm.gpu` にすると `lm.compute` と二重になるので 1 つにまとめる。エンジンの設定 `engine.lm_compute`（Windows を含めて 1 本。§0 の 18）から組む |
 | `zenz.model_kind` | `lm.model_kind` | 値は `zenz` と `reranker` |
