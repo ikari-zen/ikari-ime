@@ -631,11 +631,11 @@ mod tests {
         ] {
             leak_stops("NOTICE.txt", format!("x {needle}").into_bytes(), None);
         }
-        let utf16le: Vec<u8> = "/Users/a"
+        let utf16le: Vec<u8> = "/Users/u"
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
             .collect();
-        let utf16be: Vec<u8> = "/Users/a"
+        let utf16be: Vec<u8> = "/Users/u"
             .encode_utf16()
             .flat_map(u16::to_be_bytes)
             .collect();
