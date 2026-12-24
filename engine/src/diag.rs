@@ -21,6 +21,10 @@ pub(crate) const KIND_DIAG: &str = "diag";
 const KIND_DIAG_REJECT: &str = "diag_reject";
 const KIND_LM_LOAD: &str = "lm_load";
 const KIND_LM_UNLOAD: &str = "lm_unload";
+/// 表のモデルの子の、全部の形の読み込みの決着（ADR 0089 §8.3 の (2)。所要は子の起動から）
+const KIND_LM_FULL_LOAD: &str = "lm_full_load";
+/// `lm_full_load` の失敗の語（`Failed { id: 0, kind: Load }` か、締め切り）
+const ERR_LM_FULL_LOAD_FAILED: &str = "lm_full_load_failed";
 const KIND_STAT: &str = "stat";
 const KIND_PREV_EXIT: &str = "prev_exit";
 /// 常駐の殻（engine-host）が知らせる出来事（ウィンドウ、ログオフの通知。#372）
@@ -74,6 +78,8 @@ pub(crate) struct DiagState {
     stat: Mutex<(Instant, u64)>,
     /// LM が読み込まれていると最後に見たか。解放（`lm_unload`）の検出に使う
     lm_loaded: Arc<AtomicBool>,
+    /// 最後に書いた `lm_full_load` の決着の通し番号（Stack を差し替えたら 0 に戻す。子の様子が新しくなる）
+    full_load_seq: AtomicU64,
 }
 
 impl DiagState {
@@ -82,6 +88,7 @@ impl DiagState {
             requests: AtomicU64::new(0),
             stat: Mutex::new((Instant::now(), 0)),
             lm_loaded: Arc::new(AtomicBool::new(false)),
+            full_load_seq: AtomicU64::new(0),
         }
     }
 
@@ -311,6 +318,7 @@ impl Inner {
     /// 見回りのスレッドから 1 秒ごとに呼ぶ。アイドル解放の検出と、`stat`
     pub(crate) fn tick_diag(&self, now: Instant) {
         self.detect_idle_unload();
+        self.detect_full_load();
         self.maybe_record_stat(now);
     }
 
@@ -326,6 +334,24 @@ impl Inner {
         if was && !loaded {
             self.record_lm_unload(UnloadReason::Idle);
         }
+    }
+
+    /// 表のモデルの子の、全部の読み込みの決着が新しく出ていたら `lm_full_load`（1 つの決着につき 1 行）
+    fn detect_full_load(&self) {
+        let Some(event) = self.stack().lm.as_ref().and_then(|lm| lm.full_load()) else {
+            return;
+        };
+        if self.diag.full_load_seq.swap(event.seq, Ordering::AcqRel) == event.seq {
+            return;
+        }
+        let loaded = event.outcome == ikari_stack::LmFullLoadOutcome::Loaded;
+        self.log.record_note(
+            KIND_LM_FULL_LOAD,
+            event.micros,
+            event.outcome.word(),
+            (!loaded).then_some(ERR_LM_FULL_LOAD_FAILED),
+            None,
+        );
     }
 
     /// 前回の `stat` から `STAT_INTERVAL` が経ち、要求があったときだけ `stat rss_kb= sessions=`
@@ -359,6 +385,9 @@ impl Inner {
         }
         let loaded = new.lm.as_ref().is_some_and(|lm| lm.is_loaded());
         self.diag.lm_loaded.store(loaded, Ordering::Release);
+        if !same {
+            self.diag.full_load_seq.store(0, Ordering::Release);
+        }
     }
 
     /// 前回の終わり方の行（`Engine::open` のあとの最初の行。ADR 0051 §5.1）。固定の語と数だけ

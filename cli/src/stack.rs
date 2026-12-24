@@ -71,14 +71,14 @@ pub struct StackRequest<'a> {
 
 /// --lm-budget-ms が明示されたときは設定ファイルより優先する
 fn lm_overrides(common: &CommonArgs) -> LmOverrides {
-    #[cfg(feature = "lm-zenz")]
+    #[cfg(any(feature = "lm-zenz", feature = "lm-reranker"))]
     return LmOverrides {
         budget_ms: common.lm_budget_ms,
         idle_unload_secs: None,
         idle_unload_gpu_secs: None,
-        compute: None,
+        compute: common.compute,
     };
-    #[cfg(not(feature = "lm-zenz"))]
+    #[cfg(not(any(feature = "lm-zenz", feature = "lm-reranker")))]
     {
         let _ = common;
         LmOverrides::default()
@@ -97,9 +97,9 @@ pub fn build_stack(req: &StackRequest<'_>) -> Result<Stack, Box<dyn Error>> {
         dict_dir: resolve_dict_dir(common.dict.as_deref(), user_dir.as_ref()),
         user_dir: user_dir.as_ref().map(|d| d.root().to_path_buf()),
         vectors: common.vectors.clone(),
-        #[cfg(feature = "lm-zenz")]
+        #[cfg(any(feature = "lm-zenz", feature = "lm-reranker"))]
         lm_model: common.lm.clone(),
-        #[cfg(not(feature = "lm-zenz"))]
+        #[cfg(not(any(feature = "lm-zenz", feature = "lm-reranker")))]
         lm_model: None,
         lm_host: None,
         no_packs: common.no_packs,

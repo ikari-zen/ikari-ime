@@ -923,3 +923,42 @@ fn a_preset_child_gets_the_raw_input_with_the_left_context_cut() {
     );
     assert!(!inputs.lines().any(|l| l == "prompt"), "{inputs}");
 }
+
+/// 表のモデルの子の、全部の読み込みの決着は `HostHealth::full_load` に残る（自己診断のログの `lm_full_load`）。
+/// zenz の子は記録しない
+#[cfg(unix)]
+#[test]
+fn the_full_load_outcome_of_a_preset_child_is_recorded() {
+    use ikari_lm::host::FullLoadOutcome;
+    let deadline = ikari_testtime::ms(300);
+    let build = |script: &str| {
+        Harness::build(
+            script,
+            ComputeUnits::Cpu,
+            LmRankerConfig::default(),
+            HostCage::Standard,
+            false,
+            deadline,
+            true,
+        )
+    };
+    let loaded = build(&format!("{HEALTHY}later_delay_ms=50\n"));
+    assert_eq!(loaded.first(), GOOD);
+    thread::sleep(deadline * 2);
+    assert_eq!(loaded.first(), GOOD);
+    let event = loaded.health.full_load().expect("recorded");
+    assert_eq!((event.seq, event.outcome), (1, FullLoadOutcome::Loaded));
+
+    let stuck = build(&format!("{HEALTHY}later=never\n"));
+    assert_eq!(stuck.first(), GOOD);
+    thread::sleep(deadline * 2);
+    assert_eq!(stuck.first(), BAD);
+    let event = stuck.health.full_load().expect("recorded");
+    assert_eq!(event.outcome, FullLoadOutcome::Deadline);
+    assert!(event.micros >= u64::try_from(deadline.as_micros()).unwrap());
+
+    let zenz = Harness::new(HEALTHY);
+    assert_eq!(zenz.first(), GOOD);
+    assert_eq!(zenz.first(), GOOD);
+    assert!(zenz.health.full_load().is_none());
+}
