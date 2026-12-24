@@ -30,6 +30,7 @@ use crate::vectors::WordVectors;
 pub const LEARNING_SCHEMA: u32 = 1;
 /// 保存する行数の上限。超えたら `last_day` の古いものから捨てる。
 pub const MAX_LEARNING_ROWS: usize = 200_000;
+const PERCENT_FULL: usize = 100;
 /// 刈り込みの順を決める材料（1 行ぶん。キーの中身は見せない）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PruneRow {
@@ -39,10 +40,39 @@ pub struct PruneRow {
     pub unconditional: bool,
     pub count: u32,
     pub last_day: u32,
+    /// キー（読み、表記、特徴量）の FNV-1a 64。同じ値の行の順を偏りなく決めるため
+    pub key_hash: u64,
 }
 
 /// 刈り込みで捨てる順（小さい値から捨てる。同じ値ならキーの順）。製品の既定は [`default_prune_order`]。
 pub type PruneOrderFn = fn(&PruneRow) -> u64;
+
+const UNCONDITIONAL_SHIFT: u32 = 62;
+const LAST_DAY_SHIFT: u32 = 30;
+const HASH30_MASK: u64 = (1 << 30) - 1;
+const COUNT_SHIFT: u32 = 14;
+const COUNT16_MAX: u64 = (1 << 16) - 1;
+const HASH14_MASK: u64 = (1 << 14) - 1;
+
+/// 評価用の案 C: Unconditional 以外を `last_day` の古い順に先に刈り、Unconditional は最後。
+/// 同じ `last_day` の中はキーのハッシュ順（五十音順の偏りを避ける）。
+#[cfg(any(test, feature = "dev-knobs"))]
+#[cfg_attr(not(feature = "dev-knobs"), allow(dead_code))]
+pub fn prune_order_unconditional_last(row: &PruneRow) -> u64 {
+    (u64::from(row.unconditional) << UNCONDITIONAL_SHIFT)
+        | (u64::from(row.last_day) << LAST_DAY_SHIFT)
+        | (row.key_hash & HASH30_MASK)
+}
+
+/// 評価用の案 C2: C に加えて、同じ `last_day` の中では `count` の大きい行を後に刈る。
+#[cfg(any(test, feature = "dev-knobs"))]
+#[cfg_attr(not(feature = "dev-knobs"), allow(dead_code))]
+pub fn prune_order_unconditional_last_by_count(row: &PruneRow) -> u64 {
+    (u64::from(row.unconditional) << UNCONDITIONAL_SHIFT)
+        | (u64::from(row.last_day) << LAST_DAY_SHIFT)
+        | (u64::from(row.count).min(COUNT16_MAX) << COUNT_SHIFT)
+        | (row.key_hash & HASH14_MASK)
+}
 
 /// 既定: `last_day` の古い順（製品の挙動）。
 pub fn default_prune_order(row: &PruneRow) -> u64 {
@@ -177,6 +207,10 @@ pub struct LearningStore {
     max_rows: AtomicUsize,
     /// 刈り込みの順（既定は `default_prune_order`。変えられるのは `dev-knobs` だけ）
     prune_order: RwLock<PruneOrderFn>,
+    /// 上限を超えたとき、上限の何 % まで刈るか（既定 100。変えられるのは `dev-knobs` だけ）
+    prune_floor_percent: AtomicUsize,
+    /// 上限を超えて刈り込みが走った回数（評価用の計数）
+    prune_events: AtomicUsize,
     /// 同じ読みで直前に選んだ表記（保存しない。ADR 0045）
     recent: RecentChoices,
 }
@@ -202,6 +236,8 @@ impl LearningStore {
             grammar: OnceLock::new(),
             max_rows: AtomicUsize::new(MAX_LEARNING_ROWS),
             prune_order: RwLock::new(default_prune_order),
+            prune_floor_percent: AtomicUsize::new(PERCENT_FULL),
+            prune_events: AtomicUsize::new(0),
             recent: RecentChoices::new(clock),
         })
     }
@@ -411,7 +447,15 @@ impl LearningStore {
         let text = {
             let mut rows = self.write();
             let order = *self.prune_order.read().unwrap_or_else(|e| e.into_inner());
-            prune(&mut rows, self.max_rows.load(Ordering::Relaxed), order);
+            let max = self.max_rows.load(Ordering::Relaxed);
+            let target = if rows.len() > max {
+                self.prune_events.fetch_add(1, Ordering::Relaxed);
+                let pct = self.prune_floor_percent.load(Ordering::Relaxed);
+                max / PERCENT_FULL * pct + max % PERCENT_FULL * pct / PERCENT_FULL
+            } else {
+                max
+            };
+            prune(&mut rows, target, order);
             serialize(self.salt, &rows)
         };
         write_atomic(&self.path, &text)
@@ -421,6 +465,19 @@ impl LearningStore {
     #[cfg(feature = "dev-knobs")]
     pub fn set_max_rows_for_eval(&self, max: usize) {
         self.max_rows.store(max, Ordering::Relaxed);
+    }
+
+    /// 評価用: 上限を超えたとき、上限の何 % まで刈るか（1〜100。製品は 100 固定）。
+    #[cfg(feature = "dev-knobs")]
+    pub fn set_prune_floor_percent_for_eval(&self, percent: usize) {
+        self.prune_floor_percent
+            .store(percent.clamp(1, PERCENT_FULL), Ordering::Relaxed);
+    }
+
+    /// 評価用: 上限を超えて刈り込みが走った回数。
+    #[cfg(feature = "dev-knobs")]
+    pub fn prune_events_for_eval(&self) -> usize {
+        self.prune_events.load(Ordering::Relaxed)
     }
 
     /// 評価用: 刈り込みの順を替える（製品は `default_prune_order` 固定）。
@@ -568,6 +625,7 @@ fn prune(rows: &mut Rows, max: usize, order: PruneOrderFn) {
                 unconditional: k.feature == 0,
                 count: v.count,
                 last_day: v.last_day,
+                key_hash: key_hash(k),
             };
             (order(&row), k)
         })
@@ -580,6 +638,15 @@ fn prune(rows: &mut Rows, max: usize, order: PruneOrderFn) {
     for k in drop {
         rows.remove(&k);
     }
+}
+
+fn key_hash(k: &Key) -> u64 {
+    let mut h = ikari_dict_format::Fnv1a64::new();
+    h.update(k.reading.as_bytes());
+    h.update(&[0]);
+    h.update(k.surface.as_bytes());
+    h.update(&k.feature.to_le_bytes());
+    h.finish()
 }
 
 fn record_of(k: &Key, v: &Stat) -> LearningRecord {
@@ -1077,6 +1144,93 @@ mod tests {
         // 回数の少ない順に捨てる案: 古くても回数の多い行が残る
         prune(&mut rows, 1, |r| u64::from(r.count));
         assert_eq!(rows.values().next().map(|s| s.count), Some(7));
+    }
+
+    #[test]
+    fn unconditional_last_orders_keep_unconditional_rows_longest() {
+        let row = |unconditional, count, last_day, key_hash| PruneRow {
+            layer: Layer::Usage,
+            unit: Unit::Phrase,
+            unconditional,
+            count,
+            last_day,
+            key_hash,
+        };
+        // 新しい文脈つきの行より、古い Unconditional のほうが後に刈られる
+        assert!(
+            prune_order_unconditional_last(&row(false, 1, 9, 5))
+                < prune_order_unconditional_last(&row(true, 1, 1, 5))
+        );
+        // 同じ last_day: C はハッシュ順、C2 は count の少ない順が先
+        assert!(
+            prune_order_unconditional_last(&row(false, 9, 3, 1))
+                < prune_order_unconditional_last(&row(false, 1, 3, 2))
+        );
+        assert!(
+            prune_order_unconditional_last_by_count(&row(false, 1, 3, 2))
+                < prune_order_unconditional_last_by_count(&row(false, 9, 3, 1))
+        );
+        // last_day が古いほうが先（count より優先）
+        assert!(
+            prune_order_unconditional_last_by_count(&row(false, 99, 2, 1))
+                < prune_order_unconditional_last_by_count(&row(false, 1, 3, 1))
+        );
+    }
+
+    /// 計測用（`cargo test -p ikari-core --release --lib prune_cost -- --ignored --nocapture`）。
+    /// 刈り込みの計算だけの所要（キーの作り、ソート、削除）。現行と案 C・C2、20 万〜22 万行（上限 20 万）。
+    #[test]
+    #[ignore = "measurement"]
+    fn prune_cost_measurement() {
+        use std::time::Instant;
+        const DAY_SPREAD: usize = 3650;
+        const REPEATS: usize = 7;
+        let orders: [(&str, PruneOrderFn); 3] = [
+            ("current", default_prune_order),
+            ("C", prune_order_unconditional_last),
+            ("C2", prune_order_unconditional_last_by_count),
+        ];
+        for total in [210_000usize, 220_000, 400_000] {
+            let mut base = Rows::new();
+            for i in 0..total {
+                base.insert(
+                    Key {
+                        reading: format!("よみ{i:06}"),
+                        unit: Unit::Phrase,
+                        // 約 1 割を Unconditional にする
+                        feature: if i % 10 == 0 { 0 } else { i as u64 },
+                        layer: Layer::Usage,
+                        source: 0,
+                        surface: format!("表記{i:06}"),
+                    },
+                    Stat {
+                        segments: String::new(),
+                        count: 1 + (i % 7) as u32,
+                        last_day: 1 + (i.wrapping_mul(2_654_435_761) % DAY_SPREAD) as u32,
+                    },
+                );
+            }
+            // 負荷の揺れが案の差に乗らないよう、案を交互に回す
+            let mut times: Vec<Vec<std::time::Duration>> = vec![Vec::new(); orders.len()];
+            for _ in 0..REPEATS {
+                for (i, (_, order)) in orders.iter().enumerate() {
+                    let mut rows = base.clone();
+                    let t = Instant::now();
+                    prune(&mut rows, MAX_LEARNING_ROWS, *order);
+                    times[i].push(t.elapsed());
+                    assert_eq!(rows.len(), MAX_LEARNING_ROWS);
+                }
+            }
+            for (i, (name, _)) in orders.iter().enumerate() {
+                times[i].sort();
+                eprintln!(
+                    "prune_cost rows={total} order={name} median={:?} min={:?} max={:?}",
+                    times[i][REPEATS / 2],
+                    times[i][0],
+                    times[i][REPEATS - 1]
+                );
+            }
+        }
     }
 
     /// 計測用（`cargo test -p ikari-core --release --lib retention_save_blocking -- --ignored --nocapture`）。
