@@ -727,6 +727,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "ikari-core",
+ "ikari-reranker",
  "ikari-resource",
  "ikari-sandbox",
  "ikari-testtime",

@@ -27,6 +27,8 @@ pub mod trace;
 
 #[cfg(feature = "llama")]
 mod llama;
+#[cfg(all(feature = "reranker", target_os = "macos"))]
+pub mod reranker;
 
 pub use cancel::CancelToken;
 pub use config::{CONFIG_PREFIX, LmRankerConfig};

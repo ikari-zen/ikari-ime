@@ -45,10 +45,84 @@ pub fn data_dir_from_temp_dir(temp: &Path) -> Option<PathBuf> {
 ///   `Failed { kind: Load }` を返す（写しの場所が分からないまま束を読むと、ADR 0089 §7.2 の写しの意味がなくなる）。
 ///   檻役も同じ関数で写しの場所を求めるので、檻役の側で `Err` なら子を起こさず `model-unavailable` を返す
 ///
-/// 契約の段では未実装（`Ok(None)`）。`confstr(_CS_DARWIN_USER_TEMP_DIR)` を読んで [`data_dir_from_temp_dir`] に渡し、
-/// 檻の中かどうかを見分ける実装はレーン A が足す（macOS だけ。ほかの OS は常に `Ok(None)`）
+/// 檻の中かは `sandbox_check(自分, NULL, 0)` で見分ける（1 なら Sandbox の中）。場所は
+/// `confstr(_CS_DARWIN_USER_TEMP_DIR)` を [`data_dir_from_temp_dir`] に渡して求める。macOS だけ（ほかの OS は常に `Ok(None)`）
 pub fn container_data_dir() -> io::Result<Option<PathBuf>> {
+    #[cfg(target_os = "macos")]
+    {
+        if !apple::sandboxed() {
+            return Ok(None);
+        }
+        let temp = apple::user_temp_dir()?;
+        data_dir_from_temp_dir(&temp).map(Some).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "the sandbox temp dir is not in the container shape",
+            )
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
     Ok(None)
+}
+
+/// 子の起動の直後に、Core ML のコンパイルの結果の置き場が檻役のコンテナの `Data` の下になるように
+/// `CFFIXED_USER_HOME` を置く（ADR 0089 §8.5。Sandbox の例外は足さない）。
+///
+/// **ほかのスレッドを作る前、Core ML と CF の関数を一度も呼ぶ前に呼ぶ**（`setenv` はスレッドに対して安全でなく、CF は
+/// ホームを最初の呼び出しで決める）。Sandbox の外（`Ok(None)`）では何もしない。檻の中なのに場所を求められなければ `Err`
+/// （呼ぶ側は読み込みの失敗にする）。置いた値はログに書かない（ホームのパスを含む。NFR-19）
+///
+/// # Safety
+/// このプロセスにほかのスレッドがまだ無いこと
+pub unsafe fn pin_cf_home() -> io::Result<Option<PathBuf>> {
+    let data = container_data_dir()?;
+    if let Some(dir) = &data {
+        // SAFETY: 呼ぶ側の約束（スレッドはまだ無い）
+        unsafe { std::env::set_var(CF_HOME_ENV, dir) };
+    }
+    Ok(data)
+}
+
+/// CF がホームの代わりに使う環境変数
+const CF_HOME_ENV: &str = "CFFIXED_USER_HOME";
+
+#[cfg(target_os = "macos")]
+mod apple {
+    use std::ffi::{OsStr, c_char, c_int};
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    unsafe extern "C" {
+        /// `sandbox.h`（libsystem_sandbox）。`operation` が NULL なら「Sandbox の中か」を返す
+        fn sandbox_check(pid: libc::pid_t, operation: *const c_char, kind: c_int) -> c_int;
+    }
+
+    /// `confstr` の結果の上限（バイト）。パスは十分に入る
+    const CONFSTR_BUF: usize = 1024;
+
+    pub(super) fn sandboxed() -> bool {
+        // SAFETY: 自分の pid を見るだけ。operation は NULL
+        unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) == 1 }
+    }
+
+    pub(super) fn user_temp_dir() -> io::Result<PathBuf> {
+        let mut buf = vec![0u8; CONFSTR_BUF];
+        // SAFETY: 長さを渡した領域に書くだけ
+        let n = unsafe {
+            libc::confstr(
+                libc::_CS_DARWIN_USER_TEMP_DIR,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        };
+        if n == 0 || n > buf.len() {
+            return Err(io::Error::other("confstr user temp dir"));
+        }
+        // n は終わりの NUL を含む
+        buf.truncate(n - 1);
+        Ok(PathBuf::from(OsStr::from_bytes(&buf)))
+    }
 }
 
 /// 表のモデルの写しの置き場（`<data>/Library/Caches/ikari-models/<ID>/`）。`data` は [`container_data_dir`] の `Ok(Some(_))` の値

@@ -23,7 +23,7 @@ pub use args::{ChildArgs, parse_child_args};
 pub use launch::{HostLauncher, LmIsolation};
 pub use model::ModelHandle;
 pub use scorer::{HostCage, HostHealth, HostLimits, HostModel, HostSpec, host_loader};
-pub use serve::{ReadyInfo, serve};
+pub use serve::{ChildScoreError, ChildScorer, LaterLoad, ReadyInfo, serve, serve_child};
 
 /// 子の実行ファイルの名前（拡張子なし）。エンジンの実行ファイルと同じフォルダに置く
 pub const HOST_EXE_STEM: &str = "ikari-lm-host";
