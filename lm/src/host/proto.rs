@@ -67,7 +67,7 @@ const MAX_MESSAGE_BYTES: usize = 512;
 pub enum ScoreInput {
     /// ikari が作ったプロンプトの文字列（zenz）
     Prompt(String),
-    /// 左文脈と読み（reranker）。左文脈は親が表の窓（`RerankerProfile::context_chars`）で切ってから送る。
+    /// 左文脈と読み（reranker）。左文脈は親が表の窓（`RerankerProfile::left_send_chars`）で切ってから送る。
     /// かなの整えは子の中の reranker のコードが行う
     Raw { left: String, reading: String },
 }

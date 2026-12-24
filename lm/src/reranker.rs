@@ -28,6 +28,9 @@ use crate::scorer::{LmDevice, LmLoader, LmScorer, NormalizedRaw, RAW_UNSUPPORTED
 
 /// 入力の種類が合わないときの文（固定）
 const INPUT_KIND_MISMATCH: &str = "input kind does not match the model";
+/// `Ready` のデバイスの要約（`lm_load` のログの語）。実際の装置を判定するまで（ADR 0089 §16 の S3）は、
+/// 分からないことを既存の語で言う（空は親が `invalid` と書く）
+const DEVICES_UNKNOWN: &str = "unknown";
 
 /// 計算の装置の要求を Core ML の指定にする
 pub fn units_of(compute: ComputeUnits) -> Units {
@@ -122,7 +125,7 @@ pub fn load_child(
         requested: compute,
         device: LmDevice::Unknown,
         gpu: GpuState::NotBuilt,
-        devices: String::new(),
+        devices: DEVICES_UNKNOWN.to_owned(),
     };
     Ok((Box::new(RerankerChild { rr }), info))
 }
