@@ -25,6 +25,7 @@
 //!   later=never            後の形の読み込みの知らせを出さない（`Loaded` が来ない子）
 //!   later_delay_ms=N       後の形の読み込みの知らせを、Ready から N ms あとに出す（既定はすぐ）
 //!   not_ready=<理由>       すべての要求に `NotReady`（loading / too_long / load_failed）を返す
+//!   loaded_flood_after=N   N 回答えたあと、次の要求で、答えずに `Loaded` を書き続ける（締め切りを止めさせない子）
 //!
 //! `--gpu off` で起動したときは装置を CPU と報告する（`--gpu on` は GPU）。
 //! 要求が来たときに `<台本のパス>.die` があれば、答えずに終わる（動いている子を、テストが外から落とす）。
@@ -152,6 +153,12 @@ impl ChildScorer for FakeScorer {
             let _ = write_frame(&mut out, &[0x00, 0x01, 0x02]);
             let _ = out.flush();
             thread::sleep(FOREVER);
+        }
+        if self.reached("loaded_flood_after") {
+            let mut out = std::io::stdout().lock();
+            let frame = Reply::Loaded.encode();
+            while write_frame(&mut out, &frame).is_ok() && out.flush().is_ok() {}
+            std::process::exit(1);
         }
         self.record_inference(INFERENCE_STARTED);
         while self.is_held() {

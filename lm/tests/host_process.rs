@@ -507,6 +507,25 @@ fn an_inference_error_from_a_live_child_is_not_counted() {
     ));
 }
 
+/// `Loaded` を流し続ける子: 締め切りを止めたあとの `Loaded` は取り決めの外なので、要求の締め切りを待たずに子を捨てて
+/// 数える（受け続けると、届いている物がある間は締め切りが効かず、LM のワーカーが戻らない）
+#[test]
+fn a_child_that_floods_loaded_is_dropped_before_the_deadline() {
+    let h = Harness::new(&format!("{HEALTHY}loaded_flood_after=1\n"));
+    // 1 回目は答える（`Loaded` もここで読み、全部の読み込みの締め切りは止まる）
+    assert_eq!(h.first(), GOOD);
+    let began = Instant::now();
+    assert_eq!(h.first(), BAD);
+    assert!(wait_until(|| h.health.consecutive_failures() == 1));
+    // 要求の締め切りで抜けたのではない（締め切りより前に捨てた）
+    assert!(
+        began.elapsed() < ikari_testtime::ms(REQUEST_DEADLINE_MS),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(h.health.child_id(), None);
+}
+
 #[test]
 fn a_garbage_reply_kills_the_child() {
     let h = Harness::new("garbage_after=0\n");

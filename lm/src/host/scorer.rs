@@ -964,13 +964,20 @@ impl HostScorer {
         let until = Instant::now() + self.request_deadline;
         let mut loaded_meanwhile = false;
         let outcome = loop {
-            let left = until.saturating_duration_since(Instant::now());
-            match live.recv_any(left) {
+            // 締め切りは毎回の頭で見る（届いている物があると、残り 0 の待ちでも返るので、待ちだけでは抜けない）
+            let now = Instant::now();
+            if now >= until {
+                break Err(Some(RecvError::Timeout));
+            }
+            match live.recv_any(until - now) {
                 Ok(Err(got)) if got == id => break Err(None),
                 // 前の要求の待ちの合図が遅れて届いた
                 Ok(Err(_)) => {}
-                // 全部の形の読み込みが済んだ（版 3）。締め切りを止める
-                Ok(Ok(Reply::Loaded)) => loaded_meanwhile = true,
+                // 全部の形の読み込みが済んだ（版 3）。締め切りを止める。来るのは 1 回だけなので、2 枚目と、
+                // 締め切りを止めたあとの物は、下の `unexpected reply` で子を捨てる
+                Ok(Ok(Reply::Loaded)) if !loaded_meanwhile && self.full_load_until.is_some() => {
+                    loaded_meanwhile = true;
+                }
                 Ok(Ok(
                     Reply::Scores { id: got, .. }
                     | Reply::Failed { id: got, .. }
