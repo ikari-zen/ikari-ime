@@ -319,11 +319,24 @@ pub fn specs_for(screen: SettingsScreen) -> Vec<SettingSpec> {
         .collect()
 }
 
+/// 書き出しに使う macOS の `engine.lm_compute` の選択肢と既定（`ikari_resource::platform` の macOS 側と同じ）
+const MACOS_LM_COMPUTE_CHOICES: [&str; 3] = ["neural-engine", "gpu", "cpu"];
+const MACOS_LM_COMPUTE_DEFAULT: &str = "neural-engine";
+
 /// 一覧の書き出し（1 行 1 件、タブ区切り）。両 OS の画面のテストが読む。
 /// 列: キー、種類、節、画面、既定値（なしは空）、反映。
+///
+/// 書き出しは macOS の画面のためのもの（golden は macOS 用のファイル）なので、OS で選択肢が変わる
+/// `engine.lm_compute` は、どの OS で書き出しても macOS の選択肢と既定で出す（実際の出し分けは変えない）。
 pub fn specs_tsv() -> String {
     let mut out = String::new();
-    for spec in all_specs() {
+    for mut spec in all_specs() {
+        if spec.key == KEY_ENGINE_LM_COMPUTE {
+            spec.kind = SettingKind::Enum {
+                choices: MACOS_LM_COMPUTE_CHOICES.to_vec(),
+            };
+            spec.default = Some(MACOS_LM_COMPUTE_DEFAULT.to_string());
+        }
         let kind = match &spec.kind {
             SettingKind::Bool => "bool".to_string(),
             SettingKind::Int { min, max } => format!("int:{min}..{max}"),
