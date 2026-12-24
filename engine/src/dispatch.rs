@@ -184,6 +184,15 @@ impl Inner {
         );
         let request_conv = request_conversion(&body);
         let silent = self.is_secure_lifecycle(conn, &body);
+        // 変換の番号だけで来る要求は、変換の表からセッションを引く（処理の前。確定などで表から消えるため）。
+        // 引けないときは、secure でないとは言えないので「書かない側」に倒す
+        let secure_request = match (session, request_conv) {
+            (Some(id), _) => self.session_is_secure(conn, id),
+            (None, Some(conv)) => crate::cache::lock(&self.conversions)
+                .get(conn, conv)
+                .is_none_or(|(_, _, key)| self.session_is_secure(conn, key.id)),
+            (None, None) => false,
+        };
         let result = catch_unwind(AssertUnwindSafe(|| self.dispatch(conn, body)))
             .unwrap_or(Err(Fail::new(ErrorCode::Internal, "internal error")));
         match result {
@@ -197,8 +206,7 @@ impl Inner {
                     request_conv.or_else(|| reply_conversion(&reply)),
                 );
                 // secure のセッションには、文節の数も書かない（読みの中身から決まる数）
-                let session_secure = session.is_some_and(|id| self.session_is_secure(conn, id));
-                let layout_note = if session_secure {
+                let layout_note = if secure_request {
                     None
                 } else {
                     segments::log_note(&reply, resize)

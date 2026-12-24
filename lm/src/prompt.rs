@@ -41,11 +41,17 @@ pub struct PromptInput<'a> {
 const TAG_RANGE: std::ops::RangeInclusive<char> = '\u{EE00}'..='\u{EE07}';
 
 /// 周辺テキストなど外から来る文字列から、区切りの文字と制御文字（改行とタブは残す）を除く。
-/// 除くものが無ければ借りたまま返す
+/// CR は改行にする（CRLF は LF。reranker の整え方に合わせる）。除くものが無ければ借りたまま返す
 fn sanitize(s: &str) -> Cow<'_, str> {
-    let bad = |c: char| TAG_RANGE.contains(&c) || (c.is_control() && c != '\n' && c != '\t');
+    let bad = |c: char| TAG_RANGE.contains(&c) || c.is_control();
     if s.contains(bad) {
-        Cow::Owned(s.chars().filter(|&c| !bad(c)).collect())
+        let unified = s.replace("\r\n", "\n").replace('\r', "\n");
+        Cow::Owned(
+            unified
+                .chars()
+                .filter(|&c| c == '\n' || c == '\t' || !bad(c))
+                .collect(),
+        )
     } else {
         Cow::Borrowed(s)
     }
@@ -200,14 +206,14 @@ mod tests {
         let input = PromptInput {
             profile: Some("a\u{EE01}b"),
             topic: Some("c\u{EE04}d"),
-            left_context: "左\u{EE00}\u{0}\u{7}文\n脈",
+            left_context: "左\u{EE00}\u{0}\u{7}文\r\n脈\r末",
             right_context: "右\u{EE07}",
             reading: "あ\u{EE01}",
         };
-        let expected = "\u{EE03}ab\u{EE04}cd\u{EE02}左文\n脈\u{EE07}右\u{EE00}ア\u{EE01}";
+        let expected = "\u{EE03}ab\u{EE04}cd\u{EE02}左文\n脈\n末\u{EE07}右\u{EE00}ア\u{EE01}";
         assert_eq!(build_prompt(&input), expected);
         let edge = build_prompt_for(PromptFormat::KanakanjiEdge, &input);
-        assert_eq!(edge, "\u{EE02}左文\n脈\u{EE00}ア\u{EE01}");
+        assert_eq!(edge, "\u{EE02}左文\n脈\n末\u{EE00}ア\u{EE01}");
         // 区切りは組み立てが足した分だけ
         assert_eq!(build_prompt(&input).matches(TAG_INPUT).count(), 1);
     }

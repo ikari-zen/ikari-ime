@@ -264,6 +264,10 @@ fn recreate(path: &Path) -> Option<File> {
         }
         builder.create(parent).ok()?;
     }
+    // 通常のファイルでないもの（FIFO など）は、書き込みで開くと止まることがあるので開かない
+    if fs::metadata(path).is_ok_and(|m| !m.is_file()) {
+        return None;
+    }
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -680,6 +684,28 @@ mod tests {
         assert_eq!(prev.map(|p| p.exit), Some(Exit::Unknown));
     }
 
+    /// 印の場所が通常のファイルでないとき、`begin` は止まらずに返る（印なしで続く）
+    #[cfg(unix)]
+    #[test]
+    fn begin_returns_promptly_when_the_mark_path_is_not_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fifo2.run");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (_mark, prev) = RunMark::begin(&path);
+            tx.send(prev.map(|p| p.exit))
+        });
+        let prev = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(prev, None);
+    }
+
     #[cfg(unix)]
     #[test]
     fn panic_hook_passes_thread_and_location_but_not_the_message() {
@@ -687,7 +713,7 @@ mod tests {
         let (child, lines) = spawn_child("panic", &dir.path().join("child.run"));
         let out: Vec<String> = lines.collect();
         let output = child.wait_with_output().unwrap();
-        // 製品のビルドでは、既定の hook の文面も標準エラーに出さない
+        // macOS の製品のビルドでは、既定の hook の文面も標準エラーに出さない
         #[cfg(not(feature = "dev-knobs"))]
         assert!(
             !String::from_utf8_lossy(&output.stderr).contains("secret"),
