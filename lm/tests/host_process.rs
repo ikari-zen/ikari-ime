@@ -166,7 +166,14 @@ impl Harness {
         Harness::build(
             script,
             compute,
-            LmRankerConfig::default(),
+            // 製品は stack の `apply_reranker_profile` が、送る左文脈の文字数を表の値にする（鍵も同じ長さで作る）
+            LmRankerConfig {
+                context_chars: match reranker_spec().profile {
+                    ikari_resource::ModelProfileKind::Reranker(p) => p.left_send_chars,
+                    ikari_resource::ModelProfileKind::Zenz(_) => unreachable!(),
+                },
+                ..LmRankerConfig::default()
+            },
             HostCage::Standard,
             false,
             HostLimits::default().full_load_deadline,
