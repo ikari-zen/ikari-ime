@@ -108,6 +108,9 @@ OUT="$OUT$EDITION_SUFFIX"
 # エンジンの許可リストに Smoke を含めるか（配布用は含めない）
 SHELL_REQ_TARGET=shell
 [[ "$DISTRIBUTION" -eq 0 ]] || SHELL_REQ_TARGET=shell-distribution
+# 配布用は C++（SentencePiece）を共有の置き場で作らず、この作業コピーの target の中で作り直す
+# （共有の成果物を混ぜない。再現できるビルド。ADR 0069 §4.1）
+[[ "$DISTRIBUTION" -eq 0 ]] || export IKARI_SPM_SHARED_BUILD=0
 APP="$OUT/$APP_NAME"
 XPC="$APP/Contents/XPCServices/IkariEngine.xpc"
 # 檻役（ADR 0077）。LM の子を起動して回収するだけの XPC サービス（App Sandbox だけ。子はこの Sandbox を引き継ぐ）
