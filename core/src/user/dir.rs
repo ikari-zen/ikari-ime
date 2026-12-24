@@ -18,8 +18,6 @@ const DICT_DIR_NAME: &str = "dict";
 const APP_DIR_NAME: &str = "ikari-ime";
 const MACOS_SUPPORT_DIR: &str = "Library/Application Support";
 const XDG_DATA_FALLBACK: &str = ".local/share";
-/// Windows でユーザーデータの親になる環境変数（`%LOCALAPPDATA%`。Local。辞書が大きく、ローミングの同期に向かない。2026-11-12 ユーザー決定）
-const LOCAL_APPDATA_ENV: &str = "LOCALAPPDATA";
 
 /// 既定の置き場所の決め方を選ぶ OS。Mac 上で他の OS の分岐をテストできるよう、引数で渡す。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +52,7 @@ pub struct UserDirEnv {
     pub ikari_user_dir: Option<PathBuf>,
     pub xdg_data_home: Option<PathBuf>,
     pub home: Option<PathBuf>,
-    /// Windows の `%LOCALAPPDATA%`
+    /// Windows の LocalAppData（Local。辞書が大きく、ローミングの同期に向かない。2026-11-12 ユーザー決定）。環境変数ではなく既知のフォルダから取る
     pub local_appdata: Option<PathBuf>,
 }
 
@@ -72,7 +70,63 @@ impl UserDirEnv {
             ikari_user_dir: None,
             xdg_data_home: get("XDG_DATA_HOME"),
             home: get("HOME"),
-            local_appdata: get(LOCAL_APPDATA_ENV),
+            local_appdata: local_appdata_from_os(),
+        }
+    }
+}
+
+/// Windows の `%LOCALAPPDATA%` の相当を、環境変数ではなく OS の既知のフォルダから取る。取れない・不正なら None。
+/// Windows 以外は使わない（None）。
+fn local_appdata_from_os() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        known_folder::local_app_data().filter(|p| is_local_absolute_dir(p))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// ドライブ文字つきの絶対パス（`C:\...`）だけを通す。UNC（`\\host\share`）、`\\?\`、`\\.\`、相対パスは断る。
+/// 文字列で見るので、どの OS でも同じ結果になる。
+pub fn is_local_absolute_dir(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+#[cfg(windows)]
+mod known_folder {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+
+    /// `SHGetKnownFolderPath(FOLDERID_LocalAppData)`（環境変数を読まない）
+    pub fn local_app_data() -> Option<PathBuf> {
+        let mut raw: *mut u16 = std::ptr::null_mut();
+        // SAFETY: 出力先は自分のポインタ。成功したら OS が確保した NUL 終端の文字列が返り、読んだあと CoTaskMemFree で解放する。
+        // 失敗でも確保されうるので、どちらでも解放する
+        unsafe {
+            let hr =
+                SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, std::ptr::null_mut(), &mut raw);
+            let result = if hr == 0 && !raw.is_null() {
+                let mut len = 0usize;
+                while *raw.add(len) != 0 {
+                    len += 1;
+                }
+                Some(PathBuf::from(OsString::from_wide(
+                    std::slice::from_raw_parts(raw, len),
+                )))
+            } else {
+                None
+            };
+            if !raw.is_null() {
+                CoTaskMemFree(raw as *const _);
+            }
+            result
         }
     }
 }
@@ -83,7 +137,7 @@ impl UserDir {
     }
 
     /// 優先順位: 明示の指定、環境変数による指定（feature `dev-knobs` のときだけ）、macOS は `~/Library/Application Support/ikari-ime`、
-    /// Windows は `%LOCALAPPDATA%\ikari-ime`（`%LOCALAPPDATA%` がなければ決めない）、
+    /// Windows は既知のフォルダの LocalAppData の下の `ikari-ime`（環境変数は読まない。ローカルの絶対パスでなければ決めない）、
     /// その他は `$XDG_DATA_HOME/ikari-ime`（なければ `~/.local/share/ikari-ime`）。
     /// 決められなければ None（HOME もない環境）。
     pub fn resolve(explicit: Option<&Path>) -> Option<Self> {
@@ -103,7 +157,10 @@ impl UserDir {
                 return Some(Self::new(home.join(MACOS_SUPPORT_DIR).join(APP_DIR_NAME)));
             }
             HostOs::Windows => {
-                let local_appdata = env.local_appdata.as_ref()?;
+                let local_appdata = env
+                    .local_appdata
+                    .as_ref()
+                    .filter(|p| is_local_absolute_dir(p))?;
                 return Some(Self::new(local_appdata.join(APP_DIR_NAME)));
             }
             HostOs::Other => {}
@@ -229,6 +286,17 @@ mod tests {
                 .root(),
             Path::new("/env")
         );
+        // ローカルの絶対パスでなければ使わない（UNC、デバイスのパス、相対パス）
+        for bad in [r"\\host\share", r"\\?\C:\x", r"\\.\pipe\x", r"rel\dir", ""] {
+            let e = UserDirEnv {
+                local_appdata: Some(PathBuf::from(bad)),
+                ..UserDirEnv::default()
+            };
+            assert!(
+                UserDir::resolve_with(None, &e, HostOs::Windows).is_none(),
+                "{bad}"
+            );
+        }
         // %LOCALAPPDATA% がなければ決められない（%USERPROFILE% などからは推測しない）
         assert!(UserDir::resolve_with(None, &UserDirEnv::default(), HostOs::Windows).is_none());
     }
