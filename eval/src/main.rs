@@ -397,8 +397,9 @@ fn run_scenario_mode(
 fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
     use ikari_eval::replay::{
         DEFAULT_QUANTILES, EngineSetup, ReplayEngine, ReplayMeta, ReplayOptions, debug_infer_keys,
-        file_name_of, load_average, parse_quantiles, render_cases_tsv as render_replay_cases,
-        render_markdown as render_replay, run_replay, summarize as summarize_replay,
+        file_name_of, load_average, parse_log_times, parse_quantiles,
+        render_cases_tsv as render_replay_cases, render_markdown as render_replay,
+        render_segments_markdown, run_replay, summarize as summarize_replay, summarize_segments,
     };
 
     if !cfg!(feature = "replay-dev") {
@@ -430,12 +431,15 @@ fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
         lm_host: args.lm_host.clone(),
         ranker_config: ranker_config.clone(),
         lm_deadline: args.lm_deadline_ms.map(Duration::from_millis),
+        engine_log: args.replay_segment_ops_ms.is_some(),
     };
+    let segment_ops = args.replay_segment_ops_ms.map(Duration::from_millis);
     let mut engine = ReplayEngine::open(&setup)?;
     let opts = ReplayOptions {
         seed: args.replay_seed,
         settle: Duration::from_millis(args.replay_settle_ms),
         limit: args.replay_limit,
+        segment_ops,
     };
     let load_before = load_average();
     let started = std::time::Instant::now();
@@ -459,6 +463,14 @@ fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
         elapsed: started.elapsed(),
     };
     print!("{}", render_replay(&meta, &summarize_replay(&outcomes)));
+    if segment_ops.is_some() {
+        let log = engine.finish().unwrap_or_default();
+        let times = parse_log_times(&log);
+        print!(
+            "{}",
+            render_segments_markdown(&summarize_segments(&outcomes, &times), segment_ops)
+        );
+    }
     if let Some(path) = &args.out_cases {
         std::fs::write(path, render_replay_cases(&outcomes))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;

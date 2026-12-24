@@ -107,6 +107,10 @@ pub(crate) struct ReplayArgs {
     /// 行ごとの結果を TSV で書き出すパス
     #[arg(long)]
     pub(crate) out_cases: Option<PathBuf>,
+    /// 2 文節以上の変換で、Convert の返事からこの時間（ms）のあとに → と Shift+← を送り、所要を測る。
+    /// engine.log を一時ディレクトリに書き、先行計算と文節の先読みの所要も表に足す（#751、#753）
+    #[arg(long)]
+    pub(crate) replay_segment_ops_ms: Option<u64>,
 }
 
 #[derive(clap::Args, Debug)]
