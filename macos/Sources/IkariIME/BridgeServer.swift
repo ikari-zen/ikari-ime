@@ -18,6 +18,9 @@ final class BridgeServer: @unchecked Sendable {
     private static let localPeerToken: Int32 = 0x006
     private static let directoryPermissions: mode_t = 0o700
     private static let socketPermissions: mode_t = 0o600
+    /// ソケットの持ち主を 1 つにする鍵のファイル（ソケットと同じ `run/` の中。中身は書かない）。
+    /// 鍵（`flock`）は、持ち主のプロセスが終われば OS が外す
+    static let lockFileName = "bridge.lock"
     /// 設定アプリへの書き込みが進まない時間の上限。超えたら接続を閉じる（設定アプリはつなぎ直す。issue #44）。
     /// 暫定値（掃引していない）。相手が一時停止したときに、送る側のスレッドを待たせる上限になる
     static let sendTimeout: Duration = .seconds(2)
@@ -29,6 +32,9 @@ final class BridgeServer: @unchecked Sendable {
 
     private let lock = NSLock()
     private var listener: Int32 = -1
+    /// 持っている鍵の記述子。ソケットを作り直してよいのは、これを持つ間だけ
+    private var ownership: Int32 = -1
+    private var stopped = false
     private var connection: (id: UInt64, transport: BridgeTransport)?
     private var nextConnectionID: UInt64 = 1
 
@@ -65,11 +71,56 @@ final class BridgeServer: @unchecked Sendable {
 
     // MARK: 起動と停止
 
-    /// ソケットを作って待ち始める。作れなければログに残して何もしない（入力は止めない）
+    /// `start` の結果
+    enum StartResult: Equatable {
+        case listening
+        /// ほかの殻がソケットを持っている。その殻が終わったら、引き継いで待ち始める
+        case waitingForOwner
+        case failed
+    }
+
+    /// ソケットを作って待ち始める。作れなければログに残して何もしない（入力は止めない）。
+    /// 動いている殻がほかにあれば、そのソケットには触らず、終わるのを別のスレッドで待つ
+    /// （入れ替えの直後に、終わりかけの古い殻と重なっても、設定アプリがつながるように）。
+    /// 判断の置き場所: ソケットとファイルの鍵は macOS の輸送なので Swift
     @discardableResult
-    func start() -> Bool {
-        guard let descriptor = makeListener() else { return false }
+    func start() -> StartResult {
+        guard prepareDirectory(), let descriptor = openLockFile() else { return .failed }
+        if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+            return listen(owning: descriptor) ? .listening : .failed
+        }
+        guard errno == EWOULDBLOCK else {
+            AppContext.log.error("bridge: flock() failed: \(errno)")
+            Darwin.close(descriptor)
+            return .failed
+        }
+        AppContext.log.error("bridge: another shell owns the socket; waiting for it to exit")
+        let thread = Thread { [self] in
+            while flock(descriptor, LOCK_EX) != 0 {
+                guard errno == EINTR else {
+                    AppContext.log.error("bridge: flock() failed: \(errno)")
+                    Darwin.close(descriptor)
+                    return
+                }
+            }
+            _ = listen(owning: descriptor)
+        }
+        thread.name = "ikari.bridge.wait"
+        thread.qualityOfService = .utility
+        thread.start()
+        return .waitingForOwner
+    }
+
+    /// 鍵を持った状態で、ソケットを作って待ち始める。待たないときは鍵を手放す
+    private func listen(owning lockDescriptor: Int32) -> Bool {
         lock.lock()
+        // 待っている間に `stop` されていたら始めない
+        guard !stopped, let descriptor = makeListener() else {
+            lock.unlock()
+            Darwin.close(lockDescriptor)
+            return false
+        }
+        ownership = lockDescriptor
         listener = descriptor
         lock.unlock()
         let thread = Thread { [self] in acceptLoop(descriptor) }
@@ -82,8 +133,11 @@ final class BridgeServer: @unchecked Sendable {
 
     func stop() {
         lock.lock()
+        stopped = true
         let descriptor = listener
         listener = -1
+        let owned = ownership
+        ownership = -1
         let active = connection?.transport
         lock.unlock()
         if descriptor >= 0 {
@@ -91,7 +145,11 @@ final class BridgeServer: @unchecked Sendable {
             Darwin.close(descriptor)
         }
         active?.close()
-        unlink(socketURL.path)
+        // 自分のソケットだけを消し、消してから鍵を手放す
+        if owned >= 0 {
+            unlink(socketURL.path)
+            Darwin.close(owned)
+        }
     }
 
     // MARK: shell-core の動作（BridgeReply、BridgeClose）
@@ -128,7 +186,8 @@ final class BridgeServer: @unchecked Sendable {
         return (info.st_mode & S_IFMT) == S_IFDIR && info.st_uid == getuid()
     }
 
-    private func makeListener() -> Int32? {
+    /// `run/` を用意する。使えなければログに残して false
+    private func prepareDirectory() -> Bool {
         let directory = socketURL.deletingLastPathComponent()
         do {
             try FileManager.default.createDirectory(
@@ -136,15 +195,32 @@ final class BridgeServer: @unchecked Sendable {
                 attributes: [.posixPermissions: Int(Self.directoryPermissions)])
         } catch {
             AppContext.log.error("bridge: cannot create the run directory")
-            return nil
+            return false
         }
         // 作ったあとに lstat で確かめる(シンボリックリンクを辿って chmod しない)
         guard Self.isOwnedRealDirectory(directory.path) else {
             AppContext.log.error("bridge: the run directory is not a plain directory owned by this user")
-            return nil
+            return false
         }
         // すでにあるディレクトリの権限も 0700 にそろえる
         chmod(directory.path, Self.directoryPermissions)
+        return true
+    }
+
+    /// 鍵のファイルを開く（なければ作る）。鍵はまだ取らない
+    private func openLockFile() -> Int32? {
+        let path = socketURL.deletingLastPathComponent().appendingPathComponent(Self.lockFileName).path
+        let descriptor = open(
+            path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, Self.socketPermissions)
+        guard descriptor >= 0 else {
+            AppContext.log.error("bridge: cannot open the lock file: \(errno)")
+            return nil
+        }
+        return descriptor
+    }
+
+    /// ソケットを作り直して待ち始める。鍵を持っているときだけ呼ぶ（前の持ち主の残りを消すため）
+    private func makeListener() -> Int32? {
         unlink(socketURL.path)
 
         var address = sockaddr_un()
@@ -177,7 +253,7 @@ final class BridgeServer: @unchecked Sendable {
         }
         // `run/` が 0700 なので、権限を絞るまでの間も他のユーザーは入れない
         chmod(socketURL.path, Self.socketPermissions)
-        guard listen(descriptor, 1) == 0 else {
+        guard Darwin.listen(descriptor, 1) == 0 else {
             AppContext.log.error("bridge: listen() failed: \(errno)")
             Darwin.close(descriptor)
             unlink(socketURL.path)
