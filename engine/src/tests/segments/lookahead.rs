@@ -209,6 +209,8 @@ fn moving_to_another_segment_stops_the_lookahead_and_then_resumes_it() {
     seam.set_delay(SLOW_LM);
     let r = convert(&e, 1, READING, 0);
     wait_for_lookahead_on(&seam, 1);
+    // 走っている先読みの待ちはそのままで、出し直した先読みだけ待たせない
+    seam.set_delay(Duration::ZERO);
     // 文節 2 を先に開く（先読みは文節 1 の LM を待っている）。待たずに返る
     let started = Instant::now();
     let page = seg_page(&e, r.conversion_id, 2, 0);
@@ -220,7 +222,6 @@ fn moving_to_another_segment_stops_the_lookahead_and_then_resumes_it() {
     assert_eq!(page.candidates[0].surface, mock_surface("し", 0));
     // 止めた先読みは改めて依頼される。返した文節 2 は作り直さず、止めたとき LM なしで作りかけた文節 1 は
     // 捨てて、LM つきで作り直す
-    seam.set_delay(Duration::ZERO);
     wait_until(|| e.inner.lookahead.is_idle(sk(1)));
     let made = |seg| {
         chunk_calls(&seam, seg)
