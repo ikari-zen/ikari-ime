@@ -3,7 +3,7 @@
 //! macOS の `IkariEngineService`（`main.swift`）に相当する。`main` は、ここの関数を呼んで、`cfg(windows)` の
 //! 部分（パイプの受け口、Ctrl+C の受け取り）をつなぐだけ。判断の置き場所: Rust。判断は engine。ここは起動と配線だけ。
 //!
-//! - データのディレクトリ: 製品のビルドは `%LOCALAPPDATA%\ikari-ime` 固定（`--data-dir` も `IKARI_USER_DIR` も読まない）。開発用の `dev-knobs` のビルドだけ、`--data-dir`（ADR 0068 §3）、`IKARI_USER_DIR`、`%LOCALAPPDATA%\ikari-ime` の順（`UserDir::resolve_with`）。
+//! - データのディレクトリ: 製品のビルドは OS の既知のフォルダ（LocalAppData）の下の `ikari-ime` 固定（環境変数は読まない。`--data-dir` も `IKARI_USER_DIR` も読まない）。開発用の `dev-knobs` のビルドだけ、`--data-dir`（ADR 0068 §3）、`IKARI_USER_DIR`、既知のフォルダの下の `ikari-ime` の順（`UserDir::resolve_with`）。
 //!   辞書は `<データ>/dict/`、モデルは `<データ>/models/`、ログは `<データ>/logs/`、設定は `<データ>/settings.tsv`
 //!   （どれも `Engine::open` が決める配置。ここでは別の場所を持たない）。
 //! - 二重起動の防止: 起動の最初に `engine.lock`（`EngineLock`）を試しに取る（`start`。取れたらすぐ放す。ロックは
@@ -143,7 +143,7 @@ pub fn check_launch(own_rid: Option<u32>) -> Result<(), &'static str> {
 /// 起動できなかった理由。
 #[derive(Debug)]
 pub enum StartError {
-    /// データのディレクトリが決まらない（`%LOCALAPPDATA%` がない、など）
+    /// データのディレクトリが決まらない（既知のフォルダが取れない・ローカルの絶対パスでない、など）
     NoDataDir,
     /// 別のエンジンが `engine.lock` を持っている。失敗ではなく、静かに終わる
     AlreadyRunning,
@@ -177,7 +177,7 @@ impl fmt::Display for StartError {
     }
 }
 
-/// データのディレクトリを決める（`UserDir::resolve`。引数、`IKARI_USER_DIR`、`%LOCALAPPDATA%\ikari-ime` の順）。
+/// データのディレクトリを決める（`UserDir::resolve`。引数、`IKARI_USER_DIR`、既知のフォルダの下の `ikari-ime` の順）。
 /// 環境と OS を差し込む `resolve_with` は、`HostOs` が `ikari_core::user` から出ていないので使えない
 /// （各分岐は core のテストが見ている）。
 pub fn resolve_data_dir(explicit: Option<&Path>) -> Result<UserDir, StartError> {
@@ -400,8 +400,89 @@ fn join(thread: JoinHandle<io::Result<()>>) -> io::Result<()> {
         .unwrap_or_else(|_| Err(io::Error::other("an accept thread panicked")))
 }
 
+/// 受け口を作れなかったときの、作り直しの回数の上限（最初の 1 回を含む）。名前をほかのプロセスが先に使っていても、
+/// すぐには終わらず、空くのを待つ。値は仮（リードが決める）
+pub const BIND_ATTEMPTS: u32 = 30;
+/// 作り直しの間隔
+pub const BIND_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+/// `attempt` を最大 `attempts` 回、`wait` をはさんで試す。成功したらその値を、全部失敗したら最後の失敗を返す。
+/// `on_retry` は失敗のたびに（次の試みの前に）呼ばれる（記録用。回数は 1 から）。
+pub fn retry_bind<T>(
+    attempts: u32,
+    mut wait: impl FnMut(),
+    mut on_retry: impl FnMut(u32, &io::Error),
+    mut attempt: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let attempts = attempts.max(1);
+    let mut tried = 0;
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(e) => {
+                tried += 1;
+                if tried >= attempts {
+                    return Err(e);
+                }
+                on_retry(tried, &e);
+                wait();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retry_bind_succeeds_after_failures() {
+        let mut calls = 0;
+        let mut waits = 0;
+        let mut notes = Vec::new();
+        let r = retry_bind(
+            5,
+            || waits += 1,
+            |n, _| notes.push(n),
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                } else {
+                    Ok(calls)
+                }
+            },
+        );
+        assert_eq!(r.unwrap(), 3);
+        assert_eq!((waits, notes), (2, vec![1, 2]));
+    }
+
+    #[test]
+    fn retry_bind_gives_up_at_the_cap() {
+        let mut calls = 0;
+        let r: io::Result<()> = retry_bind(
+            4,
+            || {},
+            |_, _| {},
+            || {
+                calls += 1;
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            },
+        );
+        assert!(r.is_err());
+        assert_eq!(calls, 4);
+        // 0 回と指定されても 1 回は試す
+        let mut calls = 0;
+        let _ = retry_bind(
+            0,
+            || {},
+            |_, _| {},
+            || -> io::Result<()> {
+                calls += 1;
+                Err(io::Error::from(io::ErrorKind::Other))
+            },
+        );
+        assert_eq!(calls, 1);
+    }
+
     use super::*;
 
     fn args(list: &[&str]) -> Vec<String> {
