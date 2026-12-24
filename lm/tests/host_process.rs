@@ -526,6 +526,29 @@ fn a_child_that_floods_loaded_is_dropped_before_the_deadline() {
     assert_eq!(h.health.child_id(), None);
 }
 
+/// 要求の無い間に枠を書き続ける子: 親の受け口は上限つきなので、読み取りが止まり、子の書き込みはパイプで詰まる
+/// （親のメモリは増え続けない）。次の要求で、取り決めの外の枠に気づいて子を捨てる
+#[cfg(unix)]
+#[test]
+fn a_child_that_floods_while_idle_is_held_back_and_dropped() {
+    /// 上限（4）と、パイプに入る数枚を足しても十分に小さい数
+    const MAX_BUFFERED_FRAMES: u64 = 64;
+    let h = Harness::new(&format!("{HEALTHY}idle_flood_after=1\n"));
+    assert_eq!(h.first(), GOOD);
+    thread::sleep(ikari_testtime::ms(500));
+    let mut path = h.script.clone().into_os_string();
+    path.push(".flood");
+    let written: u64 = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0);
+    assert!(written > 0, "the child must have started to flood");
+    assert!(written < MAX_BUFFERED_FRAMES, "{written}");
+    assert_eq!(h.first(), BAD);
+    assert!(wait_until(|| h.health.consecutive_failures() == 1));
+    assert!(wait_until(|| h.health.child_id().is_none()));
+}
+
 #[test]
 fn a_garbage_reply_kills_the_child() {
     let h = Harness::new("garbage_after=0\n");

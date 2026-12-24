@@ -28,7 +28,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,10 @@ const NO_CAGE_NOTE: &str = "host_no_cage=1";
 
 /// 空の読み・表記を送らなかったときの誤りの文（固定）
 const EMPTY_RAW_INPUT: &str = "lm host: empty input";
+
+/// 子 → 親の受け口に溜める枠の上限。取り決めでは、待っている返事は今の要求の 1 枚と、`Loaded`（または
+/// `Failed { id: 0 }`）と、取り消した要求の遅れた返事だけなので、小さくてよい（計測で決めた値ではない）
+const REPLY_QUEUE_BOUND: usize = 4;
 
 const READER_THREAD_NAME: &str = "ikari-lm-host-read";
 const WRITER_THREAD_NAME: &str = "ikari-lm-host-write";
@@ -556,8 +560,8 @@ struct Live {
     to_child: Sender<Vec<u8>>,
     from_child: Receiver<Incoming>,
     /// 取り消しの合図で、待っている受け口を起こすための送り口。これを持つので、子の出力が閉じたことは
-    /// 読み取りのスレッドが `Incoming::Closed` で知らせる
-    wake: Sender<Incoming>,
+    /// 読み取りのスレッドが `Incoming::Closed` で知らせる。満杯なら送らない（待つ側が印を見る）
+    wake: SyncSender<Incoming>,
 }
 
 impl Live {
@@ -574,7 +578,9 @@ impl Live {
 
         // パイプの読み書きには締め切りがないので、スレッドに任せて、チャネルの `recv_timeout` で待つ。
         // 書き込みが詰まっても（子が読まない）、返事が来ないので要求の締め切りで気づき、子を kill する。
-        let (reply_tx, from_child) = mpsc::channel::<Incoming>();
+        // 上限つき: 採点の無い間は誰も読まないので、上限が無いと、枠を書き続ける子が親のメモリを使い切れる。
+        // 満杯なら読み取りのスレッドが止まり、子の書き込みはパイプで詰まる（次の要求で取り決めの外の枠に気づいて捨てる）
+        let (reply_tx, from_child) = mpsc::sync_channel::<Incoming>(REPLY_QUEUE_BOUND);
         let wake = reply_tx.clone();
         let reader = thread::Builder::new()
             .name(READER_THREAD_NAME.to_owned())
@@ -958,7 +964,8 @@ impl HostScorer {
             let wake = live.wake.clone();
             cancel.on_cancel(move || {
                 let _ = to_child.send(Request::Cancel { id }.encode());
-                let _ = wake.send(Incoming::Cancelled(id));
+                // 詰まらせない（満杯でも、待つ側は届いた物を読むたびに印を見る）
+                let _ = wake.try_send(Incoming::Cancelled(id));
             })
         };
         let until = Instant::now() + self.request_deadline;
@@ -968,6 +975,10 @@ impl HostScorer {
             let now = Instant::now();
             if now >= until {
                 break Err(Some(RecvError::Timeout));
+            }
+            // 起こす合図は受け口が満杯だと届かないので、印も見る
+            if cancel.is_cancelled() {
+                break Err(None);
             }
             match live.recv_any(until - now) {
                 Ok(Err(got)) if got == id => break Err(None),
