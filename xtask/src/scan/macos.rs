@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use ikari_resource::{ZENZ_SMALL_FILE_NAME, ZENZ_SMALL_SHA256};
 
-use super::{find_dev_strings, find_llama, find_probe};
+use super::{find_dev_lm, find_dev_strings, find_llama, find_probe};
 use crate::data::sha256::sha256_file;
 
 /// 版（ADR 0080 §7.3。`build.sh --edition` と同じ名前）
@@ -272,6 +272,11 @@ fn executable_problems(
         for word in find_probe(&bytes) {
             problems.push(format!(
                 "{file}: 測定ツールの印 `{word}` が入っています（tools/npu-probe は製品に入れない。ADR 0075 §4）"
+            ));
+        }
+        for word in find_dev_lm(&bytes) {
+            problems.push(format!(
+                "{file}: LM の開発用の口の印 `{word}` が入っています（ADR 0088 §5）"
             ));
         }
         if entry.name() != LM_HOST_NAME {

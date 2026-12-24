@@ -118,6 +118,13 @@ pub type LmReporter = Arc<dyn Fn() -> LmReport + Send + Sync>;
 pub type LmTimingReporter = Arc<dyn Fn() -> String + Send + Sync>;
 
 pub struct Setup {
+    /// 辞書番号（`WordId.dict`）と出どころ（"system" / "packs" / "user"）の対応
+    /// 出どころは "system" / "packs:<語彙集の id>" / "user"（ユーザー辞書は id を持たない）
+    pub dict_sources: Vec<(u8, String)>,
+    /// システム辞書のビルドを見分ける値（`Dictionary::dict_id`。system.dict の dict_id。取れない辞書は None）
+    pub system_dict_id: Option<u64>,
+    /// 文法の識別子（`Grammar::grammar_id`。連接表のビルドを見分ける）
+    pub grammar_id: u64,
     pub converter: Arc<Converter>,
     /// 構成の1行（レポートに出す）
     pub description: String,
@@ -218,6 +225,7 @@ pub fn build(
     // 語彙集と、`--user-dir` を明示したときのユーザー辞書を重ねる（一時ディレクトリにはユーザー辞書がない）
     let mut warnings = Vec::new();
     let explicit_user = opts.user_dir.as_ref().map(|p| UserDir::new(p.clone()));
+    let dict_for_ids = Arc::clone(&dict);
     let layered = layer_dictionaries(
         dict,
         &*grammar,
@@ -230,6 +238,10 @@ pub fn build(
     for w in &warnings {
         eprintln!("warning: {w}");
     }
+    let system_dict_id = dict_for_ids.dict_id();
+    let grammar_id = grammar.grammar_id();
+    let layered_packs = layered.packs.clone();
+    let layered_has_user_dict = layered.has_user_dict;
     let mut inputs = StackInputs::new(layered.dict, grammar);
     inputs.has_user_dict = layered.has_user_dict;
     inputs.default_vectors = opts.default_vectors.clone();
@@ -258,7 +270,18 @@ pub fn build(
         })
     });
     let ranker_name = set.as_str();
+    // `layer_dictionaries` の重ね順: システム辞書、語彙集（読めたものだけ）、ユーザー辞書
+    let mut dict_sources = vec![(0u8, "system".to_owned())];
+    for id in &layered_packs {
+        dict_sources.push((dict_sources.len() as u8, format!("packs:{id}")));
+    }
+    if layered_has_user_dict {
+        dict_sources.push((dict_sources.len() as u8, "user".to_owned()));
+    }
     Ok(Setup {
+        dict_sources,
+        system_dict_id,
+        grammar_id,
         converter: stack.converter,
         description: stack.meta.description,
         ranker_name: ranker_name.into(),

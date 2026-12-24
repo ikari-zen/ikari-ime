@@ -32,8 +32,40 @@ pub(crate) enum Command {
     Ops(OpsArgs),
     /// 再変換で推定した読みの一致率（既存のセットの表記と読みの組。ADR 0006 §7.1-5）
     Reading(ReadingArgs),
+    /// 強制アラインメント: 読みと正解の表記から、正解に一致するラティスの最良の経路と 1 位の内訳を JSON Lines で出す
+    Align(AlignArgs),
+    /// 書き戻しのキー（reading, surface, left_id, right_id, pos_id）をシステム辞書の行に解決し、JSON Lines で出す
+    ResolveKeys(ResolveKeysArgs),
     /// 打鍵の間隔と Space までの間を再生して、LM が付く率を測る（ADR 0065 §3.4。実時間で流れる）
     Replay(ReplayArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct AlignArgs {
+    #[command(flatten)]
+    pub(crate) engine: EngineArgs,
+    /// 入力の TSV（ヘッダ行あり。`#` 始まりはコメント）。列: id, left, reading, right, gold。
+    /// right は 1 段目のコストに効かないので読むだけで使わない
+    #[arg(long)]
+    pub(crate) tsv: PathBuf,
+    /// 辞書を作り直さずに、行ごとの総額（cost + penalty）を上書きして align する TSV（ヘッダ行あり）。
+    /// 列: reading, surface, left_id, right_id, pos_id, target_total。解決できない・曖昧・範囲外・除外済みは行番号つきで止める
+    #[arg(long)]
+    pub(crate) overrides: Option<PathBuf>,
+    /// 各行に `elapsed_ns`（`Converter::align` 1 回の壁時計。ナノ秒）、メタ行に `"timing": true` を足す。
+    /// elapsed は align 全体（ラティス構築・analyze・top1 の A*・gold と competitor の DP。gold がラティスにないときは通常変換がもう 1 回入る）の合計なので、status 別に集計する。
+    /// 壁時計なので最初の数件（mmap のページフォルト）は捨てる。並列は TSV を分けた複数プロセスで測る
+    #[arg(long)]
+    pub(crate) timing: bool,
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct ResolveKeysArgs {
+    #[command(flatten)]
+    pub(crate) engine: EngineArgs,
+    /// 入力の TSV（ヘッダ行あり。`#` 始まりはコメント）。列: reading, surface, left_id, right_id, pos_id
+    #[arg(long)]
+    pub(crate) tsv: PathBuf,
 }
 
 #[derive(clap::Args, Debug)]

@@ -233,7 +233,11 @@ build_rust() {
 
   if [[ "$WITH_LM" == 1 ]]; then
     log "cargo build: $LM_HOST_NAME (features: metal)"
-    (cd "$IKARI_ROOT" && CARGO_TARGET_DIR="$IKARI_ROOT/target/lm" cargo build --release --locked \
+    # llama.cpp の cpp-httplib は、Homebrew の OpenSSL が見つかると HTTPS 対応で組む。ikari は llama の HTTP を使わない
+    # （モデルは自分で読む）ので、OpenSSL を探させない。探させると、ランナーのイメージの更新で OpenSSL の版が変わったとき、
+    # CMake のキャッシュに残った古い絶対パスのせいで `OpenSSL::SSL` が作られず落ちる（2026-12-18 の PR #717 の CI）。
+    # `CMAKE_` で始まる環境変数は llama-cpp-sys-2 の build.rs が CMake に渡す。
+    (cd "$IKARI_ROOT" && CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE CARGO_TARGET_DIR="$IKARI_ROOT/target/lm" cargo build --release --locked \
       --target "$RUST_TARGET" -p ikari-lm --bin "$LM_HOST_NAME" --features metal)
     [[ -x "$LM_HOST_BUILT" ]] || die "$LM_HOST_BUILT がありません"
   fi

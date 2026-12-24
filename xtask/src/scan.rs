@@ -32,11 +32,20 @@ pub const DEV_STRINGS: &[&str] = &[
     "OutputDebugString",
     "ikari-tip: ",
     "--data-dir",
+    "IKARI_LM_TIMING_LOG",
 ];
 
 /// 製品に入れてはいけない測定ツール（`tools/npu-probe`。ADR 0075 §4）の印。crate の名前（ASCII と UTF-16LE）と、
 /// 測定ツールだけが読む OpenVINO の DLL の名前。製品の crate はこの crate に依存しない
 pub const PROBE_MARKS: &[&str] = &["ikari-npu-probe", "ikari_npu_probe", "openvino_c"];
+
+/// 製品に入れてはいけない、LM の開発用の口（ADR 0088 §5）の印。生の入力を受けない scorer の誤りの文と、
+/// 開発用の採点の crate の名前（大文字小文字を区別せず、`-`・`_` の形と型の名前をまとめて捕まえる）。
+/// 印に入れるのは crate の名前・型の名前・識別子の文字列だけ（数値や構造を推測できる語は入れない）
+pub const DEV_LM_MARKS: &[&str] = &["raw input is not supported", DEV_LM_CRATE_WORD];
+
+/// 開発用の非公開の採点の crate の名前の語（`Cargo.lock` の検査も使う。ADR 0088 §4 の 2）
+pub const DEV_LM_CRATE_WORD: &str = "susanoo";
 
 /// エンジンに入れてはいけない llama.cpp の印（C の関数名。`ikari-lm-host` には入る。エンジンと TIP の検査にだけ使う）
 const LLAMA_MARKS: &[&str] = &["llama_model_load", "ggml_backend"];
@@ -121,6 +130,12 @@ fn check_bytes(file: &Path, bytes: &[u8]) -> Vec<String> {
             file.display()
         ));
     }
+    for word in find_dev_lm(bytes) {
+        problems.push(format!(
+            "{}: LM の開発用の口の印 `{word}` が入っています（feature `dev-knobs` の外に出ています。ADR 0088 §5）",
+            file.display()
+        ));
+    }
     for word in find_llama(bytes) {
         problems.push(format!(
             "{}: llama.cpp の印 `{word}` が入っています（LM は別プロセスだけが持つ。ADR 0072 §5）",
@@ -178,6 +193,15 @@ pub fn find_probe(bytes: &[u8]) -> Vec<&'static str> {
         .iter()
         .copied()
         .filter(|word| contains(bytes, word.as_bytes()) || contains(bytes, &utf16le(word)))
+        .collect()
+}
+
+/// LM の開発用の口の印のうち、`bytes` に（ASCII か UTF-16LE で。ASCII の大文字小文字を区別せず）入っているもの
+pub fn find_dev_lm(bytes: &[u8]) -> Vec<&'static str> {
+    DEV_LM_MARKS
+        .iter()
+        .copied()
+        .filter(|word| find(bytes, word.as_bytes(), true) || find(bytes, &utf16le(word), true))
         .collect()
 }
 
@@ -303,6 +327,26 @@ mod tests {
         bytes.extend(utf16le("openvino_c.dll"));
         assert_eq!(find_probe(&bytes), ["ikari_npu_probe", "openvino_c"]);
         assert_eq!(check_bytes(Path::new("t.dll"), b"ikari-npu-probe").len(), 1);
+    }
+
+    #[test]
+    fn dev_lm_marks_are_found() {
+        assert!(find_dev_lm(b"MZ ikari-lm-host plain").is_empty());
+        let mut bytes = b"..Raw Input Is Not Supported..".to_vec();
+        bytes.extend(utf16le("ikari_SusaNoo_x"));
+        assert_eq!(
+            find_dev_lm(&bytes),
+            ["raw input is not supported", "susanoo"]
+        );
+        assert_eq!(check_bytes(Path::new("e.exe"), b"ikari-SUSANOO").len(), 1);
+    }
+
+    #[test]
+    fn timing_log_variable_is_a_dev_string() {
+        assert_eq!(
+            find_dev_strings(b"xx IKARI_LM_TIMING_LOG yy"),
+            ["IKARI_LM_TIMING_LOG"]
+        );
     }
 
     #[test]

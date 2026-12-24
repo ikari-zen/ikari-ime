@@ -962,3 +962,263 @@ fn idle_unload_is_longer_only_on_the_gpu_when_configured() {
     assert_eq!(idle_unload_for(&c, LmDevice::Cpu), cpu);
     assert_eq!(idle_unload_for(&c, LmDevice::Unknown), cpu);
 }
+
+/// 生の入力の中継の試験（ADR 0088 §7 の 3。`dev-knobs` だけ）
+#[cfg(feature = "dev-knobs")]
+mod raw_input {
+    use super::*;
+    use crate::scorer::{LmInput, NormalizedRaw, RAW_UNSUPPORTED};
+
+    const NOTE: &str = "calls=1";
+    const NORMALIZED_PREFIX: &str = "norm:";
+
+    #[derive(Default)]
+    struct RawState {
+        /// 呼ばれた口の順
+        events: Mutex<Vec<&'static str>>,
+        /// `normalize_raw` に渡された (左文脈, 読み)
+        normalize_args: Mutex<Vec<(String, String)>>,
+        /// `nll_raw` に渡された整えた入力
+        nll_inputs: Mutex<Vec<NormalizedRaw>>,
+        prompt_calls: AtomicUsize,
+        normalize_delay: Mutex<Duration>,
+        normalize_fails: AtomicBool,
+        /// 結果の長さを候補の数からずらす量（0 でずらさない）
+        extra_results: AtomicUsize,
+        table: Mutex<HashMap<String, f32>>,
+    }
+
+    struct RawScorer {
+        state: Arc<RawState>,
+    }
+
+    impl LmScorer for RawScorer {
+        fn nll(&mut self, _: &str, c: &[String], _: &CancelToken) -> Result<Vec<f32>, LmError> {
+            self.state.prompt_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0.0; c.len()])
+        }
+
+        fn normalize_raw(&mut self, left: &str, reading: &str) -> Result<NormalizedRaw, LmError> {
+            lock(&self.state.events).push("normalize_raw");
+            lock(&self.state.normalize_args).push((left.to_owned(), reading.to_owned()));
+            thread::sleep(*lock(&self.state.normalize_delay));
+            if self.state.normalize_fails.load(Ordering::SeqCst) {
+                return Err(LmError::Inference("normalize failed".to_owned()));
+            }
+            Ok(NormalizedRaw {
+                left_context: format!("{NORMALIZED_PREFIX}{left}"),
+                reading: format!("{NORMALIZED_PREFIX}{reading}"),
+            })
+        }
+
+        fn nll_raw(
+            &mut self,
+            input: &NormalizedRaw,
+            c: &[String],
+            _: &CancelToken,
+        ) -> Result<Vec<f32>, LmError> {
+            lock(&self.state.events).push("nll_raw");
+            lock(&self.state.nll_inputs).push(input.clone());
+            let table = lock(&self.state.table);
+            let mut v: Vec<f32> = c
+                .iter()
+                .map(|s| table.get(s).copied().unwrap_or(10.0))
+                .collect();
+            v.extend(std::iter::repeat_n(
+                0.0,
+                self.state.extra_results.load(Ordering::SeqCst),
+            ));
+            Ok(v)
+        }
+
+        fn call_note(&self) -> Option<String> {
+            lock(&self.state.events).push("call_note");
+            Some(NOTE.to_owned())
+        }
+    }
+
+    fn raw_loader(state: &Arc<RawState>) -> LmLoader {
+        let state = Arc::clone(state);
+        Arc::new(move || {
+            Ok(Box::new(RawScorer {
+                state: Arc::clone(&state),
+            }))
+        })
+    }
+
+    fn raw_state(nlls: &[(&str, f32)]) -> Arc<RawState> {
+        let s = Arc::new(RawState::default());
+        let mut t = lock(&s.table);
+        for (k, v) in nlls {
+            t.insert((*k).to_owned(), *v);
+        }
+        drop(t);
+        s
+    }
+
+    fn raw_ranker(state: &Arc<RawState>) -> ZenzRanker {
+        ZenzRanker::with_input(raw_loader(state), cfg(5_000, 60_000), LmInput::Raw)
+    }
+
+    const LEFT: &str = "左の文脈です";
+    const READING: &str = "きかん";
+
+    fn two_cands() -> Vec<Candidate> {
+        vec![dict_cand("期間", 5000), dict_cand("機関", 5100)]
+    }
+
+    #[test]
+    fn raw_input_skips_the_prompt_and_calls_the_three_ports_in_order() {
+        let state = raw_state(&[("期間", 5.0), ("機関", 1.0)]);
+        let r = raw_ranker(&state);
+        let fx = Fixture::new();
+        let ctx = Context::new().with_left_text(LEFT);
+        let mut cands = two_cands();
+        fx.rank(&r, &ctx, READING, &mut cands);
+
+        assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0, "no prompt");
+        assert_eq!(
+            *lock(&state.events),
+            vec!["normalize_raw", "nll_raw", "call_note"]
+        );
+        // 左文脈と読みは、そのまま scorer へ渡る
+        assert_eq!(
+            *lock(&state.normalize_args),
+            vec![(LEFT.to_owned(), READING.to_owned())]
+        );
+        // 整えた値が、採点の口へ渡る
+        assert_eq!(
+            *lock(&state.nll_inputs),
+            vec![NormalizedRaw {
+                left_context: format!("{NORMALIZED_PREFIX}{LEFT}"),
+                reading: format!("{NORMALIZED_PREFIX}{READING}"),
+            }]
+        );
+        // NLL の低い「機関」が上がる（並べ替えにだけ使う）
+        let s = scores(&cands);
+        assert_eq!(s[0].0, "期間");
+        assert!(s[0].1 > 5000, "the worse candidate gets a penalty: {s:?}");
+        assert_eq!(s[1].1, 5100, "the best candidate is not changed: {s:?}");
+    }
+
+    #[test]
+    fn normalizing_is_outside_the_inference_clock() {
+        let state = raw_state(&[("期間", 1.0), ("機関", 2.0)]);
+        let normalize_delay = ikari_testtime::ms(300);
+        *lock(&state.normalize_delay) = normalize_delay;
+        let r = raw_ranker(&state);
+        let fx = Fixture::new();
+        let ctx = Context::new().with_left_text(LEFT);
+        let mut cands = two_cands();
+        fx.rank(&r, &ctx, READING, &mut cands);
+
+        let t = r.timings();
+        assert_eq!(t.inference.len(), 1);
+        assert!(
+            t.inference[0] < normalize_delay,
+            "normalize time must not be counted: {:?}",
+            t.inference
+        );
+    }
+
+    #[test]
+    fn a_result_of_the_wrong_length_is_discarded() {
+        let state = raw_state(&[("期間", 5.0), ("機関", 1.0)]);
+        state.extra_results.store(1, Ordering::SeqCst);
+        let r = raw_ranker(&state);
+        let fx = Fixture::new();
+        let ctx = Context::new().with_left_text(LEFT);
+        let mut cands = two_cands();
+        fx.rank(&r, &ctx, READING, &mut cands);
+
+        assert_eq!(
+            scores(&cands),
+            vec![("期間".to_owned(), 5000), ("機関".to_owned(), 5100)]
+        );
+        let s = r.stats();
+        assert_eq!(s.inference_errors, 1);
+        assert_eq!(s.completed, 0);
+    }
+
+    #[test]
+    fn a_normalize_error_keeps_the_dictionary_order() {
+        let state = raw_state(&[("期間", 5.0), ("機関", 1.0)]);
+        state.normalize_fails.store(true, Ordering::SeqCst);
+        let r = raw_ranker(&state);
+        let fx = Fixture::new();
+        let ctx = Context::new().with_left_text(LEFT);
+        let mut cands = two_cands();
+        fx.rank(&r, &ctx, READING, &mut cands);
+
+        assert_eq!(
+            scores(&cands),
+            vec![("期間".to_owned(), 5000), ("機関".to_owned(), 5100)]
+        );
+        assert_eq!(r.stats().inference_errors, 1);
+        assert_eq!(*lock(&state.events), vec!["normalize_raw"]);
+        assert!(lock(&state.nll_inputs).is_empty());
+    }
+
+    #[test]
+    fn a_scorer_without_raw_input_falls_back_to_the_dictionary_order() {
+        let state = mock(&[("期間", 5.0), ("機関", 1.0)]);
+        let r = ZenzRanker::with_input(loader(&state), cfg(5_000, 60_000), LmInput::Raw);
+        let fx = Fixture::new();
+        let ctx = Context::new().with_left_text(LEFT);
+        let mut cands = two_cands();
+        fx.rank(&r, &ctx, READING, &mut cands);
+
+        assert_eq!(
+            scores(&cands),
+            vec![("期間".to_owned(), 5000), ("機関".to_owned(), 5100)]
+        );
+        assert_eq!(r.stats().inference_errors, 1);
+        assert_eq!(state.calls.load(Ordering::SeqCst), 0, "prompt is not used");
+        // 誤りの文は、印の文と同じ
+        let mut s = MockScorer { state };
+        assert!(
+            s.normalize_raw("", "")
+                .unwrap_err()
+                .to_string()
+                .contains(RAW_UNSUPPORTED)
+        );
+    }
+
+    #[test]
+    fn the_ranker_records_only_the_note_the_scorer_returned() {
+        let state = raw_state(&[("期間", 5.0), ("機関", 1.0)]);
+        let r = raw_ranker(&state);
+        assert_eq!(r.last_call_note(), None);
+        let fx = Fixture::new();
+        let ctx = Context::new().with_left_text(LEFT);
+        let mut cands = two_cands();
+        fx.rank(&r, &ctx, READING, &mut cands);
+
+        let note = r.last_call_note().expect("note recorded");
+        assert_eq!(note, NOTE);
+        assert!(!note.contains(LEFT) && !note.contains(READING));
+    }
+
+    #[test]
+    fn the_default_input_keeps_using_the_prompt() {
+        let state = mock(&[("期間", 5.0), ("機関", 1.0)]);
+        let r = ZenzRanker::with_input(loader(&state), cfg(5_000, 60_000), LmInput::Prompt);
+        let fx = Fixture::new();
+        let ctx = Context::new().with_left_text(LEFT);
+        let mut cands = two_cands();
+        fx.rank(&r, &ctx, READING, &mut cands);
+
+        assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(r.last_call_note(), None);
+    }
+
+    #[test]
+    fn warm_up_in_raw_mode_uses_the_raw_ports() {
+        let state = raw_state(&[]);
+        let r = raw_ranker(&state);
+        r.warm_up();
+        assert_eq!(r.stats().warm_ups, 1);
+        assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(lock(&state.events).first(), Some(&"normalize_raw"));
+    }
+}

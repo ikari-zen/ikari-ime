@@ -42,6 +42,8 @@ use ikari_core::{
 
 mod assemble;
 mod lm;
+#[cfg(feature = "dev-knobs")]
+pub use lm::parts_from_scorer;
 mod load;
 #[cfg(test)]
 mod tests;

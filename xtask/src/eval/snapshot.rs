@@ -62,7 +62,7 @@ const SCENARIOS: [&str; 7] = [
     "it-pack",
 ];
 const CHIVE_TXT: &str = "data/raw/chive/chive-1.3-mc90/chive-1.3-mc90.txt";
-const SUDACHI_DIR: &str = "data/raw/sudachi-20260723";
+const SUDACHI_DIR: &str = "data/raw/sudachi-20261015";
 const CHIVE_POLICY: &str = "dict-builder/policy/chive.tsv";
 /// `cut -f` の指定（id kind context reading expected top1 rank）
 const CASE_COLUMNS: usize = 7;
@@ -95,6 +95,35 @@ const FULL_SETS: [(&str, &str); 12] = [
     ("issue185-full", "eval/sets/issue185.tsv"),
 ];
 
+/// 上の構成のどれにも入っていない評価セット（`eval/sets/*.tsv` の残り）。名前は `<セット名>`。
+/// `<セット名>-full`（既定の ranker）と、参考の `<セット名>-cost`（`--ranker cost`）で流す。
+/// セットを足したらここにも足す（テスト `every_set_file_is_covered` が見張る）
+const OTHER_SETS: [&str; 24] = [
+    "abr-towns",
+    "address-chain",
+    "adverb-verbs",
+    "animal-kanji",
+    "brand-katakana",
+    "english-first",
+    "era",
+    "funhen",
+    "issue119",
+    "issue135-watch",
+    "issue135",
+    "issue210",
+    "issue89",
+    "issue90",
+    "issue91",
+    "kana-rescue",
+    "katakana-like",
+    "place-names",
+    "postal",
+    "rightctx",
+    "small-kana",
+    "unicode",
+    "webwords",
+    "weekday",
+];
 /// 左文脈の持ち越し（ADR 0046）の派生セット（C1〜C5 と手書きの carry-chat）。`ranker` は full。
 /// `--carry-fill 0`（既定）と、足す設定（`CARRY_ON_ARGS`）の両方で流す
 const CARRY_SETS: [(&str, &str); 6] = [
@@ -213,7 +242,7 @@ fn head_commit(root: &Path) -> Result<String, Failure> {
 }
 
 fn now(format: &str) -> String {
-    jiff::Zoned::now().strftime(format).to_string()
+    jiff::ZonedDateTime::now().strftime(format).to_string()
 }
 
 impl Snapshot {
@@ -767,6 +796,12 @@ impl Snapshot {
             on.extend(CARRY_ON_ARGS);
             self.run_eval(&format!("{name}-fill"), "full", false, &on)?;
         }
+        // 3o. 上のどれにも入っていない残りのセット（セットの追加で見落とさないため。全 `eval/sets/*.tsv`）
+        for set in OTHER_SETS {
+            let path = format!("eval/sets/{set}.tsv");
+            self.run_eval(&format!("{set}-full"), "full", false, &["--set", &path])?;
+            self.run_eval(&format!("{set}-cost"), "cost", false, &["--set", &path])?;
+        }
         // 3c. segments（文節の区切り。ケース別の --out-cases がないので、レポートを比べる）
         let mut seg = vec!["segments".to_owned()];
         seg.extend(self.base_args("full"));
@@ -979,14 +1014,13 @@ impl Snapshot {
         for name in &names {
             self.compare_cases(name, base, &other);
         }
-        // 基準にない構成が今回にだけあるのは、構成が違うということ
+        // 基準にない構成（基準を取ったあとに足した構成）は比べようがないので、失敗にしない
         for name in other_summary.lines().filter_map(|l| l.split('\t').next()) {
             if !base_summary
                 .lines()
                 .any(|l| l.split('\t').next() == Some(name))
             {
-                println!("  {name:<28} 基準にない構成");
-                self.note_fail();
+                println!("  {name:<28} 基準になし（比較しない）");
             }
         }
 
@@ -1362,5 +1396,37 @@ mod tests {
         let names: Vec<&str> = FULL_SETS.iter().map(|(name, _)| *name).collect();
         assert_eq!(names.first(), Some(&"context-compound-full"));
         assert_eq!(names.last(), Some(&"issue185-full"));
+    }
+
+    /// `eval/sets/*.tsv` のすべてが、構成のどれかに入っている（セットを足して構成を足し忘れたら落ちる）
+    #[test]
+    fn every_set_file_is_covered() {
+        let mut covered: Vec<String> = [
+            SET_HOMOPHONES,
+            SET_EXT,
+            SET_HIRAGANA,
+            SET_KATAKANA,
+            SET_VERBS,
+        ]
+        .iter()
+        .chain(FULL_SETS.iter().map(|(_, path)| path))
+        .chain(CARRY_SETS.iter().map(|(_, path)| path))
+        .map(|path| path.to_string())
+        .collect();
+        covered.extend(OTHER_SETS.iter().map(|set| format!("eval/sets/{set}.tsv")));
+        // segments は別の形式（区切りのレポート）で流す
+        covered.push(SET_SEGMENTS.to_owned());
+        covered.sort();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval/sets");
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .expect("eval/sets を読めない")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tsv"))
+            .map(|name| format!("eval/sets/{name}"))
+            .collect();
+        files.sort();
+        covered.dedup();
+        assert_eq!(files, covered);
     }
 }
