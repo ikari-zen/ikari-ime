@@ -34,5 +34,5 @@ lm-vulkan = ["lm", "ikari-stack/lm-vulkan"]
 replay-dev = ["ikari-engine/dev-knobs"]
 
 [dev-dependencies]
-ikari-dict-builder.workspace = true
+ikari-dict-builder = { workspace = true, features = ["dev-knobs"] }
 tempfile.workspace = true

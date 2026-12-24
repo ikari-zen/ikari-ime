@@ -20,13 +20,13 @@
       ]
     },
     {
-      "name": "second space shows the list without moving the selection",
+      "name": "second space shows the list and moves to the second candidate",
       "from": "ConfidentConversionTests.swift ConfidentConversionTests.secondSpaceShowsTheListWithoutMovingTheSelection",
       "steps": [
         {"type_text": "hinsi"},
         {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}], "engine": [{"type": "convert", "reading": "ひんし", "context": {"available": true, "left": "これは", "right": ""}, "page_size": 9, "timeout_ms": 70}]},
-        {"press": "space", "expect": [{"type": "show_candidates", "candidates": [{"surface": "品詞", "annotation": "ひんし(品詞)"}, {"surface": "瀕死", "annotation": "ひんし(瀕死)"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "annotation": "ひんし(品詞)", "reserved_rows": 9}], "engine": []},
-        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "品詞", "annotation": "ひんし(品詞)"}, {"surface": "瀕死", "annotation": "ひんし(瀕死)"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 1, "annotation": "ひんし(瀕死)", "reserved_rows": 9}], "engine": []}
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "品詞", "annotation": "ひんし(品詞)"}, {"surface": "瀕死", "annotation": "ひんし(瀕死)"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 1, "annotation": "ひんし(瀕死)", "reserved_rows": 9}], "engine": []},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "ひんし", "highlighted_length": 3}, {"type": "move_selection", "candidates": [{"surface": "品詞", "annotation": "ひんし(品詞)"}, {"surface": "瀕死", "annotation": "ひんし(瀕死)"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 2, "reserved_rows": 9}], "engine": []}
       ]
     },
     {

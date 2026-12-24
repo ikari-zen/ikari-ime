@@ -451,6 +451,10 @@ jobs:
           xcodebuild -version
           cmake --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          # llama.cpp の CMake のキャッシュ（target/lm）に、古いイメージの OpenSSL の絶対パスが残って落ちた（2026-12-18）。
+          # macos/scripts/build.sh で OpenSSL を探さないようにしたので、古いキャッシュを捨てる。以後は変えなくてよい
+          prefix-key: v1-macos-no-openssl
       # XCFramework（swift test が使う）だけ作る。アプリの組み立てと署名はしない。
       # check.sh --swift-only は XCFramework の鮮度も検査する（#154）。
       - name: XCFramework をビルドする

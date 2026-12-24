@@ -7,6 +7,12 @@
 #   snapshot.sh --compare <基準のディレクトリ> [<出力ディレクトリ>]
 #   <出力ディレクトリ> が取得済み（COMPLETE がある）なら、取り直さずに比べるだけ。
 #
+# 流す構成（LM なし・学習なし。--lm のときは LM ありの構成も足す）:
+#   homophones / ext / hiragana / katakana-suffix など、名前をつけた構成と、辞書の次の評価セット、左文脈の持ち越しの派生セット、
+#   segments に加えて、それらに入らない残りの `eval/sets/*.tsv` のすべて（segments 以外）を、`<セット名>-full`（--ranker full）と
+#   参考の `<セット名>-cost`（--ranker cost）で流す。セットを足したら xtask/src/eval/snapshot.rs の OTHER_SETS にも足す
+#   （テスト every_set_file_is_covered が見張る）。--compare で基準にない構成は「基準になし（比較しない）」と表示するだけで、失敗にしない。
+#
 # 内容（出力ディレクトリの中）:
 #   meta.env             コミット、日付、構成、使ったバイナリ
 #   dict.sha256          辞書（data/build/dict）の各ファイルの sha256

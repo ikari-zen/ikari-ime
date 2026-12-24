@@ -53,7 +53,7 @@ fn is_han(c: char) -> bool {
 /// 漢字を含む表記が、読み（lattice の部分文字列。ひらがなに正規化済み）にない小書き母音かなを足しているか。
 /// 「め」に対する「目ぇ」。入力していない文字を足す候補は出さない（ADR 0027、#217）。
 /// 読みに小書き仮名があれば（「わりぃ」→「悪ぃ」）対象外。「めぇ」は「目」+「ぇ」の経路で出る。
-fn adds_uninput_small_kana(surface: &str, reading: &str) -> bool {
+pub(super) fn adds_uninput_small_kana(surface: &str, reading: &str) -> bool {
     surface.chars().any(is_han)
         && SMALL_VOWEL_KANA.iter().any(|&(hira, kata)| {
             surface.contains([hira, kata]) && !reading.contains(hira) && !reading.contains(kata)

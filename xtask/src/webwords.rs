@@ -804,7 +804,7 @@ mod tests {
             inputs: &inputs,
             lex: &lex,
             date: "20261001",
-            sudachi: "20260723",
+            sudachi: "20261015",
             articles: 930000,
             out: Path::new("o.tsv"),
             report: Path::new("r.md"),
@@ -824,7 +824,7 @@ mod tests {
         assert_eq!(at("--source"), "jawiki-20261001");
         assert_eq!(at("--sha256"), sha256_hex(b"aabb"));
         assert_eq!(at("--articles"), "930000");
-        assert_eq!(at("--sudachi"), "20260723");
+        assert_eq!(at("--sudachi"), "20261015");
         assert_eq!(at("--lex"), "small.csv");
     }
 

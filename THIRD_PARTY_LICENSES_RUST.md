@@ -1587,8 +1587,8 @@ DEALINGS IN THE SOFTWARE.
 ## MIT（4 個）
 
 - fst 0.4.7（https://github.com/BurntSushi/fst）
-- jiff 0.2.46（https://github.com/BurntSushi/jiff）
-- jiff-core 0.1.8（https://github.com/BurntSushi/jiff）
+- jiff 1.1.1（https://github.com/BurntSushi/jiff）
+- jiff-core 1.1.1（https://github.com/BurntSushi/jiff）
 - memchr 2.8.3（https://github.com/BurntSushi/memchr）
 
 ````text

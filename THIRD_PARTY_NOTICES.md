@@ -8,9 +8,9 @@
 
 - **ライセンス**: Apache License 2.0
 - **著作権**: Copyright (c) 2017-2023 Works Applications Co., Ltd.
-- **説明**: 日本語形態素解析器Sudachi用の辞書。このプロジェクトでは、バージョン 20260723 のSmall Lex、Core Lex、NotCore Lex（Full。ADR 0012）を使用しています。
+- **説明**: 日本語形態素解析器Sudachi用の辞書。このプロジェクトでは、バージョン 20261015 のSmall Lex、Core Lex、NotCore Lex（Full。ADR 0012）を使用しています。
 - **出典**: http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw/
-- **使用方法**: リポジトリには元データ（`small_lex.csv`、`core_lex.csv`、`notcore_lex.csv`、`matrix.def`）およびビルド済み辞書を含めません。開発時は `scripts/fetch-data.sh` で `data/raw/sudachi-20260723/` に配置し、`dict-builder` で `grammar.bin` と `system.dict` を生成します。ビルド済み配布物（通常版・オフライン版。ADR 0080。パッケージ組み込みと版分けの UI はレーン 3〜6 未実装のため詳細は**未定**）では、ビルド済みの `grammar.bin` と `system.dict` をアプリ内の同梱場所（そばに `NOTICE.txt` と `licenses/` を配置。元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）に同梱する方針です。なお `system.dict` は Wikipedia 日本語版由来の一覧（`webwords`、CC BY-SA 4.0）を組み込んでいるため、`system.dict` ファイル単体は CC BY-SA 4.0（および SudachiDict・chiVe・ABR の各表示）に従います（ikari-ime 本体 Apache License 2.0 とは別ファイルであり、本体には及びません）。
+- **使用方法**: リポジトリには元データ（`small_lex.csv`、`core_lex.csv`、`notcore_lex.csv`、`matrix.def`）およびビルド済み辞書を含めません。開発時は `scripts/fetch-data.sh` で `data/raw/sudachi-20261015/` に配置し、`dict-builder` で `grammar.bin` と `system.dict` を生成します。ビルド済み配布物（通常版・オフライン版。ADR 0080。パッケージ組み込みと版分けの UI はレーン 3〜6 未実装のため詳細は**未定**）では、ビルド済みの `grammar.bin` と `system.dict` をアプリ内の同梱場所（そばに `NOTICE.txt` と `licenses/` を配置。元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）に同梱する方針です。なお `system.dict` は Wikipedia 日本語版由来の一覧（`webwords`、CC BY-SA 4.0）を組み込んでいるため、`system.dict` ファイル単体は CC BY-SA 4.0（および SudachiDict・chiVe・ABR の各表示）に従います（ikari-ime 本体 Apache License 2.0 とは別ファイルであり、本体には及びません）。
 
 詳細は [testdata/sudachi-mini/README.md](testdata/sudachi-mini/README.md) をご覧ください。
 
@@ -175,7 +175,7 @@ limitations under the License.
 ### Wikipedia 日本語版（外来語の語と出現頻度の一覧）
 
 - **ライセンス**: クリエイティブ・コモンズ 表示-継承 4.0 国際（CC BY-SA 4.0）。https://creativecommons.org/licenses/by-sa/4.0/deed.ja
-- **出典**: ウィキペディア日本語版（https://ja.wikipedia.org/ ）の執筆者。データベースダンプ jawiki-20261101（pages-articles、page、redirect、page_props、categorylinks、linktarget。https://dumps.wikimedia.org/jawiki/20261101/ ）。各記事の執筆者は、各記事の履歴を参照
+- **出典**: ウィキペディア日本語版（https://ja.wikipedia.org/ ）の執筆者。データベースダンプ jawiki-20261201（pages-articles、page、redirect、page_props、categorylinks、linktarget。https://dumps.wikimedia.org/jawiki/20261201/ ）。各記事の執筆者は、各記事の履歴を参照
 - **加工**: ikari-ime が、上のダンプの記事の本文から片仮名の連なりを取り出し、語ごとの出現回数と出現した記事の数を数え、記事の有無とカテゴリから普通名詞と固有名詞（人名・地名・一般）の別を付け、辞書にある語と迷う語を除いた一覧（`webwords-<日付>.tsv`）を作成した。一覧が含むのは、語（表記）、出現回数、記事の数、区分だけである。記事の本文、文、記事の名前、カテゴリの名前は含まない
 - **使用方法**: 一覧は ikari-ime の GitHub の Release に、CC BY-SA 4.0 の表示つきで置く。`scripts/fetch-data.sh --only webwords` で `data/raw/webwords/` に置き、dict-builder の `webwords lex` が辞書（`system.dict`）に語を加える。ビルド済み配布物（ADR 0080。レーン 4〜6 未実装のため詳細は**未定**）では、この一覧を組み込んだビルド済み `system.dict` を同梱し、`system.dict` ファイル単体を CC BY-SA 4.0 として表示する（ikari-ime 本体のコードは Apache-2.0 のまま独立）。Wikipedia の本文は含めない
 
