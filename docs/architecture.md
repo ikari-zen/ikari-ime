@@ -3,7 +3,7 @@
 ikari-ime の今の構成を 1 か所にまとめた地図。判断の理由は書かない（ADR へのリンクにする）。
 構成を変えたコミットで一緒に直すこと。要件は [spec](ikari-ime_spec.md)、日付つきの判断の記録は [ADR の索引](adr/README.md)。
 
-状態（2026-11-14 に直した）: macOS 版は、入力メニュー、設定アプリ「ikari 設定」、ユーザー辞書と学習の管理（[ADR 0005](adr/0005-macos-settings-and-indicator.md)）。独自のモード表示は持たない（ADR 0005 §15.2）。英語のモード（打鍵を素通しにする）は B44 で足した（[ADR 0026](adr/0026-english-mode-and-key-stats.md)。下の「入力モードと入力ソース」）。殻の判断は Rust の `shell-core` に移した（[ADR 0041](adr/0041-shell-state-machine-in-rust.md)）。Windows は `pipe`・`windows/engine-host`・`windows/tip`（TIP の DLL）まで作ってあり、実機（VM）で確かめている途中（下の 2.1）。候補窓（`windows/candidate`、`windows/candidate-ui`）、設定画面（`windows/settings`、`windows/settings-ui`）、取得の部品（`fetch`、`ikari-data`）、インストーラ補助（`windows/installer/helper`）も実装がある。
+状態（2026-11-14 に直した。下の「依存の向き」は 2026-12-25 に Cargo.toml と照らし直した）: macOS 版は、入力メニュー、設定アプリ「ikari 設定」、ユーザー辞書と学習の管理（[ADR 0005](adr/0005-macos-settings-and-indicator.md)）。独自のモード表示は持たない（ADR 0005 §15.2）。英語のモード（打鍵を素通しにする）は B44 で足した（[ADR 0026](adr/0026-english-mode-and-key-stats.md)。下の「入力モードと入力ソース」）。殻の判断は Rust の `shell-core` に移した（[ADR 0041](adr/0041-shell-state-machine-in-rust.md)）。Windows は `pipe`・`windows/engine-host`・`windows/tip`（TIP の DLL）まで作ってあり、実機（VM）で確かめている途中（下の 2.1）。候補窓（`windows/candidate`、`windows/candidate-ui`）、設定画面（`windows/settings`、`windows/settings-ui`）、取得の部品（`fetch`、`ikari-data`）、インストーラ補助（`windows/installer/helper`）も実装がある。
 
 ## 1. crate（Rust、workspace）
 
@@ -55,6 +55,9 @@ shell-core, pipe, proto ← windows/candidate（windows/tip も使う）
 textfile ← core, dict-builder, engine, import, shell-core, xtask
 runmark ← engine, shell-core, shell-ffi
 resource ← engine, lm, shell-core, fetch, windows/settings, windows/installer/helper
+core ← fetch（データの置き場所の決め方）
+windows/sandbox ← lm, fetch, windows/settings（子の絞った起動。LM の子の起動と取得の子の起動）
+pipe ← fetch（自分の整合性の判定）
 testtime（dev のみ）← pipe, engine, lm, windows/tip, windows/engine-host
 ```
 
