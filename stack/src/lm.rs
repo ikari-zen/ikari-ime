@@ -283,6 +283,10 @@ impl LmHandle for LmWorkerHandle {
         self.host.as_ref().is_some_and(|h| h.model_unavailable())
     }
 
+    fn gave_up(&self) -> bool {
+        self.host.as_ref().is_some_and(|h| h.gave_up())
+    }
+
     fn reset_health(&self) {
         if let Some(host) = &self.host {
             host.reset();
