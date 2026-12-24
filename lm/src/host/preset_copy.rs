@@ -11,8 +11,11 @@
 //! 4. `ikari-models/` の下の、今の ID でない物（前のモデルの写し、残った一時の名前）を消す。消したらコンパイルの結果も消す。
 //! 5. どれかで失敗したら `Err`（檻役は子を起こさず `model-unavailable` を返す）。
 //!
-//! macOS のビルド番号が変わったときの古いコンパイルの結果の削除（§7.3 の 2）は、OS の更新のあとの形を S5 で確かめてから
-//! 入れる（案のまま。ここでは持たない）。誤りの文は固定の語（パスを含めない。NFR-19）。
+//! 6. コンパイルの結果の置き場の下の、今の macOS のビルド番号（`sysctl kern.osversion`）でないフォルダを消す（§7.3 の 2。
+//!    OS を更新したあとの古い結果）。名前がビルド番号の形（[`looks_like_os_build`]）に合わない物は触らない（形は Apple の
+//!    内部で、変わりうる。S5 で OS の更新のあとの形を確かめる）。消せなくても子は起こす（片づけなので）。
+//!
+//! 誤りの文は固定の語（パスを含めない。NFR-19）。
 
 use std::fs;
 use std::io;
@@ -175,7 +178,75 @@ pub fn prepare(bundle_models: &Path, data: &Path, spec: &ModelSpec) -> Result<Pr
         }
         prepared.cache_cleared = true;
     }
+    if let (Some(cache), Some(build)) = (compile_cache_dir(data), current_os_build()) {
+        let _ = prune_old_os_builds(&cache, &build);
+    }
     Ok(prepared)
+}
+
+/// macOS のビルド番号の形か（例 `25C56`、`27D5038e`: 数字 2 桁、英大文字 1 つ、数字 1〜5 桁、英小文字 0〜1 つ）
+pub fn looks_like_os_build(name: &str) -> bool {
+    let b = name.as_bytes();
+    if b.len() < 4 || !b[0].is_ascii_digit() || !b[1].is_ascii_digit() || !b[2].is_ascii_uppercase()
+    {
+        return false;
+    }
+    let rest = &b[3..];
+    let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+    let tail = &rest[digits..];
+    (1..=5).contains(&digits)
+        && (tail.is_empty() || (tail.len() == 1 && tail[0].is_ascii_lowercase()))
+}
+
+/// `cache` の下の、ビルド番号の形で `current` でないフォルダを消す。消した数を返す
+pub fn prune_old_os_builds(cache: &Path, current: &str) -> io::Result<usize> {
+    let entries = match fs::read_dir(cache) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name == current || !looks_like_os_build(name) || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        fs::remove_dir_all(entry.path())?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+/// 今の macOS のビルド番号（`kern.osversion`）。取れない・形が違うときは None（消さない）
+fn current_os_build() -> Option<String> {
+    #[cfg(target_vendor = "apple")]
+    {
+        let mut buf = [0u8; 64];
+        let mut len = buf.len();
+        // SAFETY: 名前は NUL 終端の定数、buf と len は有効で、len は buf の大きさ
+        let rc = unsafe {
+            libc::sysctlbyname(
+                c"kern.osversion".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        let text = std::str::from_utf8(buf.get(..len)?)
+            .ok()?
+            .trim_end_matches('\0');
+        looks_like_os_build(text).then(|| text.to_owned())
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    None
 }
 
 /// 束の元を一時の場所に写し、写した物を照らす（束の取り違えも、書き損じもここで見つかる）
@@ -382,5 +453,50 @@ mod tests {
             Path::new("/h/Library/Containers/io.example.cage/Data/Library/Caches/io.example.cage")
                 .join(COMPILE_CACHE_DIR)
         );
+    }
+
+    #[test]
+    fn os_build_names_are_told_apart() {
+        for ok in ["25C56", "24G84", "27D5038e", "25A354"] {
+            assert!(looks_like_os_build(ok), "{ok}");
+        }
+        for ng in [
+            "",
+            "25",
+            "25C",
+            "c25C56",
+            "25c56",
+            "25C123456",
+            "25C56ab",
+            "25C56E",
+            "tmp",
+        ] {
+            assert!(!looks_like_os_build(ng), "{ng}");
+        }
+    }
+
+    #[test]
+    fn only_old_os_build_folders_are_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join(COMPILE_CACHE_DIR);
+        for name in ["25C56", "27D5038e", "unknown-shape"] {
+            fs::create_dir_all(cache.join(name).join("x")).unwrap();
+        }
+        fs::write(cache.join("24G84"), b"a file, not a folder").unwrap();
+        assert_eq!(prune_old_os_builds(&cache, "27D5038e").unwrap(), 1);
+        assert!(!cache.join("25C56").exists());
+        assert!(cache.join("27D5038e").exists());
+        assert!(cache.join("unknown-shape").exists());
+        assert!(cache.join("24G84").exists());
+        assert_eq!(
+            prune_old_os_builds(&dir.path().join("none"), "27D5038e").unwrap(),
+            0
+        );
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn the_current_os_build_is_read() {
+        assert!(current_os_build().is_some());
     }
 }
