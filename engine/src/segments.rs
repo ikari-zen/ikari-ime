@@ -165,6 +165,8 @@ struct SegList {
     candidates: Vec<Candidate>,
     next_chunk: usize,
     exhausted: bool,
+    /// 先読みがこの列を LM つきで作ったか（`Convert` の返事の文節 0 の `lm_applied`）
+    lm_applied: bool,
 }
 
 /// 殻へ返した変換 1 つ（`conversion_id` の中身）。ロックの中で使う。
@@ -242,6 +244,11 @@ impl SegEntry {
         self.seg.remove(first, count).map_err(fail_of)?;
         self.lists.drain(first..first + count);
         Ok(())
+    }
+
+    /// 文節 `seg` の列を、先読みが LM つきで作ったか
+    pub fn list_lm_applied(&self, seg: usize) -> bool {
+        self.lists.get(seg).is_some_and(|l| l.lm_applied)
     }
 
     /// 文節 `seg` の列をまだ作り始めていないか
@@ -676,12 +683,15 @@ impl crate::Inner {
             let left = vec![ikari_core::SegmentChoice::Candidate(0); seg];
             let deadline = Instant::now() + self.lm_budget.max;
             let unmade = entry.is_unmade(seg);
+            let before = self.lm_stats();
             let built = entry.segment_page(seg, 0, job.page_size, &left, Some(deadline));
             job.ctl.building.store(NOT_BUILDING, Ordering::Release);
             // 作っている途中で止められた列は、LM なしの順のことがある。ここで作り始めた（まだ誰にも返して
             // いない）ものは捨てて、次に開くときか、出し直した先読みで作り直す
             if unmade && job.ctl.is_cancelled() {
                 entry.discard_list(seg);
+            } else if unmade && let Some(list) = entry.lists.get_mut(seg) {
+                list.lm_applied = self.lm_applied_since(before);
             }
             if built.is_err() {
                 return;

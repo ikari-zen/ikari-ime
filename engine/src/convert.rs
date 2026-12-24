@@ -418,10 +418,16 @@ impl Inner {
         let layout = {
             let layout = entry.layout().clone();
             // 1 文節なら、文節 0 の列は読み全体の列そのもの（ADR 0006 §2.3）
-            let (page0, page0_next) = if layout.spans.len() == 1 {
-                (candidates.clone(), has_next)
+            let (page0, page0_next, page0_lm) = if layout.spans.len() == 1 {
+                (candidates.clone(), has_next, lm_applied)
             } else {
-                entry.segment_page(0, 0, page_size, &[], Some(Instant::now()))?
+                // 文節 0 の列は読み全体とは別に作るので、LM が効いたかも別に見る（先読みが作ったか、
+                // 届いていた LM の結果でここで作ったか。#753）
+                let before = self.lm_stats();
+                let (page, next) =
+                    entry.segment_page(0, 0, page_size, &[], Some(Instant::now()))?;
+                let applied = entry.list_lm_applied(0) || self.lm_applied_since(before);
+                (page, next, applied)
             };
             layout_reply(
                 conversion_id,
@@ -432,7 +438,7 @@ impl Inner {
                     page_index: 0,
                     candidates: page0,
                     has_next: page0_next,
-                    lm_applied,
+                    lm_applied: page0_lm,
                     engine_micros: micros_u32(started),
                 }),
                 micros_u32(started),
