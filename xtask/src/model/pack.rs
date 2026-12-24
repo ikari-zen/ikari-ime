@@ -35,8 +35,17 @@ pub struct PackRequest {
     pub from: PathBuf,
     /// tar を書くディレクトリ
     pub out: PathBuf,
-    /// 非公開の語の一覧のファイル（リポジトリの外）
-    pub deny_words: Option<PathBuf>,
+    /// 非公開の語の走査（公開すると取り消せないので、省略できない）
+    pub deny: DenyWords,
+}
+
+/// 非公開の語の走査の指定。一覧を渡すか、飛ばすと明示するかのどちらか（付け忘れで黙って飛ばさない）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DenyWords {
+    /// 一覧のファイル（リポジトリの外）
+    File(PathBuf),
+    /// 一覧なし（`--no-deny-words`。試験用。内部名の印とパスの走査は残る）
+    Skip,
 }
 
 /// tar に入れたファイル 1 つ（表の `ModelFile` に貼る値）
@@ -265,9 +274,9 @@ pub fn pack(request: &PackRequest) -> Result<PackOutput, XtaskError> {
     }
 
     // 4. 全ファイルの走査（名前も含める）
-    let deny = match &request.deny_words {
-        Some(path) => read_deny_words(path)?,
-        None => Vec::new(),
+    let deny = match &request.deny {
+        DenyWords::File(path) => read_deny_words(path)?,
+        DenyWords::Skip => Vec::new(),
     };
     let mut problems = Vec::new();
     for f in &files {
@@ -396,7 +405,7 @@ mod tests {
         PackRequest {
             from: dir.join("from"),
             out: dir.join(out),
-            deny_words: None,
+            deny: DenyWords::Skip,
         }
     }
 
@@ -475,7 +484,7 @@ mod tests {
         let words = dir.path().join("deny.txt");
         fs::write(&words, "# comment\n\nacme-secret-org\n").unwrap();
         let mut req = request(dir.path(), "out");
-        req.deny_words = Some(words);
+        req.deny = DenyWords::File(words);
         let message = pack(&req).unwrap_err().to_string();
         assert!(message.contains("README.md") && message.contains("1 語目"));
         assert!(!message.to_lowercase().contains("acme"));
