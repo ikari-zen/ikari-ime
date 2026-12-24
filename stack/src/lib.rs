@@ -336,6 +336,8 @@ pub struct LmStats {
     pub late_hits: u64,
     pub loads: u64,
     pub load_failures: u64,
+    /// 読み込み中・長すぎで、採点せずに辞書の順で戻った回数（`timeouts` に含まない。LM が使われたとは数えない）
+    pub not_scored: u64,
 }
 
 /// LM への操作の口（`ikari-lm` を知らずにエンジンが使うため）。

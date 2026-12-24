@@ -1,9 +1,5 @@
 use std::fmt;
 
-/// 子の `NotReady` を `Inference` の文で運ぶ口（`host/scorer.rs`）の文。ranker は [`LmError::NotReady`] と同じに扱う
-/// （`host/scorer.rs` が [`LmError::NotReady`] を返すようになれば、この文は要らない）
-pub const HOST_NOT_READY_MESSAGE: &str = "lm host: not ready";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LmError {
     /// モデルの読み込みに失敗した

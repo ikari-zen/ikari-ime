@@ -55,6 +55,9 @@ pub struct LmRankerConfig {
     /// 推論を別プロセス（`ikari-lm-host`）で動かすときの締め切りと断念の回数（ADR 0060 Q4）。
     /// 同じプロセスで動かすときは使わない
     pub host: HostLimits,
+    /// モデルの読み込みが済むまで、`rank()` が結果を待たずに辞書の順で戻る（要求は送る）。表のモデル（別プロセスの子。
+    /// 冷えた読み込みは十数秒〜）だけ真。zenz は読み込みが短いので、今までどおり待つ
+    pub no_wait_while_loading: bool,
     /// 検証用の人工の遅延（`lm.debug_infer_scale`、`lm.debug_infer_extra_ms`。ADR 0065 §3.4）。
     /// feature `dev-knobs` のときだけある。製品のビルドでは、この 2 つのキーは未知のキーとして拒まれる
     #[cfg(feature = "dev-knobs")]
@@ -85,6 +88,7 @@ impl LmRankerConfig {
             load_retry: Duration::from_secs(DEFAULT_LOAD_RETRY_SECS),
             gpu: DEFAULT_GPU,
             host: HostLimits::default(),
+            no_wait_while_loading: false,
             #[cfg(feature = "dev-knobs")]
             debug_infer: crate::delay::DebugInfer::default(),
         }
