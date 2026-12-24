@@ -67,6 +67,9 @@ const DEFAULT_FULL_LOAD_DEADLINE: Duration = Duration::from_secs(300);
 /// 檻役の口が無いときに `lm_load` のログへ足す固定の語
 const NO_CAGE_NOTE: &str = "host_no_cage=1";
 
+/// 空の読み・表記を送らなかったときの誤りの文（固定）
+const EMPTY_RAW_INPUT: &str = "lm host: empty input";
+
 const READER_THREAD_NAME: &str = "ikari-lm-host-read";
 const WRITER_THREAD_NAME: &str = "ikari-lm-host-write";
 /// ログに出すデバイスの要約の上限（バイト）と、通す文字。子から来た文字列をそのままログに書かない（NFR-19）
@@ -897,6 +900,10 @@ impl LmScorer for HostScorer {
         if self.raw_left_chars.is_none() {
             return Err(LmError::Inference(RAW_UNSUPPORTED.to_owned()));
         }
+        // 空の読み・表記は子が採点しない（入力で決まる）。送らず、数えず、子もそのまま（この変換だけ LM なし）
+        if input.reading.is_empty() || candidates.iter().any(String::is_empty) {
+            return Err(LmError::Inference(EMPTY_RAW_INPUT.to_owned()));
+        }
         let input = ScoreInput::Raw {
             left: input.left_context.clone(),
             reading: input.reading.clone(),
@@ -1257,6 +1264,46 @@ mod tests {
         assert_eq!(sanitize_devices("秘密"), "invalid");
         assert_eq!(sanitize_devices(""), "invalid");
         assert_eq!(sanitize_devices(&"a".repeat(129)), "invalid");
+    }
+
+    /// 子のいない採点役（送る前に返す道の試験）
+    fn idle_scorer(raw_left_chars: Option<usize>) -> HostScorer {
+        HostScorer {
+            live: None,
+            health: Arc::new(HostHealth::new(3, true)),
+            device: LmDevice::Unknown,
+            request_deadline: Duration::from_secs(1),
+            full_load_until: None,
+            counts_inference_failures: true,
+            spawned_at: Instant::now(),
+            raw_left_chars,
+            next_id: 0,
+            abandoned: HashSet::new(),
+        }
+    }
+
+    /// 空の読み・表記は送らず、子の失敗にも数えない
+    #[test]
+    fn an_empty_raw_input_is_not_sent_and_not_counted() {
+        let mut s = idle_scorer(Some(128));
+        let cancel = CancelToken::new();
+        let raw = |reading: &str| NormalizedRaw {
+            left_context: "文脈".to_owned(),
+            reading: reading.to_owned(),
+        };
+        for (reading, cands) in [("", vec!["良".to_owned()]), ("よみ", vec![String::new()])] {
+            let Err(LmError::Inference(m)) = s.nll_raw(&raw(reading), &cands, &cancel) else {
+                panic!("an empty input must not be scored");
+            };
+            assert_eq!(m, EMPTY_RAW_INPUT);
+        }
+        assert_eq!(s.health.consecutive_failures(), 0);
+        // 空でなければ送ろうとする（子がいないので、ここでは子がいないという誤り）
+        let Err(LmError::Inference(m)) = s.nll_raw(&raw("よみ"), &["良".to_owned()], &cancel)
+        else {
+            panic!("no child");
+        };
+        assert_ne!(m, EMPTY_RAW_INPUT);
     }
 
     fn spec_with(launcher: HostLauncher) -> HostSpec {

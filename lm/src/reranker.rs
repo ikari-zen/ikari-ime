@@ -67,8 +67,10 @@ pub fn child_error(e: ScoreError) -> ChildScoreError {
             reason: NotReady::Failed(_),
             ..
         } => ChildScoreError::NotReady(NotReadyReason::LoadFailed),
-        // 入力の誤り（候補が多すぎる、空の表記）は親の誤り。親は送らない（親の試験で確かめる）
-        ScoreError::Input(_) => ChildScoreError::Inference("reranker input".to_owned()),
+        // 入力の誤り（候補が多すぎる、空の読み・表記、符号化すると 0 トークンになる表記）は、入力で決まる。
+        // 子の失敗に数えると、打った文字だけで子を捨て、3 回で LM なしになるので、数えない返事にする
+        // （その変換だけ LM なし。取り決めの語は増やさず、「この入力は採点しない」の `TooLong` に載せる）
+        ScoreError::Input(_) => ChildScoreError::NotReady(NotReadyReason::TooLong),
         ScoreError::CoreMl { .. } => ChildScoreError::Inference("reranker core ml".to_owned()),
         ScoreError::NonFinite { .. } => {
             ChildScoreError::Inference("reranker non-finite".to_owned())
@@ -232,8 +234,12 @@ mod tests {
             child_error(nr(NotReady::Failed("x".into()))),
             N(NotReadyReason::LoadFailed)
         );
+        // 入力の誤りは数えない返事（子を捨てない）
+        assert_eq!(
+            child_error(ScoreError::Input("empty candidate".into())),
+            N(NotReadyReason::TooLong)
+        );
         for e in [
-            ScoreError::Input("x".into()),
             ScoreError::CoreMl {
                 function: "M".into(),
                 message: "/secret/path".into(),
