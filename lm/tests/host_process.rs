@@ -876,8 +876,8 @@ fn a_neural_engine_child_that_keeps_crashing_is_replaced_by_a_cpu_child() {
     assert!(!h.health.gave_up());
 }
 
-/// 健康な表のモデルの子: 装置は子が知らせたもの（Neural Engine）
-#[cfg(unix)]
+/// 健康な表のモデルの子: 装置は子が知らせたもの（Neural Engine。macOS だけ。Linux の CI では装置の対応が違う）
+#[cfg(target_os = "macos")]
 #[test]
 fn a_preset_child_reports_the_neural_engine() {
     let h = Harness::preset(HEALTHY, ComputeUnits::NeuralEngine);
