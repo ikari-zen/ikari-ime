@@ -423,9 +423,11 @@ fn rust_lm(root: &Path) -> Result<(), Failure> {
 /// （`reranker-spm/fetch.sh` で取る。ビルド中は通信しない）。実物のモデルの試験は環境変数があるときだけ走る
 fn rust_reranker(root: &Path) -> Result<(), Failure> {
     log("ikari-reranker つきの clippy と test（SentencePiece の C++ をビルドする）");
-    let src = std::env::var_os(SPM_SRC_ENV).map(PathBuf::from).or_else(|| {
-        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(SPM_SRC_UNDER_HOME))
-    });
+    let src = std::env::var_os(SPM_SRC_ENV)
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(SPM_SRC_UNDER_HOME))
+        });
     if !src.as_deref().is_some_and(Path::is_dir) {
         return Err(Failure::new(
             "SentencePiece のソースがありません（reranker-spm/fetch.sh で取る。場所は IKARI_SPM_SRC）",
