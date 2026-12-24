@@ -1,10 +1,12 @@
 //! 設定画面の LM の案内（#425）。出すかどうかと文を決める（OS 非依存。判断は Rust に置く）。
 //!
-//! 出すのは次の 2 つだけ（LM がオンのとき）:
+//! 出すのは次の 3 つだけ（LM がオンのとき）:
 //! - 読み込み中（`Loading`）: 最初の読み込みは時間がかかることがある旨（ADR 0089 §19 の Q6 (b)。秒数は暫定）。
 //! - 読み込みが済み（`Ready`）、実行装置が CPU と分かっているとき: CPU で動いている旨。
+//! - 失敗（`Failed`。子の監督が諦めた、または表のモデルが使えない）: 使えなかった旨と、辞書の順で続ける旨（ADR 0089 §0 の 24。文は暫定）。
+//!   `LM_MODEL_UNAVAILABLE_NOTICE` は**まだ画面につながっていない**（`LmNoticeRequest` に `lm_failure` の欄が要る。別の issue）。
 //!
-//! LM オフ、GPU、Neural Engine、失敗、装置が分からない（古いエンジン、読まれていない）ときは出さない。
+//! LM オフ、GPU、Neural Engine、装置が分からない（古いエンジン、読まれていない）ときは出さない。
 //! 要求した装置が CPU のとき（開発者が選んだ）も出さない。
 //! 文は要求した装置で替える（ADR 0089 §0 の 16）: Neural Engine を求めて CPU のときは「Neural Engine が使えないため」、
 //! それ以外（GPU を求めた、古いエンジンで要求が分からない。Windows の zenz を含む）は今までの「GPU が使えないため」。
@@ -60,11 +62,11 @@ pub fn lm_cpu_notice(
     if lm_enabled && state == EngineLmState::Loading {
         return Some(LM_LOADING_NOTICE);
     }
-    // 実際の装置が分からない間（Unspecified）は出さない。CPU と決めつけて「使えない」と言わないため
-    // （開発者向けの 1 行は、この間も要求した装置を出す）
     if state == EngineLmState::Failed {
         return lm_failure_notice(lm_enabled, state, false);
     }
+    // 実際の装置が分からない間（Unspecified）は出さない。CPU と決めつけて「使えない」と言わないため
+    // （開発者向けの 1 行は、この間も要求した装置を出す）
     if !(lm_enabled && state == EngineLmState::Ready && device == LmDeviceInfo::Cpu) {
         return None;
     }
