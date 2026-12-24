@@ -256,9 +256,15 @@ build_rust() {
     # SentencePiece の C++ のソース（ikari-reranker-spm の build.rs はビルド中に通信しない）。無いときだけ取る
     # （取り直すと展開し直すので、C++ を組み直さないよう、あるときは触らない）
     local spm_src="${IKARI_SPM_SRC:-$HOME/Library/Caches/ikari-ime-build/spm-0.2.3/src}"
-    if [[ ! -d "$spm_src" ]]; then
-      [[ -z "${IKARI_SPM_SRC:-}" ]] || die "IKARI_SPM_SRC（$spm_src）がありません（reranker-spm/fetch.sh <置き場> で作る）"
-      log "SentencePiece のソースを取る（reranker-spm/fetch.sh）"
+    # 展開済みでも、固定（cpp/sources.tsv のコメント以外の行）と展開時の印（.sources.pin）が違えば古いので取り直す
+    local spm_pin_ok=0
+    if [[ -d "$spm_src" ]] && [[ -f "$spm_src/.sources.pin" ]] \
+      && [[ "$(grep -v '^#' "$IKARI_ROOT/reranker-spm/cpp/sources.tsv")" == "$(<"$spm_src/.sources.pin")" ]]; then
+      spm_pin_ok=1
+    fi
+    if [[ "$spm_pin_ok" == 0 ]]; then
+      [[ -z "${IKARI_SPM_SRC:-}" ]] || die "IKARI_SPM_SRC（$spm_src）がない、または reranker-spm/cpp/sources.tsv の固定と合いません（reranker-spm/fetch.sh <置き場> で作り直す）"
+      log "SentencePiece のソースを取る（reranker-spm/fetch.sh。無い、または固定が変わった）"
       "$IKARI_ROOT/reranker-spm/fetch.sh" || die "SentencePiece のソースを取れません"
     fi
     log "cargo build: $LM_HOST_NAME (features: $lm_features)"

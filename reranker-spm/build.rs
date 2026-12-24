@@ -11,6 +11,9 @@ const SRC_ENV: &str = "IKARI_SPM_SRC";
 /// ホームの下の既定の場所（`fetch.sh` の置き場の既定の `src` と同じ）
 const DEFAULT_SRC_UNDER_HOME: &str = "Library/Caches/ikari-ime-build/spm-0.2.3/src";
 
+/// `fetch.sh` が展開済みのソースに書く、固定の印のファイル名（`src/` の直下）
+const PIN_FILE: &str = ".sources.pin";
+
 /// protoc だけが使うライブラリ。実行ファイルには protobuf-lite を使う
 const SKIP: [&str; 2] = ["protoc", "protobuf"];
 
@@ -49,6 +52,27 @@ fn check_version(sentencepiece: &Path) {
     );
 }
 
+/// 展開済みのソースが、今の `cpp/sources.tsv` の固定（commit と archive の sha256）で展開されたものかを見る。
+/// `fetch.sh` が展開のときに書く印（`src/.sources.pin`。コメント以外の行）と照らす。印が無い・違うなら、取り直す
+fn check_pin(src: &Path) {
+    let pin_of = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let tsv = std::fs::read_to_string("cpp/sources.tsv").expect("cpp/sources.tsv を読めない");
+    let mark = src.join(PIN_FILE);
+    println!("cargo:rerun-if-changed={}", mark.display());
+    let got = std::fs::read_to_string(&mark).unwrap_or_default();
+    assert!(
+        !got.is_empty() && pin_of(&got) == pin_of(&tsv),
+        "展開済みの SentencePiece のソース（{}）が cpp/sources.tsv の固定と合わない（印 {PIN_FILE} が無いか古い）。\
+         reranker-spm/fetch.sh で取り直す",
+        src.display()
+    );
+}
+
 fn source_root() -> PathBuf {
     if let Some(dir) = std::env::var_os(SRC_ENV) {
         return PathBuf::from(dir);
@@ -75,6 +99,7 @@ fn main() {
         );
         p
     };
+    check_pin(&src);
     check_version(&dir("sentencepiece"));
 
     // 利用者のシェルの旗（別のライブラリの -I など）を C++ のビルドに混ぜない

@@ -16,6 +16,10 @@ use crate::data::run::run as exec;
 
 /// curl の再試行の回数
 const CURL_RETRY: &str = "3";
+/// curl の接続の待ちの上限（秒）
+const CURL_CONNECT_TIMEOUT_SECS: &str = "30";
+/// curl の 1 回の転送の上限（秒）。tar は約 150 MB なので、遅い回線でも足りる大きな値（止まったままにしないための上限）
+const CURL_MAX_TIME_SECS: &str = "3600";
 
 /// 取得の手段（URL・許す大きさ・書き先）。本番は [`curl`]、試験は差し替える
 pub(crate) type Transfer<'a> = &'a dyn Fn(&str, u64, &Path) -> Result<(), XtaskError>;
@@ -45,9 +49,39 @@ pub(crate) fn files_present<'a>(
     files: impl Iterator<Item = &'a ikari_resource::ModelFile> + Clone,
     dir: &Path,
 ) -> bool {
+    files_present_inner(files, dir, None)
+}
+
+/// OS やファイル管理の道具が勝手に作るファイルの名前（パスの最後の部分）。元の照合では余分に数えない
+pub(crate) const IGNORABLE_NAMES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
+
+/// 余分に数えないパスか（`extra_paths` の完全一致、または [`IGNORABLE_NAMES`] と AppleDouble（`._` で始まる名前））
+fn is_ignorable(path: &str, extra_paths: &[&str]) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    extra_paths.contains(&path) || IGNORABLE_NAMES.contains(&name) || name.starts_with("._")
+}
+
+/// [`files_present`] の本体。`dir` の側に `extra_paths`（表の暫定のパスなど）と [`IGNORABLE_NAMES`] があっても余分に数えない
+/// （`files` の側は表の並びのまま、全部が合うこと）。配る物の照合（[`is_present`]）には使わない
+pub(crate) fn files_present_ignoring<'a>(
+    files: impl Iterator<Item = &'a ikari_resource::ModelFile> + Clone,
+    dir: &Path,
+    extra_paths: &[&str],
+) -> bool {
+    files_present_inner(files, dir, Some(extra_paths))
+}
+
+fn files_present_inner<'a>(
+    files: impl Iterator<Item = &'a ikari_resource::ModelFile> + Clone,
+    dir: &Path,
+    ignore: Option<&[&str]>,
+) -> bool {
     let mut found = Vec::new();
     if collect(dir, "", &mut found).is_err() {
         return false;
+    }
+    if let Some(extra_paths) = ignore {
+        found.retain(|p| !is_ignorable(p, extra_paths));
     }
     found.sort();
     let want: Vec<&str> = files.clone().map(|f| f.path).collect();
@@ -142,6 +176,9 @@ fn fetch_into(
     staging: &Path,
     dest: &Path,
 ) -> Result<(), XtaskError> {
+    // 前の取得の残りや、置かれたリンクをたどって書かないよう、書く前に消す
+    remove_leftover(tar)?;
+    remove_leftover(staging)?;
     transfer(url, size, tar)?;
     // 先に tar 全体の大きさと sha256。ここを通ったバイト列だけが ustar の読み手に届く
     let got_size = std::fs::metadata(tar)
@@ -179,6 +216,21 @@ fn fetch_into(
     std::fs::rename(staging, dest).map_err(|e| err(format!("{}: {e}", dest.display())))
 }
 
+/// `path`（ファイル、ディレクトリ、リンク。リンクはたどらず、リンクそのものを消す）があれば消す。無ければ何もしない
+pub(crate) fn remove_leftover(path: &Path) -> Result<(), XtaskError> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(err(format!("{}: {e}", path.display()))),
+    };
+    let removed = if meta.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    removed.map_err(|e| err(format!("{}: {e}", path.display())))
+}
+
 /// curl の引数（https だけ、リダイレクトも https だけ、表の大きさを上限にする）
 pub(crate) fn curl_args(url: &str, max_filesize: u64, out: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
@@ -192,6 +244,10 @@ pub(crate) fn curl_args(url: &str, max_filesize: u64, out: &Path) -> Vec<OsStrin
         "=https",
         "--retry",
         CURL_RETRY,
+        "--connect-timeout",
+        CURL_CONNECT_TIMEOUT_SECS,
+        "--max-time",
+        CURL_MAX_TIME_SECS,
         "--max-filesize",
     ]
     .iter()
@@ -372,6 +428,29 @@ mod tests {
         assert!(e.to_string().contains("暫定"), "{e}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn leftover_staging_and_tar_links_are_removed_not_followed() {
+        let data = tempfile::tempdir().unwrap();
+        let (b, calls) = (bodies(), Cell::new(0));
+        let tar = tar_of(&b);
+        let row = fake_row(&b, &tar, URL);
+        let parent = data.path().join("raw/models");
+        std::fs::create_dir_all(&parent).unwrap();
+        // 一時の場所に、外のファイルへのリンクを持つ古いディレクトリを置く（pid は同じ）
+        let outside = data.path().join("outside.txt");
+        std::fs::write(&outside, "keep").unwrap();
+        let pid = std::process::id();
+        let staging = parent.join(format!(".{ID}.tmp.{pid}"));
+        std::fs::create_dir_all(&staging).unwrap();
+        std::os::unix::fs::symlink(&outside, staging.join("LICENSE.txt")).unwrap();
+        let tar_tmp = parent.join(format!(".{ID}.tar.tmp.{pid}"));
+        std::os::unix::fs::symlink(&outside, &tar_tmp).unwrap();
+        fetch_with(row, data.path(), &serving(tar, &calls)).unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+        assert!(is_present(row, &model_dir(row, data.path())));
+    }
+
     #[test]
     fn gguf_rows_are_not_fetched_here() {
         let data = tempfile::tempdir().unwrap();
@@ -390,6 +469,8 @@ mod tests {
         assert!(joined.contains("--proto =https"));
         assert!(joined.contains("--proto-redir =https"));
         assert!(joined.contains("--max-filesize 1234"));
+        assert!(joined.contains("--connect-timeout "));
+        assert!(joined.contains("--max-time "));
         assert_eq!(args.last().unwrap(), URL);
     }
 }

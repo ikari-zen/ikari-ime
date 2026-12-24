@@ -97,27 +97,7 @@ impl<W: Write> Writer<W> {
         Self { out }
     }
 
-    /// 通常のファイル 1 つを足す。`path` の中身をちょうど `size` バイト書く（変わっていたら誤り）
-    pub fn append_file(&mut self, name: &str, path: &Path, size: u64) -> Result<(), XtaskError> {
-        let header = header_for(name, size)?;
-        self.out
-            .write_all(&header)
-            .map_err(|e| io_err("tar を書けません", e))?;
-        let mut file = File::open(path).map_err(|e| io_err(&path.display().to_string(), e))?;
-        let copied = io::copy(&mut (&mut file).take(size), &mut self.out)
-            .map_err(|e| io_err("tar を書けません", e))?;
-        let mut extra = [0u8; 1];
-        if copied != size || file.read(&mut extra).map_err(|e| io_err("読めません", e))? != 0 {
-            return Err(err(format!(
-                "読んでいる間にファイルの大きさが変わりました: {}",
-                path.display()
-            )));
-        }
-        self.pad(size)
-    }
-
-    /// 小さな中身を直に足す（試験用）
-    #[cfg(test)]
+    /// 中身を足す（1 回読んだバイト列をそのまま書く。`pack` が走査と sha256 に使ったものと同じ）
     pub fn append_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<(), XtaskError> {
         let header = header_for(name, bytes.len() as u64)?;
         let w = |e| io_err("tar を書けません", e);
@@ -253,7 +233,12 @@ pub fn extract(tar: &Path, expected: &[Expected<'_>], out_dir: &Path) -> Result<
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| io_err("作れません", e))?;
         }
-        let mut file = File::create(&dest).map_err(|e| io_err("作れません", e))?;
+        // 新しく作るときだけ開く（先に置かれたファイルやリンクをたどって書かない）
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .map_err(|e| io_err("作れません", e))?;
         let mut remaining = entry.size;
         let mut buf = vec![0u8; COPY_BUF];
         while remaining > 0 {
@@ -373,14 +358,41 @@ mod tests {
     }
 
     #[test]
+    fn extract_does_not_write_through_an_existing_file_or_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let tar = dir.path().join("t.tar");
+        std::fs::write(&tar, make(&[("m/a", b"hello")])).unwrap();
+        let sa = sha(b"hello");
+        let want = [expect("m", "a", b"hello", &sa)];
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, "keep").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, out.join("a")).unwrap();
+        #[cfg(not(unix))]
+        std::fs::write(out.join("a"), "old").unwrap();
+        assert!(extract(&tar, &want, &out).is_err());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+    }
+
+    #[test]
     fn extract_rejects_unexpected_shapes() {
         let dir = tempfile::tempdir().unwrap();
         let tar = dir.path().join("t.tar");
         let sa = sha(b"hello");
         let a = expect("m", "a", b"hello", &sa);
+        let attempt = std::cell::Cell::new(0);
         let try_it = |bytes: Vec<u8>, want: &[Expected<'_>]| {
             std::fs::write(&tar, bytes).unwrap();
-            extract(&tar, want, &dir.path().join("out")).is_err()
+            // 書き出しは新しく作るだけなので、試すたびに別の場所へ
+            attempt.set(attempt.get() + 1);
+            extract(
+                &tar,
+                want,
+                &dir.path().join(format!("out{}", attempt.get())),
+            )
+            .is_err()
         };
         // 表に無い名前、重複、足りない、大きさ違い、中身違い
         assert!(try_it(

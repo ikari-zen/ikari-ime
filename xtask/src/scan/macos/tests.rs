@@ -94,6 +94,7 @@ impl Fake {
         let pinned = Pinned {
             model_file: MODEL_FILE,
             model_sha256: &self.sha,
+            require_cage_models: false,
         };
         check_with(&self.app(), edition, &pinned)
     }
@@ -114,6 +115,20 @@ fn good_bundles_pass() {
         let fake = Fake::new(edition);
         assert_eq!(fake.problems(edition), Vec::<String>::new(), "{edition:?}");
     }
+}
+
+/// 配る束（本番の設定）は、檻役にモデルが無いと通らない（同じ偽の束が、同梱の要らない設定では通る）
+#[test]
+fn a_distribution_bundle_without_the_reranker_fails() {
+    const { assert!(PINNED.require_cage_models) };
+    let fake = Fake::new(Edition::Normal);
+    let pinned = Pinned {
+        model_file: MODEL_FILE,
+        model_sha256: &fake.sha,
+        require_cage_models: true,
+    };
+    let problems = check_with(&fake.app(), Edition::Normal, &pinned).unwrap();
+    assert_one(&problems, "製品のモデルがありません");
 }
 
 #[test]

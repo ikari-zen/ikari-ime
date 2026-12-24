@@ -35,9 +35,16 @@ enum Command {
         /// tar を書くディレクトリ
         #[arg(long)]
         out: PathBuf,
-        /// 非公開の語の一覧（1 行 1 語。リポジトリの外に置く。ADR 0089 §5.1）
-        #[arg(long)]
+        /// 非公開の語の一覧（1 行 1 語。リポジトリの外に置く。ADR 0089 §5.1）。`--no-deny-words` と、どちらか一方が要る
+        #[arg(
+            long,
+            required_unless_present = "no_deny_words",
+            conflicts_with = "no_deny_words"
+        )]
         deny_words: Option<PathBuf>,
+        /// 非公開の語の走査を飛ばす（試験用。公開する tar には使わない）
+        #[arg(long)]
+        no_deny_words: bool,
     },
     /// データの場所（`<data>/raw/models/<ID>/`）のモデルを、表と照らして束の `Resources/models/<ID>/` へ写す（ADR 0089 §7）
     Stage {
@@ -59,10 +66,12 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             from,
             out,
             deny_words,
+            no_deny_words: _,
         } => pack::pack(&pack::PackRequest {
             from,
             out,
-            deny_words,
+            // clap が「一覧か --no-deny-words のどちらか」を保証する
+            deny: deny_words.map_or(pack::DenyWords::Skip, pack::DenyWords::File),
         })
         .map(|packed| println!("{}", packed.report())),
         Command::Stage { data, dest, id } => {
@@ -72,5 +81,31 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Debug, Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Args,
+    }
+
+    fn parse(extra: &[&str]) -> Result<Cli, clap::Error> {
+        let mut argv = vec!["x", "pack", "--from", "a", "--out", "b"];
+        argv.extend_from_slice(extra);
+        Cli::try_parse_from(argv)
+    }
+
+    #[test]
+    fn pack_needs_a_deny_list_or_an_explicit_skip() {
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--deny-words", "w.txt"]).is_ok());
+        assert!(parse(&["--no-deny-words"]).is_ok());
+        assert!(parse(&["--deny-words", "w.txt", "--no-deny-words"]).is_err());
     }
 }

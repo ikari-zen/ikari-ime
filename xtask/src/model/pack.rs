@@ -7,7 +7,7 @@
 //! 通信しない。入力を書き換えない。
 
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufWriter, Read};
 use std::path::{Path, PathBuf};
 
 use ikari_resource::sha256::is_sha256_hex;
@@ -15,7 +15,7 @@ use ikari_resource::{RERANKER_FILES, sha256_file};
 
 use super::ustar::Writer;
 use crate::XtaskError;
-use crate::scan::{find, find_dev_lm};
+use crate::scan::{DEV_LM_MARKS, find};
 
 /// manifest の名前（tar に入れるが、自分自身の sha256 は一覧に持たない）
 const MANIFEST_NAME: &str = "manifest.json";
@@ -25,8 +25,22 @@ const TABLE_PRECISION: &str = "int8";
 const PRECISIONS: [&str; 2] = ["int8", "fp16"];
 /// 最上位のディレクトリの名前の前置き
 const TOP_PREFIX: &str = "ikari-reranker-";
-/// 書き出しに残っていてはいけない、手元の場所の印（ホームと作業の場所。ADR 0089 §5.1）
-const PATH_MARKS: [&str; 4] = ["/Users/", "/home/", "/root/", "/mnt/"];
+/// 書き出しに残っていてはいけない、手元の場所の印（ホームと作業の場所。ADR 0089 §5.1）。
+/// 大小は区別する（`/users/` のような URL の道を誤って止めないため。大小の同一視は非公開の語だけ、それも ASCII だけ。
+/// ASCII 以外の文字の大小は同一視しない）
+const PATH_MARKS: [&str; 9] = [
+    "/Users/",
+    "/home/",
+    "/root/",
+    "/mnt/",
+    "/private/",
+    "/var/folders/",
+    "/tmp/",
+    "/Volumes/",
+    "C:\\Users\\",
+];
+/// JSON のファイルの拡張子（パースした文字列も走査する。`\/` や `\uXXXX` のエスケープで走査をすり抜けさせない）
+const JSON_EXT: &str = ".json";
 
 /// `pack` の入力
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,8 +49,17 @@ pub struct PackRequest {
     pub from: PathBuf,
     /// tar を書くディレクトリ
     pub out: PathBuf,
-    /// 非公開の語の一覧のファイル（リポジトリの外）
-    pub deny_words: Option<PathBuf>,
+    /// 非公開の語の走査（公開すると取り消せないので、省略できない）
+    pub deny: DenyWords,
+}
+
+/// 非公開の語の走査の指定。一覧を渡すか、飛ばすと明示するかのどちらか（付け忘れで黙って飛ばさない）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DenyWords {
+    /// 一覧のファイル（リポジトリの外）
+    File(PathBuf),
+    /// 一覧なし（`--no-deny-words`。試験用。内部名の印とパスの走査は残る）
+    Skip,
 }
 
 /// tar に入れたファイル 1 つ（表の `ModelFile` に貼る値）
@@ -138,22 +161,76 @@ fn read_deny_words(path: &Path) -> Result<Vec<String>, XtaskError> {
         .collect())
 }
 
+/// 探す語の並び（UTF-8、UTF-16LE、UTF-16BE の順）。UTF-16 の文書の中の語も見逃さない
+fn encodings(word: &str) -> [Vec<u8>; 3] {
+    [
+        word.as_bytes().to_vec(),
+        word.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        word.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+    ]
+}
+
+fn find_any_encoding(bytes: &[u8], word: &str, ignore_case: bool) -> bool {
+    encodings(word)
+        .iter()
+        .any(|needle| find(bytes, needle, ignore_case))
+}
+
 /// 1 つのバイト列に残っていてはいけないもの。語そのものは誤りの文に書かない（非公開の語の一覧の中身を漏らさない）
 fn leaks(bytes: &[u8], deny: &[String]) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    for mark in find_dev_lm(bytes) {
-        found.push(format!("内部名の印 `{mark}`"));
+    for mark in DEV_LM_MARKS {
+        if find_any_encoding(bytes, mark, true) {
+            found.push(format!("内部名の印 `{mark}`"));
+        }
     }
     for mark in PATH_MARKS {
-        if find(bytes, mark.as_bytes(), false) {
+        if find_any_encoding(bytes, mark, false) {
             found.push(format!("手元の場所のパス `{mark}`"));
         }
     }
     for (i, word) in deny.iter().enumerate() {
-        if find(bytes, word.as_bytes(), true) {
+        if find_any_encoding(bytes, word, true) {
             found.push(format!("非公開の語（一覧の {} 語目）", i + 1));
         }
     }
+    found
+}
+
+/// JSON の中の文字列（キーと値。エスケープを戻したもの）を改行でつなぐ。JSON として読めなければ空
+fn json_strings(bytes: &[u8]) -> Vec<u8> {
+    fn walk(value: &serde_json::Value, out: &mut Vec<u8>) {
+        match value {
+            serde_json::Value::String(s) => {
+                out.extend_from_slice(s.as_bytes());
+                out.push(b'\n');
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    out.extend_from_slice(k.as_bytes());
+                    out.push(b'\n');
+                    walk(v, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) {
+        walk(&value, &mut out);
+    }
+    out
+}
+
+/// 1 つのファイルの中身の問題の文（生のバイト列と、JSON ならパースした文字列の両方を走査する。重複は除く）
+fn file_leaks(path: &str, bytes: &[u8], deny: &[String]) -> Vec<String> {
+    let mut found = leaks(bytes, deny);
+    if path.ends_with(JSON_EXT) {
+        found.extend(leaks(&json_strings(bytes), deny));
+    }
+    found.sort();
+    found.dedup();
     found
 }
 
@@ -241,53 +318,14 @@ pub fn pack(request: &PackRequest) -> Result<PackOutput, XtaskError> {
         )));
     }
     let declared = manifest_files(&manifest)?;
-    let mut files = Vec::new();
-    for path in &found {
-        let full = root.join(path);
-        let meta = std::fs::metadata(&full).map_err(|e| io_err(&full, e))?;
-        let sha = sha256_file(&full).map_err(|e| io_err(&full, e))?;
-        files.push(PackedFile {
-            path: path.clone(),
-            sha256: sha,
-            size: meta.len(),
-        });
-    }
-    // manifest 自身は一覧に持たない。それ以外が実物と一致すること
-    let listed: Vec<&PackedFile> = files.iter().filter(|f| f.path != MANIFEST_NAME).collect();
-    let mut declared_sorted = declared.clone();
-    declared_sorted.sort_by(|a, b| a.path.cmp(&b.path));
-    if declared_sorted.len() != listed.len()
-        || declared_sorted.iter().zip(&listed).any(|(d, r)| d != *r)
-    {
-        return Err(err(
-            "manifest.json の files の一覧が実物（パス・sha256・大きさ）と合いません",
-        ));
-    }
-
-    // 4. 全ファイルの走査（名前も含める）
-    let deny = match &request.deny_words {
-        Some(path) => read_deny_words(path)?,
-        None => Vec::new(),
+    let deny = match &request.deny {
+        DenyWords::File(path) => read_deny_words(path)?,
+        DenyWords::Skip => Vec::new(),
     };
-    let mut problems = Vec::new();
-    for f in &files {
-        for what in leaks(f.path.as_bytes(), &deny) {
-            problems.push(format!("{}（ファイル名）: {what}", f.path));
-        }
-        let full = root.join(&f.path);
-        let bytes = std::fs::read(&full).map_err(|e| io_err(&full, e))?;
-        for what in leaks(&bytes, &deny) {
-            problems.push(format!("{}: {what}", f.path));
-        }
-    }
-    if !problems.is_empty() {
-        return Err(err(format!(
-            "書き出しに公開してはいけないものが残っています:\n  {}",
-            problems.join("\n  ")
-        )));
-    }
 
-    // 5. 書く（一時のファイルに書いてから置く）
+    // 4. 各ファイルを 1 回だけ読み（メモリには 1 ファイルずつ。最大でも weight.bin の約 130 MB）、同じバイト列で
+    //    sha256 の計算、走査、tar への書き込みをする（読むたびに差し替えられても、走査していない中身は入らない）。
+    //    tar は一時のファイルに書き、すべての検査が通ってから置く
     std::fs::create_dir_all(&request.out).map_err(|e| io_err(&request.out, e))?;
     let tar = request
         .out
@@ -295,11 +333,14 @@ pub fn pack(request: &PackRequest) -> Result<PackOutput, XtaskError> {
     let tmp = request
         .out
         .join(format!(".pack.{}.tmp", std::process::id()));
-    let written = write_tar(&tmp, top, &root, &files);
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
+    let built = build_tar(&tmp, top, &root, &found, &declared, &deny);
+    let files = match built {
+        Ok(files) => files,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
     std::fs::rename(&tmp, &tar).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         io_err(&tar, e)
@@ -314,14 +355,57 @@ pub fn pack(request: &PackRequest) -> Result<PackOutput, XtaskError> {
     })
 }
 
-fn write_tar(tmp: &Path, top: &str, root: &Path, files: &[PackedFile]) -> Result<(), XtaskError> {
+/// 一時の tar を書く。manifest の一覧と合わない、または走査に当たったときは Err（呼び出し側が一時のファイルを消す）
+fn build_tar(
+    tmp: &Path,
+    top: &str,
+    root: &Path,
+    found: &[String],
+    declared: &[PackedFile],
+    deny: &[String],
+) -> Result<Vec<PackedFile>, XtaskError> {
     let file = File::create(tmp).map_err(|e| io_err(tmp, e))?;
     let mut writer = Writer::new(BufWriter::new(file));
-    for f in files {
-        writer.append_file(&format!("{top}/{}", f.path), &root.join(&f.path), f.size)?;
+    let mut files = Vec::new();
+    let mut problems = Vec::new();
+    for path in found {
+        let full = root.join(path);
+        let mut bytes = Vec::new();
+        File::open(&full)
+            .and_then(|mut f| f.read_to_end(&mut bytes))
+            .map_err(|e| io_err(&full, e))?;
+        for what in leaks(path.as_bytes(), deny) {
+            problems.push(format!("{path}（ファイル名）: {what}"));
+        }
+        for what in file_leaks(path, &bytes, deny) {
+            problems.push(format!("{path}: {what}"));
+        }
+        files.push(PackedFile {
+            path: path.clone(),
+            sha256: ikari_resource::sha256_reader(&bytes[..]).map_err(|e| io_err(&full, e))?,
+            size: bytes.len() as u64,
+        });
+        writer.append_bytes(&format!("{top}/{path}"), &bytes)?;
     }
     writer.finish()?;
-    Ok(())
+    // manifest 自身は一覧に持たない。それ以外が実物と一致すること
+    let listed: Vec<&PackedFile> = files.iter().filter(|f| f.path != MANIFEST_NAME).collect();
+    let mut declared_sorted = declared.to_vec();
+    declared_sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    if declared_sorted.len() != listed.len()
+        || declared_sorted.iter().zip(&listed).any(|(d, r)| d != *r)
+    {
+        return Err(err(
+            "manifest.json の files の一覧が実物（パス・sha256・大きさ）と合いません",
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(err(format!(
+            "書き出しに公開してはいけないものが残っています:\n  {}",
+            problems.join("\n  ")
+        )));
+    }
+    Ok(files)
 }
 
 /// `from` の直下の項目の名前を集める（ディレクトリ以外があれば誤り）
@@ -396,7 +480,7 @@ mod tests {
         PackRequest {
             from: dir.join("from"),
             out: dir.join(out),
-            deny_words: None,
+            deny: DenyWords::Skip,
         }
     }
 
@@ -475,7 +559,7 @@ mod tests {
         let words = dir.path().join("deny.txt");
         fs::write(&words, "# comment\n\nacme-secret-org\n").unwrap();
         let mut req = request(dir.path(), "out");
-        req.deny_words = Some(words);
+        req.deny = DenyWords::File(words);
         let message = pack(&req).unwrap_err().to_string();
         assert!(message.contains("README.md") && message.contains("1 語目"));
         assert!(!message.to_lowercase().contains("acme"));
@@ -504,6 +588,103 @@ mod tests {
             });
             let message = pack(&request(dir.path(), "out")).unwrap_err().to_string();
             assert!(message.contains("NOTICE.txt"), "{needle}: {message}");
+        }
+    }
+
+    fn leak_stops(path: &str, tail: Vec<u8>, deny: Option<&str>) {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        fake_export(&from, "int8", |p, bytes| {
+            if p == path {
+                *bytes = tail.clone();
+            }
+        });
+        let mut req = request(dir.path(), "out");
+        if let Some(word) = deny {
+            let words = dir.path().join("deny.txt");
+            fs::write(&words, word).unwrap();
+            req.deny = DenyWords::File(words);
+        }
+        let message = pack(&req).unwrap_err().to_string();
+        assert!(message.contains(path), "{message}");
+        assert!(
+            !dir.path()
+                .join("out/ikari-reranker-test-r1-int8.tar")
+                .exists()
+        );
+        assert!(
+            fs::read_dir(dir.path().join("out"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn more_path_marks_and_utf16_are_scanned() {
+        for needle in [
+            "/private/x",
+            "/var/folders/zz",
+            "/tmp/a",
+            "/Volumes/D",
+            "C:\\Users\\a",
+        ] {
+            leak_stops("NOTICE.txt", format!("x {needle}").into_bytes(), None);
+        }
+        let utf16le: Vec<u8> = "/Users/a"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let utf16be: Vec<u8> = "/Users/a"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        leak_stops("NOTICE.txt", utf16le, None);
+        leak_stops("NOTICE.txt", utf16be, None);
+        let word: Vec<u8> = "Acme".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        leak_stops("README.md", word, Some("acme"));
+        let internal: Vec<u8> = "susanoo"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        leak_stops("README.md", internal, None);
+    }
+
+    #[test]
+    fn json_escapes_do_not_hide_a_leak() {
+        // `\/Users\/` と `\u0055sers` は生のバイト列には当たらないが、パースすると当たる
+        leak_stops(
+            "ikari-reranker-model.json",
+            br#"{"a": "\/Users\/x"}"#.to_vec(),
+            None,
+        );
+        leak_stops(
+            "ikari-reranker-model.json",
+            br#"{"a": "\u0053usanoo"}"#.to_vec(),
+            None,
+        );
+        leak_stops(
+            "ikari-reranker-model.json",
+            br#"{"a": "\u0061cme"}"#.to_vec(),
+            Some("acme"),
+        );
+    }
+
+    #[test]
+    fn the_packed_tar_holds_the_same_bytes_that_were_hashed() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_export(&dir.path().join("from"), "int8", |_, _| {});
+        let packed = pack(&request(dir.path(), "out")).unwrap();
+        let tar = fs::read(&packed.tar).unwrap();
+        for f in &packed.files {
+            let body = format!("fake content of {}", f.path);
+            if f.path != MANIFEST_NAME {
+                assert_eq!(
+                    f.sha256,
+                    ikari_resource::sha256_reader(body.as_bytes()).unwrap()
+                );
+                assert!(tar.windows(body.len()).any(|w| w == body.as_bytes()));
+            }
         }
     }
 
