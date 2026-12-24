@@ -7,6 +7,7 @@
 //! 特徴量のプライバシー上の性質は [`super::features`] のモジュール doc を参照。
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,6 +33,8 @@ pub const MAX_LEARNING_ROWS: usize = 200_000;
 /// Rewriter の候補は表記ではなく書式を学習する（`@rw:<name>:<format>`）。
 pub const REWRITER_KEY_PREFIX: &str = "@rw:";
 
+/// `save` が読み取りロックを持ち続ける行数の上限
+const SAVE_CHUNK_ROWS: usize = 2048;
 const HEADER_NAME: &str = "#ikari-learning";
 const COLUMNS: &str = "layer\tsource\tunit\treading\tsurface\tsegments\tfeature\tcount\tlast_day";
 const COLUMN_COUNT: usize = 9;
@@ -382,12 +385,36 @@ impl LearningStore {
 
     /// 行数の上限を守って保存する（一時ファイル + rename）。
     pub fn save(&self) -> Result<(), UserDataError> {
-        let text = {
-            let mut rows = self.write();
-            prune(&mut rows, MAX_LEARNING_ROWS);
-            serialize(self.salt, &rows)
-        };
+        // 書き込みロックは刈り込みが要るときだけ。直列化は読み取りロックで行い、順位付けの lookup を待たせない
+        if self.read().len() > MAX_LEARNING_ROWS {
+            prune(&mut self.write(), MAX_LEARNING_ROWS);
+        }
+        let text = self.serialize_in_chunks();
         write_atomic(&self.path, &text)
+    }
+
+    /// 読み取りロックを `SAVE_CHUNK_ROWS` 行ごとに放しながら直列化する。20 万行を 1 回のロックで
+    /// 直列化すると、書き込み待ちが入って lookup まで約 0.1 秒止まる。行どうしは独立なので、
+    /// 途中の更新を拾う・拾わないは問題にならない（次の save で揃う）。
+    fn serialize_in_chunks(&self) -> String {
+        let mut out = serialize_header(self.salt);
+        let mut after: Option<Key> = None;
+        loop {
+            let rows = self.read();
+            let range = match &after {
+                Some(k) => rows.range((Bound::Excluded(k.clone()), Bound::Unbounded)),
+                None => rows.range::<Key, _>(..),
+            };
+            let mut last = None;
+            for (k, v) in range.take(SAVE_CHUNK_ROWS) {
+                serialize_row(&mut out, k, v);
+                last = Some(k);
+            }
+            match last.cloned() {
+                Some(k) => after = Some(k),
+                None => return out,
+            }
+        }
     }
 
     pub fn salt(&self) -> u64 {
@@ -545,25 +572,35 @@ fn record_of(k: &Key, v: &Stat) -> LearningRecord {
     }
 }
 
+fn serialize_header(salt: u64) -> String {
+    format!("{HEADER_NAME}\tschema={LEARNING_SCHEMA}\tsalt={salt:016x}\n{COLUMNS}\n")
+}
+
+fn serialize_row(out: &mut String, k: &Key, v: &Stat) {
+    use std::fmt::Write;
+    let source = match k.layer {
+        Layer::Usage => NO_SOURCE.to_string(),
+        Layer::Initial => k.source.to_string(),
+    };
+    let _ = writeln!(
+        out,
+        "{}\t{}\t{}\t{}\t{}\t{}\t{:016x}\t{}\t{}",
+        k.layer.as_str(),
+        source,
+        k.unit.as_str(),
+        k.reading,
+        k.surface,
+        v.segments,
+        k.feature,
+        v.count,
+        v.last_day
+    );
+}
+
 fn serialize(salt: u64, rows: &Rows) -> String {
-    let mut out = format!("{HEADER_NAME}\tschema={LEARNING_SCHEMA}\tsalt={salt:016x}\n{COLUMNS}\n");
+    let mut out = serialize_header(salt);
     for (k, v) in rows {
-        let source = match k.layer {
-            Layer::Usage => NO_SOURCE.to_string(),
-            Layer::Initial => k.source.to_string(),
-        };
-        out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{:016x}\t{}\t{}\n",
-            k.layer.as_str(),
-            source,
-            k.unit.as_str(),
-            k.reading,
-            k.surface,
-            v.segments,
-            k.feature,
-            v.count,
-            v.last_day
-        ));
+        serialize_row(&mut out, k, v);
     }
     out
 }
@@ -1199,5 +1236,81 @@ mod tests {
         let text = serialize(store.salt(), &store.read());
         assert!(!text.contains("極秘"));
         assert!(store.records().iter().any(|r| r.feature != 0));
+    }
+
+    /// 計測用（`cargo test -p ikari-core --release save_blocking -- --ignored --nocapture`）。
+    /// 人工の 20 万行で、save の所要と、その間の lookup（読み取り）・record（書き込み）の最大の待ちを出す。
+    #[test]
+    #[ignore = "measurement"]
+    fn save_blocking_measurement() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        let (_d, store) = open_tmp();
+        {
+            let mut rows = store.write();
+            for i in 0..MAX_LEARNING_ROWS {
+                let key = Key {
+                    reading: format!("よみ{i:06}"),
+                    unit: Unit::Phrase,
+                    feature: i as u64,
+                    layer: Layer::Usage,
+                    source: 0,
+                    surface: format!("表記{i:06}"),
+                };
+                rows.insert(
+                    key,
+                    Stat {
+                        segments: format!("表記{i:06}/よみ{i:06}/0"),
+                        count: 1,
+                        last_day: 1,
+                    },
+                );
+            }
+        }
+        let probe_key = || Key {
+            reading: "ぷろーぶ".to_string(),
+            unit: Unit::Word,
+            feature: 0,
+            layer: Layer::Usage,
+            source: 0,
+            surface: "probe".to_string(),
+        };
+        let stop = AtomicBool::new(false);
+        let (mut max_lookup, mut max_write, mut save_ms) =
+            (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        std::thread::scope(|sc| {
+            let reader = sc.spawn(|| {
+                let mut max = Duration::ZERO;
+                while !stop.load(Ordering::Relaxed) {
+                    let t = Instant::now();
+                    let _ = store.lookup("よみ100000");
+                    max = max.max(t.elapsed());
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                max
+            });
+            let writer = sc.spawn(|| {
+                let mut max = Duration::ZERO;
+                while !stop.load(Ordering::Relaxed) {
+                    let t = Instant::now();
+                    bump(&mut store.write(), probe_key(), "", 1, 1, false);
+                    max = max.max(t.elapsed());
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                max
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            for _ in 0..5 {
+                let t = Instant::now();
+                store.save().unwrap();
+                save_ms = save_ms.max(t.elapsed());
+            }
+            stop.store(true, Ordering::Relaxed);
+            max_lookup = reader.join().unwrap();
+            max_write = writer.join().unwrap();
+        });
+        eprintln!(
+            "save(max of 5)={save_ms:?} max_lookup_wait={max_lookup:?} max_record_wait={max_write:?}"
+        );
     }
 }
