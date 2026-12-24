@@ -56,6 +56,7 @@ ADR が根拠として参照しているレポートは、リンクを壊さな�
 | [phase1-lm-compare.md](phase1-lm-compare.md) | 2026-10-11 | 判断の根拠（凍結） | kanakanji-edge-33m と zenz-v3.2 の比較。[ADR 0003 §7.1](../../docs/adr/0003-topic-ranker-decision.md)-1 の根拠 | `ikari-eval gen` と `--lm-kind` は削除済み。削除前のコミット 6a58b73 で。edge は `zenz.model_kind` で選べる |
 | [archive/phase1-r1-policy.md](archive/phase1-r1-policy.md) | 2026-10-11 | archive | R1 の部分評価（`--bake-policy` と `dict-r1-baked`。暫定） | できない（つまみを削除した） |
 | [archive/dict-builder-phase1-policy.md](archive/dict-builder-phase1-policy.md) | 2026-10-11 | archive | 辞書ポリシーのレポート（除外 21224 件の時点） | できない（ポリシーを変えた）。今のレポートは `data/build/dict-policy-report.md`（`scripts/build-dict.sh` が毎回出す） |
+| [release-profile-2026-12-25.md](release-profile-2026-12-25.md) | 2026-12-25 | 測定（目安） | release のプロファイル（LTO・strip・codegen-units）の大きさ・ビルド時間・変換の速さ。macOS の CLI のみ。TIP の DLL は未測定（#774） | できる（`CARGO_PROFILE_RELEASE_*` で切り替え） |
 
 評価セットの確認の記録（[REVIEW.md](../sets/REVIEW.md)）は、評価セットと一緒に `eval/sets/` に置いている。
 
