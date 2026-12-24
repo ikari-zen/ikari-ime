@@ -154,3 +154,7 @@ TIP はすべてのアプリの中にいるので、エンジンや候補窓が�
 - [ADR 0040](0040-windows-feasibility.md) §5、[ADR 0062](0062-windows-candidate-window.md) §3・§5.4・§7、[ADR 0064](0064-session-key-and-version-skew.md) §6.2、[ADR 0066](0066-security-premises.md)、[ADR 0067](0067-windows-install-layout-and-launch-chain.md)
 - `docs/architecture.md` §2.2、`pipe/src/os/`、`windows/tip/src/peer.rs`、`windows/engine-host/src/settings_pipe.rs`、`proto/ikari/candidate/v1/candidate.proto`
 - 関連する Issue: #273、#274、#392、#404、#405、#411（S3）、#412（S4）、#413（S5）
+
+## 追記（2026-12-25）
+
+- §3（エンジンの口）: データの場所は、環境変数からも決めない（OS の既知のフォルダから取り、ドライブ文字つきの絶対パスだけを使う。#765）。

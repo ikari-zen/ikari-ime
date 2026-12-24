@@ -141,6 +141,8 @@ fn subcommand_usage_errors_exit_with_code_2() {
     }
 }
 
+// Windows は既知のフォルダから場所が決まる（環境変数を外しても決まる）ので対象外。分岐は core の `resolve_with` のテストが見る
+#[cfg(not(windows))]
 #[test]
 fn user_data_commands_need_a_resolvable_user_dir() {
     let out = Command::new(env!("CARGO_BIN_EXE_ikari"))

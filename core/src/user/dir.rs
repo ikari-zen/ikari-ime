@@ -301,6 +301,18 @@ mod tests {
         assert!(UserDir::resolve_with(None, &UserDirEnv::default(), HostOs::Windows).is_none());
     }
 
+    // 環境変数を変えても、既知のフォルダから取った場所は変わらない
+    #[cfg(windows)]
+    #[test]
+    fn windows_location_ignores_environment_variables() {
+        let before = UserDirEnv::from_process().local_appdata;
+        assert!(before.is_some());
+        // SAFETY: このテストだけが読み書きする変数（ほかのテストは LOCALAPPDATA を読まない）
+        unsafe { std::env::set_var("LOCALAPPDATA", r"D:\other") };
+        let after = UserDirEnv::from_process().local_appdata;
+        assert_eq!(before, after);
+    }
+
     #[test]
     fn unresolvable_without_home() {
         assert!(UserDir::resolve_with(None, &env(None, None, None), HostOs::Macos).is_none());

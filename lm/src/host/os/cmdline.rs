@@ -11,13 +11,12 @@ const BACKSLASH: u16 = b'\\' as u16;
 const SPACE: u16 = b' ' as u16;
 const NUL: u16 = 0;
 
-/// Vulkan のローダーの設定を渡す環境変数の名前の先頭（大文字小文字を区別しない）。子には引き継がせない
-/// （利用者が書ける場所から、レイヤやドライバの DLL を読み込ませる口になる。#766）
-const VULKAN_ENV_PREFIX: &str = "VK_";
-/// 暗黙のレイヤ（レジストリなどに登録された他社のレイヤ）を全部切る設定（子に必ず渡す）
+/// 描画・推論の部品の設定を渡す環境変数の名前の先頭（大文字小文字を区別しない）。子に引き継がせない（#766）
+const BLOCKED_ENV_PREFIXES: [&str; 3] = ["VK_", "GGML_", "LLAMA_"];
+/// 暗黙のレイヤを全部切る設定（子に必ず渡す）
 const IMPLICIT_LAYERS_OFF: (&str, &str) = ("VK_LOADER_LAYERS_DISABLE", "~implicit~");
 
-/// 子（LM の子）に渡す環境。親の環境から `VK_*` を落とし、暗黙のレイヤを切る設定を足す。
+/// 子（LM の子）に渡す環境。親の環境から `VK_*`・`GGML_*`・`LLAMA_*` を落とし、暗黙のレイヤを切る設定を足す。
 /// 名前の大文字小文字の順に並べる（OS の環境ブロックの決まり）。
 pub(super) fn child_environment(
     parent: impl IntoIterator<Item = (OsString, OsString)>,
@@ -25,10 +24,8 @@ pub(super) fn child_environment(
     let mut env: Vec<(OsString, OsString)> = parent
         .into_iter()
         .filter(|(name, _)| {
-            !name
-                .to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with(VULKAN_ENV_PREFIX)
+            let upper = name.to_string_lossy().to_ascii_uppercase();
+            !BLOCKED_ENV_PREFIXES.iter().any(|p| upper.starts_with(p))
         })
         .collect();
     env.push((IMPLICIT_LAYERS_OFF.0.into(), IMPLICIT_LAYERS_OFF.1.into()));
@@ -86,20 +83,22 @@ fn invalid(what: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn child_environment_drops_vulkan_settings_and_disables_implicit_layers() {
+    fn child_environment_drops_backend_settings_and_disables_implicit_layers() {
         let os = |s: &str| OsString::from(s);
         let env = child_environment(vec![
             (os("Path"), os("x")),
-            (os("VK_ADD_LAYER_PATH"), os("evil")),
-            (os("vk_icd_filenames"), os("evil")),
+            (os("VK_ADD_LAYER_PATH"), os("x")),
+            (os("vk_icd_filenames"), os("x")),
             (os("VK_LOADER_LAYERS_DISABLE"), os("")),
-            (os("GGML_X"), os("1")),
+            (os("GGML_BACKEND_PATH"), os("x")),
+            (os("llama_x"), os("x")),
+            (os("OTHER"), os("1")),
         ]);
         let names: Vec<String> = env
             .iter()
             .map(|(n, _)| n.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, ["GGML_X", "Path", "VK_LOADER_LAYERS_DISABLE"]);
+        assert_eq!(names, ["OTHER", "Path", "VK_LOADER_LAYERS_DISABLE"]);
         assert_eq!(env[2].1, os("~implicit~"));
     }
 

@@ -82,11 +82,22 @@ fn windows_main() -> u8 {
     started.engine.open_now();
 
     // 最初の試みのあとで受け口を作る（つながってきた相手を、辞書を読む間に待たせない）
-    // 名前をほかのプロセスが先に使っていたら、すぐには終わらず、間隔をおいて作り直す（上限つき）
+    // 作れなかったら（名前が使われている場合を含む。エラーの種類は見ない）、間隔をおいて作り直す（上限つき）。
+    // 最初の失敗は、コンソールがない版でも残るよう記録する
+    let mut first_failure_recorded = false;
     let bound = retry_bind(
         BIND_ATTEMPTS,
         || std::thread::sleep(BIND_RETRY_INTERVAL),
-        |n, e| eprintln!("ikari-engine: cannot create the pipes (retry {n}): {e}"),
+        |n, e| {
+            eprintln!("ikari-engine: cannot create the pipes (retry {n}): {e}");
+            if !first_failure_recorded {
+                first_failure_recorded = true;
+                record_failure(
+                    &dir,
+                    &StartError::Failed(format!("cannot create the pipes (retrying): {e}")),
+                );
+            }
+        },
         || {
             NamedPipeListener::bind_current_user()
                 .and_then(|engine| bind_settings_listener().map(|settings| (engine, settings)))

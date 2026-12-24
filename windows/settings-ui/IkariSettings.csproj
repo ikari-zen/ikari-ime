@@ -33,14 +33,6 @@
     <IkariCoreDll Condition="'$(IkariCoreDll)' == ''">$(MSBuildThisFileDirectory)..\..\target\release\ikari_settings_core.dll</IkariCoreDll>
   </PropertyGroup>
   <ItemGroup>
-    <!-- .NET の診断の口（診断のパイプ、プロファイラ、デバッガの接続）を実行時の設定（runtimeconfig.json）で切る。
-         どの設定が self-contained のビルドで効くかは、Windows の実物で確かめる（#766） -->
-    <RuntimeHostConfigurationOption Include="System.Runtime.EnableDiagnostics" Value="false" />
-    <RuntimeHostConfigurationOption Include="System.Runtime.EnableDiagnostics.IPC" Value="false" />
-    <RuntimeHostConfigurationOption Include="System.Runtime.EnableDiagnostics.Debugger" Value="false" />
-    <RuntimeHostConfigurationOption Include="System.Runtime.EnableDiagnostics.Profiler" Value="false" />
-  </ItemGroup>
-  <ItemGroup>
     <!-- 版は候補窓（windows/candidate-ui）と同じに固定する（同じ一式を共有するため） -->
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.5" />
   </ItemGroup>
