@@ -402,8 +402,14 @@ impl Inner {
             }
         };
 
-        let (candidates, has_next) =
-            page_candidates(&mut lock_mutex(&conv), 0, page_size, Some(Instant::now()))?;
+        // 先行計算が Ready にしたあと、文節 0 を作っている先読みがロックを持っていれば止める（#753。
+        // 文節 0 はこの下で LM なしで作る。ADR 0006 §3.4）
+        let (candidates, has_next) = page_candidates(
+            &mut self.lock_conversion(session, &conv, None).0,
+            0,
+            page_size,
+            Some(Instant::now()),
+        )?;
         let gap = top_gap(&conv, has_next);
         let (confident, gap_note) = match gap {
             Gap::Known(g) => (is_confident(g, lm_applied), g.to_string()),

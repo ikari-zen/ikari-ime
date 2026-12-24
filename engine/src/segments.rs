@@ -211,13 +211,6 @@ impl SegEntry {
         self.seg.whole_mut()
     }
 
-    /// 2 文節以上なら、文節 `seg` の 1 ページ目まで作っておく（先行計算。ADR 0006 §5.3）。失敗は無視する
-    pub fn prefill(&mut self, seg: usize, page_size: usize, deadline: Instant) {
-        if self.layout().spans.len() >= 2 {
-            let _ = self.segment_page(seg, 0, page_size, &[], Some(deadline));
-        }
-    }
-
     /// 区切り直し。変わったら（版が上がったら）`index` 以降の列は作り直しになるので捨てる
     pub fn resize(
         &mut self,
@@ -429,7 +422,17 @@ impl LookControl {
     }
 }
 
-/// 文節の先読みの依頼 1 件。`Convert` の返事のあと、文節 1 以降の 1 ページ目を LM つきで作る（ADR 0006 §3.4）
+/// 先読みで作る文節
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LookSpan {
+    /// 文節 0 だけ（先行計算が Ready にしたあと。#753）
+    First,
+    /// 文節 1 以降（`Convert` の返事のあと）
+    Rest,
+}
+
+/// 文節の先読みの依頼 1 件。`Convert` の返事のあと、文節 1 以降の 1 ページ目を LM つきで作る（ADR 0006 §3.4）。
+/// 先行計算が Ready にした変換の文節 0 もこれで作る（#753）
 pub(crate) struct LookJob {
     pub session: SessionKey,
     pub conv: SharedConversion,
@@ -437,20 +440,53 @@ pub(crate) struct LookJob {
     /// 依頼したときの区切りの版。区切り直しがあったら続けない（`Resize` が作り直す）
     pub rev: u32,
     pub ctl: Arc<LookControl>,
+    span: LookSpan,
     seq: u64,
 }
 
 impl LookJob {
+    /// 文節 1 以降
     pub fn new(session: SessionKey, conv: SharedConversion, page_size: usize, rev: u32) -> LookJob {
+        LookJob::with_span(
+            session,
+            conv,
+            page_size,
+            rev,
+            LookSpan::Rest,
+            CancelToken::new(),
+        )
+    }
+
+    /// 文節 0 だけ（先行計算のあと。#753）。印は先行計算のジョブのものを使う（新しい読みの `Prefetch` が
+    /// 先行計算を止めたら、まだ依頼していない文節 0 も止まり、新しい読みの LM の要求を追い越さない）
+    pub fn first_segment(
+        session: SessionKey,
+        conv: SharedConversion,
+        page_size: usize,
+        rev: u32,
+        cancel: CancelToken,
+    ) -> LookJob {
+        LookJob::with_span(session, conv, page_size, rev, LookSpan::First, cancel)
+    }
+
+    fn with_span(
+        session: SessionKey,
+        conv: SharedConversion,
+        page_size: usize,
+        rev: u32,
+        span: LookSpan,
+        cancel: CancelToken,
+    ) -> LookJob {
         LookJob {
             session,
             conv,
             page_size,
             rev,
             ctl: Arc::new(LookControl {
-                cancel: CancelToken::new(),
+                cancel,
                 building: AtomicUsize::new(NOT_BUILDING),
             }),
+            span,
             seq: 0,
         }
     }
@@ -591,7 +627,11 @@ impl crate::Inner {
         // 止める印を LM にも渡す（利用者の要求が来たら、LM の待ちの途中でもロックを放す。#751）
         let _cancel_scope = lm_cancel::scope(job.ctl.cancel.clone());
         let count = lock_mutex(&job.conv).layout().spans.len();
-        for seg in 1..count {
+        let segs = match job.span {
+            LookSpan::First => 0..count.min(1),
+            LookSpan::Rest => 1..count,
+        };
+        for seg in segs {
             if job.ctl.is_cancelled() {
                 break;
             }
@@ -611,10 +651,23 @@ impl crate::Inner {
             }
         }
         let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-        // 止められたものは印を付ける（固定の語だけ。NFR-19）
-        let note = job.ctl.is_cancelled().then_some("cancelled=1");
-        self.log
-            .record_note("lookahead_done", micros, self.lm_state_name(), None, note);
+        // 作った範囲と、止められたかの印（固定の語だけ。NFR-19）
+        let span = match job.span {
+            LookSpan::First => "span=first",
+            LookSpan::Rest => "span=rest",
+        };
+        let note = if job.ctl.is_cancelled() {
+            format!("{span} cancelled=1")
+        } else {
+            span.to_owned()
+        };
+        self.log.record_note(
+            "lookahead_done",
+            micros,
+            self.lm_state_name(),
+            None,
+            Some(&note),
+        );
     }
 
     /// 利用者の要求が変換のロックを取る。先読みが持っていれば、先読みを止めてから待つ（#751。LM の待ちも

@@ -18,9 +18,14 @@ fn the_prefetch_job_builds_segment_zero_with_the_lm_deadline() {
     seam.split(READING, &[2]);
     begin(&e, 1, false);
     prefetch(&e, 1, READING, 0);
+    // 先行計算は読み全体で Ready にし、文節 0 は裏で（先読みとして）作る（#753）
     wait_until(|| !lock_mutex(&e.inner.cache).any_computing());
+    wait_until(|| !chunk_calls(&seam, 0).is_empty() && e.inner.lookahead.is_idle(sk(1)));
     let made = chunk_calls(&seam, 0);
-    assert!(!made.is_empty(), "segment 0 was made by the prefetch job");
+    assert!(
+        !made.is_empty(),
+        "segment 0 was made after the prefetch job"
+    );
     assert!(
         made.iter().all(|c| !c.without_waiting()),
         "the job waits for the LM like the whole conversion: {made:?}"
@@ -239,4 +244,45 @@ fn moving_to_the_segment_being_looked_ahead_waits_for_it() {
         .collect();
     assert_eq!(made.len(), 1);
     assert!(!made[0].without_waiting());
+}
+
+#[test]
+fn a_prefetch_is_ready_before_segment_zero_is_made() {
+    let (e, seam, _mock) = seg_engine();
+    seam.split(READING, &[2]);
+    seam.set_delay(SLOW_LM);
+    begin(&e, 1, false);
+    prefetch(&e, 1, READING, 0);
+    // 文節 0 の LM を待っている間に、読み全体は Ready になっている
+    wait_for_lookahead_on(&seam, 0);
+    assert!(!lock_mutex(&e.inner.cache).any_computing());
+    // Space は文節 0 を待たずに当たる（文節 0 は止めて、LM なしで作る）
+    let started = Instant::now();
+    let r = convert(&e, 1, READING, 0);
+    assert!(
+        started.elapsed() < PREEMPTED_LIMIT,
+        "{:?}",
+        started.elapsed()
+    );
+    let page0 = layout_of(&r).focused_page.as_ref().unwrap();
+    assert_eq!(page0.candidates[0].surface, mock_surface("ひん", 0));
+    assert!(r.lm_report.is_some());
+}
+
+#[test]
+fn a_new_reading_stops_segment_zero_of_the_old_prefetch() {
+    let (e, seam, _mock) = seg_engine();
+    seam.split(READING, &[2]);
+    seam.set_delay(SLOW_LM);
+    begin(&e, 1, false);
+    prefetch(&e, 1, READING, 0);
+    wait_for_lookahead_on(&seam, 0);
+    let started = Instant::now();
+    prefetch(&e, 1, "ひ", 0);
+    wait_until(|| e.inner.lookahead.is_idle(sk(1)));
+    assert!(
+        started.elapsed() < PREEMPTED_LIMIT,
+        "{:?}",
+        started.elapsed()
+    );
 }

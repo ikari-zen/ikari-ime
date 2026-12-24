@@ -440,17 +440,21 @@ impl Spread {
     }
 }
 
-/// engine.log の `prefetch_done`（取り消していない行）と `lookahead_done` の所要
+/// engine.log の `prefetch_done`（取り消していない行）と `lookahead_done`（止めていない行）の所要
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LogTimes {
-    /// LM を 1 回だけ呼んだ先行計算（1 文節）の Ready までの所要
+    /// 1 文節の先行計算の Ready までの所要
     pub prefetch_one_call: Vec<Duration>,
-    /// LM を 2 回以上呼んだ先行計算（読み全体と文節 0）の Ready までの所要
+    /// 2 文節以上の先行計算の Ready までの所要
     pub prefetch_more_calls: Vec<Duration>,
+    /// 文節 1 以降の先読み（`span=rest`、または印のない行）
     pub lookahead: Vec<Duration>,
+    /// 先行計算のあとの文節 0 の先読み（`span=first`。#753）
+    pub lookahead_first: Vec<Duration>,
 }
 
-/// engine.log の行（`<millis> <kind> <micros>us lm=… err=… <note>`）から所要を拾う
+/// engine.log の行（`<millis> <kind> <micros>us lm=… err=… <note>`）から所要を拾う。
+/// 先行計算の文節の数は `segments=N`、無ければ（#753 の前のログ）`lm_calls` が 2 以上を 2 文節以上とみなす
 pub fn parse_log_times(text: &str) -> LogTimes {
     let mut out = LogTimes::default();
     for line in text.lines() {
@@ -467,17 +471,28 @@ pub fn parse_log_times(text: &str) -> LogTimes {
         let took = Duration::from_micros(micros);
         let note: Vec<&str> = cells.collect();
         match kind {
-            "lookahead_done" if !note.contains(&"cancelled=1") => out.lookahead.push(took),
+            "lookahead_done" if !note.contains(&"cancelled=1") => {
+                if note.contains(&"span=first") {
+                    out.lookahead_first.push(took);
+                } else {
+                    out.lookahead.push(took);
+                }
+            }
             "prefetch_done" if !note.contains(&"cancelled=1") => {
-                let calls = note
-                    .iter()
-                    .find_map(|c| c.strip_prefix("lm_calls="))
-                    .and_then(|c| c.parse::<u32>().ok())
-                    .unwrap_or(0);
-                match calls {
-                    0 => {}
-                    1 => out.prefetch_one_call.push(took),
-                    _ => out.prefetch_more_calls.push(took),
+                let number = |key: &str| {
+                    note.iter()
+                        .find_map(|c| c.strip_prefix(key))
+                        .and_then(|c| c.parse::<u32>().ok())
+                };
+                let calls = number("lm_calls=").unwrap_or(0);
+                if calls == 0 {
+                    continue;
+                }
+                let multi = number("segments=").map_or(calls >= 2, |n| n >= 2);
+                if multi {
+                    out.prefetch_more_calls.push(took);
+                } else {
+                    out.prefetch_one_call.push(took);
                 }
             }
             _ => {}
@@ -505,6 +520,7 @@ pub struct SegmentSummary {
     pub prefetch_one_call: Spread,
     pub prefetch_more_calls: Spread,
     pub lookahead: Spread,
+    pub lookahead_first: Spread,
 }
 
 pub fn summarize_segments(outcomes: &[RowOutcome], log: &LogTimes) -> SegmentSummary {
@@ -533,6 +549,7 @@ pub fn summarize_segments(outcomes: &[RowOutcome], log: &LogTimes) -> SegmentSum
     s.prefetch_one_call = Spread::of(log.prefetch_one_call.clone());
     s.prefetch_more_calls = Spread::of(log.prefetch_more_calls.clone());
     s.lookahead = Spread::of(log.lookahead.clone());
+    s.lookahead_first = Spread::of(log.lookahead_first.clone());
     s
 }
 
@@ -572,15 +589,16 @@ pub fn render_segments_markdown(s: &SegmentSummary, ops: Option<(Duration, SegOp
         ("→ 文節 1 の 1 ページ目（往復）", &s.page),
         ("Shift+← 区切り直し（往復）", &s.resize),
         ("Enter 確定（往復）", &s.commit),
+        ("prefetch_done 1 文節（Ready まで）", &s.prefetch_one_call),
         (
-            "prefetch_done lm_calls=1（Ready まで）",
-            &s.prefetch_one_call,
-        ),
-        (
-            "prefetch_done lm_calls>=2（Ready まで）",
+            "prefetch_done 2 文節以上（Ready まで）",
             &s.prefetch_more_calls,
         ),
-        ("lookahead_done", &s.lookahead),
+        ("lookahead_done 文節 1 以降", &s.lookahead),
+        (
+            "lookahead_done 文節 0（先行計算のあと）",
+            &s.lookahead_first,
+        ),
     ] {
         let _ = writeln!(
             out,
@@ -1090,11 +1108,18 @@ mod tests {
                    2 prefetch_done 30000us lm=ready err=- lm_applied=1 lm_calls=2 lm_us=1\n\
                    3 prefetch_done 5000us lm=ready err=- cancelled=1 lm_calls=2 lm_cancel=1\n\
                    4 lookahead_done 16000us lm=ready err=-\n\
+                   4 lookahead_done 9000us lm=ready err=- span=first\n\
+                   4 lookahead_done 1000us lm=ready err=- span=rest cancelled=1\n\
+                   2 prefetch_done 20000us lm=ready err=- lm_applied=1 lm_calls=1 lm_us=1 segments=2\n\
                    5 convert 900us lm=ready err=- cache=hit\n";
         let t = parse_log_times(log);
         assert_eq!(t.prefetch_one_call, vec![Duration::from_millis(12)]);
-        assert_eq!(t.prefetch_more_calls, vec![Duration::from_millis(30)]);
+        assert_eq!(
+            t.prefetch_more_calls,
+            vec![Duration::from_millis(30), Duration::from_millis(20)]
+        );
         assert_eq!(t.lookahead, vec![Duration::from_millis(16)]);
+        assert_eq!(t.lookahead_first, vec![Duration::from_millis(9)]);
     }
 
     #[test]
