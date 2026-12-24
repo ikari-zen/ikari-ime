@@ -132,6 +132,12 @@ fn check_with(app: &Path, edition: Edition, pinned: &Pinned) -> Result<Vec<Strin
     problems.extend(data_helper_problems(app, edition, &entries)?);
     problems.extend(executable_problems(app, edition, &entries)?);
     problems.extend(bundled_data_problems(app, pinned)?);
+    // 檻役の束に ikari-reranker を同梱していれば、表と完全に合うこと（無ければ検査しない。ADR 0089 §9）
+    let reranker_rows = crate::model::stage::models_for(None).map_err(|e| e.to_string())?;
+    problems.extend(super::models::cage_models_problems(
+        &super::models::cage_models_path(app),
+        &reranker_rows,
+    )?);
     Ok(problems)
 }
 

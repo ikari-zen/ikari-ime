@@ -13,6 +13,7 @@
 //! `--macos-app <ikari.app> --edition normal|offline` は、配る macOS の束を、版ごとに調べる（`macos.rs`。ADR 0080 §7.4）。
 
 mod macos;
+mod models;
 mod stage;
 
 use std::path::{Path, PathBuf};

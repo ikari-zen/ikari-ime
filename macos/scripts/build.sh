@@ -17,6 +17,8 @@
 #   --data-dir <data>  同梱するデータ（辞書とモデル）の元（cargo xtask data install の --src と同じ並び。<data>/build/dict/、<data>/raw/zenz/）。
 #                    束の中のエンジンの XPC の Resources/data/ に置き、署名のあと、封印とモデルの sha256 を検査する（ADR 0080 §3.4）。
 #                    付けなければデータなしの束（開発用。今までどおり）。--distribution のときは必須
+#   --stage-models   ikari-reranker のモデルを、檻役の束の Resources/models/<ID>/ へ写す（--data-dir が要る。元は <data>/raw/models/<ID>/、
+#                    `cargo xtask data fetch --only reranker` で取る。表との照合と写しは `cargo xtask model stage`。ADR 0089 §7。シェルは判断しない）
 #   --dmg            署名と検査のあと、dmg を作る。--distribution が要る（配る物だけ。macos/scripts/make-dmg.sh。出力は <出力先>/<名前>.dmg）
 #   --frameworks-only  XCFramework（macos/Frameworks/）だけ作って終わる。Swift のビルド、組み立て、署名はしない（CI の swift test 用）
 #
@@ -38,12 +40,13 @@ FRAMEWORKS_ONLY=0
 DISTRIBUTION=0
 EDITION=normal
 DATA_DIR=""
+STAGE_MODELS=0
 MAKE_DMG=0
 # 値を取るオプションに値が無いときは、使い方を出して 64（EX_USAGE）で終わる（shift で黙って終わらせない）
 need_value() {
   if [[ $# -lt 2 || -z "$2" ]]; then
     printf 'error: %s に値がありません\n' "$1" >&2
-    sed -n '2,24p' "${BASH_SOURCE[0]}" >&2
+    sed -n '2,26p' "${BASH_SOURCE[0]}" >&2
     exit 64
   fi
 }
@@ -60,8 +63,9 @@ while [[ $# -gt 0 ]]; do
     --edition=*) EDITION="${1#--edition=}" ;;
     --data-dir) need_value "$@"; DATA_DIR="$2"; shift ;;
     --data-dir=*) DATA_DIR="${1#--data-dir=}" ;;
+    --stage-models) STAGE_MODELS=1 ;;
     --dmg) MAKE_DMG=1 ;;
-    -h | --help) sed -n '2,24p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h | --help) sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) parse_common_flag "$1" || die "不明な引数: $1" ;;
   esac
   shift
@@ -72,6 +76,8 @@ case "$EDITION" in
   *) die "--edition は normal か offline です: $EDITION" ;;
 esac
 [[ "$MAKE_DMG" -eq 0 || "$DISTRIBUTION" -eq 1 ]] || die "--dmg は --distribution と一緒に使います（dmg は配る物。Smoke の無い束だけを入れる。ADR 0069 §6）"
+[[ "$STAGE_MODELS" -eq 0 || -n "$DATA_DIR" ]] || die "--stage-models は --data-dir が要ります（元は <data>/raw/models/）"
+[[ "$STAGE_MODELS" -eq 0 || "$WITH_LM" -eq 1 ]] || die "--stage-models は --no-lm と一緒に使えません（モデルは檻役の束に入れる）"
 [[ -z "$DATA_DIR" || -d "$DATA_DIR" ]] || die "--data-dir がディレクトリではありません: $DATA_DIR"
 [[ "$FRAMEWORKS_ONLY" -eq 0 || "$SKIP_RUST" -eq 0 ]] || die "--frameworks-only と --skip-rust は同時に使えません"
 
@@ -334,6 +340,10 @@ assemble_bundle() {
     [[ -x "$LM_CAGE_BUILT" ]] || die "$LM_CAGE_BUILT がありません（--skip-rust を外してビルドするか、--no-lm を付ける）"
     cp "$LM_HOST_BUILT" "$CAGE/Contents/MacOS/$LM_HOST_NAME"
     cp "$LM_CAGE_BUILT" "$CAGE/Contents/MacOS/$LM_CAGE_NAME"
+    if [[ "$STAGE_MODELS" -eq 1 ]]; then
+      log "ikari-reranker を檻役の束へ写す（表と照らす）"
+      (cd "$IKARI_ROOT" && cargo xtask model stage --data "$DATA_DIR" --dest "$CAGE/Contents/Resources/models") || die "モデルを写せません"
+    fi
   fi
   cp "$BIN_DIR/IkariSettings" "$SETTINGS/Contents/MacOS/IkariSettings"
 
