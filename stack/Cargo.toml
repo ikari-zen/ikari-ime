@@ -8,7 +8,7 @@ license.workspace = true
 default = []
 # zenz（llama.cpp）を使う。cmake が必要（ADR 0002 §13.2）
 lm-zenz = ["ikari-lm/llama"]
-# ikari-reranker（Core ML）を同じプロセスで読む開発用の宣言（ADR 0089 §8.7、§17 R）。中身は実装のレーン A で入る。今は空
+# ikari-reranker（Core ML）を同じプロセスで読む（macOS だけ。評価と CLI。ADR 0089 §8.7）
 lm-reranker = ["ikari-lm/reranker"]
 lm-metal = ["lm-zenz", "ikari-lm/metal"]
 # Vulkan（Windows）。ビルドに Vulkan SDK が要る（ADR 0059）

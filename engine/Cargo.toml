@@ -8,8 +8,6 @@ license.workspace = true
 default = []
 # zenz（llama.cpp）を使う（ADR 0004 §3.1）
 lm-zenz = ["ikari-stack/lm-zenz"]
-# ikari-reranker（Core ML）を同じプロセスで読む開発用の宣言（ADR 0089 §8.7、§17 R）。中身は実装のレーン A で入る。今は空
-lm-reranker = []
 lm-metal = ["lm-zenz", "ikari-stack/lm-metal"]
 lm-vulkan = ["lm-zenz", "ikari-stack/lm-vulkan"]
 # 開発用の口（ADR 0067 §6、0073 §4。R5）。名前はこの 1 つに統一する。既定はオフ。製品のビルドは付けない。

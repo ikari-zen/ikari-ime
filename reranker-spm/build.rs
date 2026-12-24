@@ -1,14 +1,14 @@
 //! feature `cpp` のときだけ、固定した本家 SentencePiece（`cpp/sources.tsv`）と `cpp/bridge.cc` を静的にビルドしてリンクする。
-//! macOS だけ。ソースは `cargo xtask fetch-spm` が sha256 を照らして展開したもの。ビルド中は何も取りに行かない。
+//! macOS だけ。ソースは `reranker-spm/fetch.sh` が sha256 を照らして展開したもの。ビルド中は何も取りに行かない。
 //!
 //! ソースの場所: 環境変数 [`SRC_ENV`] があればそこ、無ければ `$HOME/` の下の [`DEFAULT_SRC_UNDER_HOME`]
-//! （`cargo xtask fetch-spm` の既定と同じ。リポジトリの外に置き、worktree の間で共有する）。
+//! （`fetch.sh` の既定と同じ。リポジトリの外に置き、worktree の間で共有する）。
 
 use std::path::{Path, PathBuf};
 
 /// ソースの場所を変える環境変数
 const SRC_ENV: &str = "IKARI_SPM_SRC";
-/// ホームの下の既定の場所（`xtask/src/spm.rs` の `DEFAULT_SRC_UNDER_HOME` と同じ）
+/// ホームの下の既定の場所（`fetch.sh` の置き場の既定の `src` と同じ）
 const DEFAULT_SRC_UNDER_HOME: &str = "Library/Caches/ikari-ime-build/spm-0.2.3/src";
 
 /// protoc だけが使うライブラリ。実行ファイルには protobuf-lite を使う
@@ -31,7 +31,7 @@ fn static_libs(dir: &Path, found: &mut Vec<(PathBuf, String)>) {
 }
 
 /// 展開されている SentencePiece の版が `cpp/sources.tsv` の版と同じかを見る（別の版の取り違えを止める）。
-/// archive の sha256 の照合は `cargo xtask fetch-spm` がする
+/// archive の sha256 の照合は `fetch.sh` がする
 fn check_version(sentencepiece: &Path) {
     let tsv = std::fs::read_to_string("cpp/sources.tsv").expect("cpp/sources.tsv を読めない");
     let want = tsv
@@ -71,7 +71,7 @@ fn main() {
         let p = src.join(name);
         assert!(
             p.join("CMakeLists.txt").is_file(),
-            "SentencePiece のソースが無い（`cargo xtask fetch-spm` で取る。場所は {SRC_ENV} か ~/{DEFAULT_SRC_UNDER_HOME}）: {name}"
+            "SentencePiece のソースが無い（`reranker-spm/fetch.sh` で取る。場所は {SRC_ENV} か ~/{DEFAULT_SRC_UNDER_HOME}）: {name}"
         );
         p
     };

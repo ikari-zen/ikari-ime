@@ -210,6 +210,16 @@ impl LmHostChoice {
     }
 }
 
+/// 解放までの秒数（0 = 解放しない）。設定ファイルの明示が最優先。無ければ、表のモデル（製品の reranker）は
+/// 解放しない（ADR 0089 §11 の暫定。殻が渡す既定の 300 秒を上書きする）。それ以外は殻の値
+fn effective_idle_unload_secs(explicit: Option<u32>, shell_default: u32, preset: bool) -> u32 {
+    match explicit {
+        Some(secs) => secs,
+        None if preset => 0,
+        None => shell_default,
+    }
+}
+
 /// エンジンの Stack の設定。`idle_unload_secs == 0` は解放しない。
 pub fn stack_options(idle_unload_secs: u32, budget: LmBudget) -> StackOptions {
     let unload = if idle_unload_secs == 0 {
@@ -278,7 +288,6 @@ impl Engine {
         let locations = DataLocations::new(&data_dir, bundled);
         let settings = settings::load(&data_dir);
         let lm_requested = settings.lm.unwrap_or(cfg.enable_lm);
-        let idle_unload_secs = settings.idle_unload_secs.unwrap_or(cfg.idle_unload_secs);
 
         let lock = EngineLock::acquire(&data_dir).map_err(|e| EngineError::Open(e.to_string()))?;
         // inbox のモデルの束を取り込む（D-4 の条件 1。モデルのハンドルを開く前に、ここ 1 か所で）
@@ -297,6 +306,11 @@ impl Engine {
             &locations,
             &settings,
             model_select::user_models_offered(lm_host.is_some()),
+        );
+        let idle_unload_secs = effective_idle_unload_secs(
+            settings.idle_unload_secs,
+            cfg.idle_unload_secs,
+            resolved.preset.is_some(),
         );
         // 照合したハンドルは、エンジンの寿命の間持ち、子に渡す（FC-3）。読まないビルドでは持たない
         let lm_handle = resolved
@@ -870,3 +884,27 @@ fn micros_u32(since: Instant) -> u32 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod idle_unload_tests {
+    use super::effective_idle_unload_secs;
+
+    const SHELL_DEFAULT: u32 = 300;
+
+    #[test]
+    fn preset_models_are_not_unloaded_unless_the_settings_say_so() {
+        // 表のモデル: 殻の既定（300）は上書きし、設定ファイルの明示（0 を含む）は尊重する
+        assert_eq!(effective_idle_unload_secs(None, SHELL_DEFAULT, true), 0);
+        assert_eq!(
+            effective_idle_unload_secs(Some(60), SHELL_DEFAULT, true),
+            60
+        );
+        assert_eq!(effective_idle_unload_secs(Some(0), SHELL_DEFAULT, true), 0);
+        // zenz（表のモデルでない）は今までどおり
+        assert_eq!(effective_idle_unload_secs(None, SHELL_DEFAULT, false), 300);
+        assert_eq!(
+            effective_idle_unload_secs(Some(60), SHELL_DEFAULT, false),
+            60
+        );
+    }
+}
