@@ -479,11 +479,11 @@ impl Inner {
             layout: Some(layout),
             lm_report: Some(lm_report),
         });
-        let mut note = format!(
-            "{} gap={gap_note} confident={}",
-            outcome.log_note(lm_applied),
-            u8::from(confident)
-        );
+        let mut note = outcome.log_note(lm_applied);
+        // 読みの中身から決まる数なので、secure では書かない（`rlen` と同じ守り）
+        if !secure {
+            note.push_str(&format!(" gap={gap_note} confident={}", u8::from(confident)));
+        }
         // 中身で当たったときだけ印を付ける（番号で当たったときは今どおり）
         if by_content && matches!(outcome, CacheOutcome::Hit | CacheOutcome::WaitHit) {
             note = note.replacen(

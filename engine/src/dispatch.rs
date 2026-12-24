@@ -196,7 +196,14 @@ impl Inner {
                     session.filter(|_| creates_conversion),
                     request_conv.or_else(|| reply_conversion(&reply)),
                 );
-                let note = join_notes(ids, join_notes(segments::log_note(&reply, resize), trace));
+                // secure のセッションには、文節の数も書かない（読みの中身から決まる数）
+                let session_secure = session.is_some_and(|id| self.session_is_secure(conn, id));
+                let layout_note = if session_secure {
+                    None
+                } else {
+                    segments::log_note(&reply, resize)
+                };
+                let note = join_notes(ids, join_notes(layout_note, trace));
                 Processed {
                     reply: Envelope {
                         schema_version: SCHEMA_VERSION,

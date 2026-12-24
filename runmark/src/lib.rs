@@ -292,8 +292,9 @@ pub fn install_signal_handlers() {
 /// panic の記録の送り先。引数は `(thread の語, 絞り込んだ場所)`（メッセージは渡さない）
 pub type PanicSink = Box<dyn Fn(&str, &str) + Send + Sync + 'static>;
 
-/// panic の hook を入れる。`sink` へ `(thread の語, 絞り込んだ場所)` を渡す。前の hook は呼んでから記録する。
-/// メッセージは `sink` に渡さない。呼ぶたびに hook が重なるので、プロセスの入口で 1 回だけ呼ぶ。
+/// panic の hook を入れる。`sink` へ `(thread の語, 絞り込んだ場所)` を渡す。
+/// 前の hook（既定のものは文面を標準エラーに出す）は、`dev-knobs` のビルドだけ呼ぶ。
+/// メッセージは `sink` にも標準エラーにも渡さない。呼ぶたびに hook が重なるので、プロセスの入口で 1 回だけ呼ぶ。
 ///
 /// thread の語: Rust の main のスレッドは `main`、`ikari-` で始まる名前（英小文字・数字・`-`、
 /// 32 バイトまで）はそのまま、ほか（名前なし、Swift などが作ったスレッド）は `other`。
@@ -301,7 +302,9 @@ pub type PanicSink = Box<dyn Fn(&str, &str) + Send + Sync + 'static>;
 pub fn install_panic_hook(sink: PanicSink) {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        prev(info);
+        if cfg!(feature = "dev-knobs") {
+            prev(info);
+        }
         let loc = info
             .location()
             .map(|l| format!("{}:{}", l.file(), l.line()));
@@ -593,7 +596,7 @@ mod tests {
             .env(CHILD_MODE, mode)
             .env(CHILD_PATH, path)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap())
@@ -658,7 +661,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut child, lines) = spawn_child("panic", &dir.path().join("child.run"));
         let out: Vec<String> = lines.collect();
-        child.wait().unwrap();
+        let output = child.wait_with_output().unwrap();
+        // 製品のビルドでは、既定の hook の文面も標準エラーに出さない
+        #[cfg(not(feature = "dev-knobs"))]
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("secret"),
+            "stderr に文面が出ている"
+        );
+        let _ = output;
         let panics: Vec<&String> = out.iter().filter(|l| l.starts_with("panic ")).collect();
         assert_eq!(panics.len(), 1, "{out:?}");
         // ワークスペースの中の相対パスと行は残る
