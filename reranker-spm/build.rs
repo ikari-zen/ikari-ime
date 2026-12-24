@@ -17,10 +17,15 @@ const SHARED_BUILD_UNDER_HOME: &str = "Library/Caches/ikari-ime-build/spm-0.2.3/
 /// 共有のビルドを使わず、cargo の `OUT_DIR` の中でビルドする（従来どおり）ようにする環境変数。`0` で無効
 const SHARED_ENV: &str = "IKARI_SPM_SHARED_BUILD";
 /// 共有のビルドの鍵に混ぜる、ビルドの結果を変えうる環境変数（cmake と cc が読むもの）
-const KEY_ENVS: [&str; 8] = [
+const KEY_ENVS: &[&str] = &[
     "OPT_LEVEL",
     "DEBUG",
     "TARGET",
+    "HOST",
+    "CFLAGS",
+    "CXXFLAGS",
+    "CMAKE_TOOLCHAIN_FILE",
+    "CMAKE_PREFIX_PATH",
     "MACOSX_DEPLOYMENT_TARGET",
     "SDKROOT",
     "CC",
@@ -90,6 +95,18 @@ fn check_pin(src: &Path) {
     );
 }
 
+/// 鍵に混ぜる道具の版（名前、コマンド、引数）
+const TOOL_VERSIONS: &[(&str, &str, &[&str])] = &[
+    ("cc", "cc", &["--version"]),
+    ("c++", "c++", &["--version"]),
+    ("cmake", "cmake", &["--version"]),
+    ("sdk", "xcrun", &["--show-sdk-version"]),
+];
+/// 共有の置き場の使用の印（`scripts/clean.sh` が古さを見る。cargo の再実行の印には使わない）
+const LAST_USED_FILE: &str = ".last-used";
+/// 置き場の中の、cmake が作る `build/`（消されたら流し直すため `rerun-if-changed` に出す）
+const BUILD_SUBDIR: &str = "build";
+
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
@@ -98,6 +115,15 @@ fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
         h = (h ^ u64::from(*b)).wrapping_mul(FNV_PRIME);
     }
     h
+}
+
+/// 道具を流した出力（流せなければ空。版が取れないことも鍵の一部）
+fn tool_output(cmd: &str, args: &[&str]) -> Vec<u8> {
+    std::process::Command::new(cmd)
+        .args(args)
+        .output()
+        .map(|o| o.stdout)
+        .unwrap_or_default()
 }
 
 /// 共有のビルドの置き場の名前。成果物を変えうるものを全部混ぜる: 固定の印（ソースの commit と sha256）、
@@ -125,27 +151,60 @@ fn shared_key(src: &Path) -> String {
         let v = std::env::var(name).unwrap_or_default();
         feed(name, v.as_bytes());
     }
+    // cc クレートが読む、ターゲットごとの旗（`CFLAGS_aarch64_apple_darwin` など）
+    let target = std::env::var("TARGET").unwrap_or_default();
+    for base in ["CFLAGS", "CXXFLAGS"] {
+        for suffix in [target.clone(), target.replace('-', "_")] {
+            let name = format!("{base}_{suffix}");
+            println!("cargo:rerun-if-env-changed={name}");
+            feed(&name, std::env::var(&name).unwrap_or_default().as_bytes());
+        }
+    }
+    // コンパイラ・cmake・SDK の版（入れ替わったら別の置き場にする）
+    for (label, cmd, args) in TOOL_VERSIONS {
+        feed(label, &tool_output(cmd, args));
+    }
     format!("{h:016x}")
 }
 
 /// 共有のビルドの置き場と、同時に 2 つの cargo が同じ置き場で cmake を流さないための排他（返す `File` を持つ間、ロック）。
 /// 使わない設定なら `None`（`OUT_DIR` でビルドする）
 fn shared_build(src: &Path) -> Option<(PathBuf, File)> {
+    println!("cargo:rerun-if-env-changed={SHARED_ENV}");
     if std::env::var(SHARED_ENV).as_deref() == Ok("0") {
         return None;
     }
-    println!("cargo:rerun-if-env-changed={SHARED_ENV}");
     let home = std::env::var_os("HOME")?;
     let root = PathBuf::from(home).join(SHARED_BUILD_UNDER_HOME);
     let dir = root.join(shared_key(src));
-    std::fs::create_dir_all(&dir).ok()?;
+    create_private_dir(&dir)?;
+    // 置き場を消されたら、次のビルドで流し直す
+    println!(
+        "cargo:rerun-if-changed={}",
+        dir.join(BUILD_SUBDIR).display()
+    );
     let lock = File::options()
         .create(true)
         .append(true)
         .open(root.join(format!("{}.lock", dir.file_name()?.to_string_lossy())))
         .ok()?;
     lock.lock().ok()?;
+    let _ = std::fs::write(dir.join(LAST_USED_FILE), b"");
+    // ロックは cmake が終わるまで。リンクの間に別の cargo が同じ置き場を流し直すのは、鍵が同じ（入力が同一）なので
+    // 同じ内容の成果物を作るだけで、リンクの結果は変わらない（鍵の強化で足りるとして、リンクまでは持たない）
     Some((dir, lock))
+}
+
+/// 自分だけが読み書きできる（0700）ディレクトリを作る（共有の置き場を他のユーザーに差し替えさせない）
+fn create_private_dir(dir: &Path) -> Option<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir).ok()
 }
 
 fn source_root() -> PathBuf {

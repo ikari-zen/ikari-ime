@@ -1248,7 +1248,11 @@ mod tests {
         let (_d, store) = open_tmp();
         {
             let mut rows = store.write();
-            for i in 0..MAX_LEARNING_ROWS {
+            let total: usize = std::env::var("IKARI_SAVE_ROWS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(MAX_LEARNING_ROWS);
+            for i in 0..total {
                 let key = Key {
                     reading: format!("よみ{i:06}"),
                     unit: Unit::Phrase,
