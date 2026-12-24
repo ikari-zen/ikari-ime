@@ -7,7 +7,11 @@ use ikari_lm::host::cage::ComputeUnits;
 use ikari_lm::host::{
     HostCage, HostHealth, HostModel, HostSpec, LmIsolation, ModelHandle, host_loader,
 };
-use ikari_lm::{LmLoader, LmRanker, LmRankerConfig};
+use ikari_lm::{LmInput, LmLoader, LmRanker, LmRankerConfig};
+use ikari_resource::{ModelProfileKind, ModelSpec, RerankerProfile};
+
+/// 表の reranker の、装置の既定（設定が無いとき。ADR 0089 §8.6 の macOS の製品の既定）
+const PRESET_DEFAULT_COMPUTE: ComputeUnits = ComputeUnits::NeuralEngine;
 
 /// `host` が Some なら、その実行ファイルを子として起動して採点を頼む（このビルドに llama.cpp は要らない）。
 /// None なら同じプロセスで動かす。
@@ -17,6 +21,9 @@ pub fn build(
     host: Option<&Path>,
     isolation: &LmIsolation,
 ) -> Result<LmParts, StackError> {
+    if let Some(spec) = isolation.preset {
+        return build_preset(spec, kv, host, isolation);
+    }
     if host.is_none() && !cfg!(feature = "lm-zenz") {
         return Err(StackError::LmNotBuilt);
     }
@@ -84,6 +91,65 @@ pub fn parts_from_scorer(
         host: None,
     });
     (ranker, handle)
+}
+
+/// 表のモデル（ikari-reranker。ADR 0089 §8）を子で動かす。子には表の ID と装置だけを送り、生の入力（左文脈と読み）で
+/// 頼む。同じプロセスでの読み込み（`lm-reranker`）はまだ無い（子だけ）
+fn build_preset(
+    spec: &'static ModelSpec,
+    kv: &BTreeMap<String, String>,
+    host: Option<&Path>,
+    isolation: &LmIsolation,
+) -> Result<LmParts, StackError> {
+    let ModelProfileKind::Reranker(profile) = spec.profile else {
+        return Err(StackError::Open(
+            "LM: the preset model is not a reranker".into(),
+        ));
+    };
+    let Some(program) = host else {
+        return Err(StackError::LmNotBuilt);
+    };
+    let mut cfg = LmRankerConfig::from_kv(kv).map_err(|e| config_err("lm", e))?;
+    apply_reranker_profile(&mut cfg, &profile, kv);
+    let compute = kv
+        .get(lm_keys::COMPUTE)
+        .and_then(|w| ComputeUnits::from_word(w))
+        .unwrap_or(PRESET_DEFAULT_COMPUTE);
+    let (loader, health) = host_loader(HostSpec {
+        program: program.to_path_buf(),
+        model: HostModel::Preset(spec),
+        compute,
+        limits: cfg.host.clone(),
+        cage: isolation.cage,
+        launcher: isolation.launcher.clone(),
+    });
+    #[cfg(feature = "dev-knobs")]
+    let loader = ikari_lm::delay::DelayedScorer::wrap_loader(loader, cfg.debug_infer);
+    let ranker = Arc::new(LmRanker::with_input(loader, cfg, LmInput::Raw));
+    let handle = Arc::new(LmWorkerHandle {
+        ranker: Arc::clone(&ranker),
+        host: Some(health),
+    });
+    Ok((ranker, handle))
+}
+
+/// 表の reranker の行の値を、設定（`lm.*`）で指定されていない欄に入れる。候補の数は reranker の上限を超えない
+fn apply_reranker_profile(
+    cfg: &mut LmRankerConfig,
+    profile: &RerankerProfile,
+    kv: &BTreeMap<String, String>,
+) {
+    if !kv.contains_key(lm_keys::ALPHA) {
+        cfg.alpha = profile.alpha;
+    }
+    if !kv.contains_key(lm_keys::MAX_CANDIDATES) {
+        cfg.max_candidates = profile.max_candidates;
+    }
+    cfg.max_candidates = cfg
+        .max_candidates
+        .min(ikari_resource::models::RERANKER_MAX_CANDIDATES_LIMIT);
+    cfg.host.ready_deadline = Duration::from_millis(u64::from(profile.ready_deadline_ms));
+    cfg.host.full_load_deadline = Duration::from_millis(u64::from(profile.full_load_deadline_ms));
 }
 
 #[cfg(feature = "lm-zenz")]
@@ -156,5 +222,78 @@ impl LmHandle for LmWorkerHandle {
         if let Some(host) = &self.host {
             host.reset();
         }
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+    use ikari_resource::models::{RERANKER_130M_R1_ID, RERANKER_MAX_CANDIDATES_LIMIT, model_by_id};
+
+    fn reranker() -> &'static ModelSpec {
+        model_by_id(RERANKER_130M_R1_ID).unwrap()
+    }
+
+    fn isolation() -> LmIsolation {
+        LmIsolation {
+            preset: Some(reranker()),
+            ..LmIsolation::default()
+        }
+    }
+
+    fn kv(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_preset_model_needs_the_child() {
+        let err = build(Path::new(""), &kv(&[]), None, &isolation());
+        assert!(matches!(err, Err(StackError::LmNotBuilt)));
+    }
+
+    /// 子は最初の要求で起こす（ここでは起こさない）。パスが無くても、表のモデルは組み立てられる
+    #[test]
+    fn a_preset_model_is_built_with_the_child_and_without_a_path() {
+        let (ranker, handle) = build(
+            Path::new("/nonexistent"),
+            &kv(&[]),
+            Some(Path::new("/nonexistent/ikari-lm-host")),
+            &isolation(),
+        )
+        .unwrap();
+        assert!(!handle.is_loaded());
+        assert!(!handle.model_unavailable());
+        drop(ranker);
+    }
+
+    #[test]
+    fn the_reranker_row_fills_what_the_settings_leave_out() {
+        let ModelProfileKind::Reranker(profile) = reranker().profile else {
+            unreachable!("the reranker row has a reranker profile");
+        };
+        let mut cfg = LmRankerConfig::default();
+        apply_reranker_profile(&mut cfg, &profile, &kv(&[]));
+        assert_eq!(cfg.alpha, profile.alpha);
+        assert_eq!(cfg.max_candidates, profile.max_candidates);
+        assert_eq!(
+            cfg.host.full_load_deadline,
+            Duration::from_millis(u64::from(profile.full_load_deadline_ms))
+        );
+        // 設定の値を優先し、候補の数は reranker の上限を超えない
+        let mut cfg = LmRankerConfig {
+            alpha: 1.5,
+            max_candidates: 100,
+            ..LmRankerConfig::default()
+        };
+        apply_reranker_profile(
+            &mut cfg,
+            &profile,
+            &kv(&[(lm_keys::ALPHA, "1.5"), (lm_keys::MAX_CANDIDATES, "100")]),
+        );
+        assert_eq!(cfg.alpha, 1.5);
+        assert_eq!(cfg.max_candidates, RERANKER_MAX_CANDIDATES_LIMIT);
     }
 }

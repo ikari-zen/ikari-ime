@@ -322,7 +322,8 @@ pub(super) fn assemble_with(
     // LM: Runtime は Full のときだけ。Eval は Cost 以外で使える
     let mut lm: Option<Arc<dyn LmHandle>> = None;
     let mut lm_ranker: Option<Arc<dyn Ranker>> = None;
-    let lm_wanted = paths.lm_model.is_some() && (full || eval);
+    let preset = opts.lm_isolation.preset;
+    let lm_wanted = (paths.lm_model.is_some() || preset.is_some()) && (full || eval);
     let mut lm_desc = "none".to_owned();
     if lm_wanted {
         let (ranker, handle) = match reuse.lm.clone() {
@@ -340,11 +341,14 @@ pub(super) fn assemble_with(
         names.push(lm_keys::RANKER_NAME);
         lm_ranker = Some(ranker);
         lm = Some(handle);
-        lm_desc = paths
-            .lm_model
-            .as_deref()
-            .and_then(Path::file_name)
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        lm_desc = match preset {
+            Some(spec) => spec.id.to_owned(),
+            None => paths
+                .lm_model
+                .as_deref()
+                .and_then(Path::file_name)
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        };
     }
 
     // B40（ADR 0024）: LM が規則 S の守った1位を覆さない。規則 S を止めたときは働かない

@@ -21,3 +21,4 @@ dev-knobs = ["ikari-core/dev-knobs", "ikari-lm/dev-knobs"]
 ikari-core.workspace = true
 # 計測の型（LmTrace、LmDevice）を使うので常に依存する。llama.cpp は feature `lm-zenz` のときだけ入る（ADR 0061）
 ikari-lm.workspace = true
+ikari-resource.workspace = true

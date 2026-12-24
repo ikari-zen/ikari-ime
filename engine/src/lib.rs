@@ -314,6 +314,8 @@ impl Engine {
             cage: model_select::cage_for(resolved.origin),
             launcher: lm_cage::product_launcher(&lm_cage_slot),
             model: lm_handle,
+            // 表のモデルは子でだけ動く（同じプロセスの読み込みは無い）。子が無ければ LM なし
+            preset: resolved.preset.filter(|_| lm_host.is_some()),
         };
         // GPU のときだけ解放を遅くする対象か（Vulkan。Metal の挙動は変えない）。別プロセスのときは、
         // このビルドの feature ではなく OS で見る（子が Vulkan のビルドかは、エンジンからは分からない。
