@@ -163,15 +163,15 @@ impl Harness {
     /// シェルを置き、それを子の実行ファイルにする（unix だけ）
     #[cfg(unix)]
     fn preset(script: &str, compute: ComputeUnits) -> Harness {
-        // 製品の経路（stack の `apply_reranker_profile`）と同じく、送る左文脈の長さは表の `left_send_chars`
-        let ikari_resource::ModelProfileKind::Reranker(profile) = reranker_spec().profile else {
-            unreachable!("the reranker row has a reranker profile");
-        };
         Harness::build(
             script,
             compute,
+            // 製品は stack の `apply_reranker_profile` が、送る左文脈の文字数を表の値にする（鍵も同じ長さで作る）
             LmRankerConfig {
-                context_chars: profile.left_send_chars,
+                context_chars: match reranker_spec().profile {
+                    ikari_resource::ModelProfileKind::Reranker(p) => p.left_send_chars,
+                    ikari_resource::ModelProfileKind::Zenz(_) => unreachable!(),
+                },
                 ..LmRankerConfig::default()
             },
             HostCage::Standard,

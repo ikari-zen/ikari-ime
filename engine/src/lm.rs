@@ -20,6 +20,8 @@ impl Inner {
             None if self.lm_requested => LmState::LmFailed,
             None => LmState::LmDisabled,
             Some(lm) if lm.is_loaded() => LmState::LmReady,
+            // 子の監督が諦めた（モデルを用意できない・失敗が上限）ときは、読み込みの失敗の数を待たずに失敗にする
+            Some(lm) if lm.gave_up() || lm.model_unavailable() => LmState::LmFailed,
             Some(lm) if lm.stats().load_failures > 0 => LmState::LmFailed,
             Some(_) => LmState::LmLoading,
         }

@@ -365,6 +365,11 @@ pub trait LmHandle: Send + Sync {
     fn model_unavailable(&self) -> bool {
         false
     }
+    /// 子の監督が諦めたか（`HostHealth::gave_up`。連続失敗、L の読み込みの失敗、モデルを用意できない）。
+    /// 読み込みの失敗の数（`load_failures`）が増える前でも、諦めた直後から真。子を使わない実装は偽
+    fn gave_up(&self) -> bool {
+        false
+    }
     /// 子の失敗の数えを作り直す（`HostHealth::reset`。ADR 0089 §8.3）。子を使わない実装は何もしない
     fn reset_health(&self) {}
     /// 表のモデルの子の、最後の全部の読み込みの決着（`HostHealth::full_load`。自己診断のログ）。無ければ None

@@ -436,11 +436,21 @@ impl LmRanker {
         if !sent {
             return;
         }
-        if reply_rx.recv_timeout(WARM_UP_TIMEOUT).is_ok() {
+        if reply_rx.recv_timeout(self.warm_up_timeout()).is_ok() {
             self.shared
                 .counters
                 .warm_ups
                 .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// warm_up の待ちの上限。表のモデル（生の入力）は、檻役の写し + `Ready` までの締め切りの合計
+    /// （zenz の値は変えない。短いと、読み込み中に `lm_load` の失敗の行が出る）
+    fn warm_up_timeout(&self) -> Duration {
+        if self.input == LmInput::Raw {
+            self.cfg.host.ready_deadline + crate::host::cage::PRESET_LAUNCH_REPLY_DEADLINE
+        } else {
+            WARM_UP_TIMEOUT
         }
     }
 
@@ -694,6 +704,10 @@ fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg
             Err(LmError::Cancelled) => {
                 counters.cancelled.fetch_add(1, Ordering::Relaxed);
             }
+            // 読み込み中・長すぎは、失敗にも時間切れにも数えない。空の結果で待っている人を起こし、辞書の順で返す
+            Err(ref e) if is_not_ready(e) => {
+                let _ = req.reply.send((Arc::new(HashMap::new()), Duration::ZERO));
+            }
             Ok(_) | Err(_) => {
                 counters.inference_errors.fetch_add(1, Ordering::Relaxed);
                 // 別プロセスの子が死んだ scorer は捨てる。次の要求で loader が起動し直す（断念は loader の側）
@@ -710,6 +724,15 @@ fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg
     drop(scorer);
     shared.device.store(DEVICE_UNKNOWN, Ordering::Release);
     shared.loaded.store(false, Ordering::Release);
+}
+
+/// 子が「まだ読み込み中・長すぎ」と返したか（今は `host/scorer.rs` が `Inference` の文で運ぶ）
+fn is_not_ready(e: &LmError) -> bool {
+    match e {
+        LmError::NotReady => true,
+        LmError::Inference(m) => m == crate::error::HOST_NOT_READY_MESSAGE,
+        _ => false,
+    }
 }
 
 /// 1 回の採点。返す時間は LM 1 回の推論だけ（生の入力を整える処理と記録の取得は時計の外）

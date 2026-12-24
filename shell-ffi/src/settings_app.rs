@@ -480,7 +480,11 @@ mod tests {
             settings::LM_LOADING_NOTICE
         );
         assert_eq!(notice(false, LmState::LmLoading, LmDevice::Cpu), "");
-        assert_eq!(notice(true, LmState::LmFailed, LmDevice::Cpu), "");
+        assert_eq!(
+            notice(true, LmState::LmFailed, LmDevice::Cpu),
+            settings::LM_FAILED_NOTICE
+        );
+        assert_eq!(notice(false, LmState::LmFailed, LmDevice::Cpu), "");
         assert_eq!(notice(true, LmState::LmReady, LmDevice::Unspecified), "");
     }
 

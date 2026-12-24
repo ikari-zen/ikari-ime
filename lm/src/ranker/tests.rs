@@ -983,6 +983,8 @@ mod raw_input {
         prompt_calls: AtomicUsize,
         normalize_delay: Mutex<Duration>,
         normalize_fails: AtomicBool,
+        /// 整えるときに、子の `NotReady`（読み込み中）を返す
+        not_ready: AtomicBool,
         /// 結果の長さを候補の数からずらす量（0 でずらさない）
         extra_results: AtomicUsize,
         table: Mutex<HashMap<String, f32>>,
@@ -1002,6 +1004,9 @@ mod raw_input {
             lock(&self.state.events).push("normalize_raw");
             lock(&self.state.normalize_args).push((left.to_owned(), reading.to_owned()));
             thread::sleep(*lock(&self.state.normalize_delay));
+            if self.state.not_ready.load(Ordering::SeqCst) {
+                return Err(LmError::NotReady);
+            }
             if self.state.normalize_fails.load(Ordering::SeqCst) {
                 return Err(LmError::Inference("normalize failed".to_owned()));
             }
@@ -1215,6 +1220,42 @@ mod raw_input {
         assert_eq!(r.stats().inference_errors, 1);
         assert_eq!(*lock(&state.events), vec!["normalize_raw"]);
         assert!(lock(&state.nll_inputs).is_empty());
+    }
+
+    /// 子が読み込み中（`NotReady`）のときは、辞書の順で返し、失敗にも時間切れにも数えない（E7）
+    #[test]
+    fn not_ready_is_neither_a_failure_nor_a_timeout() {
+        let state = raw_state(&[("期間", 5.0), ("機関", 1.0)]);
+        state.not_ready.store(true, Ordering::SeqCst);
+        let r = raw_ranker(&state);
+        let fx = Fixture::new();
+        let ctx = Context::new().with_left_text(LEFT);
+        let mut cands = two_cands();
+        fx.rank(&r, &ctx, READING, &mut cands);
+        assert_eq!(
+            scores(&cands),
+            vec![("期間".to_owned(), 5000), ("機関".to_owned(), 5100)]
+        );
+        let st = r.stats();
+        assert_eq!((st.inference_errors, st.timeouts), (0, 0));
+        // 今の子の口は、`Inference` の決まった文で運ぶ。同じに扱う
+        assert!(is_not_ready(&LmError::Inference(
+            crate::error::HOST_NOT_READY_MESSAGE.to_owned()
+        )));
+        assert!(!is_not_ready(&LmError::Inference("other".to_owned())));
+    }
+
+    /// 表のモデル（生の入力）の warm_up の待ちは、写し + Ready の締め切りの合計。zenz は変えない（E8）
+    #[test]
+    fn warm_up_waits_for_the_copy_plus_ready_for_the_preset_model() {
+        let state = mock(&[("期間", 5.0)]);
+        let raw = LmRanker::with_input(loader(&state), cfg(5_000, 60_000), LmInput::Raw);
+        assert_eq!(
+            raw.warm_up_timeout(),
+            raw.cfg.host.ready_deadline + crate::host::cage::PRESET_LAUNCH_REPLY_DEADLINE
+        );
+        let zenz = LmRanker::with_input(loader(&state), cfg(5_000, 60_000), LmInput::Prompt);
+        assert_eq!(zenz.warm_up_timeout(), WARM_UP_TIMEOUT);
     }
 
     #[test]

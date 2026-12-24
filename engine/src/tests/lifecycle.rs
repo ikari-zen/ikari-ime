@@ -315,6 +315,7 @@ fn parts_without_a_setting_report_no_requested_device() {
 struct HealthLm {
     unavailable: AtomicBool,
     resets: AtomicU64,
+    gave_up: AtomicBool,
 }
 
 impl ikari_stack::LmHandle for HealthLm {
@@ -327,6 +328,9 @@ impl ikari_stack::LmHandle for HealthLm {
     }
     fn model_unavailable(&self) -> bool {
         self.unavailable.load(Ordering::Acquire)
+    }
+    fn gave_up(&self) -> bool {
+        self.gave_up.load(Ordering::Acquire)
     }
     fn reset_health(&self) {
         self.resets.fetch_add(1, Ordering::AcqRel);
@@ -354,7 +358,13 @@ fn hello_reports_model_unavailable_until_the_health_is_reset() {
         hello_reply(&e).lm_failure,
         pb::LmFailure::Unspecified as i32
     );
+    // 読み込みの失敗の数が 0 のままでも、子の監督が諦めたら Failed（Loading のままにしない）
+    assert_eq!(e.inner.lm_state(), LmState::LmLoading);
+    lm.gave_up.store(true, Ordering::Release);
+    assert_eq!(e.inner.lm_state(), LmState::LmFailed);
+    lm.gave_up.store(false, Ordering::Release);
     lm.unavailable.store(true, Ordering::Release);
+    assert_eq!(e.inner.lm_state(), LmState::LmFailed);
     assert_eq!(
         hello_reply(&e).lm_failure,
         pb::LmFailure::ModelUnavailable as i32
