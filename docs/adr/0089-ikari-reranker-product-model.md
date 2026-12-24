@@ -33,6 +33,7 @@
 21. **冷えている間の CPU の橋渡しは採らない**（2026-12-24 ユーザー決定）。冷えている間（M の Ready まで、L の読み終わりまで）は辞書の順だけで返す。CPU の時間は測った事実として §16 に残す（作らない。間に合うかの記録）。
 22. **モデルを檻役のコンテナの決まった場所へ写し、そこから読んで、コンパイルの結果を保つ**（2026-12-24 ユーザー決定。§18 の「採らない」から外した）。写すのと照らすのは檻役（§7）。冷えた読み込みは、初回・モデルが替わったとき・macOS を更新したときだけになり、アプリの更新では冷えない。
 23. **檻は A のまま**（2026-12-24 ユーザー決定。Fable の推奨）。reranker は専用の檻役 `IkariLMCage.xpc` の Sandbox の中の子で動かす。Sandbox を外す案（B エンジンの Sandbox を引き継ぐ、C Sandbox の外）は採らない（§18）。
+24. **続けて失敗しても、CPU の子で試し直さない**（2026-12-24 ユーザー決定。廃案にした案をこの ADR の §8.2・§8.3 が再び書いていたので直した）。失敗したら、エラーを利用者に表示して、辞書の順で続ける。表示の文と出し方は、実装で今の `lm_notice`・`developer_note` を確かめ、ユーザーに聞く。zenz（開発用）の GPU → CPU の切り替えは今のまま。
 
 ## 1. 分かったこと（コードと書き出しを読んで確かめたこと）
 
@@ -41,7 +42,7 @@
 - `resource/src/models.rs`: 表は `MODEL_PRESETS` の 1 つで、行は zenz-v3.2 small だけ。形は「1 ファイル + 取得元 + profile」。同じ URL と sha256 が `xtask/src/data/fetch.rs` にもあり、`models.rs` の試験がソースの文字列で一致を見ている。xtask はすでに `ikari-resource` に依存している。
 - LM の子との取り決め（`lm/src/host/proto.rs`、版 2）: 標準入出力の枠（上限 1MiB）。親 → 子は `Score { id, prompt, candidates }` と `Cancel { id }`。子 → 親は最初に `Ready { version, device, gpu, devices }` か `Failed { kind: Load }`、以後は要求ごとに `Scores { id, nll }` か `Failed`。装置の語は `Unknown・Cpu・Gpu`。
 - 檻役との取り決め（`lm/src/host/cage.rs`）: モデルは**エンジンが開いた 1 つのファイルを fd 3** で子に渡す。子の引数は檻役が固定の語から組む（`--model /dev/fd/3`、GPU の扱いは `CageGpu`）。
-- 監督（`lm/src/host/scorer.rs`）: 準備の締め切り 60 秒、要求の締め切り 30 秒、連続 3 回の失敗で諦める。GPU の子が続けて落ちたら CPU だけの子で試し直す。
+- 監督（`lm/src/host/scorer.rs`）: 準備の締め切り 60 秒、要求の締め切り 30 秒、連続 3 回の失敗で諦める。zenz の GPU の子が続けて落ちたら CPU だけの子で試し直す（開発用のまま）。**reranker では CPU の子に切り替えない**（§0 の 24）。
 - `proto/ikari/engine/v1/engine.proto`: `LmState`（無効・読み込み中・準備済み・失敗）、`LmDevice`（未指定・CPU・GPU）。
 - `scan`: 同梱のデータの `models/` には表の zenz だけを許す。LM の子だけは llama.cpp の印を許す。`DEV_LM_MARKS`（`raw input is not supported` と `susanoo`）は実行ファイルにだけ当てる。
 - feature: `stack`・`engine`・`engine-ffi`・`eval`・`cli` の `lm` が zenz（llama.cpp）、`lm-metal`・`lm-vulkan` がその上。`ikari-lm` は `llama`・`metal`・`vulkan`。
@@ -277,7 +278,7 @@ pub struct ModelSpec {
      | `CoreMl`、`NonFinite` | `Failed { kind: Inference }` | 数える（今の `record_failure`） |
      | `Input` | `NotReady { TooLong }`（数えない。子を殺さない。2026-12-24 のレビューで改めた） | 空の読み・表記は親が送る前に弾き（数えない）、符号化すると 0 トークンになる表記などが届いても、その候補だけ辞書の順で返す。候補は親が k = 32 で切る |
 
-     - **L の読み込みの失敗**: 子は `Failed { id: 0, kind: Load }` を 1 回送る。監督（`HostScorer`）は**子を捨てて起こし直し**、**M の採点の成功では戻らない数**（`HostHealth.load_failures`）に数える。全部の読み込みの締め切り（§8.3 の (2)）を `Loaded` が来ないまま越えたときも同じに扱う。数え方は `record_failure` と同じ（Neural Engine・GPU の子は上限で CPU だけの子に切り替え、もう一度上限まで試す）。上限に達したら `gave_up`。
+     - **L の読み込みの失敗**: 子は `Failed { id: 0, kind: Load }` を 1 回送る。監督（`HostScorer`）は**子を捨てて起こし直し**、**M の採点の成功では戻らない数**（`HostHealth.load_failures`）に数える。全部の読み込みの締め切り（§8.3 の (2)）を `Loaded` が来ないまま越えたときも同じに扱う。数え方は `record_failure` と同じ。**reranker では CPU の子への切り替えをせず**（§0 の 24）、上限に達したら `gave_up`（辞書の順で続け、失敗を表示する）。
        - 理由: L の失敗を入力ごとに数える（前の版の「`NotReady(Failed)` → `Failed { Inference }`（数える）」）と、M が生きている子を、長い読みを 3 回打つだけで諦める。逆に 1 回数えて使い続けると、次の M の成功で数が 0 に戻り、L の無い子を使い続ける。入力に結び付けない知らせにしたので、長い読みを打たなくても親が気づける。
      - score は `!Send` で、途中で止める口も締め切りも無い（§8.3 の「Core ML の採点は途中で止まらない」と同じ）。
 - **子の中のスレッド（基本の形）**: **読み込み専用のスレッド 1 つ + 採点のスレッド 1 つ**。読み込みのスレッドは M → L の順に読み、M を温めたら `Ready` を出し、L を読み終えたら採点のスレッドに渡す。採点のスレッドは標準入力からの要求を受け、入力の長さで形を選ぶ（L がまだなら `NotReady`）。
@@ -298,7 +299,7 @@ pub struct ModelSpec {
 - **締め切りを 2 つに分ける**（どちらも表の reranker の行に持つ）: (1) **準備の締め切り**（起動から M の `Ready` まで）。冷えた M は約 12 秒（静かなとき。§1.6。重なった中では 14〜24 秒）で、**暫定は今の 60 秒のまま**。(2) **全部の読み込みの締め切り**（L の読み込みが固まっていないかを見る。XL は読まない）。基準は M + L の約 36 秒（静かなとき）。**暫定（仮置き）は 300 秒のまま**とし、S2 と S1 の残り（檻の中、team の署名、OS の再起動のあと）の最悪の値の数倍に改める（重なった中では 2 倍ほどに延びた。§1.5）。越えたらその子を失敗に数えて起こし直す。親は `Loaded`（§8.2）が来るまでを計り、越えたら L の読み込みの失敗と同じに扱う（`load_failures`。§8.2 の 5。計時はレーン A。契約では `HostLimits::full_load_deadline`）。
 - 諦め: 今は連続 3 回の失敗でエンジンの再起動まで LM なし（`HostHealth::gave_up`）で、XPC のエンジンは長く生きるので、実質ずっと LM なしになる。reranker では**次のときに失敗の数え（`HostHealth`）を作り直す**: `engine.lm_compute` を切り替えたとき、諦めてから一定の時間がたったとき（時間は暫定、§11 の実測で決める）。
 - 途中で kill した子のコンパイルが無駄になり、次の子がまた最初からになるかは未確認（S2 で見る。なるなら、締め切りを越えるたびに読み込みが繰り返される）。
-- 装置の試し直し: 今の「GPU の子が続けて失敗したら CPU だけの子」と同じ形で、「`neural-engine`（または `gpu`）の子が続けて失敗したら `cpu` の子」。それでも失敗したら LM なし（`lm=failed`）。**zenz には落とさない**（製品に無い）。
+- 装置の試し直し: **しない**（§0 の 24。2026-12-24 ユーザー決定。この ADR の前の版にあった「続けて失敗したら `cpu` の子で試し直す」は廃案）。続けて失敗したら `gave_up` にして LM なし（`lm=failed`）、辞書の順で続ける。**zenz には落とさない**（製品に無い）。
 - 読み込み中は `lm=loading` で、辞書の順で変換する（入力は止まらない）。
 - 案内（`lm_notice`）: reranker では、**要求が Neural Engine で、実際が CPU のときだけ**「Neural Engine が使えないため、CPU で動いています」を出す。要求が GPU で実際が CPU のときの文は、実装の PR でユーザーに確かめる。実際が `Unknown` なら出さない。zenz の今の文は `lm-zenz` の中に残る。
 
