@@ -138,7 +138,7 @@ pub(crate) fn check_reading(reading: &str) -> Result<(), Fail> {
 /// `index` ページ目（1 ページ `page_size` 件）の候補と、次のページがあるか。
 /// 変換の内部のページの大きさと独立に、生成済みの列を切り出す。
 pub(crate) fn page_candidates(
-    conv: &SharedConversion,
+    entry: &mut SegEntry,
     index: usize,
     page_size: usize,
     deadline: Option<Instant>,
@@ -147,7 +147,6 @@ pub(crate) fn page_candidates(
         .checked_mul(page_size)
         .ok_or(Fail::bad("page index out of range"))?;
     let end = start + page_size;
-    let mut entry = lock_mutex(conv);
     let conv = entry.whole_mut();
     // 次のページがあるかを正確に返すため、end の次の 1 件まで生成する
     let mut chunk = 0;
@@ -403,7 +402,8 @@ impl Inner {
             }
         };
 
-        let (candidates, has_next) = page_candidates(&conv, 0, page_size, Some(Instant::now()))?;
+        let (candidates, has_next) =
+            page_candidates(&mut lock_mutex(&conv), 0, page_size, Some(Instant::now()))?;
         let gap = top_gap(&conv, has_next);
         let (confident, gap_note) = match gap {
             Gap::Known(g) => (is_confident(g, lm_applied), g.to_string()),
@@ -530,20 +530,18 @@ impl Inner {
         if index > MAX_PAGE_INDEX {
             return Err(Fail::bad("page index out of range"));
         }
-        let (conv, page_size, _) = lock_mutex(&self.conversions)
+        let (conv, page_size, session) = lock_mutex(&self.conversions)
             .get(conn, p.conversion_id)
             .ok_or(UNKNOWN_CONVERSION)?;
-        let (budget, layout) = {
-            let entry = lock_mutex(&conv);
-            (
-                self.lm_budget.for_reading(entry.whole().reading()),
-                entry.layout().clone(),
-            )
-        };
+        // 文節の先読みがロックを持っていれば止める（#751）
+        let (mut entry, _) = self.lock_conversion(session, &conv, None);
+        let budget = self.lm_budget.for_reading(entry.whole().reading());
+        let layout = entry.layout().clone();
         let before = self.lm_stats();
         // 次のページの生成には、そのときまでに届いた LM の結果を使ってよい
         let (candidates, has_next) =
-            page_candidates(&conv, index, page_size, Some(Instant::now() + budget))?;
+            page_candidates(&mut entry, index, page_size, Some(Instant::now() + budget))?;
+        drop(entry);
         Ok(envelope::Body::PageReply(pb::ConvertReply {
             conversion_id: p.conversion_id,
             page_index: p.index,
@@ -575,7 +573,8 @@ impl Inner {
             .ok_or(UNKNOWN_CONVERSION)?;
         let index = usize::try_from(c.candidate_index).unwrap_or(usize::MAX);
         let (event, reading, surface) = {
-            let entry = lock_mutex(&conv);
+            // 文節の先読みがロックを持っていれば止める（#751。確定は LM を使わない）
+            let (entry, _) = self.lock_conversion(session, &conv, None);
             let conv = entry.whole();
             let candidate = conv
                 .generated()

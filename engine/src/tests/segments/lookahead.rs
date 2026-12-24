@@ -1,6 +1,7 @@
 //! 先行計算が文節 0 まで作ること、`Convert` のあとの文節の先読み（ADR 0006 §3.4、§5.3）。
 
-use super::segment_page::{seg_page, two_segments};
+use super::resize::resize_body;
+use super::segment_page::{choice, seg_page, two_segments};
 use super::*;
 use crate::segments::{LookJob, LookaheadQueue};
 
@@ -91,18 +92,18 @@ fn a_new_convert_cancels_the_old_lookahead() {
         .get(ConnectionId::DEFAULT, r.conversion_id)
         .unwrap();
     let first = LookJob::new(sk(1), Arc::clone(&conv), page_size, 0);
-    let first_cancel = Arc::clone(&first.cancel);
+    let first_cancel = Arc::clone(&first.ctl);
     queue.submit(first);
     let second = LookJob::new(sk(1), conv, page_size, 0);
-    let second_cancel = Arc::clone(&second.cancel);
+    let second_cancel = Arc::clone(&second.ctl);
     queue.submit(second);
-    assert!(first_cancel.load(Ordering::Acquire));
-    assert!(!second_cancel.load(Ordering::Acquire));
+    assert!(first_cancel.is_cancelled());
+    assert!(!second_cancel.is_cancelled());
     let next = queue.next().unwrap();
-    assert!(Arc::ptr_eq(&next.cancel, &second_cancel));
+    assert!(Arc::ptr_eq(&next.ctl, &second_cancel));
     // 処理中でも、同じセッションの新しい依頼や forget で止まる
     queue.forget_session(sk(1));
-    assert!(second_cancel.load(Ordering::Acquire));
+    assert!(second_cancel.is_cancelled());
     queue.close();
     assert!(queue.next().is_none());
 }
@@ -139,4 +140,103 @@ fn ending_the_session_and_dropping_the_engine_stop_the_lookahead_thread() {
     );
     // Drop は処理中の先読みを待ってからスレッドを閉じる。ここで固まらなければよい
     drop(e);
+}
+
+/// 見立ての LM の待ち（先読みがロックを持つ時間）。止めなければ要求はこれだけ待つ
+const SLOW_LM: Duration = Duration::from_millis(400);
+/// 先読みを止めたときの、要求の往復の上限（見立ての LM の待ちより十分短い）
+const PREEMPTED_LIMIT: Duration = Duration::from_millis(200);
+
+/// 先読みが文節 `seg` の LM を待ち始めるまで待つ
+fn wait_for_lookahead_on(seam: &MockSeam, seg: usize) {
+    wait_until(|| chunk_calls(seam, seg).iter().any(|c| !c.without_waiting()));
+}
+
+#[test]
+fn a_resize_during_the_lookahead_stops_it_instead_of_waiting_for_the_lm() {
+    let (e, seam, _mock) = seg_engine();
+    seam.set_delay(SLOW_LM);
+    let r = two_segments(&e, &seam);
+    wait_for_lookahead_on(&seam, 1);
+    let started = Instant::now();
+    let reply = send(&e, resize_body(r.conversion_id, 0, 0, -1, vec![]));
+    assert!(
+        matches!(reply, envelope::Body::SegmentLayout(_)),
+        "{reply:?}"
+    );
+    assert!(
+        started.elapsed() < PREEMPTED_LIMIT,
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_commit_during_the_lookahead_stops_it_instead_of_waiting_for_the_lm() {
+    let (e, seam, _mock) = seg_engine();
+    seam.set_delay(SLOW_LM);
+    let r = two_segments(&e, &seam);
+    wait_for_lookahead_on(&seam, 1);
+    let started = Instant::now();
+    let reply = send(
+        &e,
+        envelope::Body::CommitSegments(pb::CommitSegments {
+            conversion_id: r.conversion_id,
+            layout_rev: 0,
+            choices: vec![choice(0), choice(0)],
+        }),
+    );
+    assert!(matches!(reply, envelope::Body::Ack(_)), "{reply:?}");
+    assert!(
+        started.elapsed() < PREEMPTED_LIMIT,
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn moving_to_another_segment_stops_the_lookahead_and_then_resumes_it() {
+    let (e, seam, _mock) = seg_engine();
+    seam.split(READING, &[1, 2]);
+    begin(&e, 1, false);
+    seam.set_delay(SLOW_LM);
+    let r = convert(&e, 1, READING, 0);
+    wait_for_lookahead_on(&seam, 1);
+    // 文節 2 を先に開く（先読みは文節 1 の LM を待っている）。待たずに返る
+    let started = Instant::now();
+    let page = seg_page(&e, r.conversion_id, 2, 0);
+    assert!(
+        started.elapsed() < PREEMPTED_LIMIT,
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(page.candidates[0].surface, mock_surface("し", 0));
+    // 止めた先読みは改めて依頼され、作ってある文節は作り直さない
+    seam.set_delay(Duration::ZERO);
+    wait_until(|| e.inner.lookahead.is_idle(sk(1)));
+    let made_once = |seg| {
+        chunk_calls(&seam, seg)
+            .iter()
+            .filter(|c| c.index == 0)
+            .count()
+    };
+    assert_eq!(made_once(1), 1);
+    assert_eq!(made_once(2), 1);
+}
+
+#[test]
+fn moving_to_the_segment_being_looked_ahead_waits_for_it() {
+    let (e, seam, _mock) = seg_engine();
+    seam.set_delay(Duration::from_millis(120));
+    let r = two_segments(&e, &seam);
+    wait_for_lookahead_on(&seam, 1);
+    let page = seg_page(&e, r.conversion_id, 1, 0);
+    assert_eq!(page.candidates[0].surface, mock_surface("し", 0));
+    // 先読み（LM を待つ呼び出し）が作った 1 回だけ。止めて作り直していない
+    let made: Vec<_> = chunk_calls(&seam, 1)
+        .into_iter()
+        .filter(|c| c.index == 0)
+        .collect();
+    assert_eq!(made.len(), 1);
+    assert!(!made[0].without_waiting());
 }

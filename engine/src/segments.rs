@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::Instant;
 
 use ikari_core::{
@@ -16,6 +16,7 @@ use ikari_core::{
 };
 use ikari_proto::v1 as pb;
 use ikari_proto::v1::{ErrorCode, envelope};
+use ikari_stack::{CancelToken, lm_cancel};
 
 use crate::cache::{SharedConversion, lock as lock_mutex};
 use crate::connection::{ConnectionId, SessionKey};
@@ -409,6 +410,25 @@ fn check_rev(entry: &SegEntry, rev: u32) -> Result<(), Fail> {
     }
 }
 
+/// 先読みが作っている文節がないとき（`LookControl::building`）
+const NOT_BUILDING: usize = usize::MAX;
+
+/// 先読み 1 件の止め方と進み具合（待ち行列と、先読みのスレッドで共有する）
+#[derive(Default)]
+pub(crate) struct LookControl {
+    /// 新しい依頼や `Prefetch`、セッションの終わり、同じ変換への利用者の要求（`preempt`）で立てる。
+    /// 先読みのスレッドの LM の範囲（`lm_cancel::scope`）にも渡すので、LM の待ちの途中でも止まる（#751）
+    cancel: CancelToken,
+    /// いま作っている文節（作っていなければ `NOT_BUILDING`）
+    building: AtomicUsize,
+}
+
+impl LookControl {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+}
+
 /// 文節の先読みの依頼 1 件。`Convert` の返事のあと、文節 1 以降の 1 ページ目を LM つきで作る（ADR 0006 §3.4）
 pub(crate) struct LookJob {
     pub session: SessionKey,
@@ -416,8 +436,7 @@ pub(crate) struct LookJob {
     pub page_size: usize,
     /// 依頼したときの区切りの版。区切り直しがあったら続けない（`Resize` が作り直す）
     pub rev: u32,
-    /// 新しい依頼や `Prefetch`、セッションの終わりで立てる。計算の途中でも止める
-    pub cancel: Arc<AtomicBool>,
+    pub ctl: Arc<LookControl>,
     seq: u64,
 }
 
@@ -428,7 +447,10 @@ impl LookJob {
             conv,
             page_size,
             rev,
-            cancel: Arc::new(AtomicBool::new(false)),
+            ctl: Arc::new(LookControl {
+                cancel: CancelToken::new(),
+                building: AtomicUsize::new(NOT_BUILDING),
+            }),
             seq: 0,
         }
     }
@@ -447,8 +469,8 @@ struct LookState {
 pub(crate) struct LookaheadQueue {
     state: Mutex<LookState>,
     wake: Condvar,
-    /// 処理中の依頼の `cancel`（セッションごと）
-    running: Mutex<HashMap<SessionKey, Arc<AtomicBool>>>,
+    /// 処理中の依頼の止め方（セッションごと）
+    running: Mutex<HashMap<SessionKey, Arc<LookControl>>>,
 }
 
 impl LookaheadQueue {
@@ -461,10 +483,10 @@ impl LookaheadQueue {
         state.seq += 1;
         job.seq = state.seq;
         if let Some(running) = lock_mutex(&self.running).remove(&job.session) {
-            running.store(true, Ordering::Release);
+            running.cancel.cancel();
         }
         if let Some(old) = state.jobs.insert(job.session, job) {
-            old.cancel.store(true, Ordering::Release);
+            old.ctl.cancel.cancel();
         }
         self.wake.notify_one();
     }
@@ -474,7 +496,7 @@ impl LookaheadQueue {
         let mut running = lock_mutex(&self.running);
         if running
             .get(&job.session)
-            .is_some_and(|c| Arc::ptr_eq(c, &job.cancel))
+            .is_some_and(|c| Arc::ptr_eq(c, &job.ctl))
         {
             running.remove(&job.session);
         }
@@ -483,11 +505,34 @@ impl LookaheadQueue {
     /// セッションの待ち依頼を捨てる。処理中のものも止める（`cancel`）
     pub fn forget_session(&self, session: SessionKey) {
         if let Some(old) = lock_mutex(&self.state).jobs.remove(&session) {
-            old.cancel.store(true, Ordering::Release);
+            old.ctl.cancel.cancel();
         }
-        if let Some(running) = lock_mutex(&self.running).remove(&session) {
-            running.store(true, Ordering::Release);
+        let running = lock_mutex(&self.running).remove(&session);
+        if let Some(running) = running {
+            running.cancel.cancel();
         }
+    }
+
+    /// 利用者の要求が、処理中の先読みの持つ変換のロックを待つとき、その先読みを止める（#751）。
+    /// ただし、移動の要求の文節（`wanted`）をちょうど作っている最中なら止めない（ADR 0006 §3.4: 計算中の
+    /// 先読みを待つ）。止めたら true
+    pub fn preempt(&self, session: SessionKey, wanted: Option<usize>) -> bool {
+        let running = lock_mutex(&self.running).get(&session).map(Arc::clone);
+        let Some(running) = running else {
+            return false;
+        };
+        if wanted.is_some_and(|seg| running.building.load(Ordering::Acquire) == seg) {
+            return false;
+        }
+        running.cancel.cancel();
+        true
+    }
+
+    /// セッションの依頼が、待ちにも処理中にもないか（テスト用）
+    #[cfg(test)]
+    pub fn is_idle(&self, session: SessionKey) -> bool {
+        !lock_mutex(&self.state).jobs.contains_key(&session)
+            && !lock_mutex(&self.running).contains_key(&session)
     }
 
     /// 次の依頼を待つ。閉じられたら None
@@ -504,7 +549,7 @@ impl LookaheadQueue {
                 .map(|(session, _)| *session);
             if let Some(session) = newest {
                 let job = state.jobs.remove(&session)?;
-                lock_mutex(&self.running).insert(session, Arc::clone(&job.cancel));
+                lock_mutex(&self.running).insert(session, Arc::clone(&job.ctl));
                 return Some(job);
             }
             state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
@@ -515,7 +560,7 @@ impl LookaheadQueue {
         let mut state = lock_mutex(&self.state);
         state.closed = true;
         for (_, job) in state.jobs.drain() {
-            job.cancel.store(true, Ordering::Release);
+            job.ctl.cancel.cancel();
         }
         self.wake.notify_all();
     }
@@ -543,11 +588,15 @@ impl crate::Inner {
 
     fn run_lookahead(&self, job: &LookJob) {
         let started = Instant::now();
+        // 止める印を LM にも渡す（利用者の要求が来たら、LM の待ちの途中でもロックを放す。#751）
+        let _cancel_scope = lm_cancel::scope(job.ctl.cancel.clone());
         let count = lock_mutex(&job.conv).layout().spans.len();
         for seg in 1..count {
-            if job.cancel.load(Ordering::Acquire) {
-                return;
+            if job.ctl.is_cancelled() {
+                break;
             }
+            // ロックを取る前に印を付ける（ロックを待つ利用者の要求が、作っている文節を見分けられるように）
+            job.ctl.building.store(seg, Ordering::Release);
             let mut entry = lock_mutex(&job.conv);
             if entry.layout().rev != job.rev {
                 return;
@@ -555,16 +604,36 @@ impl crate::Inner {
             // 左の選択は、返した時点の 0 番（表示している表記）。殻が選び直す前に作るので
             let left = vec![ikari_core::SegmentChoice::Candidate(0); seg];
             let deadline = Instant::now() + self.lm_budget.max;
-            if entry
-                .segment_page(seg, 0, job.page_size, &left, Some(deadline))
-                .is_err()
-            {
+            let built = entry.segment_page(seg, 0, job.page_size, &left, Some(deadline));
+            job.ctl.building.store(NOT_BUILDING, Ordering::Release);
+            if built.is_err() {
                 return;
             }
         }
         let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        // 止められたものは印を付ける（固定の語だけ。NFR-19）
+        let note = job.ctl.is_cancelled().then_some("cancelled=1");
         self.log
-            .record("lookahead_done", micros, self.lm_state_name(), None);
+            .record_note("lookahead_done", micros, self.lm_state_name(), None, note);
+    }
+
+    /// 利用者の要求が変換のロックを取る。先読みが持っていれば、先読みを止めてから待つ（#751。LM の待ちも
+    /// 取り消すので、待ちは取り消しが届くまで）。`wanted` は移動の要求の文節（その文節を作っている最中の
+    /// 先読みは止めずに待つ。ADR 0006 §3.4）。返す bool は先読みを止めたか
+    pub(crate) fn lock_conversion<'a>(
+        &self,
+        session: SessionKey,
+        conv: &'a SharedConversion,
+        wanted: Option<usize>,
+    ) -> (MutexGuard<'a, SegEntry>, bool) {
+        match conv.try_lock() {
+            Ok(entry) => (entry, false),
+            Err(TryLockError::Poisoned(e)) => (e.into_inner(), false),
+            Err(TryLockError::WouldBlock) => {
+                let preempted = self.lookahead.preempt(session, wanted);
+                (lock_mutex(conv), preempted)
+            }
+        }
     }
 
     /// 再変換（ADR 0006 §9）。選択した表記から文節の列を作る。確定履歴は読みの推定にだけ使い（新しい順）、
@@ -646,7 +715,7 @@ impl crate::Inner {
             .get(conn, c.conversion_id)
             .ok_or(crate::UNKNOWN_CONVERSION)?;
         let (commit, origin) = {
-            let entry = crate::lock_mutex(&conv);
+            let (entry, _) = self.lock_conversion(session, &conv, None);
             check_rev(&entry, c.layout_rev)?;
             let origin = entry.origin();
             if entry.is_untouched_reconversion(&choices) {
@@ -702,10 +771,10 @@ impl crate::Inner {
         let started = Instant::now();
         let first = usize::try_from(r.first).unwrap_or(usize::MAX);
         let count = usize::try_from(r.count).unwrap_or(usize::MAX);
-        let (conv, _, _) = crate::lock_mutex(&self.conversions)
+        let (conv, _, session) = crate::lock_mutex(&self.conversions)
             .get(conn, r.conversion_id)
             .ok_or(crate::UNKNOWN_CONVERSION)?;
-        let mut entry = crate::lock_mutex(&conv);
+        let (mut entry, _) = self.lock_conversion(session, &conv, None);
         check_rev(&entry, r.layout_rev)?;
         entry.remove(first, count)?;
         Ok(envelope::Body::SegmentLayout(layout_reply(
@@ -731,11 +800,12 @@ impl crate::Inner {
         }
         let left = core_choices(&r.left)?;
         let segment = usize::try_from(r.segment).unwrap_or(usize::MAX);
-        let (conv, page_size, _) = crate::lock_mutex(&self.conversions)
+        let (conv, page_size, session) = crate::lock_mutex(&self.conversions)
             .get(conn, r.conversion_id)
             .ok_or(crate::UNKNOWN_CONVERSION)?;
         let before = self.lm_stats();
-        let mut entry = crate::lock_mutex(&conv);
+        // 区切り直しは LM を待たない（ADR 0006 §3.4）。先読みがロックを持っていれば止める
+        let (mut entry, _) = self.lock_conversion(session, &conv, None);
         check_rev(&entry, r.layout_rev)?;
         if segment >= entry.layout().spans.len() {
             return Err(Fail::bad("segment out of range"));
@@ -774,11 +844,12 @@ impl crate::Inner {
         }
         let left = core_choices(&r.left)?;
         let segment = usize::try_from(r.segment).unwrap_or(usize::MAX);
-        let (conv, page_size, _) = crate::lock_mutex(&self.conversions)
+        let (conv, page_size, session) = crate::lock_mutex(&self.conversions)
             .get(conn, r.conversion_id)
             .ok_or(crate::UNKNOWN_CONVERSION)?;
         let before = self.lm_stats();
-        let mut entry = crate::lock_mutex(&conv);
+        // ほかの文節を作っている先読みは止める。この文節を作っている最中なら待つ（ADR 0006 §3.4）
+        let (mut entry, preempted) = self.lock_conversion(session, &conv, Some(segment));
         check_rev(&entry, r.layout_rev)?;
         let span = entry
             .layout()
@@ -792,6 +863,13 @@ impl crate::Inner {
         };
         let (candidates, has_next) =
             entry.segment_page(segment, index, page_size, &left, Some(deadline))?;
+        // 止めた先読みの残り（まだ作っていない文節）は、改めて裏で作る（作ってある文節は飛ばされる）
+        if preempted {
+            let rev = entry.layout().rev;
+            drop(entry);
+            self.lookahead
+                .submit(LookJob::new(session, Arc::clone(&conv), page_size, rev));
+        }
         Ok(envelope::Body::SegmentPageReply(pb::SegmentPageReply {
             segment: r.segment,
             page_index: r.index,

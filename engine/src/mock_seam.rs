@@ -24,6 +24,8 @@ use crate::segments::{Chunk, SegConv, SegmentSeam};
 pub(crate) const MOCK_LIST_LEN: usize = 12;
 /// コアの 1 塊の件数
 pub(crate) const MOCK_CHUNK: usize = 9;
+/// 見立ての LM の待ちで、取り消しの印を見る間隔
+const MOCK_DELAY_STEP: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// モックが受けた呼び出し 1 件
 #[derive(Clone, Debug)]
@@ -265,9 +267,16 @@ impl SegConv for MockSeg {
             }));
         }
         if self.lists[seg].is_none() {
+            // LM を待つ呼び出し（締め切りが先）だけ、LM の待ちに見立てて遅らせる。LM の取り消しの印
+            // （`lm_cancel::scope`）が立てば、そこで待ちをやめる（本物の LM の待ちと同じ）
             let delay = *self.seam.delay.lock().unwrap();
-            if !delay.is_zero() {
-                std::thread::sleep(delay);
+            let waits = deadline.is_some_and(|d| d > Instant::now());
+            if waits && !delay.is_zero() {
+                let cancel = ikari_stack::lm_cancel::current();
+                let until = Instant::now() + delay;
+                while Instant::now() < until && !cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                    std::thread::sleep(MOCK_DELAY_STEP);
+                }
             }
             let template = self.whole.generated()[0].clone();
             let reading = self.layout.spans[seg].reading.clone();
