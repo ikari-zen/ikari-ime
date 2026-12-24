@@ -413,8 +413,21 @@ fn missing_or_wrong_bundled_data_fails() {
     fake.reseal();
     assert_one(
         &fake.problems(Edition::Normal),
-        "表示（NOTICE.txt）がありません",
+        "表示（NOTICE.txt）がない、または空",
     );
+
+    let fake = Fake::new(Edition::Normal);
+    write(&fake.data(), "NOTICE.txt", b"");
+    fake.reseal();
+    assert_one(
+        &fake.problems(Edition::Normal),
+        "表示（NOTICE.txt）がない、または空",
+    );
+
+    let fake = Fake::new(Edition::Normal);
+    write(&fake.data(), "licenses/Apache-2.0.txt", b"");
+    fake.reseal();
+    assert_one(&fake.problems(Edition::Normal), "許諾文（licenses/");
 
     let fake = Fake::new(Edition::Normal);
     std::fs::remove_dir_all(at(&fake.data(), "licenses")).unwrap();

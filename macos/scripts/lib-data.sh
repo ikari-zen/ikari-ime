@@ -4,7 +4,7 @@
 #
 # 置き場所: <ikari.app>/Contents/XPCServices/IkariEngine.xpc/Contents/Resources/data/
 #   dict/{grammar.bin,system.dict,vectors.bin}（必須）、dict/{emoji.tsv,postal.tsv,BUILD_INFO}（あれば）、
-#   models/<モデル>.gguf（必須）、NOTICE.txt、licenses/（docs/dist-notices/ にあれば）
+#   models/<モデル>.gguf（必須）、NOTICE.txt と licenses/（どちらも必須。docs/dist-notices/ に無ければ止める。D-05）
 # 元のデータの並びは `cargo xtask data install` の --src と同じ（<src>/build/dict/、<src>/raw/zenz/）。
 #
 # 判断はここに足さない。置く物の名前と sha256 の「正」は Rust の表（resource/src/models.rs）、
@@ -17,7 +17,8 @@ readonly BUNDLED_XPC_REL="Contents/XPCServices/IkariEngine.xpc"
 readonly BUNDLED_DICT_REQUIRED=(grammar.bin system.dict vectors.bin)
 readonly BUNDLED_DICT_OPTIONAL=(emoji.tsv postal.tsv BUILD_INFO)
 readonly BUNDLED_MODELS_RS="$IKARI_ROOT/resource/src/models.rs"
-readonly BUNDLED_NOTICE_DIR="$IKARI_ROOT/docs/dist-notices"
+# IKARI_NOTICE_DIR は test-package.sh が表示の欠けを試すための差し替え口（ふだんは使わない）
+readonly BUNDLED_NOTICE_DIR="${IKARI_NOTICE_DIR:-$IKARI_ROOT/docs/dist-notices}"
 
 sha256_file() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
@@ -55,8 +56,8 @@ stage_bundled_data() { # <data のディレクトリ> <dest> <一覧>
   done
   cp "$src/raw/zenz/$model" "$dest/models/$model"
   # 表示と許諾文は配布の条件。無いまま配る物ができないよう、無ければ止める
-  [[ -f "$BUNDLED_NOTICE_DIR/NOTICE.txt" ]] || die "同梱データの NOTICE.txt がありません: $BUNDLED_NOTICE_DIR/NOTICE.txt"
-  [[ -n "$(find "$BUNDLED_NOTICE_DIR/licenses" -type f 2>/dev/null | head -n 1)" ]] || die "同梱データの許諾文（licenses/）がありません: $BUNDLED_NOTICE_DIR/licenses"
+  [[ -s "$BUNDLED_NOTICE_DIR/NOTICE.txt" ]] || die "同梱データの NOTICE.txt がない、または空です: $BUNDLED_NOTICE_DIR/NOTICE.txt"
+  [[ -n "$(find "$BUNDLED_NOTICE_DIR/licenses" -type f -size +0c 2>/dev/null | head -n 1)" ]] || die "同梱データの許諾文（licenses/ の中身のあるファイル）がありません: $BUNDLED_NOTICE_DIR/licenses"
   cp "$BUNDLED_NOTICE_DIR/NOTICE.txt" "$dest/NOTICE.txt"
   cp -R "$BUNDLED_NOTICE_DIR/licenses" "$dest/licenses"
 
