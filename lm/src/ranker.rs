@@ -1,4 +1,4 @@
-//! `ZenzRanker`: zenz による話題スコアの Ranker（ADR 0002 §13.2）。
+//! `LmRanker`: zenz による話題スコアの Ranker（ADR 0002 §13.2）。
 //!
 //! - モデルは専用のワーカースレッドが持つ（llama の context は Sync ではないため）。
 //! - `rank()` は要求を送り、`min(budget, 締め切りまでの残り)` だけ待つ。間に合わなければ何もしない（NFR-04）。
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use ikari_core::{Candidate, CandidateOrigin, RankInput, Ranker};
 
 use crate::cancel::{self, CancelToken};
-use crate::config::{COST_PER_NAT, ZenzConfig};
+use crate::config::{COST_PER_NAT, LmRankerConfig};
 use crate::error::LmError;
 use crate::prompt::{
     PromptInput, build_prompt_for, head_chars, join_topic, tail_chars, topic_words,
@@ -31,8 +31,8 @@ use crate::scorer::LmInput;
 use crate::scorer::{LmDevice, LmLoader, LmScorer};
 use crate::trace;
 
-const RANKER_NAME: &str = "zenz";
-const WORKER_THREAD_NAME: &str = "ikari-zenz";
+const RANKER_NAME: &str = "lm";
+const WORKER_THREAD_NAME: &str = "ikari-lm";
 const PROFILE_NAME_SEPARATOR: &str = "、";
 
 /// 要求の同一性（読みと、文脈の末尾）
@@ -205,8 +205,8 @@ impl LmStats {
     }
 }
 
-pub struct ZenzRanker {
-    cfg: ZenzConfig,
+pub struct LmRanker {
+    cfg: LmRankerConfig,
     /// scorer に渡す入力の種類。製品のビルドは持たず、常に `Prompt`
     #[cfg(feature = "dev-knobs")]
     input: LmInput,
@@ -220,16 +220,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-impl ZenzRanker {
+impl LmRanker {
     /// `new` と同じで、scorer に渡す入力の種類を選ぶ（ADR 0088 §3。feature `dev-knobs` だけ）。
     /// `Raw` のときは、プロンプトを作らず、生の左文脈と読みを scorer の `normalize_raw` → `nll_raw` へ渡す
     #[cfg(feature = "dev-knobs")]
-    pub fn with_input(loader: LmLoader, cfg: ZenzConfig, input: LmInput) -> Self {
+    pub fn with_input(loader: LmLoader, cfg: LmRankerConfig, input: LmInput) -> Self {
         Self::start(loader, cfg, input)
     }
 
     /// ワーカースレッドを起動する。モデルは最初の要求で（`loader` により）読み込む。
-    pub fn new(loader: LmLoader, cfg: ZenzConfig) -> Self {
+    pub fn new(loader: LmLoader, cfg: LmRankerConfig) -> Self {
         #[cfg(feature = "dev-knobs")]
         return Self::start(loader, cfg, LmInput::Prompt);
         #[cfg(not(feature = "dev-knobs"))]
@@ -237,18 +237,18 @@ impl ZenzRanker {
     }
 
     #[cfg(feature = "dev-knobs")]
-    fn start(loader: LmLoader, cfg: ZenzConfig, input: LmInput) -> Self {
+    fn start(loader: LmLoader, cfg: LmRankerConfig, input: LmInput) -> Self {
         Self::start_with(loader, cfg, input)
     }
 
     #[cfg(not(feature = "dev-knobs"))]
-    fn start(loader: LmLoader, cfg: ZenzConfig) -> Self {
+    fn start(loader: LmLoader, cfg: LmRankerConfig) -> Self {
         Self::start_with(loader, cfg)
     }
 
     fn start_with(
         loader: LmLoader,
-        cfg: ZenzConfig,
+        cfg: LmRankerConfig,
         #[cfg(feature = "dev-knobs")] input: LmInput,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -298,7 +298,7 @@ impl ZenzRanker {
         lock(&self.shared.last_call_note).clone()
     }
 
-    pub fn config(&self) -> &ZenzConfig {
+    pub fn config(&self) -> &LmRankerConfig {
         &self.cfg
     }
 
@@ -435,7 +435,7 @@ impl ZenzRanker {
     }
 }
 
-impl ZenzRanker {
+impl LmRanker {
     /// ダミーの短い採点（「きょう」）を1回実行し、モデルの読み込みと Metal の初期化を済ませる。
     /// 終わるまで呼び出しのスレッドを止める（`WARM_UP_TIMEOUT` が上限）ので、別スレッドで呼ぶ。
     /// アイドル解放（NFR-11）のあとも、読み直しを早めたいときに呼べる。
@@ -500,7 +500,7 @@ impl ZenzRanker {
     }
 }
 
-impl Ranker for ZenzRanker {
+impl Ranker for LmRanker {
     fn rank(&self, input: &RankInput<'_>, cands: &mut [Candidate]) {
         if input.context.secure || cands.is_empty() {
             return;
@@ -614,7 +614,7 @@ impl Ranker for ZenzRanker {
     }
 }
 
-impl Drop for ZenzRanker {
+impl Drop for LmRanker {
     fn drop(&mut self) {
         // 送信側を閉じるとワーカーが終わる。モデルの解放までスレッドの中で済ませてから戻る
         drop(lock(&self.tx).take());
@@ -631,7 +631,7 @@ fn clear_inflight(shared: &Shared, key: &RequestKey) {
     }
 }
 
-fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg: ZenzConfig) {
+fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg: LmRankerConfig) {
     let counters = &shared.counters;
     let mut scorer: Option<Box<dyn LmScorer>> = None;
     let mut last_load_failure: Option<Instant> = None;
@@ -767,7 +767,7 @@ fn score(
 }
 
 /// 読み込んだ装置に応じた、解放までの時間。GPU で `idle_unload_gpu` があればそれ、なければ `idle_unload`
-fn idle_unload_for(cfg: &ZenzConfig, device: LmDevice) -> Duration {
+fn idle_unload_for(cfg: &LmRankerConfig, device: LmDevice) -> Duration {
     match (device, cfg.idle_unload_gpu) {
         (LmDevice::Gpu, Some(gpu)) => gpu,
         _ => cfg.idle_unload,

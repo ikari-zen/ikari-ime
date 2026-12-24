@@ -85,7 +85,7 @@ pub(crate) struct ReplayArgs {
     /// LM を別プロセスで動かす（`ikari-lm-host` の実行ファイル）。省略時は同じプロセス（feature lm が要る）
     #[arg(long)]
     pub(crate) lm_host: Option<PathBuf>,
-    /// 人工の遅延は、ここに `zenz.debug_infer_scale`（倍率 k）と `zenz.debug_infer_extra_ms`（固定 d ms）を書く
+    /// 人工の遅延は、ここに `lm.debug_infer_scale`（倍率 k）と `lm.debug_infer_extra_ms`（固定 d ms）を書く
     /// （ikari-lm の feature dev-knobs。製品には入らない）
     #[arg(long)]
     pub(crate) ranker_config: Option<PathBuf>,
@@ -333,7 +333,7 @@ pub(crate) struct RunArgs {
     /// プロファイル: none = 使わない、名前 = 全ケースにそのプリセットを使う。省略時はケースの profile 列（full のとき）
     #[arg(long)]
     pub(crate) profile: Option<String>,
-    /// Ranker の重みの上書き（key=value の行。zenz.alpha など）
+    /// Ranker の重みの上書き（key=value の行。lm.alpha など）
     #[arg(long)]
     pub(crate) ranker_config: Option<PathBuf>,
     /// zenz の GGUF（feature lm が要る）
@@ -343,7 +343,7 @@ pub(crate) struct RunArgs {
     /// 付けなければ同じプロセス（feature lm が要る）
     #[arg(long, requires = "lm")]
     pub(crate) lm_host: Option<PathBuf>,
-    /// LM の待ち時間の上限（ms）。省略時は ZenzConfig の既定（300ms）。実際の待ちは変換1回の締め切りで決まる
+    /// LM の待ち時間の上限（ms）。省略時は LmRankerConfig の既定（300ms）。実際の待ちは変換1回の締め切りで決まる
     #[arg(long)]
     pub(crate) lm_budget_ms: Option<u64>,
     /// 変換1回の締め切り（ms）。先行計算が済んでいる状況（エンジンの Prefetch は最大 300ms）の再現用。

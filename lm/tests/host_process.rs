@@ -1,4 +1,4 @@
-//! 別プロセスの LM（ADR 0060 Q4）: 子が落ちる・固まる・壊れた返事をしても、`ZenzRanker` は辞書だけの順位で
+//! 別プロセスの LM（ADR 0060 Q4）: 子が落ちる・固まる・壊れた返事をしても、`LmRanker` は辞書だけの順位で
 //! 返し続け、子は回収され、起動し直され、連続失敗で諦める。偽の子（`ikari-lm-host-fake`。モデルなし）を使う。
 //! 時間は、テストが揺れない長さ（`ikari_testtime` で伸ばせる）。製品の既定値とは別。
 //!
@@ -31,7 +31,7 @@ fn gguf_compute(use_gpu: bool) -> ComputeUnits {
         ComputeUnits::Cpu
     }
 }
-use ikari_lm::{CancelToken, LmDevice, ZenzConfig, ZenzRanker, cancel};
+use ikari_lm::{CancelToken, LmDevice, LmRanker, LmRankerConfig, cancel};
 
 const FAKE_HOST: &str = env!("CARGO_BIN_EXE_ikari-lm-host-fake");
 /// 偽の子の場所の差し替え（ビルドした機械と別の機械、たとえば VM で、このテストを動かすとき）
@@ -112,17 +112,17 @@ fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
 struct Harness {
     _dir: tempfile::TempDir,
     script: PathBuf,
-    ranker: ZenzRanker,
+    ranker: LmRanker,
     health: Arc<HostHealth>,
     readings: Cell<u32>,
 }
 
 impl Harness {
     fn new(script: &str) -> Harness {
-        Harness::with(script, true, ZenzConfig::default())
+        Harness::with(script, true, LmRankerConfig::default())
     }
 
-    fn with(script: &str, use_gpu: bool, base: ZenzConfig) -> Harness {
+    fn with(script: &str, use_gpu: bool, base: LmRankerConfig) -> Harness {
         Harness::caged(script, use_gpu, base, HostCage::Standard, false)
     }
 
@@ -131,7 +131,7 @@ impl Harness {
     fn caged(
         script: &str,
         use_gpu: bool,
-        base: ZenzConfig,
+        base: LmRankerConfig,
         cage: HostCage,
         missing: bool,
     ) -> Harness {
@@ -163,7 +163,7 @@ impl Harness {
             cage,
             launcher: HostLauncher::Direct,
         });
-        let cfg = ZenzConfig {
+        let cfg = LmRankerConfig {
             budget: ikari_testtime::ms(RANK_BUDGET_MS),
             load_retry: Duration::ZERO,
             ..base
@@ -171,7 +171,7 @@ impl Harness {
         Harness {
             _dir: dir,
             script: path,
-            ranker: ZenzRanker::new(loader, cfg),
+            ranker: LmRanker::new(loader, cfg),
             health,
             readings: Cell::new(0),
         }
@@ -208,7 +208,7 @@ impl Harness {
 }
 
 /// `reading` を 1 回並べ替えて、1 位の表記を返す（[`Harness::first`] の中身。別のスレッドからも呼べる）
-fn rank_once(ranker: &ZenzRanker, reading: &str) -> String {
+fn rank_once(ranker: &LmRanker, reading: &str) -> String {
     let grammar = DenseGrammar::new(
         1,
         1,
@@ -263,7 +263,7 @@ fn scores_come_from_the_child_and_reorder_the_candidates() {
 
 #[test]
 fn gpu_off_is_passed_to_the_child() {
-    let h = Harness::with(HEALTHY, false, ZenzConfig::default());
+    let h = Harness::with(HEALTHY, false, LmRankerConfig::default());
     assert_eq!(h.first(), GOOD);
     assert_eq!(h.ranker.device(), LmDevice::Cpu);
     assert_eq!(h.starts(), ["off"]);
@@ -306,7 +306,7 @@ fn a_hung_child_is_killed_at_the_deadline() {
 #[test]
 fn consecutive_failures_give_up_and_stop_spawning() {
     // GPU を使わない設定（GPU を使う設定では、諦める前に CPU の子で試し直す。下の別のテスト）
-    let h = Harness::with("exit_after=0\n", false, ZenzConfig::default());
+    let h = Harness::with("exit_after=0\n", false, LmRankerConfig::default());
     for n in 1..=MAX_FAILURES {
         assert_eq!(h.first(), BAD);
         assert!(wait_until(|| h.health.consecutive_failures() == n));
@@ -329,7 +329,7 @@ fn consecutive_failures_give_up_and_stop_spawning() {
 fn a_new_loader_forgets_that_the_old_one_gave_up() {
     // 断念はメモリだけで覚える。エンジンを起動し直す（loader を作り直す）と、もう一度試す
     // GPU を使わない設定（GPU を使う設定では、諦める前に CPU の子で試し直す。下の別のテスト）
-    let h = Harness::with("exit_after=0\n", false, ZenzConfig::default());
+    let h = Harness::with("exit_after=0\n", false, LmRankerConfig::default());
     for n in 1..=MAX_FAILURES {
         assert_eq!(h.first(), BAD);
         assert!(wait_until(|| h.health.consecutive_failures() == n));
@@ -445,9 +445,9 @@ fn dropping_the_ranker_kills_the_child() {
 
 #[test]
 fn idle_unload_ends_the_child_and_the_next_request_starts_a_new_one() {
-    let cfg = ZenzConfig {
+    let cfg = LmRankerConfig {
         idle_unload: ikari_testtime::ms(200),
-        ..ZenzConfig::default()
+        ..LmRankerConfig::default()
     };
     let h = Harness::with(HEALTHY, true, cfg);
     assert_eq!(h.first(), GOOD);
@@ -509,7 +509,7 @@ fn when_the_cpu_child_also_keeps_crashing_the_host_gives_up() {
 #[test]
 fn no_cpu_retry_when_gpu_is_off_or_was_never_used() {
     // 設定で GPU を使わない: 上限で諦める（CPU で試し直しても同じ）
-    let off = Harness::with("exit_after=0\n", false, ZenzConfig::default());
+    let off = Harness::with("exit_after=0\n", false, LmRankerConfig::default());
     // GPU を使う設定だが、子が CPU に載せたと知らせた（GPU のない機械）
     let unused = Harness::new("gpu=unused\nexit_after=0\n");
     for h in [&off, &unused] {
@@ -572,7 +572,7 @@ fn a_required_appcontainer_runs_the_child_in_it_or_starts_none() {
     let h = Harness::caged(
         HEALTHY,
         true,
-        ZenzConfig::default(),
+        LmRankerConfig::default(),
         HostCage::RequireAppContainer,
         false,
     );
@@ -611,7 +611,7 @@ fn a_required_appcontainer_that_cannot_be_set_up_starts_no_child() {
     let h = Harness::caged(
         HEALTHY,
         true,
-        ZenzConfig::default(),
+        LmRankerConfig::default(),
         HostCage::RequireAppContainer,
         true,
     );
@@ -633,7 +633,7 @@ fn a_preferred_appcontainer_falls_back_to_the_standard_cage() {
     let h = Harness::caged(
         HEALTHY,
         true,
-        ZenzConfig::default(),
+        LmRankerConfig::default(),
         HostCage::PreferAppContainer,
         true,
     );
@@ -654,7 +654,7 @@ fn a_preferred_appcontainer_is_used_when_it_can_be_set_up() {
     let h = Harness::caged(
         HEALTHY,
         true,
-        ZenzConfig::default(),
+        LmRankerConfig::default(),
         HostCage::PreferAppContainer,
         false,
     );

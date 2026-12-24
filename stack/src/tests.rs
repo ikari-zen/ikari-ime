@@ -55,10 +55,9 @@ fn ranker_set_parses_and_prints() {
 
 #[test]
 fn ranker_config_reads_lines() {
-    let kv =
-        parse_ranker_config("# c\n\nsurface_bonus = 1200\nzenz.alpha=0.5\n  k=v=w \n").unwrap();
+    let kv = parse_ranker_config("# c\n\nsurface_bonus = 1200\nlm.alpha=0.5\n  k=v=w \n").unwrap();
     assert_eq!(kv["surface_bonus"], "1200");
-    assert_eq!(kv["zenz.alpha"], "0.5");
+    assert_eq!(kv["lm.alpha"], "0.5");
     assert_eq!(kv["k"], "v=w");
     assert!(parse_ranker_config("novalue\n").is_err());
     assert!(parse_ranker_config("=1\n").is_err());
@@ -77,8 +76,8 @@ fn unreadable_ranker_config_is_a_config_error() {
 #[test]
 fn lm_overrides_win_over_the_config_file() {
     let mut kv = BTreeMap::from([
-        ("zenz.budget_ms".to_owned(), "10".to_owned()),
-        ("zenz.alpha".to_owned(), "0.5".to_owned()),
+        ("lm.budget_ms".to_owned(), "10".to_owned()),
+        ("lm.alpha".to_owned(), "0.5".to_owned()),
     ]);
     LmOverrides {
         budget_ms: Some(300),
@@ -87,14 +86,50 @@ fn lm_overrides_win_over_the_config_file() {
         compute: Some(crate::lm_cage::ComputeUnits::Cpu),
     }
     .apply(&mut kv);
-    assert_eq!(kv["zenz.budget_ms"], "300");
-    assert_eq!(kv["zenz.idle_unload_secs"], "60");
-    assert_eq!(kv["zenz.gpu"], "off");
-    assert_eq!(kv["zenz.idle_unload_gpu_secs"], "1800");
-    assert_eq!(kv["zenz.alpha"], "0.5");
+    assert_eq!(kv["lm.budget_ms"], "300");
+    assert_eq!(kv["lm.idle_unload_secs"], "60");
+    assert_eq!(kv["lm.compute"], "cpu");
+    assert_eq!(kv["lm.idle_unload_gpu_secs"], "1800");
+    assert_eq!(kv["lm.alpha"], "0.5");
     let mut untouched = kv.clone();
     LmOverrides::default().apply(&mut untouched);
     assert_eq!(untouched, kv);
+}
+
+#[test]
+fn legacy_zenz_keys_are_refused_even_without_an_lm() {
+    let (d, g) = mock();
+    let mut opts = eval_opts(RankerSet::Cost);
+    opts.ranker_config = BTreeMap::from([("zenz.alpha".to_owned(), "1".to_owned())]);
+    let e = assemble(StackInputs::new(d, g), &StackPaths::default(), &opts)
+        .err()
+        .expect("must fail");
+    let m = e.to_string();
+    assert!(m.contains("zenz.alpha") && m.contains("renamed"), "{m}");
+}
+
+/// `lm_keys` の名前（契約）は、`LmRankerConfig::from_kv` が読むキーと同じ
+#[test]
+fn lm_keys_are_the_keys_the_lm_config_reads() {
+    use crate::lm_keys;
+    let all = lm_keys::ALL.into_iter().filter(|k| {
+        cfg!(feature = "dev-knobs")
+            || !(k == &lm_keys::DEBUG_INFER_SCALE || k == &lm_keys::DEBUG_INFER_EXTRA_MS)
+    });
+    for k in all {
+        // `lm.model_kind` はエンジンの設定ではなく ranker の kv の語（`zenz-v3` / `kanakanji-edge`）なので別に見る
+        if k == lm_keys::MODEL_KIND {
+            continue;
+        }
+        let value = match k {
+            lm_keys::COMPUTE => "gpu",
+            _ => "2",
+        };
+        let kv = BTreeMap::from([(k.to_owned(), value.to_owned())]);
+        let r = ikari_lm::LmRankerConfig::from_kv(&kv);
+        assert!(r.is_ok(), "{k}: {r:?}");
+    }
+    assert!(lm_keys::PREFIX == ikari_lm::CONFIG_PREFIX);
 }
 
 #[test]
@@ -647,7 +682,7 @@ fn a_grammar_without_the_pack_parts_of_speech_only_warns() {
 /// ADR 0088 §6.2: `LmScorer` から組んだ `LmParts` を `Reuse.lm` に渡すと、その採点で並べ替わる（既定の Prompt の経路）
 #[cfg(feature = "dev-knobs")]
 mod parts_from_scorer {
-    use ikari_lm::{CancelToken, LmError, LmInput, LmLoader, LmScorer, ZenzConfig};
+    use ikari_lm::{CancelToken, LmError, LmInput, LmLoader, LmRankerConfig, LmScorer};
 
     use super::*;
 
@@ -666,12 +701,12 @@ mod parts_from_scorer {
         Arc::new(|| Ok(Box::new(Prefers)))
     }
 
-    fn config() -> ZenzConfig {
-        ZenzConfig {
+    fn config() -> LmRankerConfig {
+        LmRankerConfig {
             alpha: 1.0,
             max_total: 1_000_000,
             budget: Duration::from_secs(10),
-            ..ZenzConfig::default()
+            ..LmRankerConfig::default()
         }
     }
 
@@ -731,7 +766,7 @@ fn renamed_lm_keys_are_prefixed_unique_and_apart_from_zenz() {
             k.starts_with(lm_keys::PREFIX) && k.len() > lm_keys::PREFIX.len(),
             "{k}"
         );
-        assert!(!k.starts_with(crate::LM_KEY_PREFIX), "{k}");
+        assert!(!k.starts_with(crate::LEGACY_LM_KEY_PREFIX), "{k}");
         assert!(lm_keys::ALL[..i].iter().all(|q| q != k), "{k}");
     }
     assert_ne!(lm_keys::MODEL_KIND_ZENZ, lm_keys::MODEL_KIND_RERANKER);

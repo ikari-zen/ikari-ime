@@ -3,10 +3,14 @@ use std::time::Duration;
 
 use crate::error::LmError;
 use crate::host::HostLimits;
+use crate::host::cage::ComputeUnits;
 use crate::profile::{ModelProfile, PromptFormat, ZENZ_V3_2_SMALL};
 
 /// `--ranker-config` で上書きするときのキーの接頭辞（他の Ranker と同じファイルに書けるように）
-pub const CONFIG_PREFIX: &str = "zenz.";
+pub const CONFIG_PREFIX: &str = "lm.";
+
+/// 古い前置き（`zenz.*`）。別名で受けず、「`lm.*` に改めた」と言って止める（ADR 0089 §10。長い併存を持たない）
+pub const LEGACY_CONFIG_PREFIX: &str = "zenz.";
 
 /// 待ちの上限。実際の待ちは変換1回の締め切り（ADR 0004 §3.4。30ms〜300ms）が決める
 const DEFAULT_BUDGET_MS: u64 = 300;
@@ -21,8 +25,8 @@ const DEFAULT_GPU: bool = true;
 pub const COST_PER_NAT: f32 = 1000.0;
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct ZenzConfig {
-    /// プロンプトの形式（profile から。既定は zenz v3。`zenz.model_kind` で上書きできる）
+pub struct LmRankerConfig {
+    /// プロンプトの形式（profile から。既定は zenz v3。`lm.model_kind` で上書きできる）
     pub format: PromptFormat,
     /// `rank()` が結果を待つ時間の上限。実際は `min(budget, 締め切りまでの残り)`（NFR-04）
     pub budget: Duration,
@@ -51,20 +55,20 @@ pub struct ZenzConfig {
     /// 推論を別プロセス（`ikari-lm-host`）で動かすときの締め切りと断念の回数（ADR 0060 Q4）。
     /// 同じプロセスで動かすときは使わない
     pub host: HostLimits,
-    /// 検証用の人工の遅延（`zenz.debug_infer_scale`、`zenz.debug_infer_extra_ms`。ADR 0065 §3.4）。
+    /// 検証用の人工の遅延（`lm.debug_infer_scale`、`lm.debug_infer_extra_ms`。ADR 0065 §3.4）。
     /// feature `dev-knobs` のときだけある。製品のビルドでは、この 2 つのキーは未知のキーとして拒まれる
     #[cfg(feature = "dev-knobs")]
     pub debug_infer: crate::delay::DebugInfer,
 }
 
-impl Default for ZenzConfig {
+impl Default for LmRankerConfig {
     /// zenz-v3.2 small の profile から作る（今までの既定と同じ値）
     fn default() -> Self {
         Self::for_profile(&ZENZ_V3_2_SMALL)
     }
 }
 
-impl ZenzConfig {
+impl LmRankerConfig {
     /// profile の値（形式、`alpha`、文脈の文字数）から作る。ほかの値はモデルに依らない既定（ADR 0060 §3）
     pub fn for_profile(profile: &ModelProfile) -> Self {
         Self {
@@ -87,16 +91,25 @@ impl ZenzConfig {
     }
 }
 
-impl ZenzConfig {
-    /// `zenz.` で始まるキーだけを読む（ほかのキーは他の Ranker のものとして無視する）。
-    /// 未知の `zenz.*` キーと、読めない値はエラー。
+impl LmRankerConfig {
+    /// `lm.` で始まるキーだけを読む（ほかのキーは他の Ranker のものとして無視する）。
+    /// 未知の `lm.*` キーと、読めない値はエラー。古い `zenz.*` は、別名で受けずに「`lm.*` に改めた」と言って止める。
     ///
-    /// キー: `zenz.alpha`、`zenz.max_total`、`zenz.budget_ms`、`zenz.idle_unload_secs`、
-    /// `zenz.context_chars`、`zenz.right_context_chars`、`zenz.topic_words`、`zenz.max_candidates`、`zenz.load_retry_secs`、`zenz.gpu`（`on` / `off`）、
-    /// `zenz.host_ready_ms`、`zenz.host_request_ms`、`zenz.host_max_failures`（別プロセスのとき。掃引用）
+    /// キー: `lm.alpha`、`lm.max_total`、`lm.budget_ms`、`lm.idle_unload_secs`、
+    /// `lm.context_chars`、`lm.right_context_chars`、`lm.topic_words`、`lm.max_candidates`、`lm.load_retry_secs`、
+    /// `lm.compute`（`neural-engine` / `gpu` / `cpu`。この経路（zenz）では `cpu` だけが GPU を使わない）、
+    /// `lm.host_ready_ms`、`lm.host_request_ms`、`lm.host_max_failures`（別プロセスのとき。掃引用）
     pub fn from_kv(kv: &BTreeMap<String, String>) -> Result<Self, LmError> {
         let mut cfg = Self::default();
         for (key, value) in kv {
+            if key.starts_with(LEGACY_CONFIG_PREFIX) {
+                return Err(LmError::Config {
+                    key: key.clone(),
+                    message: format!(
+                        "renamed: use `{CONFIG_PREFIX}*` instead of `{LEGACY_CONFIG_PREFIX}*`"
+                    ),
+                });
+            }
             let Some(name) = key.strip_prefix(CONFIG_PREFIX) else {
                 continue;
             };
@@ -141,11 +154,12 @@ impl ZenzConfig {
                     cfg.load_retry =
                         Duration::from_secs(parse_u64(value).ok_or_else(|| bad("not an integer"))?);
                 }
-                "gpu" => {
-                    cfg.gpu = match value.trim() {
-                        "on" => true,
-                        "off" => false,
-                        _ => return Err(bad("expected `on` or `off`")),
+                "compute" => {
+                    // zenz は GPU を使うか使わないかだけ（`Cpu` が使わない。`neural-engine` は GPU と同じ扱い）
+                    cfg.gpu = match ComputeUnits::from_word(value.trim()) {
+                        Some(ComputeUnits::Cpu) => false,
+                        Some(_) => true,
+                        None => return Err(bad("expected `neural-engine`, `gpu` or `cpu`")),
                     };
                 }
                 "host_ready_ms" => {
@@ -229,7 +243,7 @@ mod tests {
 
     #[test]
     fn defaults_match_the_adr() {
-        let c = ZenzConfig::default();
+        let c = LmRankerConfig::default();
         assert_eq!(c.budget, Duration::from_millis(300));
         assert_eq!(c.idle_unload, Duration::from_secs(300));
         assert_eq!(c.context_chars, 40);
@@ -239,29 +253,33 @@ mod tests {
 
     #[test]
     fn idle_unload_gpu_is_unset_by_default_and_read_from_kv() {
-        assert_eq!(ZenzConfig::default().idle_unload_gpu, None);
-        let c = ZenzConfig::from_kv(&kv(&[("zenz.idle_unload_gpu_secs", "1800")])).unwrap();
+        assert_eq!(LmRankerConfig::default().idle_unload_gpu, None);
+        let c = LmRankerConfig::from_kv(&kv(&[("lm.idle_unload_gpu_secs", "1800")])).unwrap();
         assert_eq!(c.idle_unload_gpu, Some(Duration::from_secs(1800)));
     }
 
     #[test]
     fn gpu_defaults_on_and_reads_on_off() {
-        assert!(ZenzConfig::default().gpu);
+        assert!(LmRankerConfig::default().gpu);
         assert!(
-            !ZenzConfig::from_kv(&kv(&[("zenz.gpu", "off")]))
+            !LmRankerConfig::from_kv(&kv(&[("lm.compute", "cpu")]))
                 .unwrap()
                 .gpu
         );
-        assert!(ZenzConfig::from_kv(&kv(&[("zenz.gpu", "on")])).unwrap().gpu);
-        assert!(ZenzConfig::from_kv(&kv(&[("zenz.gpu", "maybe")])).is_err());
+        assert!(
+            LmRankerConfig::from_kv(&kv(&[("lm.compute", "gpu")]))
+                .unwrap()
+                .gpu
+        );
+        assert!(LmRankerConfig::from_kv(&kv(&[("lm.compute", "maybe")])).is_err());
     }
 
     #[test]
     fn from_kv_overrides_and_ignores_other_prefixes() {
-        let c = ZenzConfig::from_kv(&kv(&[
-            ("zenz.alpha", "0.5"),
-            ("zenz.budget_ms", "50"),
-            ("zenz.idle_unload_secs", "10"),
+        let c = LmRankerConfig::from_kv(&kv(&[
+            ("lm.alpha", "0.5"),
+            ("lm.budget_ms", "50"),
+            ("lm.idle_unload_secs", "10"),
             ("topic.weight", "123"),
             ("surface_bonus", "9"),
         ]))
@@ -269,77 +287,95 @@ mod tests {
         assert_eq!(c.alpha, 0.5);
         assert_eq!(c.budget, Duration::from_millis(50));
         assert_eq!(c.idle_unload, Duration::from_secs(10));
-        assert_eq!(c.max_total, ZenzConfig::default().max_total);
+        assert_eq!(c.max_total, LmRankerConfig::default().max_total);
     }
 
     #[test]
     fn model_kind_defaults_to_zenz_and_parses_both_names() {
-        assert_eq!(ZenzConfig::default().format, PromptFormat::ZenzV3);
-        let c = ZenzConfig::from_kv(&kv(&[("zenz.model_kind", "kanakanji-edge")])).unwrap();
+        assert_eq!(LmRankerConfig::default().format, PromptFormat::ZenzV3);
+        let c = LmRankerConfig::from_kv(&kv(&[("lm.model_kind", "kanakanji-edge")])).unwrap();
         assert_eq!(c.format, PromptFormat::KanakanjiEdge);
-        let c = ZenzConfig::from_kv(&kv(&[("zenz.model_kind", "zenz-v3")])).unwrap();
+        let c = LmRankerConfig::from_kv(&kv(&[("lm.model_kind", "zenz-v3")])).unwrap();
         assert_eq!(c.format, PromptFormat::ZenzV3);
-        assert!(ZenzConfig::from_kv(&kv(&[("zenz.model_kind", "gpt")])).is_err());
+        assert!(LmRankerConfig::from_kv(&kv(&[("lm.model_kind", "gpt")])).is_err());
     }
 
     #[test]
     fn host_limits_are_read_from_kv() {
-        let c = ZenzConfig::from_kv(&kv(&[
-            ("zenz.host_ready_ms", "1500"),
-            ("zenz.host_request_ms", "250"),
-            ("zenz.host_max_failures", "5"),
+        let c = LmRankerConfig::from_kv(&kv(&[
+            ("lm.host_ready_ms", "1500"),
+            ("lm.host_request_ms", "250"),
+            ("lm.host_max_failures", "5"),
         ]))
         .unwrap();
         assert_eq!(c.host.ready_deadline, Duration::from_millis(1500));
         assert_eq!(c.host.request_deadline, Duration::from_millis(250));
         assert_eq!(c.host.max_failures, 5);
-        assert_eq!(ZenzConfig::default().host, HostLimits::default());
-        assert!(ZenzConfig::from_kv(&kv(&[("zenz.host_max_failures", "0")])).is_err());
+        assert_eq!(LmRankerConfig::default().host, HostLimits::default());
+        assert!(LmRankerConfig::from_kv(&kv(&[("lm.host_max_failures", "0")])).is_err());
     }
 
     /// 製品のビルド（feature `dev-knobs` なし）では、人工の遅延のキーは未知のキーで、拒まれる（ADR 0065 §3.4）
     #[cfg(not(feature = "dev-knobs"))]
     #[test]
     fn debug_infer_keys_are_unknown_without_dev_knobs() {
-        for k in ["zenz.debug_infer_scale", "zenz.debug_infer_extra_ms"] {
-            assert!(ZenzConfig::from_kv(&kv(&[(k, "3")])).is_err(), "{k}");
+        for k in ["lm.debug_infer_scale", "lm.debug_infer_extra_ms"] {
+            assert!(LmRankerConfig::from_kv(&kv(&[(k, "3")])).is_err(), "{k}");
         }
     }
 
     #[cfg(feature = "dev-knobs")]
     #[test]
     fn debug_infer_keys_are_read_with_dev_knobs() {
-        let c = ZenzConfig::from_kv(&kv(&[
-            ("zenz.debug_infer_scale", "3"),
-            ("zenz.debug_infer_extra_ms", "40"),
+        let c = LmRankerConfig::from_kv(&kv(&[
+            ("lm.debug_infer_scale", "3"),
+            ("lm.debug_infer_extra_ms", "40"),
         ]))
         .unwrap();
         assert_eq!(c.debug_infer.scale, 3.0);
         assert_eq!(c.debug_infer.extra, Duration::from_millis(40));
-        assert!(ZenzConfig::default().debug_infer.is_noop());
+        assert!(LmRankerConfig::default().debug_infer.is_noop());
         for (k, v) in [
-            ("zenz.debug_infer_scale", "0.5"),
-            ("zenz.debug_infer_scale", "inf"),
-            ("zenz.debug_infer_scale", "x"),
-            ("zenz.debug_infer_extra_ms", "-1"),
+            ("lm.debug_infer_scale", "0.5"),
+            ("lm.debug_infer_scale", "inf"),
+            ("lm.debug_infer_scale", "x"),
+            ("lm.debug_infer_extra_ms", "-1"),
         ] {
-            assert!(ZenzConfig::from_kv(&kv(&[(k, v)])).is_err(), "{k}={v}");
+            assert!(LmRankerConfig::from_kv(&kv(&[(k, v)])).is_err(), "{k}={v}");
         }
     }
 
     #[test]
     fn from_kv_rejects_bad_values() {
         for (k, v) in [
-            ("zenz.alpha", "x"),
-            ("zenz.alpha", "-1"),
-            ("zenz.alpha", "inf"),
-            ("zenz.alpha", "NaN"),
-            ("zenz.max_total", "-5"),
-            ("zenz.budget_ms", "-1"),
-            ("zenz.max_candidates", "0"),
-            ("zenz.nonexistent", "1"),
+            ("lm.alpha", "x"),
+            ("lm.alpha", "-1"),
+            ("lm.alpha", "inf"),
+            ("lm.alpha", "NaN"),
+            ("lm.max_total", "-5"),
+            ("lm.budget_ms", "-1"),
+            ("lm.max_candidates", "0"),
+            ("lm.nonexistent", "1"),
         ] {
-            assert!(ZenzConfig::from_kv(&kv(&[(k, v)])).is_err(), "{k}={v}");
+            assert!(LmRankerConfig::from_kv(&kv(&[(k, v)])).is_err(), "{k}={v}");
+        }
+    }
+
+    #[test]
+    fn legacy_zenz_keys_are_refused_with_a_rename_message() {
+        for k in [
+            "zenz.alpha",
+            "zenz.gpu",
+            "zenz.max_total",
+            "zenz.nonexistent",
+        ] {
+            match LmRankerConfig::from_kv(&kv(&[(k, "1")])) {
+                Err(LmError::Config { key, message }) => {
+                    assert_eq!(key, k);
+                    assert!(message.contains("renamed"), "{message}");
+                }
+                other => panic!("{k}: {other:?}"),
+            }
         }
     }
 }

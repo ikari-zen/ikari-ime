@@ -7,7 +7,7 @@ use ikari_lm::host::cage::ComputeUnits;
 use ikari_lm::host::{
     HostCage, HostHealth, HostModel, HostSpec, LmIsolation, ModelHandle, host_loader,
 };
-use ikari_lm::{LmLoader, ZenzConfig, ZenzRanker};
+use ikari_lm::{LmLoader, LmRanker, LmRankerConfig};
 
 /// `host` が Some なら、その実行ファイルを子として起動して採点を頼む（このビルドに llama.cpp は要らない）。
 /// None なら同じプロセスで動かす。
@@ -29,7 +29,7 @@ pub fn build(
     if !path.exists() {
         return Err(StackError::LmModelNotFound(path.to_path_buf()));
     }
-    let cfg = ZenzConfig::from_kv(kv).map_err(|e| config_err("zenz", e))?;
+    let cfg = LmRankerConfig::from_kv(kv).map_err(|e| config_err("lm", e))?;
     let (loader, host) = match host {
         Some(program) => {
             // 照合済みのハンドルがあれば、それを子に渡す（パスで開き直さない。FC-3）
@@ -60,8 +60,8 @@ pub fn build(
     // 検証用の人工の遅延（feature `dev-knobs` だけ。ADR 0065 §3.4）。製品のビルドにこの行は入らない
     #[cfg(feature = "dev-knobs")]
     let loader = ikari_lm::delay::DelayedScorer::wrap_loader(loader, cfg.debug_infer);
-    let ranker = Arc::new(ZenzRanker::new(loader, cfg));
-    let handle = Arc::new(ZenzHandle {
+    let ranker = Arc::new(LmRanker::new(loader, cfg));
+    let handle = Arc::new(LmWorkerHandle {
         ranker: Arc::clone(&ranker),
         host,
     });
@@ -69,13 +69,17 @@ pub fn build(
 }
 
 /// `LmScorer`（`LmLoader` 経由）から `LmParts` を組み立てる（ADR 0088 §6.2。feature `dev-knobs` だけ）。
-/// `Reuse.lm` に渡すと、モデルを読み直さずにこの部品を使う。`ZenzHandle` は外から作れないので、この関数を通せば
-/// `LmParts` の中の `Ranker` は常に ikari の `ZenzRanker` になる。人工の遅延の包みも `build` と同じに掛ける
+/// `Reuse.lm` に渡すと、モデルを読み直さずにこの部品を使う。`LmWorkerHandle` は外から作れないので、この関数を通せば
+/// `LmParts` の中の `Ranker` は常に ikari の `LmRanker` になる。人工の遅延の包みも `build` と同じに掛ける
 #[cfg(feature = "dev-knobs")]
-pub fn parts_from_scorer(loader: LmLoader, cfg: ZenzConfig, input: ikari_lm::LmInput) -> LmParts {
+pub fn parts_from_scorer(
+    loader: LmLoader,
+    cfg: LmRankerConfig,
+    input: ikari_lm::LmInput,
+) -> LmParts {
     let loader = ikari_lm::delay::DelayedScorer::wrap_loader(loader, cfg.debug_infer);
-    let ranker = Arc::new(ZenzRanker::with_input(loader, cfg, input));
-    let handle = Arc::new(ZenzHandle {
+    let ranker = Arc::new(LmRanker::with_input(loader, cfg, input));
+    let handle = Arc::new(LmWorkerHandle {
         ranker: Arc::clone(&ranker),
         host: None,
     });
@@ -92,14 +96,14 @@ fn in_process_loader(_path: &Path, _gpu: bool) -> Result<LmLoader, StackError> {
     Err(StackError::LmNotBuilt)
 }
 
-struct ZenzHandle {
-    ranker: Arc<ZenzRanker>,
+struct LmWorkerHandle {
+    ranker: Arc<LmRanker>,
     /// 別プロセスで動かしているときの、子の様子
     host: Option<Arc<HostHealth>>,
 }
 
-impl LmHandle for ZenzHandle {
-    /// `ZenzRanker::warm_up`（ダミーの短い採点を1回。読み込みと Metal の初期化を済ませる）
+impl LmHandle for LmWorkerHandle {
+    /// `LmRanker::warm_up`（ダミーの短い採点を1回。読み込みと Metal の初期化を済ませる）
     fn warm_up(&self) {
         self.ranker.warm_up();
     }

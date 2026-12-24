@@ -220,7 +220,7 @@ pub fn stack_options(idle_unload_secs: u32, budget: LmBudget) -> StackOptions {
     StackOptions {
         ranker: RankerSet::Full,
         lm: LmOverrides {
-            // 待ちの長さは変換 1 回ごとの締め切りで決まる。ZenzRanker の `budget` は上限として最大に合わせる
+            // 待ちの長さは変換 1 回ごとの締め切りで決まる。LmRanker の `budget` は上限として最大に合わせる
             budget_ms: Some(budget.max.as_millis() as u64),
             idle_unload_secs: Some(unload),
             idle_unload_gpu_secs: None,
