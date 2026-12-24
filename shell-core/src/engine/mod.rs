@@ -190,8 +190,10 @@ impl LinkState {
                 self.availability = EngineAvailability::NotReady;
             }
             Ok(_) => self.availability = EngineAvailability::Available,
-            // こちらが終わらせている間の切断は、不調ではない
-            Err(EngineError::Unavailable) if !self.expecting_exit => {
+            // こちらが終わらせている間の切断は、不調ではない。休んでいて送らなかった要求からは、何も分からない
+            Err(EngineError::Unavailable)
+                if !self.expecting_exit && self.suspended_until.is_none() =>
+            {
                 self.availability = EngineAvailability::Unreachable;
             }
             Err(_) => {}
@@ -205,6 +207,8 @@ impl LinkState {
 
     fn open_breaker(&mut self, now: Duration) {
         self.suspended_until = Some(now + SUSPENSION);
+        // 休みが明けても、次の返事が来るまでは使えるとは言わない
+        self.availability = EngineAvailability::Unreachable;
         self.clear_failures();
         self.counts.breaker_open += 1;
     }

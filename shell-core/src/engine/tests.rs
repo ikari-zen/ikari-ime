@@ -598,15 +598,27 @@ fn availability_is_suspended_only_while_resting() {
         h.down(DownKind::Interrupted);
     }
     assert_eq!(h.link.availability(), EngineAvailability::Suspended);
-    // 休んでいる間の要求は断られる。休みが明けても、返事が来るまでは使えるとは言わない
-    assert_eq!(
-        h.link.convert(sample_request(), SEC),
-        Err(EngineError::Unavailable)
-    );
+    // 休んでいる間に要求がなくても、休みが明けたとき、返事が来るまでは使えるとは言わない
     h.clock.advance(SUSPENSION);
     assert_eq!(h.link.availability(), EngineAvailability::Unreachable);
     h.link.convert(sample_request(), SEC).unwrap();
     assert_eq!(h.link.availability(), EngineAvailability::Available);
+}
+
+#[test]
+fn a_request_refused_while_resting_does_not_change_what_was_known() {
+    let mut state = LinkState {
+        availability: EngineAvailability::NotReady,
+        suspended_until: Some(SUSPENSION),
+        ..LinkState::default()
+    };
+    let refused = Err(state.admit(Duration::ZERO).unwrap_err());
+    state.observe_availability(&refused);
+    assert_eq!(state.availability, EngineAvailability::NotReady);
+    // 休みが明けてから、つながらなかったときは覚える
+    state.admit(SUSPENSION).unwrap();
+    state.observe_availability(&Err(EngineError::Unavailable));
+    assert_eq!(state.availability, EngineAvailability::Unreachable);
 }
 
 /// つながらないトランスポート
