@@ -920,6 +920,43 @@ impl crate::Inner {
         )))
     }
 
+    /// 利用者の要求が止めた先読みの残り（まだ作っていない文節）を、改めて裏で作る（作ってある文節は飛ばされる）。
+    /// 変換のロックを放してから呼ぶ
+    pub(crate) fn resume_lookahead(
+        &self,
+        session: SessionKey,
+        conv: &SharedConversion,
+        page_size: usize,
+        rev: u32,
+    ) {
+        self.lookahead
+            .submit(LookJob::new(session, Arc::clone(conv), page_size, rev));
+    }
+
+    /// `SegmentPage` の中身。版と文節の番号を確かめて、文節のページを返す（変換のロックの中で呼ぶ）
+    fn requested_page(
+        &self,
+        entry: &mut SegEntry,
+        layout_rev: u32,
+        segment: usize,
+        index: usize,
+        page_size: usize,
+        left: &[ikari_core::SegmentChoice],
+    ) -> Result<(Vec<pb::Candidate>, bool), Fail> {
+        check_rev(entry, layout_rev)?;
+        let span = entry
+            .layout()
+            .spans
+            .get(segment)
+            .ok_or(Fail::bad("segment out of range"))?;
+        let deadline = if index == 0 {
+            Instant::now()
+        } else {
+            Instant::now() + self.lm_budget.for_reading(&span.reading)
+        };
+        entry.segment_page(segment, index, page_size, left, Some(deadline))
+    }
+
     /// 文節のページ（ADR 0006 §3.4）。作ってあれば（先読み、または前に返した）それを返し、
     /// ないときは、1 ページ目は LM を待たずに作る。2 ページ目以降は届いている LM の結果を使ってよい
     pub(crate) fn segment_page(
@@ -940,26 +977,14 @@ impl crate::Inner {
         let before = self.lm_stats();
         // ほかの文節を作っている先読みは止める。この文節を作っている最中なら待つ（ADR 0006 §3.4）
         let (mut entry, preempted) = self.lock_conversion(session, &conv, Some(segment));
-        check_rev(&entry, r.layout_rev)?;
-        let span = entry
-            .layout()
-            .spans
-            .get(segment)
-            .ok_or(Fail::bad("segment out of range"))?;
-        let deadline = if index == 0 {
-            Instant::now()
-        } else {
-            Instant::now() + self.lm_budget.for_reading(&span.reading)
-        };
-        let (candidates, has_next) =
-            entry.segment_page(segment, index, page_size, &left, Some(deadline))?;
-        // 止めた先読みの残り（まだ作っていない文節）は、改めて裏で作る（作ってある文節は飛ばされる）
+        let made = self.requested_page(&mut entry, r.layout_rev, segment, index, page_size, &left);
+        let rev = entry.layout().rev;
+        drop(entry);
+        // 失敗しても、止めた先読みは出し直す
         if preempted {
-            let rev = entry.layout().rev;
-            drop(entry);
-            self.lookahead
-                .submit(LookJob::new(session, Arc::clone(&conv), page_size, rev));
+            self.resume_lookahead(session, &conv, page_size, rev);
         }
+        let (candidates, has_next) = made?;
         Ok(envelope::Body::SegmentPageReply(pb::SegmentPageReply {
             segment: r.segment,
             page_index: r.index,

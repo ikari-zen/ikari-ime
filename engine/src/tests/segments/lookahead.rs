@@ -1,7 +1,7 @@
 //! 先行計算が文節 0 まで作ること、`Convert` のあとの文節の先読み（ADR 0006 §3.4、§5.3）。
 
 use super::resize::resize_body;
-use super::segment_page::{choice, seg_page, two_segments};
+use super::segment_page::{choice, seg_page, seg_page_body, two_segments};
 use super::*;
 use crate::cache::{CacheEntry, CacheKey, PrefetchContext, SharedConversion};
 use crate::segments::{LookJob, LookaheadQueue, SegEntry, SegmentSeam};
@@ -381,4 +381,76 @@ fn a_late_segment_zero_job_does_not_displace_the_lookahead_of_convert() {
     assert!(queue.is_idle(sk(1)));
     queue.submit(first());
     assert!(!queue.is_idle(sk(1)));
+}
+
+/// 文節 1 を作っている先読みを `body` の要求で止め、その失敗・成功にかかわらず、先読みが出し直されて
+/// 文節 1 が LM つきで作り直されることを確かめる
+fn assert_resumed_after(body: impl Fn(u64) -> envelope::Body, fails: bool) {
+    let (e, seam, _mock) = seg_engine();
+    seam.set_delay(SLOW_LM);
+    let r = two_segments(&e, &seam);
+    wait_for_lookahead_on(&seam, 1);
+    // 走っている先読みの待ちはそのままで、出し直した先読みだけ待たせない
+    seam.set_delay(Duration::ZERO);
+    let reply = send(&e, body(r.conversion_id));
+    assert_eq!(
+        matches!(reply, envelope::Body::Error(_)),
+        fails,
+        "{reply:?}"
+    );
+    wait_until(|| e.inner.lookahead.is_idle(sk(1)));
+    let firsts = chunk_calls(&seam, 1)
+        .into_iter()
+        .filter(|c| c.index == 0)
+        .collect::<Vec<_>>();
+    assert_eq!(firsts.len(), 2, "stopped once and made again: {firsts:?}");
+    assert!(firsts.iter().all(|c| !c.without_waiting()));
+}
+
+fn whole_page_body(conversion_id: u64, index: u32) -> envelope::Body {
+    envelope::Body::Page(pb::PageRequest {
+        conversion_id,
+        index,
+    })
+}
+
+#[test]
+fn paging_the_whole_conversion_resumes_the_stopped_lookahead() {
+    assert_resumed_after(|id| whole_page_body(id, 1), false);
+}
+
+#[test]
+fn a_failed_page_request_resumes_the_stopped_lookahead() {
+    let far = MAX_PAGE_INDEX as u32;
+    assert_resumed_after(|id| whole_page_body(id, far), true);
+    // 文節のページ: 範囲外のページ、範囲外の文節、古い版
+    assert_resumed_after(|id| seg_page_body(id, 0, 0, far, vec![]), true);
+    assert_resumed_after(|id| seg_page_body(id, 0, 9, 0, vec![]), true);
+    assert_resumed_after(|id| seg_page_body(id, 7, 0, 0, vec![]), true);
+}
+
+#[test]
+fn segment_zero_reports_its_own_lm_use_not_the_one_of_the_whole() {
+    let run = |finish: bool| {
+        let (e, seam, mock) = seg_engine();
+        seam.split(READING, &[2]);
+        seam.set_delay(if finish {
+            Duration::from_millis(50)
+        } else {
+            SLOW_LM
+        });
+        begin(&e, 1, false);
+        prefetch(&e, 1, READING, 0);
+        wait_for_lookahead_on(&seam, 0);
+        // seam のモックは LM を呼ばないので、文節 0 を作っている間に採点が 1 回済んだことにする
+        mock.calls.fetch_add(1, Ordering::Relaxed);
+        if finish {
+            wait_until(|| e.inner.lookahead.is_idle(sk(1)));
+        }
+        let r = convert(&e, 1, READING, 0);
+        assert!(r.lm_applied, "the whole conversion used the LM");
+        layout_of(&r).focused_page.as_ref().unwrap().lm_applied
+    };
+    assert!(run(true), "segment 0 was made with the LM");
+    assert!(!run(false), "segment 0 was stopped and made without the LM");
 }

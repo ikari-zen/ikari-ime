@@ -537,14 +537,18 @@ impl Inner {
             .get(conn, p.conversion_id)
             .ok_or(UNKNOWN_CONVERSION)?;
         // 文節の先読みがロックを持っていれば止める（#751）
-        let (mut entry, _) = self.lock_conversion(session, &conv, None);
+        let (mut entry, preempted) = self.lock_conversion(session, &conv, None);
         let budget = self.lm_budget.for_reading(entry.whole().reading());
         let layout = entry.layout().clone();
         let before = self.lm_stats();
         // 次のページの生成には、そのときまでに届いた LM の結果を使ってよい
-        let (candidates, has_next) =
-            page_candidates(&mut entry, index, page_size, Some(Instant::now() + budget))?;
+        let made = page_candidates(&mut entry, index, page_size, Some(Instant::now() + budget));
         drop(entry);
+        // 失敗しても、止めた先読みは出し直す（文節のモードにはまだ入れる）
+        if preempted {
+            self.resume_lookahead(session, &conv, page_size, layout.rev);
+        }
+        let (candidates, has_next) = made?;
         Ok(envelope::Body::PageReply(pb::ConvertReply {
             conversion_id: p.conversion_id,
             page_index: p.index,
