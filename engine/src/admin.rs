@@ -157,7 +157,10 @@ fn prune_backups(backups: &Path, keep: &Path) {
     let newest_filled = others
         .iter()
         .rev()
-        .find(|path| fs::read_to_string(path).map_or(true, |text| !is_empty_export(&text)))
+        .find(|path| {
+            ikari_textfile::read_to_string_limited(path, MAX_BACKUP_READ_BYTES)
+                .map_or(true, |text| !is_empty_export(&text))
+        })
         .cloned();
     let excess = others.len().saturating_sub(KEPT_BACKUPS - 1);
     for old in &others[..excess] {
@@ -220,9 +223,21 @@ fn data_counts(summary: &ImportSummary) -> pb::DataCounts {
     }
 }
 
+/// バックアップを読む量の上限（バイト）。学習ファイルを読む上限（64 MiB）に合わせた値
+const MAX_BACKUP_READ_BYTES: u64 = 64 * 1024 * 1024;
+
+/// ファイルが通常のファイルで、中身が `bytes` と同じか（大きさが違えば読まない）
+fn same_bytes(path: &Path, bytes: &[u8]) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+        && fs::read(path).is_ok_and(|prev| prev == bytes)
+}
+
 /// `profile.tsv` の `(分野, 重み)`。ファイルがなければ空。
 fn read_profile_settings(dir: &UserDir) -> Result<Vec<(String, ProfileWeight)>, UserDataError> {
-    match fs::read_to_string(dir.profile_tsv()) {
+    match ikari_textfile::read_to_string_limited(
+        dir.profile_tsv(),
+        ikari_textfile::MAX_SETTINGS_FILE_BYTES,
+    ) {
         Ok(text) => Profile::parse_settings(&text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e.into()),
@@ -570,7 +585,7 @@ impl Inner {
         }
         let backups = dir.root().join(BACKUP_DIR_NAME);
         if let Some(newest) = newest_backup(dir)
-            && fs::read(&newest).is_ok_and(|prev| prev == text.as_bytes())
+            && same_bytes(&newest, text.as_bytes())
         {
             return Ok(None);
         }
@@ -608,5 +623,27 @@ impl Inner {
             watch.resync();
         }
         ok
+    }
+}
+
+#[cfg(test)]
+mod same_bytes_tests {
+    use super::same_bytes;
+    use std::fs;
+
+    #[test]
+    fn same_bytes_needs_a_regular_file_with_equal_content() {
+        let dir = std::env::temp_dir().join(format!("ikari-admin-same-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a");
+        fs::write(&file, b"abc").unwrap();
+        assert!(same_bytes(&file, b"abc"));
+        assert!(!same_bytes(&file, b"abd"));
+        assert!(!same_bytes(&file, b"ab"));
+        // 通常のファイルでないもの（ディレクトリ）と、無いもの
+        assert!(!same_bytes(&dir, b""));
+        assert!(!same_bytes(&dir.join("none"), b""));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

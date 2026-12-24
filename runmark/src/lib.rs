@@ -166,6 +166,12 @@ impl Drop for RunMark {
 
 /// 前回の印を読んで判定する。印がなければ None、読めない・壊れていれば `Unknown`
 fn read_prev(path: &Path) -> Option<PrevExit> {
+    // 通常のファイルでないもの（FIFO など）は、開くと止まることがあるので開かない
+    match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() => return Some(PrevExit::UNKNOWN),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        _ => {}
+    }
     let mut file = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
@@ -655,11 +661,30 @@ mod tests {
         assert_eq!((p.exit, p.sig, p.up_s), (Exit::Unknown, None, None));
     }
 
+    /// 印の場所が通常のファイルでない（FIFO）ときは、開かずに不明とする
+    #[cfg(unix)]
+    #[test]
+    fn a_non_regular_mark_path_is_unknown_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fifo.run");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_prev(&path)));
+        let prev = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(prev.map(|p| p.exit), Some(Exit::Unknown));
+    }
+
     #[cfg(unix)]
     #[test]
     fn panic_hook_passes_thread_and_location_but_not_the_message() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut child, lines) = spawn_child("panic", &dir.path().join("child.run"));
+        let (child, lines) = spawn_child("panic", &dir.path().join("child.run"));
         let out: Vec<String> = lines.collect();
         let output = child.wait_with_output().unwrap();
         // 製品のビルドでは、既定の hook の文面も標準エラーに出さない
