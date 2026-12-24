@@ -165,7 +165,20 @@ pub fn prepare(bundle_models: &Path, data: &Path, spec: &ModelSpec) -> Result<Pr
         copied: false,
         cache_cleared: false,
     };
-    if !copy_matches(&dst, &files) {
+    let matches = copy_matches(&dst, &files);
+    let others = other_entries(&parent, spec.id).map_err(|_| CopyError::Io)?;
+    // コンパイルの結果は、写しを書き直す・ほかの物を消す前に消す（消せなければ、写しに手を付けずに失敗する。
+    // 先に写しを替えると、次の呼び出しでは写しが合って、古い結果を消す機会がなくなる）
+    if !matches || !others.is_empty() {
+        if let Some(cache) = compile_cache_dir(data) {
+            remove_any(&cache).map_err(|_| CopyError::Io)?;
+        }
+        prepared.cache_cleared = true;
+    }
+    for other in &others {
+        remove_any(other).map_err(|_| CopyError::Io)?;
+    }
+    if !matches {
         remove_any(&dst).map_err(|_| CopyError::Io)?;
         fs::create_dir_all(&parent).map_err(|_| CopyError::Io)?;
         let tmp = parent.join(format!(
@@ -183,13 +196,6 @@ pub fn prepare(bundle_models: &Path, data: &Path, spec: &ModelSpec) -> Result<Pr
         }
         result?;
         prepared.copied = true;
-    }
-    let removed_other = remove_others(&parent, spec.id).map_err(|_| CopyError::Io)?;
-    if prepared.copied || removed_other {
-        if let Some(cache) = compile_cache_dir(data) {
-            remove_any(&cache).map_err(|_| CopyError::Io)?;
-        }
-        prepared.cache_cleared = true;
     }
     if let (Some(cache), Some(build)) = (compile_cache_dir(data), current_os_build()) {
         let _ = prune_old_os_builds(&cache, &build);
@@ -286,17 +292,21 @@ fn copy_into(
     Ok(())
 }
 
-/// `ikari-models/` の下の、`keep` でない物を消す。消した物があれば true
-fn remove_others(parent: &Path, keep: &str) -> io::Result<bool> {
-    let mut removed = false;
-    for entry in fs::read_dir(parent)? {
+/// `ikari-models/` の下の、`keep` でない物（前のモデルの写し、残った一時の名前）。`ikari-models/` が無ければ空
+fn other_entries(parent: &Path, keep: &str) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
         let entry = entry?;
         if entry.file_name() != keep {
-            remove_any(&entry.path())?;
-            removed = true;
+            out.push(entry.path());
         }
     }
-    Ok(removed)
+    Ok(out)
 }
 
 // 写しの置き場の親の名前が、この関数たちの前提（`<Data>/Library/Caches/ikari-models`）と同じか
@@ -467,6 +477,35 @@ mod tests {
         let dst = preset_copy_dir(&data, spec);
         assert!(copy_matches(&dst, &model_files(spec).unwrap()));
         assert_eq!(fs::read_dir(dst.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    /// コンパイルの結果を消せないときは、写しに手を付けずに失敗し、次の呼び出しでもう一度消しにいく（unix）
+    #[cfg(unix)]
+    #[test]
+    fn the_compile_cache_is_cleared_before_the_copy_is_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: 引数なしの呼び出し
+        if unsafe { libc::geteuid() } == 0 {
+            // root は書けない印を越えて消せるので、この形を作れない
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let (spec, bundle, data) = fixture(tmp.path());
+        // 消せないコンパイルの結果（親を書けなくする）
+        let cache = cache(&data);
+        fs::create_dir_all(cache.join("25C56")).unwrap();
+        let locked = cache.parent().unwrap().to_path_buf();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let first = prepare(&bundle, &data, spec);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(first, Err(CopyError::Io));
+        assert!(
+            !preset_copy_dir(&data, spec).exists(),
+            "写しは置かない（次でもう一度消す）"
+        );
+        let got = prepare(&bundle, &data, spec).unwrap();
+        assert!(got.copied && got.cache_cleared);
+        assert!(!cache.exists());
     }
 
     #[test]
