@@ -34,7 +34,15 @@ pub struct RetentionConfig {
     /// 何回の確定ごとに保存するか（製品は 5 秒ごと）
     pub save_every: usize,
     pub max_rank: usize,
+    /// 文脈つきの組（同じ読みで、文脈によって正解が違う 2 項目）の数
+    pub pairs: usize,
+    /// 上限を超えたとき、上限の何 % まで刈るか（100 なら今まで通り）
+    pub floor_percent: usize,
 }
+
+/// 同じ読みで、文脈によって正解の表記が違う 2 項目
+#[derive(Clone, Debug)]
+pub struct Pair(pub Item, pub Item);
 
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -45,17 +53,38 @@ pub struct Item {
     pub history: String,
 }
 
+/// K 回の確定のあとの状態
+#[derive(Clone, Debug)]
+pub struct Point {
+    pub k: usize,
+    /// 1 位のまま残った単独のターゲットの数
+    pub single: usize,
+    /// 組ごとの、1 位のままの側の数（0〜2。2 なら文脈の使い分けが残っている）
+    pub pair_states: Vec<u8>,
+    pub rows: usize,
+}
+
+impl Point {
+    pub fn pair_both(&self) -> usize {
+        self.pair_states.iter().filter(|&&n| n == 2).count()
+    }
+    pub fn pair_one(&self) -> usize {
+        self.pair_states.iter().filter(|&&n| n == 1).count()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CapResult {
     pub cap: usize,
-    /// 学習で 1 位になったターゲット（K=0 のとき）
+    /// 学習で 1 位になった単独のターゲット（K=0 のとき）
     pub learned: usize,
-    /// K ごとの（1 位のまま残った数、そのときの行数）
-    pub points: Vec<(usize, usize, usize)>,
-    /// 詰め物の確定 1 回あたりに増えた行数の平均（ここまでの刈りを含まない最初の期間の概算は基準の行で見る）
+    pub points: Vec<Point>,
+    /// 詰め物の確定 1 回あたりに増えた行数の平均
     pub rows_added_per_commit: f64,
     /// 確定に失敗した（候補に出なかった）詰め物の数
     pub skipped_fillers: usize,
+    /// 上限を超えて刈り込みが走った回数
+    pub prune_events: usize,
 }
 
 pub struct Retention<'a> {
@@ -97,59 +126,112 @@ impl Retention<'_> {
     }
 
     /// 学習のない状態で 1 位ではない（かつ候補に出る）項目を、先頭から `n` 個選ぶ
-    pub fn pick_targets(&self, items: &[Item], n: usize, max_rank: usize) -> (Vec<Item>, usize) {
+    pub fn pick_targets(
+        &self,
+        items: &[Item],
+        n: usize,
+        max_rank: usize,
+        exclude_readings: &std::collections::HashSet<String>,
+    ) -> Vec<Item> {
         self.store.reset(LayerSel::All);
         let mut picked = Vec::new();
-        let mut used = 0;
         for it in items {
             if picked.len() >= n {
                 break;
             }
-            used += 1;
-            if matches!(self.rank(it, max_rank), Some(r) if r > 1) {
+            if !exclude_readings.contains(&it.reading)
+                && matches!(self.rank(it, max_rank), Some(r) if r > 1)
+            {
                 picked.push(it.clone());
             }
         }
-        (picked, used)
+        picked
+    }
+
+    fn pair_states(&self, pairs: &[Pair], max_rank: usize) -> Vec<u8> {
+        pairs
+            .iter()
+            .map(|p| {
+                u8::from(self.rank(&p.0, max_rank) == Some(1))
+                    + u8::from(self.rank(&p.1, max_rank) == Some(1))
+            })
+            .collect()
+    }
+
+    /// 学習なしで両方 1 位ではない組のうち、全部を学習させたあと（上限なし）に両方 1 位になるものだけを残す
+    pub fn learnable_pairs(
+        &self,
+        targets: &[Item],
+        pairs: Vec<Pair>,
+        max_rank: usize,
+    ) -> Vec<Pair> {
+        self.store.reset(LayerSel::All);
+        // 学習なしで両方 1 位の組は、学習の保持を測れないので除く
+        let baseline = self.pair_states(&pairs, max_rank);
+        let pairs: Vec<Pair> = pairs
+            .into_iter()
+            .zip(baseline)
+            .filter(|(_, n)| *n < 2)
+            .map(|(p, _)| p)
+            .collect();
+        self.store.set_max_rows_for_eval(usize::MAX);
+        let day = ikari_core::user::today_unix_day().saturating_sub(START_DAYS_AGO);
+        for t in targets {
+            self.commit(t, max_rank, day);
+        }
+        for p in &pairs {
+            self.commit(&p.0, max_rank, day);
+            self.commit(&p.1, max_rank, day);
+        }
+        let states = self.pair_states(&pairs, max_rank);
+        pairs
+            .into_iter()
+            .zip(states)
+            .filter(|(_, n)| *n == 2)
+            .map(|(p, _)| p)
+            .collect()
     }
 
     pub fn run_cap(
         &self,
         cap: usize,
         targets: &[Item],
+        pairs: &[Pair],
         fillers: &[Item],
         cfg: &RetentionConfig,
-        order: Option<PruneOrderFn>,
+        order: PruneOrderFn,
     ) -> CapResult {
         self.store.reset(LayerSel::All);
         self.store.set_max_rows_for_eval(cap);
-        if let Some(order) = order {
-            self.store.set_prune_order_for_eval(order);
-        }
+        self.store.set_prune_order_for_eval(order);
+        self.store
+            .set_prune_floor_percent_for_eval(cfg.floor_percent);
+        let events_before = self.store.prune_events_for_eval();
         let base_day = ikari_core::user::today_unix_day().saturating_sub(START_DAYS_AGO);
-        let mut day = base_day;
         for t in targets {
-            self.commit(t, cfg.max_rank, day);
+            self.commit(t, cfg.max_rank, base_day);
+        }
+        for p in pairs {
+            self.commit(&p.0, cfg.max_rank, base_day);
+            self.commit(&p.1, cfg.max_rank, base_day);
         }
         let _ = self.store.save();
-        let rows_after_targets = self.store.len();
         let learned = self.count_top1(targets, cfg.max_rank);
-        let mut points = vec![(0, learned, self.store.len())];
+        let mut points = vec![Point {
+            k: 0,
+            single: learned,
+            pair_states: self.pair_states(pairs, cfg.max_rank),
+            rows: self.store.len(),
+        }];
         let (mut done, mut skipped) = (0usize, 0usize);
         let mut next_k = cfg.ks.iter().copied().filter(|&k| k > 0).peekable();
-        let mut added_total = 0usize;
-        let mut commits_total = 0usize;
+        let (mut added_total, mut commits_total) = (0usize, 0usize);
         let max_k = cfg.ks.iter().copied().max().unwrap_or(0);
-        let target_readings: std::collections::HashSet<&str> =
-            targets.iter().map(|t| t.reading.as_str()).collect();
-        for it in fillers
-            .iter()
-            .filter(|f| !target_readings.contains(f.reading.as_str()))
-        {
+        for it in fillers {
             if done >= max_k {
                 break;
             }
-            day = base_day + 1 + (done / cfg.commits_per_day.max(1)) as u32;
+            let day = base_day + 1 + (done / cfg.commits_per_day.max(1)) as u32;
             let before = self.store.len();
             if self.commit(it, cfg.max_rank, day) {
                 done += 1;
@@ -161,25 +243,48 @@ impl Retention<'_> {
                 if next_k.peek() == Some(&done) {
                     next_k.next();
                     let _ = self.store.save();
-                    points.push((
-                        done,
-                        self.count_top1(targets, cfg.max_rank),
-                        self.store.len(),
-                    ));
+                    points.push(Point {
+                        k: done,
+                        single: self.count_top1(targets, cfg.max_rank),
+                        pair_states: self.pair_states(pairs, cfg.max_rank),
+                        rows: self.store.len(),
+                    });
                 }
             } else {
                 skipped += 1;
             }
         }
-        let _ = rows_after_targets;
         CapResult {
             cap,
             learned,
             points,
             rows_added_per_commit: added_total as f64 / commits_total.max(1) as f64,
             skipped_fillers: skipped,
+            prune_events: self.store.prune_events_for_eval() - events_before,
         }
     }
+}
+
+/// 同じ読みで、文脈も正解も違う 2 項目の組を、評価セットの順に最大 `n` 組選ぶ
+pub fn pick_pairs(items: &[Item], n: usize) -> Vec<Pair> {
+    let mut by_reading: std::collections::BTreeMap<&str, Vec<&Item>> = Default::default();
+    for it in items {
+        by_reading.entry(it.reading.as_str()).or_default().push(it);
+    }
+    let mut out = Vec::new();
+    for group in by_reading.values() {
+        if out.len() >= n {
+            break;
+        }
+        let Some(a) = group.first() else { continue };
+        if let Some(b) = group
+            .iter()
+            .find(|b| b.surface != a.surface && b.context != a.context)
+        {
+            out.push(Pair((*a).clone(), (*b).clone()));
+        }
+    }
+    out
 }
 
 /// 時計を手動にして共有する（直前ボーナスの窓を確実に越える）
@@ -212,49 +317,120 @@ pub fn items_from_cases(cases: &[EvalCase]) -> Vec<Item> {
         .collect()
 }
 
+fn cap_label(cap: usize) -> String {
+    if cap == usize::MAX {
+        "なし".to_owned()
+    } else {
+        cap.to_string()
+    }
+}
+
+/// 案ごとの結果（`(案の名前, 上限ごとの結果)`）を 3 つの表にする
 pub fn render(
-    results: &[CapResult],
+    by_order: &[(String, Vec<CapResult>)],
     cfg: &RetentionConfig,
     n_targets: usize,
+    n_pairs: usize,
     label: &str,
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# 学習の保持の曲線（{label}）\n");
     let _ = writeln!(
         out,
-        "ターゲット {n_targets} 個、1 日 {} 回の確定、{} 回ごとに保存。セルは「K 回の確定のあとも 1 位のターゲット数 / K=0 で 1 位だった数」（括弧は学習の行数）。\n",
-        cfg.commits_per_day, cfg.save_every
+        "単独のターゲット {n_targets} 個、文脈つきの組 {n_pairs} 組、1 日 {} 回の確定、{} 回ごとに保存、上限を超えたら {}% まで刈る。\n",
+        cfg.commits_per_day, cfg.save_every, cfg.floor_percent
     );
-    let mut head = String::from("| 上限（行） |");
-    let mut sep = String::from("|---|");
+    let mut head = String::from("| 案 | 上限（行） |");
+    let mut sep = String::from("|---|---|");
     for k in &cfg.ks {
         let _ = write!(head, " K={k} |");
         sep.push_str("---|");
     }
-    head.push_str(" 1 確定あたりの増加行 | 失敗した詰め物 |");
-    sep.push_str("---|---|");
-    let _ = writeln!(out, "{head}\n{sep}");
-    for r in results {
-        let cap = if r.cap == usize::MAX {
-            "なし".to_owned()
-        } else {
-            r.cap.to_string()
-        };
-        let mut row = format!("| {cap} |");
-        for k in &cfg.ks {
-            match r.points.iter().find(|p| p.0 == *k) {
-                Some((_, n, rows)) => {
-                    let _ = write!(row, " {n}/{} ({rows}) |", r.learned);
+    head.push_str(" 刈り込みの回数 |");
+    sep.push_str("---|");
+    let _ = writeln!(
+        out,
+        "## 単独のターゲット（1 位のまま残った数 / {n_targets}）\n\n{head}\n{sep}"
+    );
+    for (name, results) in by_order {
+        for r in results {
+            let mut row = format!("| {name} | {} |", cap_label(r.cap));
+            for k in &cfg.ks {
+                match r.points.iter().find(|p| p.k == *k) {
+                    Some(p) => {
+                        let _ = write!(row, " {} |", p.single);
+                    }
+                    None => row.push_str(" - |"),
                 }
-                None => row.push_str(" - |"),
+            }
+            let _ = writeln!(row, " {} |", r.prune_events);
+            out.push_str(&row);
+        }
+    }
+    let _ = writeln!(
+        out,
+        "\n## 文脈つきの組（両方の文脈で 1 位が残った組数 / 片方だけ。全 {n_pairs} 組）\n\n{head}\n{sep}"
+    );
+    for (name, results) in by_order {
+        for r in results {
+            let mut row = format!("| {name} | {} |", cap_label(r.cap));
+            for k in &cfg.ks {
+                match r.points.iter().find(|p| p.k == *k) {
+                    Some(p) => {
+                        let _ = write!(row, " {} / {} |", p.pair_both(), p.pair_one());
+                    }
+                    None => row.push_str(" - |"),
+                }
+            }
+            let _ = writeln!(row, " {} |", r.prune_events);
+            out.push_str(&row);
+        }
+    }
+    out
+}
+
+/// 先頭の案（現行）で両方 1 位だった組が、ほかの案で崩れたものを列挙する（上限ごと、K ごとに最大 `limit` 件）
+pub fn render_pair_regressions(
+    by_order: &[(String, Vec<CapResult>)],
+    pairs: &[Pair],
+    limit: usize,
+) -> String {
+    let mut out = String::from("\n## 現行で両方 1 位なのに、案で崩れた組\n\n");
+    let Some((_, base)) = by_order.first() else {
+        return out;
+    };
+    for (name, results) in &by_order[1..] {
+        for (b, r) in base.iter().zip(results) {
+            for (pb, pr) in b.points.iter().zip(&r.points) {
+                let lost: Vec<usize> = (0..pairs.len())
+                    .filter(|&i| pb.pair_states[i] == 2 && pr.pair_states[i] < 2)
+                    .collect();
+                if lost.is_empty() {
+                    continue;
+                }
+                let _ = writeln!(
+                    out,
+                    "- {name}・上限 {}・K={}: {} 組（現行で崩れた組は {}）",
+                    cap_label(r.cap),
+                    pr.k,
+                    lost.len(),
+                    pb.pair_states.iter().filter(|&&n| n < 2).count()
+                );
+                for &i in lost.iter().take(limit) {
+                    let p = &pairs[i];
+                    let _ = writeln!(
+                        out,
+                        "  - {}: 「{}」→{}、「{}」→{}（{}側が 1 位でなくなった）",
+                        p.0.reading,
+                        p.0.context,
+                        p.0.surface,
+                        p.1.context,
+                        p.1.surface,
+                        if pr.pair_states[i] == 1 { "片" } else { "両" }
+                    );
+                }
             }
         }
-        let _ = write!(
-            row,
-            " {:.1} | {} |",
-            r.rows_added_per_commit, r.skipped_fillers
-        );
-        let _ = writeln!(out, "{row}");
     }
     out
 }

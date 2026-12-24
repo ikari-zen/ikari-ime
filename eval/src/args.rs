@@ -67,6 +67,18 @@ pub(crate) struct RetentionArgs {
     pub(crate) save_every: usize,
     #[arg(long, default_value_t = 50)]
     pub(crate) max_rank: usize,
+    /// 刈る順の案（カンマ区切り。current = 現行、c = Unconditional を最後、c2 = c + count の大きい行を後）。先頭を比較の基準にする
+    #[arg(long, value_delimiter = ',', default_values = ["current", "c", "c2"])]
+    pub(crate) orders: Vec<String>,
+    /// 文脈つきの組（同じ読みで文脈によって正解が違う 2 項目）の数
+    #[arg(long, default_value_t = 20)]
+    pub(crate) pairs: usize,
+    /// 上限を超えたとき、上限の何 % まで刈るか（100 なら今まで通り）
+    #[arg(long, default_value_t = 100)]
+    pub(crate) floor_percent: usize,
+    /// 崩れた組の一覧を、上限・K ごとに何件まで出すか
+    #[arg(long, default_value_t = 5)]
+    pub(crate) list_limit: usize,
 }
 
 #[derive(clap::Args, Debug)]

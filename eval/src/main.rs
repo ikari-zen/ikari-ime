@@ -506,8 +506,13 @@ fn open_engine_setup(args: &EngineArgs) -> Result<Setup, Box<dyn Error>> {
 }
 
 fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
+    use ikari_core::user::{
+        PruneOrderFn, default_prune_order, prune_order_unconditional_last,
+        prune_order_unconditional_last_by_count,
+    };
     use ikari_eval::retention::{
-        Retention, RetentionConfig, items_from_cases, manual_clock, render,
+        Retention, RetentionConfig, items_from_cases, manual_clock, pick_pairs, render,
+        render_pair_regressions,
     };
     args.engine.ranker = RankerSet::Full;
     let mut cases = Vec::new();
@@ -532,6 +537,19 @@ fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let orders: Vec<(String, PruneOrderFn)> = args
+        .orders
+        .iter()
+        .map(|o| match o.as_str() {
+            "current" => Ok((o.clone(), default_prune_order as PruneOrderFn)),
+            "c" => Ok((o.clone(), prune_order_unconditional_last as PruneOrderFn)),
+            "c2" => Ok((
+                o.clone(),
+                prune_order_unconditional_last_by_count as PruneOrderFn,
+            )),
+            other => Err(format!("--orders {other}: expected current, c or c2")),
+        })
+        .collect::<Result<_, _>>()?;
     let cfg = RetentionConfig {
         targets: args.targets,
         caps,
@@ -539,6 +557,8 @@ fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
         commits_per_day: args.commits_per_day,
         save_every: args.save_every,
         max_rank: args.max_rank,
+        pairs: args.pairs,
+        floor_percent: args.floor_percent,
     };
     let runner = Retention {
         converter: &setup.converter,
@@ -546,26 +566,53 @@ fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
         vectors: setup.vectors.as_deref(),
         clock,
     };
-    let (targets, used) = runner.pick_targets(&items, cfg.targets, cfg.max_rank);
-    let fillers = &items[used..];
+    let candidate_pairs = pick_pairs(&items, cfg.pairs.saturating_mul(2));
+    let pair_readings: HashSet<String> = candidate_pairs
+        .iter()
+        .map(|p| p.0.reading.clone())
+        .collect();
+    let targets = runner.pick_targets(&items, cfg.targets, cfg.max_rank, &pair_readings);
+    let mut pairs = runner.learnable_pairs(&targets, candidate_pairs, cfg.max_rank);
+    pairs.truncate(cfg.pairs);
+    let used: HashSet<&str> = targets
+        .iter()
+        .map(|t| t.reading.as_str())
+        .chain(pairs.iter().map(|p| p.0.reading.as_str()))
+        .collect();
+    let fillers: Vec<_> = items
+        .iter()
+        .filter(|i| !used.contains(i.reading.as_str()))
+        .cloned()
+        .collect();
     eprintln!(
-        "targets={} fillers={} (pool of readings)",
+        "targets={} pairs={} fillers={}",
         targets.len(),
+        pairs.len(),
         fillers.len()
     );
-    let results: Vec<_> = cfg
-        .caps
+    let by_order: Vec<_> = orders
         .iter()
-        .map(|&cap| {
-            eprintln!("cap={cap}");
-            runner.run_cap(cap, &targets, fillers, &cfg, None)
+        .map(|(name, order)| {
+            let results: Vec<_> = cfg
+                .caps
+                .iter()
+                .map(|&cap| {
+                    eprintln!("order={name} cap={cap}");
+                    runner.run_cap(cap, &targets, &pairs, &fillers, &cfg, *order)
+                })
+                .collect();
+            (name.clone(), results)
         })
         .collect();
-    let label = format!(
-        "ranker=full・LM なし・現行の刈り込み（last_day の古い順）、{}",
-        setup.description
+    let label = format!("ranker=full・LM なし、{}", setup.description);
+    print!(
+        "{}",
+        render(&by_order, &cfg, targets.len(), pairs.len(), &label)
     );
-    print!("{}", render(&results, &cfg, targets.len(), &label));
+    print!(
+        "{}",
+        render_pair_regressions(&by_order, &pairs, args.list_limit)
+    );
     Ok(ExitCode::SUCCESS)
 }
 
