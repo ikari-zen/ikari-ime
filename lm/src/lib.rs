@@ -41,9 +41,7 @@ pub use profile::{
 };
 pub use prompt::{PromptInput, build_prompt, build_prompt_for, tail_chars};
 pub use ranker::{LmRanker, LmStats, LmTimings};
-pub use scorer::{LmDevice, LmLoader, LmScorer};
-#[cfg(feature = "dev-knobs")]
-pub use scorer::{LmInput, NormalizedRaw};
+pub use scorer::{LmDevice, LmInput, LmLoader, LmScorer, NormalizedRaw};
 pub use trace::LmTrace;
 
 #[cfg(feature = "llama")]

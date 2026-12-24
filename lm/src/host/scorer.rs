@@ -46,7 +46,8 @@ use crate::host::proto::{
 };
 use crate::host::{ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL};
 use crate::placement::{self, GpuState};
-use crate::scorer::{LmDevice, LmLoader, LmScorer};
+use crate::prompt::tail_chars;
+use crate::scorer::{LmDevice, LmLoader, LmScorer, NormalizedRaw, RAW_UNSUPPORTED};
 
 /// 仮置き（計測で決めた値ではない。ADR 0060 Q4 の (3)）: 起動から `Ready` までの上限。
 /// モデルの読み込みを含む。N150 の VM の Vulkan で読み込みが約 12 秒だった（ADR 0059）ので、それより十分長くする。
@@ -585,6 +586,9 @@ struct HostScorer {
     /// 子の採点の失敗（`Failed { kind: Inference }`）を、子の失敗に数える（表のモデルの子。Core ML の誤りや
     /// 有限でない点は壊れたモデルか装置の印。ADR 0089 §8.2 の 5）。zenz の子は数えない（今までどおり）
     counts_inference_failures: bool,
+    /// 生の入力（`ScoreInput::Raw`）で送る左文脈の末尾の文字数（表の reranker の `left_send_chars`。ADR 0089 §8.2 の 1）。
+    /// None は生の入力を受けない子（zenz）
+    raw_left_chars: Option<usize>,
     next_id: u64,
     /// 取り消して、返事をまだ読んでいない id（届いたら読み捨てる）
     abandoned: HashSet<u64>,
@@ -682,6 +686,7 @@ impl HostScorer {
                     request_deadline: spec.limits.request_deadline,
                     full_load_until: Some(spawned_at + spec.limits.full_load_deadline),
                     counts_inference_failures: matches!(spec.model, HostModel::Preset(_)),
+                    raw_left_chars: raw_left_chars(&spec.model),
                     next_id: 0,
                     abandoned: HashSet::new(),
                 })
@@ -758,10 +763,72 @@ impl HostScorer {
     }
 }
 
+/// 表の reranker の子に送る左文脈の文字数（それ以外は None）
+fn raw_left_chars(model: &HostModel) -> Option<usize> {
+    match model {
+        HostModel::Preset(spec) => match spec.profile {
+            ikari_resource::ModelProfileKind::Reranker(p) => Some(p.left_send_chars),
+            ikari_resource::ModelProfileKind::Zenz(_) => None,
+        },
+        HostModel::Gguf(_) => None,
+    }
+}
+
 impl LmScorer for HostScorer {
     fn nll(
         &mut self,
         prompt: &str,
+        candidates: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, LmError> {
+        self.request(ScoreInput::Prompt(prompt.to_owned()), candidates, cancel)
+    }
+
+    /// 送る量を切るだけ（かなと左文脈の整えは子の中の reranker のコードが行う。エンジンに入れない。ADR 0089 §8.2 の 1）
+    fn normalize_raw(
+        &mut self,
+        left_context: &str,
+        reading: &str,
+    ) -> Result<NormalizedRaw, LmError> {
+        let Some(chars) = self.raw_left_chars else {
+            return Err(LmError::Inference(RAW_UNSUPPORTED.to_owned()));
+        };
+        Ok(NormalizedRaw {
+            left_context: tail_chars(left_context, chars).to_owned(),
+            reading: reading.to_owned(),
+        })
+    }
+
+    fn nll_raw(
+        &mut self,
+        input: &NormalizedRaw,
+        candidates: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, LmError> {
+        if self.raw_left_chars.is_none() {
+            return Err(LmError::Inference(RAW_UNSUPPORTED.to_owned()));
+        }
+        let input = ScoreInput::Raw {
+            left: input.left_context.clone(),
+            reading: input.reading.clone(),
+        };
+        self.request(input, candidates, cancel)
+    }
+
+    fn device(&self) -> LmDevice {
+        self.device
+    }
+
+    fn alive(&self) -> bool {
+        self.live.is_some()
+    }
+}
+
+impl HostScorer {
+    /// 子に採点を 1 回頼んで、返事を待つ
+    fn request(
+        &mut self,
+        input: ScoreInput,
         candidates: &[String],
         cancel: &CancelToken,
     ) -> Result<Vec<f32>, LmError> {
@@ -776,7 +843,7 @@ impl LmScorer for HostScorer {
         let id = self.next_id;
         let frame = Request::Score {
             id,
-            input: ScoreInput::Prompt(prompt.to_owned()),
+            input,
             candidates: candidates.to_vec(),
         }
         .encode();
@@ -857,14 +924,6 @@ impl LmScorer for HostScorer {
             }
             Err(Some(e)) => Err(self.fail(e.word())),
         }
-    }
-
-    fn device(&self) -> LmDevice {
-        self.device
-    }
-
-    fn alive(&self) -> bool {
-        self.live.is_some()
     }
 }
 
@@ -1168,7 +1227,9 @@ mod tests {
         let client = Arc::new(Refusing::default());
         let slot = Arc::new(CageSlot::default());
         slot.attach_unverified(client.clone()).unwrap();
-        let model = &ikari_resource::MODELS[0];
+        let model =
+            ikari_resource::models::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID)
+                .unwrap();
         let spec = HostSpec {
             model: HostModel::Preset(model),
             compute: ComputeUnits::NeuralEngine,

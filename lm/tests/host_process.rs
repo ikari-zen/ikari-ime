@@ -31,7 +31,7 @@ fn gguf_compute(use_gpu: bool) -> ComputeUnits {
         ComputeUnits::Cpu
     }
 }
-use ikari_lm::{CancelToken, LmDevice, LmRanker, LmRankerConfig, cancel};
+use ikari_lm::{CancelToken, LmDevice, LmInput, LmRanker, LmRankerConfig, cancel};
 
 const FAKE_HOST: &str = env!("CARGO_BIN_EXE_ikari-lm-host-fake");
 /// 偽の子の場所の差し替え（ビルドした機械と別の機械、たとえば VM で、このテストを動かすとき）
@@ -201,7 +201,7 @@ impl Harness {
         let (program, model) = if preset {
             (
                 preset_wrapper(dir.path(), &path),
-                HostModel::Preset(&ikari_resource::MODELS[0]),
+                HostModel::Preset(reranker_spec()),
             )
         } else {
             (fake_host(), HostModel::Gguf(model))
@@ -227,7 +227,16 @@ impl Harness {
         Harness {
             _dir: dir,
             script: path,
-            ranker: LmRanker::new(loader, cfg),
+            // 表のモデルの子は生の入力を受ける（ADR 0089 §8.2 の 1）
+            ranker: LmRanker::with_input(
+                loader,
+                cfg,
+                if preset {
+                    LmInput::Raw
+                } else {
+                    LmInput::Prompt
+                },
+            ),
             health,
             readings: Cell::new(0),
         }
@@ -263,6 +272,11 @@ impl Harness {
     }
 }
 
+/// 表の reranker の行
+fn reranker_spec() -> &'static ikari_resource::ModelSpec {
+    ikari_resource::models::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID).unwrap()
+}
+
 /// 偽の子に台本の場所を足して起動する包みのシェル（表のモデルの子の引数には `--model` が無い）
 #[cfg(unix)]
 fn preset_wrapper(dir: &Path, script: &Path) -> PathBuf {
@@ -285,6 +299,11 @@ fn preset_wrapper(_dir: &Path, _script: &Path) -> PathBuf {
 
 /// `reading` を 1 回並べ替えて、1 位の表記を返す（[`Harness::first`] の中身。別のスレッドからも呼べる）
 fn rank_once(ranker: &LmRanker, reading: &str) -> String {
+    rank_with_left(ranker, reading, "文脈")
+}
+
+/// 左文脈を `left` にして、`reading` を 1 回並べ替える
+fn rank_with_left(ranker: &LmRanker, reading: &str, left: &str) -> String {
     let grammar = DenseGrammar::new(
         1,
         1,
@@ -298,7 +317,7 @@ fn rank_once(ranker: &LmRanker, reading: &str) -> String {
     );
     let dict = InMemoryDictionary::new(0);
     let analysis = AnalyzedContext::default();
-    let ctx = Context::new().with_left_text("文脈");
+    let ctx = Context::new().with_left_text(left);
     let cand = |surface: &str, base: i32| Candidate {
         surface: surface.to_owned(),
         segments: Vec::new(),
@@ -881,4 +900,26 @@ fn an_inference_error_from_a_preset_child_is_counted() {
     }
     assert!(h.health.gave_up());
     assert_eq!(h.health.spawns(), u64::from(MAX_FAILURES));
+}
+
+/// 表のモデルの子には、プロンプトでなく生の入力（`ScoreInput::Raw`）を送り、左文脈は表の `left_send_chars` で切る
+/// （ADR 0089 §8.2 の 1）
+#[cfg(unix)]
+#[test]
+fn a_preset_child_gets_the_raw_input_with_the_left_context_cut() {
+    let h = Harness::preset(HEALTHY, ComputeUnits::Cpu);
+    let ikari_resource::ModelProfileKind::Reranker(profile) = reranker_spec().profile else {
+        unreachable!("the reranker row has a reranker profile");
+    };
+    let send = profile.left_send_chars;
+    let long = "文".repeat(send + 50);
+    assert_eq!(rank_with_left(&h.ranker, "よみ", &long), GOOD);
+    let mut path = h.script.clone().into_os_string();
+    path.push(".inputs");
+    let inputs = std::fs::read_to_string(path).unwrap();
+    assert!(
+        inputs.lines().any(|l| l == format!("raw {send} よみ")),
+        "{inputs}"
+    );
+    assert!(!inputs.lines().any(|l| l == "prompt"), "{inputs}");
 }

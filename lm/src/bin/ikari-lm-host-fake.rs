@@ -29,6 +29,7 @@
 //! 要求が来たときに `<台本のパス>.die` があれば、答えずに終わる（動いている子を、テストが外から落とす）。
 //! 起動のたびに、`<台本のパス>.starts` に `--gpu` の値（`on` / `off` / `cpu`）を 1 行足す（テストが、起動の回数と引数を見る）。
 //! 表のモデルの子では、`--compute` の値（`neural-engine` / `gpu` / `cpu`）を足す。
+//! 要求のたびに、`<台本のパス>.inputs` に入力の種類を 1 行足す（`prompt`、または `raw <左文脈の文字数> <読み>`）。
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -49,6 +50,7 @@ const NLL_PREFIX: &str = "nll.";
 const DIE_SUFFIX: &str = ".die";
 const STARTS_SUFFIX: &str = ".starts";
 const NEXT_SUFFIX: &str = ".next";
+const INPUTS_SUFFIX: &str = ".inputs";
 const TRACE_DIR_ENV: &str = "IKARI_LM_HOST_FAKE_TRACE_DIR";
 const INFERENCE_STARTED: &str = "inference-started";
 const INFERENCE_COMPLETED: &str = "inference-completed";
@@ -84,6 +86,7 @@ impl Script {
 
 struct FakeScorer {
     script: Script,
+    inputs: PathBuf,
     die_flag: PathBuf,
     /// `--gpu on` で起動し、台本が `die_on_gpu=1`
     die_now: bool,
@@ -122,10 +125,21 @@ impl FakeScorer {
 impl ChildScorer for FakeScorer {
     fn score(
         &mut self,
-        _input: &ScoreInput,
+        input: &ScoreInput,
         candidates: &[String],
         cancel: &CancelToken,
     ) -> Result<Vec<f32>, ChildScoreError> {
+        let line = match input {
+            ScoreInput::Prompt(_) => "prompt".to_owned(),
+            ScoreInput::Raw { left, reading } => format!("raw {} {reading}", left.chars().count()),
+        };
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.inputs)
+        {
+            let _ = writeln!(f, "{line}");
+        }
         if self.die_now || self.die_flag.exists() || self.reached("exit_after") {
             std::process::exit(1);
         }
@@ -244,6 +258,11 @@ fn main() -> ExitCode {
         PathBuf::from(path)
     };
     let trace_dir = std::env::var_os(TRACE_DIR_ENV).map(PathBuf::from);
+    let inputs = {
+        let mut path = model.clone().into_os_string();
+        path.push(INPUTS_SUFFIX);
+        PathBuf::from(path)
+    };
     let mut starts = model.clone().into_os_string();
     starts.push(STARTS_SUFFIX);
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -305,6 +324,7 @@ fn main() -> ExitCode {
         finish_later(&script, later);
         let scorer = FakeScorer {
             script,
+            inputs: inputs.clone(),
             die_flag,
             die_now,
             trace_dir: trace_dir.clone(),

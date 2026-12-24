@@ -26,9 +26,7 @@ use crate::error::LmError;
 use crate::prompt::{
     PromptInput, build_prompt_for, head_chars, join_topic, tail_chars, topic_words,
 };
-#[cfg(feature = "dev-knobs")]
-use crate::scorer::LmInput;
-use crate::scorer::{LmDevice, LmLoader, LmScorer};
+use crate::scorer::{LmDevice, LmInput, LmLoader, LmScorer};
 use crate::trace;
 
 const RANKER_NAME: &str = "lm";
@@ -46,8 +44,7 @@ struct RequestKey {
 enum Query {
     /// ikari が作ったプロンプト
     Prompt(String),
-    /// 生の左文脈と読み。プロンプトは作らず、scorer が整える（ADR 0088 §3、`dev-knobs` だけ）
-    #[cfg(feature = "dev-knobs")]
+    /// 生の左文脈と読み。プロンプトは作らず、scorer が整える（ADR 0088 §3、ADR 0089 §8.2）
     Raw {
         left_context: String,
         reading: String,
@@ -207,8 +204,7 @@ impl LmStats {
 
 pub struct LmRanker {
     cfg: LmRankerConfig,
-    /// scorer に渡す入力の種類。製品のビルドは持たず、常に `Prompt`
-    #[cfg(feature = "dev-knobs")]
+    /// scorer に渡す入力の種類（zenz は `Prompt`、表の reranker は `Raw`）
     input: LmInput,
     shared: Arc<Shared>,
     tx: Mutex<Option<Sender<Request>>>,
@@ -221,36 +217,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl LmRanker {
-    /// `new` と同じで、scorer に渡す入力の種類を選ぶ（ADR 0088 §3。feature `dev-knobs` だけ）。
+    /// `new` と同じで、scorer に渡す入力の種類を選ぶ（ADR 0088 §3、ADR 0089 §8.2）。
     /// `Raw` のときは、プロンプトを作らず、生の左文脈と読みを scorer の `normalize_raw` → `nll_raw` へ渡す
-    #[cfg(feature = "dev-knobs")]
     pub fn with_input(loader: LmLoader, cfg: LmRankerConfig, input: LmInput) -> Self {
         Self::start(loader, cfg, input)
     }
 
     /// ワーカースレッドを起動する。モデルは最初の要求で（`loader` により）読み込む。
     pub fn new(loader: LmLoader, cfg: LmRankerConfig) -> Self {
-        #[cfg(feature = "dev-knobs")]
-        return Self::start(loader, cfg, LmInput::Prompt);
-        #[cfg(not(feature = "dev-knobs"))]
-        Self::start(loader, cfg)
+        Self::start(loader, cfg, LmInput::Prompt)
     }
 
-    #[cfg(feature = "dev-knobs")]
     fn start(loader: LmLoader, cfg: LmRankerConfig, input: LmInput) -> Self {
-        Self::start_with(loader, cfg, input)
-    }
-
-    #[cfg(not(feature = "dev-knobs"))]
-    fn start(loader: LmLoader, cfg: LmRankerConfig) -> Self {
-        Self::start_with(loader, cfg)
-    }
-
-    fn start_with(
-        loader: LmLoader,
-        cfg: LmRankerConfig,
-        #[cfg(feature = "dev-knobs")] input: LmInput,
-    ) -> Self {
         let shared = Arc::new(Shared {
             counters: Counters::default(),
             loaded: AtomicBool::new(false),
@@ -274,7 +252,6 @@ impl LmRanker {
         let tx = worker.as_ref().map(|_| tx);
         Self {
             cfg,
-            #[cfg(feature = "dev-knobs")]
             input,
             shared,
             tx: Mutex::new(tx),
@@ -338,7 +315,6 @@ impl LmRanker {
 
     fn build_request_parts(&self, input: &RankInput<'_>) -> (RequestKey, Query) {
         // 生の入力は、プロンプトを作らず、左文脈と読みをそのまま運ぶ
-        #[cfg(feature = "dev-knobs")]
         if self.input == LmInput::Raw {
             let left = input.context.left_text.clone();
             return (
@@ -467,7 +443,6 @@ impl LmRanker {
     }
 
     fn warm_up_parts(&self) -> (RequestKey, Query) {
-        #[cfg(feature = "dev-knobs")]
         if self.input == LmInput::Raw {
             return (
                 RequestKey {
@@ -747,7 +722,6 @@ fn score(
             let result = s.nll(prompt, &req.candidates, &req.cancel);
             (result, started.elapsed())
         }
-        #[cfg(feature = "dev-knobs")]
         Query::Raw {
             left_context,
             reading,
@@ -760,7 +734,10 @@ fn score(
             let started = Instant::now();
             let result = s.nll_raw(&normalized, &req.candidates, &req.cancel);
             let elapsed = started.elapsed();
-            *lock(&shared.last_call_note) = s.call_note();
+            #[cfg(feature = "dev-knobs")]
+            {
+                *lock(&shared.last_call_note) = s.call_note();
+            }
             (result, elapsed)
         }
     }
