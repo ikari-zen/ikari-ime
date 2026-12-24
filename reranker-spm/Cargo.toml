@@ -8,7 +8,7 @@ license.workspace = true
 [features]
 default = []
 # C++ をビルドしてリンクする（ikari-reranker の feature `coreml` が付ける）。外すと何もビルドしない（`cargo build --workspace`
-# を軽く保ち、ソースを取っていない作業コピーでも通るように）。ソースは `cargo xtask fetch-spm` で取る（build.rs は通信しない）
+# を軽く保ち、ソースを取っていない作業コピーでも通るように）。ソースは `reranker-spm/fetch.sh` で取る（build.rs は通信しない）
 cpp = []
 
 [build-dependencies]
