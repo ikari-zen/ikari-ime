@@ -48,7 +48,7 @@ fn char_delta(new: &str, old: &str) -> i64 {
     count(new) - count(old)
 }
 
-/// LM が見る left の末尾（`zenz.context_chars` の既定）。ここが同じなら、番号を進めなくても LM の入力は変わらない
+/// LM が見る left の末尾（`lm.context_chars` の既定）。ここが同じなら、番号を進めなくても LM の入力は変わらない
 const LM_TAIL_CHARS: usize = 40;
 
 fn tail(s: &str) -> &str {

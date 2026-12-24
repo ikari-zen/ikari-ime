@@ -2,7 +2,7 @@
 //!
 //! 役割の分け方:
 //! - [`HostScorer`] は、子 1 つの一生。子が死んだ・固まった・壊れた返事をしたら、子を回収して `alive() == false` になる。
-//!   `ZenzRanker` のワーカーはそれを捨て、次の要求で loader を呼ぶ。
+//!   `LmRanker` のワーカーはそれを捨て、次の要求で loader を呼ぶ。
 //! - loader（[`host_loader`]）は、子を起動して `Ready` を待つ。起動し直すか諦めるかは [`HostHealth`] が数える。
 //!
 //! 断念の前の試し直し（2026-11-15 ユーザー決定）: GPU を使ってよい設定で、連続失敗が上限に達したら、
@@ -53,7 +53,7 @@ use crate::scorer::{LmDevice, LmLoader, LmScorer};
 /// 既存の `warm_up` の待ちの上限（60 秒）に合わせた
 const DEFAULT_READY_DEADLINE: Duration = Duration::from_secs(60);
 /// 仮置き（同上）: 採点 1 回（書き込みから返事まで）の上限。固まった子を見つけるためのもので、変換の待ち
-/// （`ZenzConfig::budget`。300ms まで）とは別。N150 の VM の Vulkan で最初の 1 回が約 6 秒だった（ADR 0059）ので、
+/// （`LmRankerConfig::budget`。300ms まで）とは別。N150 の VM の Vulkan で最初の 1 回が約 6 秒だった（ADR 0059）ので、
 /// それより十分長くする
 const DEFAULT_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 /// 仮置き（同上）: 連続でこの回数失敗したら、子の起動を諦める。GPU を使う設定では、GPU の子でこの回数、
@@ -400,7 +400,7 @@ fn cage_missing(launcher: &HostLauncher) -> bool {
     matches!(launcher, HostLauncher::Cage(slot) if slot.current().is_none())
 }
 
-/// 子を起動して採点を頼む loader（`ZenzRanker::new` に渡す）と、子の様子。
+/// 子を起動して採点を頼む loader（`LmRanker::new` に渡す）と、子の様子。
 /// 子は、loader が呼ばれたとき（最初の要求、アイドルの解放のあと、子が死んだあと）に起動する。
 pub fn host_loader(spec: HostSpec) -> (LmLoader, Arc<HostHealth>) {
     let health = Arc::new(HostHealth::new(

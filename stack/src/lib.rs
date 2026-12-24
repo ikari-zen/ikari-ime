@@ -55,11 +55,10 @@ pub use load::{
     load_vectors,
 };
 
-/// ranker の LM の kv のキーの**改めた後の名前**（ADR 0089 §10 の表。契約）。
+/// ranker の LM の kv のキーの名前（ADR 0089 §10 の表。契約）。
 ///
-/// 今の組み立ては、まだ下の `zenz.*`（`LM_KEY_PREFIX` ほか）を読む。`zenz.*` から `lm.*` への切り替え（読む側、評価の設定と
-/// スクリプトの書き換え、古いキーを「`lm.*` に改めた」と言って止める）はレーン N が行い、そのときこの名前を使う
-/// （名前を変えない）。エンジンの設定ファイル（`settings.tsv` の `lm.model`、`engine.lm_compute`）とは別の入れ物で、
+/// 組み立てはこの名前を読む（古い `zenz.*` は別名で受けず、「`lm.*` に改めた」と言って止める）。値は
+/// `ikari_lm::LmRankerConfig::from_kv` の読むキーと同じ（試験が照らす）。エンジンの設定ファイル（`settings.tsv` の `lm.model`、`engine.lm_compute`）とは別の入れ物で、
 /// 同じ名前を作らない（エンジンの試験が見る）。
 pub mod lm_keys {
     /// 前置き（他の Ranker の設定には渡さない）
@@ -72,7 +71,7 @@ pub mod lm_keys {
     pub const IDLE_UNLOAD_SECS: &str = "lm.idle_unload_secs";
     /// zenz の GPU だけの値（reranker では使わない）
     pub const IDLE_UNLOAD_GPU_SECS: &str = "lm.idle_unload_gpu_secs";
-    /// 計算の装置（`zenz.gpu` の後継。値は `ikari_lm::host::cage::ComputeUnits::word` の語。zenz は `gpu`・`cpu`）
+    /// 計算の装置（旧 `zenz.gpu`。値は `ikari_lm::host::cage::ComputeUnits::word` の語。zenz は `gpu`・`cpu`）
     pub const COMPUTE: &str = "lm.compute";
     /// モデルの種類（値は [`MODEL_KIND_ZENZ`]・[`MODEL_KIND_RERANKER`]）
     pub const MODEL_KIND: &str = "lm.model_kind";
@@ -88,7 +87,7 @@ pub mod lm_keys {
     pub const MODEL_KIND_ZENZ: &str = "zenz";
     pub const MODEL_KIND_RERANKER: &str = "reranker";
 
-    /// ranker の並びの名前（`"zenz"` の後継。評価の出力の列にも出る）
+    /// ranker の並びの名前（旧 `"zenz"`。評価の出力の列にも出る）
     pub const RANKER_NAME: &str = "lm";
 
     /// 全部のキー（試験が重なりと前置きを見る）
@@ -110,15 +109,8 @@ pub mod lm_keys {
     ];
 }
 
-/// LM 用のキー（`zenz.` で始まる）。他の Ranker の設定には渡さない
-const LM_KEY_PREFIX: &str = "zenz.";
-const KEY_LM_BUDGET_MS: &str = "zenz.budget_ms";
-const KEY_LM_IDLE_UNLOAD_SECS: &str = "zenz.idle_unload_secs";
-const KEY_LM_GPU: &str = "zenz.gpu";
-const KEY_LM_IDLE_UNLOAD_GPU_SECS: &str = "zenz.idle_unload_gpu_secs";
-/// `zenz.gpu` の値（`ZenzConfig::from_kv` の書き方）
-const VALUE_GPU_ON: &str = "on";
-const VALUE_GPU_OFF: &str = "off";
+/// 古い LM のキーの前置き。別名で受けず、「`lm.*` に改めた」と言って止める（ADR 0089 §10）
+const LEGACY_LM_KEY_PREFIX: &str = "zenz.";
 
 /// 組み立てに使うパス。
 #[derive(Clone, Debug, Default)]
@@ -223,18 +215,18 @@ pub enum AssemblyMode {
     Eval,
 }
 
-/// 呼び出し側が明示した LM の設定。設定ファイル（`ranker_config` の `zenz.*`）より優先する。
+/// 呼び出し側が明示した LM の設定。設定ファイル（`ranker_config` の `lm.*`）より優先する。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LmOverrides {
-    /// LM の待ち時間の上限（`zenz.budget_ms`）
+    /// LM の待ち時間の上限（`lm.budget_ms`）
     pub budget_ms: Option<u64>,
-    /// 使われなくなってからモデルを解放するまでの秒数（`zenz.idle_unload_secs`）
+    /// 使われなくなってからモデルを解放するまでの秒数（`lm.idle_unload_secs`）
     pub idle_unload_secs: Option<u64>,
-    /// モデルを GPU に載せているときの解放までの秒数（`zenz.idle_unload_gpu_secs`。None なら `idle_unload_secs` と同じ）
+    /// モデルを GPU に載せているときの解放までの秒数（`lm.idle_unload_gpu_secs`。None なら `idle_unload_secs` と同じ）
     pub idle_unload_gpu_secs: Option<u64>,
     /// 計算の装置（設定 `engine.lm_compute`。ADR 0089 §8.6、§19 Q4 で `engine.lm_gpu` を置き換えた）。
-    /// zenz には `zenz.gpu` として渡す（`Cpu` は `off`、ほかは `on`。今までの `engine.lm_gpu` と同じ意味。
-    /// GPU は Vulkan のビルドだけで効く。ADR 0059 §2.5）。キーを `lm.compute` に改めるのはレーン N（[`lm_keys::COMPUTE`]）
+    /// `lm.compute`（[`lm_keys::COMPUTE`]）として渡す。zenz は `Cpu` だけが GPU を使わない（今までの `engine.lm_gpu`
+    /// と同じ意味。GPU は Vulkan のビルドだけで効く。ADR 0059 §2.5）
     pub compute: Option<lm_cage::ComputeUnits>,
 }
 
@@ -242,18 +234,16 @@ impl LmOverrides {
     /// 設定ファイルの値の上に、明示した値を重ねる。
     fn apply(self, kv: &mut BTreeMap<String, String>) {
         if let Some(ms) = self.budget_ms {
-            kv.insert(KEY_LM_BUDGET_MS.to_owned(), ms.to_string());
+            kv.insert(lm_keys::BUDGET_MS.to_owned(), ms.to_string());
         }
         if let Some(secs) = self.idle_unload_secs {
-            kv.insert(KEY_LM_IDLE_UNLOAD_SECS.to_owned(), secs.to_string());
+            kv.insert(lm_keys::IDLE_UNLOAD_SECS.to_owned(), secs.to_string());
         }
         if let Some(secs) = self.idle_unload_gpu_secs {
-            kv.insert(KEY_LM_IDLE_UNLOAD_GPU_SECS.to_owned(), secs.to_string());
+            kv.insert(lm_keys::IDLE_UNLOAD_GPU_SECS.to_owned(), secs.to_string());
         }
         if let Some(compute) = self.compute {
-            let gpu = compute != lm_cage::ComputeUnits::Cpu;
-            let value = if gpu { VALUE_GPU_ON } else { VALUE_GPU_OFF };
-            kv.insert(KEY_LM_GPU.to_owned(), value.to_owned());
+            kv.insert(lm_keys::COMPUTE.to_owned(), compute.word().to_owned());
         }
     }
 }
@@ -261,7 +251,7 @@ impl LmOverrides {
 #[derive(Clone, Default)]
 pub struct StackOptions {
     pub ranker: RankerSet,
-    /// `--ranker-config` の key=value。`zenz.*` は LM にだけ渡す
+    /// `--ranker-config` の key=value。`lm.*` は LM にだけ渡す
     pub ranker_config: BTreeMap<String, String>,
     /// 明示した LM の設定（`ranker_config` より優先）
     pub lm: LmOverrides,
@@ -292,7 +282,7 @@ pub struct StackOptions {
     /// ADR 0072 §4、ADR 0077）
     pub lm_isolation: LmIsolation,
     /// LM のプロンプトの形式（モデルの記述から。自由指定のモデルは利用者が選んだ形式。ADR 0060 §3・§4）。
-    /// None なら `ranker_config` の `zenz.model_kind`、それも無ければ既定（zenz v3）
+    /// None なら `ranker_config` の `lm.model_kind`、それも無ければ既定（zenz v3）
     pub lm_format: Option<PromptFormat>,
 }
 
@@ -349,7 +339,7 @@ pub struct LmStats {
 
 /// LM への操作の口（`ikari-lm` を知らずにエンジンが使うため）。
 pub trait LmHandle: Send + Sync {
-    /// ダミーの短い採点を1回実行し、Metal の初期化とモデルの読み込みを済ませる（`ZenzRanker::warm_up`）
+    /// ダミーの短い採点を1回実行し、Metal の初期化とモデルの読み込みを済ませる（`LmRanker::warm_up`）
     fn warm_up(&self);
     fn stats(&self) -> LmStats;
     fn is_loaded(&self) -> bool;

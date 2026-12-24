@@ -67,7 +67,7 @@ impl Drop for HoldGuard<'_> {
     }
 }
 
-/// 「瀕死」を最上位にするモックの LM。ZenzRanker と同じく、締め切りまでしか待たない。
+/// 「瀕死」を最上位にするモックの LM。LmRanker と同じく、締め切りまでしか待たない。
 struct MockLm {
     delay: Duration,
     boost: AtomicBool,

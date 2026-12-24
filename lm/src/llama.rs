@@ -331,12 +331,12 @@ impl LlamaScorer {
             .map_err(|e| LmError::Load(format!("{}: {e}", path.display())))
     }
 
-    /// `load` を呼ぶローダー（`ZenzRanker::new` に渡す）。GPU を使ってよい設定
+    /// `load` を呼ぶローダー（`LmRanker::new` に渡す）。GPU を使ってよい設定
     pub fn loader(path: impl Into<std::path::PathBuf>) -> LmLoader {
         Self::loader_with(path, true)
     }
 
-    /// `load_with` を呼ぶローダー。`use_gpu` は設定 `engine.lm_compute` が `cpu` でないか（`ZenzConfig::gpu`）
+    /// `load_with` を呼ぶローダー。`use_gpu` は設定 `engine.lm_compute` が `cpu` でないか（`LmRankerConfig::gpu`）
     pub fn loader_with(path: impl Into<std::path::PathBuf>, use_gpu: bool) -> LmLoader {
         let path = path.into();
         std::sync::Arc::new(move || {

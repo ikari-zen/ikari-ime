@@ -209,7 +209,7 @@ pub fn build(
         ranker: set,
         ranker_config: kv,
         // --lm-budget-ms が明示されたときは設定ファイルより優先する。
-        // 省略時は ZenzConfig の既定（上限 300ms）。実際の待ちは変換1回の締め切りで決まる
+        // 省略時は LmRankerConfig の既定（上限 300ms）。実際の待ちは変換1回の締め切りで決まる
         lm: LmOverrides {
             budget_ms: opts.lm_budget_ms,
             idle_unload_secs: None,

@@ -102,7 +102,7 @@ impl ModelSource {
 ///   測る前は暫定で、行を足す PR に「暫定（ADR 0089 §11）」と書く。
 /// - **優先の順**: 表の値 < ranker の kv（`--ranker-config` の `lm.*`。開発と評価だけ。製品は読まない）。
 ///   たとえば `lm.host_ready_ms` があれば [`RerankerProfile::ready_deadline_ms`] より勝つ（zenz の profile と
-///   `zenz.*` の関係と同じ。`profile.rs` の説明）。エンジンの設定ファイル（`engine.*`）は、この値を上書きしない
+///   `lm.*` の関係と同じ。`profile.rs` の説明）。エンジンの設定ファイル（`engine.*`）は、この値を上書きしない
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RerankerProfile {
     /// 入力の仕様の版（入出力の記述の JSON の形式の識別子の末尾の数。今は 2）。子は、読んだ記述の版がこれと違えば

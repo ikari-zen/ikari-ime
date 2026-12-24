@@ -18,7 +18,7 @@ use ikari_lm::host::cage::{CageCore, CageListener, CageSlot, ComputeUnits, PAREN
 use ikari_lm::host::{
     HostCage, HostLauncher, HostLimits, HostModel, HostSpec, ModelHandle, host_loader,
 };
-use ikari_lm::{ZenzConfig, ZenzRanker};
+use ikari_lm::{LmRanker, LmRankerConfig};
 
 const FAKE_HOST: &str = env!("CARGO_BIN_EXE_ikari-lm-host-fake");
 /// 署名要件の言葉で、いつも満たす
@@ -53,7 +53,7 @@ struct Rig {
     _dir: tempfile::TempDir,
     core: Arc<CageCore>,
     _listener: CageListener,
-    ranker: ZenzRanker,
+    ranker: LmRanker,
     health: Arc<ikari_lm::host::HostHealth>,
 }
 
@@ -78,16 +78,16 @@ impl Rig {
             cage: HostCage::Standard,
             launcher: HostLauncher::Cage(slot),
         });
-        let cfg = ZenzConfig {
+        let cfg = LmRankerConfig {
             budget: ikari_testtime::ms(RANK_BUDGET_MS),
             load_retry: Duration::ZERO,
-            ..ZenzConfig::default()
+            ..LmRankerConfig::default()
         };
         Rig {
             _dir: dir,
             core,
             _listener: listener,
-            ranker: ZenzRanker::new(loader, cfg),
+            ranker: LmRanker::new(loader, cfg),
             health,
         }
     }

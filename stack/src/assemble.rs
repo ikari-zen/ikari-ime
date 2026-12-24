@@ -30,11 +30,11 @@ pub(super) fn default_rewriters(
 /// `--ranker-config` で `ConvertOptions` に渡すキーの接頭辞（LM 以外の Ranker には渡さない）
 const CONVERT_KEY_PREFIX: &str = "convert.";
 /// LM が採点する最初のプールの件数のキー（既定は `ConvertOptions::first_pool_capacity`。ADR 0048 §7）
-const KEY_LM_MAX_CANDIDATES: &str = "zenz.max_candidates";
+const KEY_LM_MAX_CANDIDATES: &str = lm_keys::MAX_CANDIDATES;
 /// LM のプロンプトの形式のキー（`StackOptions::lm_format` で上書きする）
-const KEY_LM_MODEL_KIND: &str = "zenz.model_kind";
+const KEY_LM_MODEL_KIND: &str = lm_keys::MODEL_KIND;
 
-/// LM に渡す kv。`zenz.max_candidates` が無ければ最初のプールの件数にする（指定があればそちらが優先）。
+/// LM に渡す kv。`lm.max_candidates` が無ければ最初のプールの件数にする（指定があればそちらが優先）。
 fn build_lm_kv(
     ranker_config: &BTreeMap<String, String>,
     lm: LmOverrides,
@@ -98,6 +98,17 @@ pub(super) fn assemble_with(
         dict_label,
         mut warnings,
     } = inputs;
+    // 古い LM のキー（`zenz.*`）は別名で受けず、改めた名前を言って止める（LM を使わない構成でも黙って無視しない）
+    if let Some(key) = opts
+        .ranker_config
+        .keys()
+        .find(|k| k.starts_with(LEGACY_LM_KEY_PREFIX))
+    {
+        return Err(StackError::Config(format!(
+            "{key}: renamed: use `{}*` instead of `{LEGACY_LM_KEY_PREFIX}*` (ADR 0089 §10)",
+            lm_keys::PREFIX
+        )));
+    }
     let set = opts.ranker;
     let eval = opts.mode == AssemblyMode::Eval;
     let cost = set == RankerSet::Cost;
@@ -196,11 +207,11 @@ pub(super) fn assemble_with(
             AssemblyMode::Eval => true,
         };
 
-    // zenz.* 以外の Ranker には、zenz.* を渡さない
+    // lm.* 以外の Ranker には、lm.* を渡さない
     let other_kv: BTreeMap<String, String> = opts
         .ranker_config
         .iter()
-        .filter(|(k, _)| !k.starts_with(LM_KEY_PREFIX) && !k.starts_with(CONVERT_KEY_PREFIX))
+        .filter(|(k, _)| !k.starts_with(lm_keys::PREFIX) && !k.starts_with(CONVERT_KEY_PREFIX))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
@@ -326,7 +337,7 @@ pub(super) fn assemble_with(
             }
         };
         rankers.push(Arc::clone(&ranker));
-        names.push("zenz");
+        names.push(lm_keys::RANKER_NAME);
         lm_ranker = Some(ranker);
         lm = Some(handle);
         lm_desc = paths
@@ -465,7 +476,7 @@ mod tests {
     fn explicit_max_candidates_wins() {
         let c = ConvertOptions::default();
         let lm_kv = build_lm_kv(
-            &kv(&[("zenz.max_candidates", "50")]),
+            &kv(&[(lm_keys::MAX_CANDIDATES, "50")]),
             LmOverrides::default(),
             &c,
         );

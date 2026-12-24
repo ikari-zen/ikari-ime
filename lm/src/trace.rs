@@ -1,6 +1,6 @@
 //! スレッドごとの LM 計測の記録（ADR 0061 §4.1）。
 //!
-//! `ZenzRanker::rank` を呼んだスレッドの thread-local に足す。`begin` を呼ばないスレッドでも足すだけで、
+//! `LmRanker::rank` を呼んだスレッドの thread-local に足す。`begin` を呼ばないスレッドでも足すだけで、
 //! だれも読まない（費用は `Instant::now()` 数回と `Cell` の書き込み）。計測は結果にも順位にも影響しない。
 
 use std::cell::Cell;

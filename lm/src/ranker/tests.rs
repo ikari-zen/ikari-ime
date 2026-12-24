@@ -87,12 +87,12 @@ fn mock(nlls: &[(&str, f32)]) -> Arc<MockState> {
 /// 暖機のテストの予算（ms）。モックの遅れ（数十 ms）より桁で長い
 const WARM_UP_TEST_BUDGET_MS: u64 = 10_000;
 
-fn cfg(budget_ms: u64, idle_ms: u64) -> ZenzConfig {
-    ZenzConfig {
+fn cfg(budget_ms: u64, idle_ms: u64) -> LmRankerConfig {
+    LmRankerConfig {
         budget: ikari_testtime::ms(budget_ms),
         idle_unload: ikari_testtime::ms(idle_ms),
         load_retry: ikari_testtime::ms(50),
-        ..ZenzConfig::default()
+        ..LmRankerConfig::default()
     }
 }
 
@@ -138,14 +138,14 @@ impl Fixture {
     }
 
     /// 締め切りは「今 + ranker の budget」（budget が待ちの上限なので、従来の挙動と同じ）
-    fn rank(&self, r: &ZenzRanker, ctx: &Context, reading: &str, cands: &mut [Candidate]) {
+    fn rank(&self, r: &LmRanker, ctx: &Context, reading: &str, cands: &mut [Candidate]) {
         let deadline = Some(Instant::now() + r.cfg.budget);
         self.rank_until(r, ctx, reading, cands, deadline);
     }
 
     fn rank_until(
         &self,
-        r: &ZenzRanker,
+        r: &LmRanker,
         ctx: &Context,
         reading: &str,
         cands: &mut [Candidate],
@@ -182,7 +182,7 @@ fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
 fn rate_stays_within_one_when_the_request_cannot_be_sent() {
     // ローダーがパニックするとワーカーが終わり、以降の要求は送れない（`!sent` の経路）
     let loader: LmLoader = Arc::new(|| panic!("loader panics on purpose"));
-    let r = ZenzRanker::new(loader, cfg(50, 60_000));
+    let r = LmRanker::new(loader, cfg(50, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("文脈");
     let mut cands = vec![dict_cand("品詞", 5000)];
@@ -206,7 +206,7 @@ fn rate_stays_within_one_when_the_request_cannot_be_sent() {
 fn rate_stays_within_one_when_many_calls_overlap() {
     let state = mock(&[("品詞", 1.0)]);
     *lock(&state.delay) = ikari_testtime::ms(150);
-    let r = ZenzRanker::new(loader(&state), cfg(10, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(10, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("文脈");
     const THREADS: usize = 8;
@@ -239,9 +239,9 @@ fn rate_stays_within_one_when_many_calls_overlap() {
 #[test]
 fn edge_prompt_is_sent_with_the_context_tag_and_without_conditions() {
     let state = mock(&[("構成", 1.0)]);
-    let r = ZenzRanker::new(
+    let r = LmRanker::new(
         loader(&state),
-        ZenzConfig {
+        LmRankerConfig {
             format: PromptFormat::KanakanjiEdge,
             ..cfg(2000, 60_000)
         },
@@ -266,7 +266,7 @@ fn edge_prompt_is_sent_with_the_context_tag_and_without_conditions() {
 #[test]
 fn scores_are_added_relative_to_the_best_nll() {
     let state = mock(&[("品詞", 2.0), ("瀕死", 5.5), ("貧しい", 9.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("ユーザー辞書に単語を登録するときは");
     let mut cands = vec![
@@ -298,7 +298,7 @@ fn alpha_scales_the_delta() {
     let state = mock(&[("a", 1.0), ("b", 2.0)]);
     let mut c = cfg(2000, 60_000);
     c.alpha = 0.5;
-    let r = ZenzRanker::new(loader(&state), c);
+    let r = LmRanker::new(loader(&state), c);
     let fx = Fixture::new();
     let mut cands = vec![dict_cand("a", 100), dict_cand("b", 100)];
     fx.rank(&r, &Context::new(), "x", &mut cands);
@@ -309,7 +309,7 @@ fn alpha_scales_the_delta() {
 #[test]
 fn rewriter_candidates_follow_the_best_dictionary_candidate() {
     let state = mock(&[("bad", 9.0), ("good", 1.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
     let fx = Fixture::new();
     let rw = CandidateOrigin::Rewriter {
         name: "date",
@@ -336,7 +336,7 @@ fn candidates_beyond_the_limit_get_the_worst_delta() {
     let state = mock(&[("a", 1.0), ("b", 3.0)]);
     let mut c = cfg(2000, 60_000);
     c.max_candidates = 2;
-    let r = ZenzRanker::new(loader(&state), c);
+    let r = LmRanker::new(loader(&state), c);
     let fx = Fixture::new();
     let mut cands = vec![dict_cand("a", 0), dict_cand("b", 0), dict_cand("c", 0)];
     fx.rank(&r, &Context::new(), "x", &mut cands);
@@ -349,7 +349,7 @@ fn candidates_beyond_the_limit_get_the_worst_delta() {
 #[test]
 fn non_finite_nll_is_penalized_not_fatal() {
     let state = mock(&[("a", 1.0), ("long", f32::INFINITY), ("nan", f32::NAN)]);
-    let r = ZenzRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
     let fx = Fixture::new();
     let mut cands = vec![dict_cand("a", 0), dict_cand("long", 0), dict_cand("nan", 0)];
     fx.rank(&r, &Context::new(), "x", &mut cands);
@@ -363,7 +363,7 @@ fn non_finite_nll_is_penalized_not_fatal() {
 fn timeout_leaves_scores_untouched_and_late_result_is_reused() {
     let state = mock(&[("品詞", 2.0), ("瀕死", 5.0)]);
     *lock(&state.delay) = ikari_testtime::ms(200);
-    let r = ZenzRanker::new(loader(&state), cfg(30, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(30, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("ctx");
     let mk = || vec![dict_cand("瀕死", 5000), dict_cand("品詞", 5100)];
@@ -406,7 +406,7 @@ fn timeout_leaves_scores_untouched_and_late_result_is_reused() {
 fn waits_only_until_the_deadline_even_when_the_budget_is_longer() {
     let state = mock(&[("品詞", 2.0), ("瀕死", 5.0)]);
     *lock(&state.delay) = ikari_testtime::ms(400);
-    let r = ZenzRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("ctx");
     let mut cands = vec![dict_cand("瀕死", 5000), dict_cand("品詞", 5100)];
@@ -427,7 +427,7 @@ fn waits_only_until_the_deadline_even_when_the_budget_is_longer() {
 fn budget_is_still_the_ceiling_when_the_deadline_is_far() {
     let state = mock(&[("a", 1.0), ("b", 2.0)]);
     *lock(&state.delay) = ikari_testtime::ms(400);
-    let r = ZenzRanker::new(loader(&state), cfg(30, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(30, 60_000));
     let fx = Fixture::new();
     let mut cands = vec![dict_cand("a", 0), dict_cand("b", 0)];
     let t = Instant::now();
@@ -440,7 +440,7 @@ fn budget_is_still_the_ceiling_when_the_deadline_is_far() {
 #[test]
 fn an_expired_or_missing_deadline_sends_nothing() {
     let state = mock(&[("a", 1.0), ("b", 2.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("ctx");
 
@@ -467,7 +467,7 @@ fn all_rank_calls_of_one_conversion_share_one_deadline() {
     // 1つ目の rank が締め切りまで待って時間切れになったら、2つ目は待たずに戻る
     let state = mock(&[("a", 1.0), ("b", 2.0)]);
     *lock(&state.delay) = ikari_testtime::ms(300);
-    let r = ZenzRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("ctx");
     let deadline = Some(Instant::now() + ikari_testtime::ms(50));
@@ -487,7 +487,7 @@ fn a_finished_late_result_is_used_even_after_the_deadline() {
     // 先行計算（長い締め切り）が終わったあとの、締め切りが「今」の呼び出しは、待たずに結果だけ使う
     let state = mock(&[("品詞", 2.0), ("瀕死", 5.0)]);
     *lock(&state.delay) = ikari_testtime::ms(100);
-    let r = ZenzRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("ctx");
     let mk = || vec![dict_cand("瀕死", 5000), dict_cand("品詞", 5100)];
@@ -512,7 +512,7 @@ fn warm_up_loads_the_model_and_scores_once_without_touching_the_rates() {
     *lock(&state.delay) = ikari_testtime::ms(20);
     // 予算は採点の遅れより十分長くする（負荷が高くても、後半の本番の呼び出しが時間切れにならない）。
     // 読み込みと採点の遅れは、warm_up がそれらを待ってから返すことの確認にだけ使う
-    let r = ZenzRanker::new(loader(&state), cfg(WARM_UP_TEST_BUDGET_MS, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(WARM_UP_TEST_BUDGET_MS, 60_000));
     assert!(!r.stats().loaded);
     r.warm_up();
     let s = r.stats();
@@ -540,7 +540,7 @@ fn warm_up_loads_the_model_and_scores_once_without_touching_the_rates() {
 #[test]
 fn warm_up_after_idle_unload_reloads_the_model() {
     let state = mock(&[("a", 1.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(30, 60));
+    let r = LmRanker::new(loader(&state), cfg(30, 60));
     r.warm_up();
     assert!(wait_until(|| r.stats().unloads == 1));
     r.warm_up();
@@ -553,13 +553,13 @@ fn warm_up_after_idle_unload_reloads_the_model() {
 fn warm_up_returns_when_loading_fails_or_the_worker_is_gone() {
     let state = mock(&[]);
     state.fail_load.store(true, Ordering::SeqCst);
-    let r = ZenzRanker::new(loader(&state), cfg(30, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(30, 60_000));
     r.warm_up();
     let s = r.stats();
     assert_eq!((s.loaded, s.warm_ups, s.load_failures), (false, 0, 1));
 
     let broken: LmLoader = Arc::new(|| panic!("loader panics on purpose"));
-    let r = ZenzRanker::new(broken, cfg(30, 60_000));
+    let r = LmRanker::new(broken, cfg(30, 60_000));
     r.warm_up(); // 1回目: 送れるが、ワーカーが落ちて返事が来ない
     assert!(wait_until(|| {
         lock(&r.worker).as_ref().is_some_and(|h| h.is_finished())
@@ -572,7 +572,7 @@ fn warm_up_returns_when_loading_fails_or_the_worker_is_gone() {
 fn late_result_is_not_used_for_a_different_conversion() {
     let state = mock(&[("a", 1.0), ("b", 2.0)]);
     *lock(&state.delay) = ikari_testtime::ms(120);
-    let r = ZenzRanker::new(loader(&state), cfg(20, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(20, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("ctx");
     let mut cands = vec![dict_cand("a", 0), dict_cand("b", 0)];
@@ -595,7 +595,7 @@ fn late_result_is_not_used_for_a_different_conversion() {
 #[test]
 fn model_is_unloaded_when_idle_and_reloaded_on_demand() {
     let state = mock(&[("a", 1.0), ("b", 2.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(2000, 80));
+    let r = LmRanker::new(loader(&state), cfg(2000, 80));
     let fx = Fixture::new();
     let mut cands = vec![dict_cand("a", 0), dict_cand("b", 0)];
     fx.rank(&r, &Context::new(), "x", &mut cands);
@@ -618,7 +618,7 @@ fn model_is_unloaded_when_idle_and_reloaded_on_demand() {
 #[test]
 fn requests_keep_the_model_alive() {
     let state = mock(&[("a", 1.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(2000, 300));
+    let r = LmRanker::new(loader(&state), cfg(2000, 300));
     let fx = Fixture::new();
     for i in 0..4 {
         let mut cands = vec![dict_cand("a", 0)];
@@ -633,7 +633,7 @@ fn requests_keep_the_model_alive() {
 #[test]
 fn reload_after_unload_counts_as_timeout_while_loading() {
     let state = mock(&[("a", 1.0), ("b", 2.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(30, 60));
+    let r = LmRanker::new(loader(&state), cfg(30, 60));
     let fx = Fixture::new();
     let mut c = vec![dict_cand("a", 0), dict_cand("b", 0)];
     fx.rank(&r, &Context::new(), "x", &mut c);
@@ -659,7 +659,7 @@ fn reload_after_unload_counts_as_timeout_while_loading() {
 fn load_failure_keeps_ranking_unchanged_and_retries_later() {
     let state = mock(&[("a", 1.0), ("b", 2.0)]);
     state.fail_load.store(true, Ordering::SeqCst);
-    let r = ZenzRanker::new(loader(&state), cfg(500, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(500, 60_000));
     let fx = Fixture::new();
     let mut c = vec![dict_cand("a", 0), dict_cand("b", 0)];
     fx.rank(&r, &Context::new(), "x", &mut c);
@@ -685,7 +685,7 @@ fn load_failure_keeps_ranking_unchanged_and_retries_later() {
 #[test]
 fn secure_context_never_reaches_the_model() {
     let state = mock(&[("a", 1.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(500, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(500, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_secure(true);
     let mut c = vec![dict_cand("a", 5), dict_cand("b", 7)];
@@ -698,7 +698,7 @@ fn secure_context_never_reaches_the_model() {
 #[test]
 fn empty_and_rewriter_only_pools_do_nothing() {
     let state = mock(&[]);
-    let r = ZenzRanker::new(loader(&state), cfg(500, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(500, 60_000));
     let fx = Fixture::new();
     fx.rank(&r, &Context::new(), "x", &mut []);
     let rw = CandidateOrigin::Rewriter {
@@ -715,7 +715,7 @@ fn empty_and_rewriter_only_pools_do_nothing() {
 fn newest_request_wins_when_the_worker_is_busy() {
     let state = mock(&[("a", 1.0)]);
     *lock(&state.load_delay) = ikari_testtime::ms(150);
-    let r = Arc::new(ZenzRanker::new(loader(&state), cfg(10, 60_000)));
+    let r = Arc::new(LmRanker::new(loader(&state), cfg(10, 60_000)));
     let fx = Arc::new(Fixture::new());
     // 読み込み中に3つの要求が溜まる
     for reading in ["r1", "r2", "r3"] {
@@ -748,7 +748,7 @@ const SLOW_INFER_STEPS: u64 = 4;
 #[test]
 fn a_running_stale_inference_does_not_delay_the_newest_request() {
     let state = mock(&[("a", 1.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(WARM_UP_TEST_BUDGET_MS, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(WARM_UP_TEST_BUDGET_MS, 60_000));
     r.warm_up();
     *lock(&state.delay) = ikari_testtime::ms(SLOW_INFER_MS);
     state
@@ -787,7 +787,7 @@ fn a_running_stale_inference_does_not_delay_the_newest_request() {
 #[test]
 fn a_cancelled_scope_sends_no_request() {
     let state = mock(&[("a", 1.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(500, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(500, 60_000));
     let fx = Fixture::new();
     let token = CancelToken::new();
     token.cancel();
@@ -810,7 +810,7 @@ fn a_cancelled_scope_sends_no_request() {
 #[test]
 fn dropping_the_ranker_releases_the_model_and_joins_the_worker() {
     let state = mock(&[("a", 1.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(500, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(500, 60_000));
     let fx = Fixture::new();
     let mut c = vec![dict_cand("a", 0)];
     fx.rank(&r, &Context::new(), "x", &mut c);
@@ -822,7 +822,7 @@ fn dropping_the_ranker_releases_the_model_and_joins_the_worker() {
 #[test]
 fn dropping_before_any_request_never_loads_the_model() {
     let state = mock(&[]);
-    let r = ZenzRanker::new(loader(&state), cfg(500, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(500, 60_000));
     drop(r);
     assert_eq!(state.loads.load(Ordering::SeqCst), 0);
 }
@@ -831,7 +831,7 @@ fn dropping_before_any_request_never_loads_the_model() {
 fn profile_and_topic_enter_the_prompt() {
     use ikari_core::{Profile, ProfileDomain, ProfileWeight};
     let state = mock(&[("a", 1.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
     let mut fx = Fixture::new();
     let tok = |lemma: &str| ikari_core::ContextToken {
         surface: lemma.to_owned(),
@@ -866,7 +866,7 @@ fn profile_and_topic_enter_the_prompt() {
 #[test]
 fn long_left_context_is_truncated_to_the_tail() {
     let state = mock(&[("a", 1.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
     let fx = Fixture::new();
     let long: String = (0..100)
         .map(|i| char::from_u32(0x3042 + (i % 40)).unwrap())
@@ -886,7 +886,7 @@ fn long_left_context_is_truncated_to_the_tail() {
 fn trace_records_wait_infer_and_device_for_an_on_time_call() {
     let state = mock(&[("品詞", 2.0), ("瀕死", 5.0)]);
     *lock(&state.delay) = ikari_testtime::ms(40);
-    let r = ZenzRanker::new(loader(&state), cfg(5000, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(5000, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("ctx");
     r.warm_up(); // 読み込みを済ませて、装置を確定させる
@@ -907,7 +907,7 @@ fn trace_records_wait_infer_and_device_for_an_on_time_call() {
 fn trace_counts_timeout_and_late_hit_and_ignores_other_threads() {
     let state = mock(&[("品詞", 2.0), ("瀕死", 5.0)]);
     *lock(&state.delay) = ikari_testtime::ms(200);
-    let r = ZenzRanker::new(loader(&state), cfg(30, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(30, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("ctx");
     let mk = || vec![dict_cand("瀕死", 5000), dict_cand("品詞", 5100)];
@@ -937,7 +937,7 @@ fn trace_counts_timeout_and_late_hit_and_ignores_other_threads() {
 #[test]
 fn trace_counts_expired_and_skips_declined() {
     let state = mock(&[("a", 1.0)]);
-    let r = ZenzRanker::new(loader(&state), cfg(1000, 60_000));
+    let r = LmRanker::new(loader(&state), cfg(1000, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new();
     trace::begin();
@@ -952,7 +952,7 @@ fn trace_counts_expired_and_skips_declined() {
 
 #[test]
 fn idle_unload_is_longer_only_on_the_gpu_when_configured() {
-    let mut c = ZenzConfig::default();
+    let mut c = LmRankerConfig::default();
     let cpu = c.idle_unload;
     // 設定がなければ、装置によらず同じ
     assert_eq!(idle_unload_for(&c, LmDevice::Gpu), cpu);
@@ -1056,8 +1056,8 @@ mod raw_input {
         s
     }
 
-    fn raw_ranker(state: &Arc<RawState>) -> ZenzRanker {
-        ZenzRanker::with_input(raw_loader(state), cfg(5_000, 60_000), LmInput::Raw)
+    fn raw_ranker(state: &Arc<RawState>) -> LmRanker {
+        LmRanker::with_input(raw_loader(state), cfg(5_000, 60_000), LmInput::Raw)
     }
 
     const LEFT: &str = "左の文脈です";
@@ -1099,6 +1099,30 @@ mod raw_input {
         assert_eq!(s[0].0, "期間");
         assert!(s[0].1 > 5000, "the worse candidate gets a penalty: {s:?}");
         assert_eq!(s[1].1, 5100, "the best candidate is not changed: {s:?}");
+    }
+
+    /// `lm.alpha`・`lm.max_total` は、生の入力（reranker の経路）にも同じに効く（ADR 0089 §10。キーの前置きは `lm.`）
+    #[test]
+    fn lm_max_total_and_alpha_apply_to_the_raw_input_path() {
+        let state = raw_state(&[("期間", 5.0), ("機関", 1.0)]);
+        let kv: std::collections::BTreeMap<String, String> = [
+            ("lm.alpha", "2.0"),
+            ("lm.max_total", "1500"),
+            ("lm.budget_ms", "5000"),
+        ]
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+        let c = LmRankerConfig::from_kv(&kv).unwrap();
+        let r = LmRanker::with_input(raw_loader(&state), c, LmInput::Raw);
+        let fx = Fixture::new();
+        let ctx = Context::new().with_left_text(LEFT);
+        let mut cands = two_cands();
+        fx.rank(&r, &ctx, READING, &mut cands);
+        let s = scores(&cands);
+        // 差 4 nat × alpha 2.0 × 1000 = 8000 だが、`lm.max_total` で 1500 に頭打ち
+        assert_eq!(s[0], ("期間".to_owned(), 5000 + 1500), "{s:?}");
+        assert_eq!(s[1].1, 5100, "{s:?}");
     }
 
     #[test]
@@ -1162,7 +1186,7 @@ mod raw_input {
     #[test]
     fn a_scorer_without_raw_input_falls_back_to_the_dictionary_order() {
         let state = mock(&[("期間", 5.0), ("機関", 1.0)]);
-        let r = ZenzRanker::with_input(loader(&state), cfg(5_000, 60_000), LmInput::Raw);
+        let r = LmRanker::with_input(loader(&state), cfg(5_000, 60_000), LmInput::Raw);
         let fx = Fixture::new();
         let ctx = Context::new().with_left_text(LEFT);
         let mut cands = two_cands();
@@ -1202,7 +1226,7 @@ mod raw_input {
     #[test]
     fn the_default_input_keeps_using_the_prompt() {
         let state = mock(&[("期間", 5.0), ("機関", 1.0)]);
-        let r = ZenzRanker::with_input(loader(&state), cfg(5_000, 60_000), LmInput::Prompt);
+        let r = LmRanker::with_input(loader(&state), cfg(5_000, 60_000), LmInput::Prompt);
         let fx = Fixture::new();
         let ctx = Context::new().with_left_text(LEFT);
         let mut cands = two_cands();

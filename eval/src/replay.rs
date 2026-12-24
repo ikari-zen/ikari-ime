@@ -3,7 +3,7 @@
 //! 評価セットの各行で、読みを 1 文字ずつ Prefetch し（間隔は打鍵の間隔の分位数の表から引く）、最後の Prefetch の
 //! あと Space までの間（同じく表から引く）を空けて Convert する。**製品と同じ `Engine`**（先行計算、待ち行列、
 //! Space からの待ち）に、本物の時間で（実時間の sleep で）要求を送る。LM の人工の遅延は `--ranker-config` の
-//! `zenz.debug_infer_scale` と `zenz.debug_infer_extra_ms`（`ikari-lm` の feature `dev-knobs`。製品には入らない）。
+//! `lm.debug_infer_scale` と `lm.debug_infer_extra_ms`（`ikari-lm` の feature `dev-knobs`。製品には入らない）。
 //!
 //! 再現性: 乱数の種は固定で、結果に書く。行ごとの時刻の計画は「種 + 行の id」だけで決まる（ほかの行や LM の
 //! 速さに依らない）ので、設定を替えても同じ行は同じ時刻で打たれる。
@@ -279,7 +279,7 @@ pub struct ReplayMeta {
     pub limit: Option<usize>,
     pub lm_deadline: Duration,
     pub convert_wait: Duration,
-    /// `zenz.debug_infer_*` の指定（あれば）
+    /// `lm.debug_infer_*` の指定（あれば）
     pub debug_infer: BTreeMap<String, String>,
     pub model_name: String,
     pub load_before: Option<String>,
@@ -403,7 +403,7 @@ pub struct EngineSetup {
     pub lm_model: Option<PathBuf>,
     /// 別プロセスの子の実行ファイル。None なら同じプロセス（feature `lm-zenz` が要る）
     pub lm_host: Option<PathBuf>,
-    /// `--ranker-config` の key=value（`zenz.debug_infer_*` など）
+    /// `--ranker-config` の key=value（`lm.debug_infer_*` など）
     pub ranker_config: BTreeMap<String, String>,
     /// LM の締め切り。None なら設定の既定（`engine.lm_deadline_ms`）
     pub lm_deadline: Option<Duration>,
@@ -620,7 +620,7 @@ pub fn run_replay(
 /// 設定ファイル（`--ranker-config`）から、人工の遅延のキーだけを取り出す（レポートの前書き用）
 pub fn debug_infer_keys(kv: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     kv.iter()
-        .filter(|(k, _)| k.starts_with("zenz.debug_infer_"))
+        .filter(|(k, _)| k.starts_with("lm.debug_infer_"))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
@@ -766,8 +766,8 @@ mod tests {
     #[test]
     fn only_debug_infer_keys_are_echoed() {
         let kv: BTreeMap<String, String> = [
-            ("zenz.debug_infer_scale", "3"),
-            ("zenz.alpha", "0.5"),
+            ("lm.debug_infer_scale", "3"),
+            ("lm.alpha", "0.5"),
             ("topic.weight", "1"),
         ]
         .into_iter()
@@ -775,6 +775,6 @@ mod tests {
         .collect();
         let d = debug_infer_keys(&kv);
         assert_eq!(d.len(), 1);
-        assert_eq!(d["zenz.debug_infer_scale"], "3");
+        assert_eq!(d["lm.debug_infer_scale"], "3");
     }
 }
