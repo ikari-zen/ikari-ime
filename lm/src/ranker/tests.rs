@@ -1101,6 +1101,40 @@ mod raw_input {
         assert_eq!(s[1].1, 5100, "the best candidate is not changed: {s:?}");
     }
 
+    /// 鍵と送る左文脈は、末尾の `context_chars` だけ。それより前だけが違う要求は同じ鍵になる（ADR 0089 §8.2）
+    #[test]
+    fn raw_key_and_sent_left_context_use_only_the_tail() {
+        let state = raw_state(&[("期間", 5.0), ("機関", 1.0)]);
+        let c = LmRankerConfig {
+            context_chars: 3,
+            ..cfg(5_000, 60_000)
+        };
+        let r = LmRanker::with_input(raw_loader(&state), c, LmInput::Raw);
+        let fx = Fixture::new();
+        let key_of = |left: &str| {
+            let ctx = Context::new().with_left_text(left);
+            let input = RankInput {
+                reading: READING,
+                context: &ctx,
+                grammar: &fx.grammar,
+                analysis: &fx.analysis,
+                dict: &fx.dict,
+                deadline: None,
+            };
+            r.build_request_parts(&input).0
+        };
+        assert_eq!(key_of("前の違いAきょうは"), key_of("別の前置きBきょうは"));
+        assert_ne!(key_of("前の違いAきょうは"), key_of("前の違いAきょうが"));
+        // 子へ送る左文脈も、末尾だけ
+        let ctx = Context::new().with_left_text("前の違いAきょうは");
+        let mut cands = two_cands();
+        fx.rank(&r, &ctx, READING, &mut cands);
+        assert_eq!(
+            *lock(&state.normalize_args),
+            vec![("ょうは".to_owned(), READING.to_owned())]
+        );
+    }
+
     /// `lm.alpha`・`lm.max_total` は、生の入力（reranker の経路）にも同じに効く（ADR 0089 §10。キーの前置きは `lm.`）
     #[test]
     fn lm_max_total_and_alpha_apply_to_the_raw_input_path() {

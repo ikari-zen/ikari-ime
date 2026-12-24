@@ -316,7 +316,9 @@ impl LmRanker {
     fn build_request_parts(&self, input: &RankInput<'_>) -> (RequestKey, Query) {
         // 生の入力は、プロンプトを作らず、左文脈と読みをそのまま運ぶ
         if self.input == LmInput::Raw {
-            let left = input.context.left_text.clone();
+            // 鍵は、子へ送る末尾（`context_chars`。reranker は表の `left_send_chars`）だけで作る。
+            // それより前だけが違う要求は、同じ鍵（同じ採点）にする（ADR 0089 §8.2）
+            let left = tail_chars(&input.context.left_text, self.cfg.context_chars).to_owned();
             return (
                 RequestKey {
                     reading: input.reading.to_owned(),

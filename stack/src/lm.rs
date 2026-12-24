@@ -138,21 +138,14 @@ fn build_preset(
 }
 
 /// 同じプロセスで ikari-reranker を読む（feature `lm-reranker`、macOS だけ）。表の行はディレクトリの名前（表の ID）で
-/// 引き、無ければ表の reranker の行（入出力の版は読み込みで照らす）
+/// 引く（表に無い名前は誤り。入出力の版は読み込みで照らす）
 fn build_reranker_in_process(
     dir: &Path,
     kv: &BTreeMap<String, String>,
 ) -> Result<LmParts, StackError> {
     #[cfg(all(feature = "lm-reranker", target_vendor = "apple"))]
     {
-        use ikari_resource::models::{RERANKER_130M_R1_ID, model_by_id};
-        let spec = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(model_by_id)
-            .filter(|s| matches!(s.profile, ModelProfileKind::Reranker(_)))
-            .or_else(|| model_by_id(RERANKER_130M_R1_ID))
-            .ok_or_else(|| StackError::Open("LM: no reranker row in the model table".into()))?;
+        let spec = reranker_spec_for_dir(dir)?;
         let ModelProfileKind::Reranker(profile) = spec.profile else {
             return Err(StackError::Open("LM: not a reranker row".into()));
         };
@@ -182,6 +175,23 @@ fn build_reranker_in_process(
     }
 }
 
+/// ディレクトリの名前（表の ID）から、表の reranker の行を引く。表に無い名前や reranker でない行は明示の誤り
+/// （別の行で黙って読まない）
+#[cfg(any(test, all(feature = "lm-reranker", target_vendor = "apple")))]
+fn reranker_spec_for_dir(dir: &Path) -> Result<&'static ModelSpec, StackError> {
+    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    ikari_resource::models::model_by_id(name)
+        .filter(|s| matches!(s.profile, ModelProfileKind::Reranker(_)))
+        .ok_or_else(|| {
+            StackError::Open(format!(
+                "LM: the directory name `{name}` is not a reranker id in the model table"
+            ))
+        })
+}
+
+/// 左文脈の末尾の文字数のキー（`LmRankerConfig::from_kv` が読む。`lm_keys` の契約の外）
+const CONTEXT_CHARS_KEY: &str = "lm.context_chars";
+
 /// 表の reranker の行の値を、設定（`lm.*`）で指定されていない欄に入れる。候補の数は reranker の上限を超えない
 fn apply_reranker_profile(
     cfg: &mut LmRankerConfig,
@@ -194,10 +204,16 @@ fn apply_reranker_profile(
     if !kv.contains_key(lm_keys::MAX_CANDIDATES) {
         cfg.max_candidates = profile.max_candidates;
     }
+    if !kv.contains_key(CONTEXT_CHARS_KEY) {
+        // 生の入力で送る（鍵にする）左文脈の末尾（ADR 0089 §8.2 の 1）
+        cfg.context_chars = profile.left_send_chars;
+    }
     cfg.max_candidates = cfg
         .max_candidates
         .min(ikari_resource::models::RERANKER_MAX_CANDIDATES_LIMIT);
-    cfg.host.ready_deadline = Duration::from_millis(u64::from(profile.ready_deadline_ms));
+    if !kv.contains_key(lm_keys::HOST_READY_MS) {
+        cfg.host.ready_deadline = Duration::from_millis(u64::from(profile.ready_deadline_ms));
+    }
     cfg.host.full_load_deadline = Duration::from_millis(u64::from(profile.full_load_deadline_ms));
 }
 
@@ -320,6 +336,40 @@ mod preset_tests {
         assert!(!handle.is_loaded());
         assert!(!handle.model_unavailable());
         drop(ranker);
+    }
+
+    #[test]
+    fn the_directory_name_must_be_a_reranker_id() {
+        let ok = reranker_spec_for_dir(Path::new("/x/models").join(RERANKER_130M_R1_ID).as_path());
+        assert_eq!(ok.unwrap().id, RERANKER_130M_R1_ID);
+        for bad in ["/x/models/alpha", "/x/models/zenz-v3.2-small", "/"] {
+            assert!(
+                matches!(
+                    reranker_spec_for_dir(Path::new(bad)),
+                    Err(StackError::Open(_))
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_settings_win_over_the_row_for_ready_deadline_and_context() {
+        let ModelProfileKind::Reranker(profile) = reranker().profile else {
+            unreachable!();
+        };
+        let mut cfg = LmRankerConfig::default();
+        apply_reranker_profile(&mut cfg, &profile, &kv(&[]));
+        assert_eq!(cfg.context_chars, profile.left_send_chars);
+        assert_eq!(
+            cfg.host.ready_deadline,
+            Duration::from_millis(u64::from(profile.ready_deadline_ms))
+        );
+        let kv = kv(&[(lm_keys::HOST_READY_MS, "1234"), (CONTEXT_CHARS_KEY, "40")]);
+        let mut cfg = LmRankerConfig::from_kv(&kv).unwrap();
+        apply_reranker_profile(&mut cfg, &profile, &kv);
+        assert_eq!(cfg.host.ready_deadline, Duration::from_millis(1234));
+        assert_eq!(cfg.context_chars, 40);
     }
 
     #[test]
