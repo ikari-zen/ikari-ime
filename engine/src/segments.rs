@@ -448,6 +448,15 @@ impl LookControl {
     }
 }
 
+/// 要求が成功したあと、その変換がまだ使われるか（失敗したときは、どちらでも使われる）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AfterRequest {
+    /// 使われる（ページ、区切りの編集）
+    GoesOn,
+    /// 終わる（確定）
+    Ends,
+}
+
 /// 先読みで作る文節
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LookSpan {
@@ -664,10 +673,15 @@ impl crate::Inner {
         let started = Instant::now();
         // 止める印を LM にも渡す（利用者の要求が来たら、LM の待ちの途中でもロックを放す。#751）
         let _cancel_scope = lm_cancel::scope(job.ctl.cancel.clone());
-        let count = lock_mutex(&job.conv).layout().spans.len();
-        let segs = match job.ctl.span {
-            LookSpan::First => 0..count.min(1),
-            LookSpan::Rest => 1..count,
+        let segs = {
+            let entry = lock_mutex(&job.conv);
+            let count = entry.layout().spans.len();
+            match job.ctl.span {
+                // 1 文節の列は読み全体の列そのもの。作り始めた文節 0 には足さない
+                LookSpan::First if count < 2 || !entry.is_unmade(0) => return,
+                LookSpan::First => 0..1,
+                LookSpan::Rest => 1..count,
+            }
         };
         for seg in segs {
             if job.ctl.is_cancelled() {
@@ -685,7 +699,6 @@ impl crate::Inner {
             let unmade = entry.is_unmade(seg);
             let before = self.lm_stats();
             let built = entry.segment_page(seg, 0, job.page_size, &left, Some(deadline));
-            job.ctl.building.store(NOT_BUILDING, Ordering::Release);
             // 作っている途中で止められた列は、LM なしの順のことがある。ここで作り始めた（まだ誰にも返して
             // いない）ものは捨てて、次に開くときか、出し直した先読みで作り直す
             if unmade && job.ctl.is_cancelled() {
@@ -693,6 +706,8 @@ impl crate::Inner {
             } else if unmade && let Some(list) = entry.lists.get_mut(seg) {
                 list.lm_applied = self.lm_applied_since(before);
             }
+            // 捨てるかを決めてから印を戻す（先に戻すと、その間に来たこの文節の要求が先読みを止め、できた列を捨てる）
+            job.ctl.building.store(NOT_BUILDING, Ordering::Release);
             if built.is_err() {
                 return;
             }
@@ -718,7 +733,8 @@ impl crate::Inner {
     }
 
     /// 利用者の要求が変換のロックを取る。先読みが持っていれば、先読みを止めてから待つ（#751。LM の待ちも
-    /// 取り消すので、待ちは取り消しが届くまで）。`wanted` は移動の要求の文節（その文節を作っている最中の
+    /// 取り消すので、待ちは取り消しが届くまで。**限りがある**: LM のワーカーがほかの要求を処理している間は、
+    /// 待っている `rank` は取り消しで起きず、ワーカーが次の要求を見るか、締め切りまで待つ）。`wanted` は移動の要求の文節（その文節を作っている最中の
     /// 先読みは止めずに待つ。ADR 0006 §3.4）。返す bool は先読みを止めたか
     pub(crate) fn lock_conversion<'a>(
         &self,
@@ -811,19 +827,20 @@ impl crate::Inner {
         c: pb::CommitSegments,
     ) -> Result<(envelope::Body, Option<String>), Fail> {
         let choices = core_choices(&c.choices)?;
-        let (conv, _, session) = crate::lock_mutex(&self.conversions)
+        let (conv, page_size, session) = crate::lock_mutex(&self.conversions)
             .get(conn, c.conversion_id)
             .ok_or(crate::UNKNOWN_CONVERSION)?;
-        let (commit, origin) = {
-            let (entry, _) = self.lock_conversion(session, &conv, None);
-            check_rev(&entry, c.layout_rev)?;
-            let origin = entry.origin();
-            if entry.is_untouched_reconversion(&choices) {
-                (None, origin)
-            } else {
-                (Some(entry.commit(&choices).map_err(fail_of)?), origin)
-            }
-        };
+        let ends = AfterRequest::Ends;
+        let (commit, origin) =
+            self.with_conversion(session, &conv, page_size, None, ends, |entry| {
+                check_rev(entry, c.layout_rev)?;
+                let origin = entry.origin();
+                if entry.is_untouched_reconversion(&choices) {
+                    Ok((None, origin))
+                } else {
+                    Ok((Some(entry.commit(&choices).map_err(fail_of)?), origin))
+                }
+            })?;
         crate::lock_mutex(&self.conversions).remove(conn, c.conversion_id);
         let secure = crate::lock_mutex(&self.sessions)
             .get(&session)
@@ -871,15 +888,18 @@ impl crate::Inner {
         let started = Instant::now();
         let first = usize::try_from(r.first).unwrap_or(usize::MAX);
         let count = usize::try_from(r.count).unwrap_or(usize::MAX);
-        let (conv, _, session) = crate::lock_mutex(&self.conversions)
+        let (conv, page_size, session) = crate::lock_mutex(&self.conversions)
             .get(conn, r.conversion_id)
             .ok_or(crate::UNKNOWN_CONVERSION)?;
-        let (mut entry, _) = self.lock_conversion(session, &conv, None);
-        check_rev(&entry, r.layout_rev)?;
-        entry.remove(first, count)?;
+        let goes_on = AfterRequest::GoesOn;
+        let layout = self.with_conversion(session, &conv, page_size, None, goes_on, |entry| {
+            check_rev(entry, r.layout_rev)?;
+            entry.remove(first, count)?;
+            Ok(entry.layout().clone())
+        })?;
         Ok(envelope::Body::SegmentLayout(layout_reply(
             r.conversion_id,
-            entry.layout(),
+            &layout,
             first.saturating_sub(1),
             None,
             crate::micros_u32(started),
@@ -904,15 +924,20 @@ impl crate::Inner {
             .get(conn, r.conversion_id)
             .ok_or(crate::UNKNOWN_CONVERSION)?;
         let before = self.lm_stats();
-        // 区切り直しは LM を待たない（ADR 0006 §3.4）。先読みがロックを持っていれば止める
-        let (mut entry, _) = self.lock_conversion(session, &conv, None);
-        check_rev(&entry, r.layout_rev)?;
-        if segment >= entry.layout().spans.len() {
-            return Err(Fail::bad("segment out of range"));
-        }
-        entry.resize(segment, r.delta, &left, Some(Instant::now()))?;
-        let (candidates, has_next) =
-            entry.segment_page(segment, 0, page_size, &left, Some(Instant::now()))?;
+        // 区切り直しは LM を待たない（ADR 0006 §3.4）。先読みがロックを持っていれば止める。
+        // 動かせずに何も変わらなかったときは、先読みを出し直す
+        let goes_on = AfterRequest::GoesOn;
+        let (layout, (candidates, has_next)) =
+            self.with_conversion(session, &conv, page_size, None, goes_on, |entry| {
+                check_rev(entry, r.layout_rev)?;
+                if segment >= entry.layout().spans.len() {
+                    return Err(Fail::bad("segment out of range"));
+                }
+                entry.resize(segment, r.delta, &left, Some(Instant::now()))?;
+                let page =
+                    entry.segment_page(segment, 0, page_size, &left, Some(Instant::now()))?;
+                Ok((entry.layout().clone(), page))
+            })?;
         let page = pb::SegmentPageReply {
             segment: r.segment,
             page_index: 0,
@@ -923,16 +948,40 @@ impl crate::Inner {
         };
         Ok(envelope::Body::SegmentLayout(layout_reply(
             r.conversion_id,
-            entry.layout(),
+            &layout,
             segment,
             Some(page),
             crate::micros_u32(started),
         )))
     }
 
+    /// 利用者の要求 `f` を、変換のロックの中で行う（先読みの止め方は `lock_conversion`）。先読みを止めたのに、
+    /// 変換がそのまま続くなら（`after` を参照）、ロックを放したあとで先読みを出し直す
+    pub(crate) fn with_conversion<T>(
+        &self,
+        session: SessionKey,
+        conv: &SharedConversion,
+        page_size: usize,
+        wanted: Option<usize>,
+        after: AfterRequest,
+        f: impl FnOnce(&mut SegEntry) -> Result<T, Fail>,
+    ) -> Result<T, Fail> {
+        let (mut entry, preempted) = self.lock_conversion(session, conv, wanted);
+        let rev = entry.layout().rev;
+        let result = f(&mut entry);
+        // 区切りが変わったら、先読みの続きは作らない（`run_lookahead` も版が違えば続けない）
+        let same_layout = entry.layout().rev == rev;
+        drop(entry);
+        let goes_on = after == AfterRequest::GoesOn || result.is_err();
+        if preempted && same_layout && goes_on {
+            self.resume_lookahead(session, conv, page_size, rev);
+        }
+        result
+    }
+
     /// 利用者の要求が止めた先読みの残り（まだ作っていない文節）を、改めて裏で作る（作ってある文節は飛ばされる）。
     /// 変換のロックを放してから呼ぶ
-    pub(crate) fn resume_lookahead(
+    fn resume_lookahead(
         &self,
         session: SessionKey,
         conv: &SharedConversion,
@@ -986,15 +1035,11 @@ impl crate::Inner {
             .ok_or(crate::UNKNOWN_CONVERSION)?;
         let before = self.lm_stats();
         // ほかの文節を作っている先読みは止める。この文節を作っている最中なら待つ（ADR 0006 §3.4）
-        let (mut entry, preempted) = self.lock_conversion(session, &conv, Some(segment));
-        let made = self.requested_page(&mut entry, r.layout_rev, segment, index, page_size, &left);
-        let rev = entry.layout().rev;
-        drop(entry);
-        // 失敗しても、止めた先読みは出し直す
-        if preempted {
-            self.resume_lookahead(session, &conv, page_size, rev);
-        }
-        let (candidates, has_next) = made?;
+        let (goes_on, wanted) = (AfterRequest::GoesOn, Some(segment));
+        let (candidates, has_next) =
+            self.with_conversion(session, &conv, page_size, wanted, goes_on, |entry| {
+                self.requested_page(entry, r.layout_rev, segment, index, page_size, &left)
+            })?;
         Ok(envelope::Body::SegmentPageReply(pb::SegmentPageReply {
             segment: r.segment,
             page_index: r.index,

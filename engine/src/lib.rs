@@ -78,7 +78,9 @@ use crate::convert::candidate_kind;
 use crate::data::{DataWatch, SaveState, emoji_table_valid, load_emoji_reply, postal_table_valid};
 use crate::data_location::{DataLocations, DataStatus, LocationKind, TableChoice};
 use crate::log::{EngineLog, LOG_DIR_NAME, RUN_MARK_FILE_NAME};
-use crate::segments::{LookJob, LookaheadQueue, RealSeam, SegEntry, SegmentSeam, layout_reply};
+use crate::segments::{
+    AfterRequest, LookJob, LookaheadQueue, RealSeam, SegEntry, SegmentSeam, layout_reply,
+};
 use crate::session::Session;
 
 pub use crate::connection::{Connection, ConnectionId};

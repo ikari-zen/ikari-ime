@@ -454,3 +454,125 @@ fn segment_zero_reports_its_own_lm_use_not_the_one_of_the_whole() {
     assert!(run(true), "segment 0 was made with the LM");
     assert!(!run(false), "segment 0 was stopped and made without the LM");
 }
+
+/// 文節 `seg` を作り始めた（塊 0 の）呼び出し
+fn first_chunks(seam: &MockSeam, seg: usize) -> Vec<crate::mock_seam::Call> {
+    chunk_calls(seam, seg)
+        .into_iter()
+        .filter(|c| c.index == 0)
+        .collect()
+}
+
+#[test]
+fn a_resize_that_changes_nothing_resumes_the_stopped_lookahead() {
+    let (e, seam, _mock) = seg_engine();
+    seam.split(READING, &[1, 2]);
+    begin(&e, 1, false);
+    seam.set_delay(SLOW_LM);
+    let r = convert(&e, 1, READING, 0);
+    wait_for_lookahead_on(&seam, 1);
+    seam.set_delay(Duration::ZERO);
+    // 1 文字の文節は縮められない（版は変わらない）
+    let reply = send(&e, resize_body(r.conversion_id, 0, 1, -1, vec![choice(0)]));
+    let envelope::Body::SegmentLayout(layout) = reply else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(layout.layout_rev, 0);
+    wait_until(|| e.inner.lookahead.is_idle(sk(1)));
+    let made = first_chunks(&seam, 2);
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert!(!made[0].without_waiting(), "made by the lookahead");
+}
+
+fn remove_body(conversion_id: u64, layout_rev: u32, first: u32) -> envelope::Body {
+    envelope::Body::RemoveSegments(pb::RemoveSegments {
+        conversion_id,
+        layout_rev,
+        first,
+        count: 1,
+    })
+}
+
+fn commit_segments_body(conversion_id: u64, layout_rev: u32, count: usize) -> envelope::Body {
+    envelope::Body::CommitSegments(pb::CommitSegments {
+        conversion_id,
+        layout_rev,
+        choices: vec![choice(0); count],
+    })
+}
+
+#[test]
+fn a_failed_edit_or_commit_resumes_the_stopped_lookahead() {
+    // 区切り直し: 古い版、範囲外の文節
+    assert_resumed_after(|id| resize_body(id, 7, 0, -1, vec![]), true);
+    assert_resumed_after(|id| resize_body(id, 0, 9, -1, vec![]), true);
+    // 文節の取り除き: 古い版、範囲外の文節
+    assert_resumed_after(|id| remove_body(id, 7, 0), true);
+    assert_resumed_after(|id| remove_body(id, 0, 9), true);
+    // 確定: 古い版、選択の数の違い、範囲外の候補
+    assert_resumed_after(|id| commit_segments_body(id, 7, 2), true);
+    assert_resumed_after(|id| commit_segments_body(id, 0, 1), true);
+    assert_resumed_after(
+        |id| {
+            envelope::Body::Commit(pb::Commit {
+                conversion_id: id,
+                candidate_index: u32::MAX,
+            })
+        },
+        true,
+    );
+}
+
+#[test]
+fn a_finished_edit_or_commit_does_not_resume_the_lookahead() {
+    let bodies: [fn(u64) -> envelope::Body; 3] = [
+        |id| resize_body(id, 0, 0, -1, vec![]),
+        |id| remove_body(id, 0, 0),
+        |id| commit_segments_body(id, 0, 2),
+    ];
+    for body in bodies {
+        let (e, seam, _mock) = seg_engine();
+        seam.set_delay(SLOW_LM);
+        let r = two_segments(&e, &seam);
+        wait_for_lookahead_on(&seam, 1);
+        seam.set_delay(Duration::ZERO);
+        let reply = send(&e, body(r.conversion_id));
+        assert!(!matches!(reply, envelope::Body::Error(_)), "{reply:?}");
+        wait_until(|| e.inner.lookahead.is_idle(sk(1)));
+        assert_eq!(first_chunks(&seam, 1).len(), 1);
+    }
+}
+
+#[test]
+fn going_back_to_a_cached_reading_makes_segment_zero_again() {
+    let (e, seam, _mock) = seg_engine();
+    seam.split(READING, &[2]);
+    seam.set_delay(SLOW_LM);
+    begin(&e, 1, false);
+    prefetch(&e, 1, READING, 0);
+    wait_for_lookahead_on(&seam, 0);
+    seam.set_delay(Duration::ZERO);
+    // 1 文字打って（または消して）戻る。読み全体はキャッシュに残っている
+    prefetch(&e, 1, "ひ", 0);
+    prefetch(&e, 1, READING, 0);
+    wait_until(|| first_chunks(&seam, 0).len() == 2 && e.inner.lookahead.is_idle(sk(1)));
+    let _ = convert(&e, 1, READING, 0);
+    let made = first_chunks(&seam, 0);
+    assert_eq!(made.len(), 2, "Convert uses the remade list: {made:?}");
+    assert!(made.iter().all(|c| !c.without_waiting()));
+    // もう作ってあれば、もう一度来ても作り直さない
+    prefetch(&e, 1, READING, 0);
+    wait_until(|| e.inner.lookahead.is_idle(sk(1)));
+    assert_eq!(first_chunks(&seam, 0).len(), 2);
+}
+
+#[test]
+fn a_cached_one_segment_reading_is_not_looked_ahead() {
+    let (e, seam, _mock) = seg_engine();
+    begin(&e, 1, false);
+    prefetch(&e, 1, READING, 0);
+    wait_until(|| !lock_mutex(&e.inner.cache).any_computing());
+    prefetch(&e, 1, READING, 0);
+    wait_until(|| e.inner.lookahead.is_idle(sk(1)));
+    assert!(seam.calls().is_empty());
+}
