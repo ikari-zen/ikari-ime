@@ -19,6 +19,7 @@ use crate::XtaskError;
 pub(crate) mod fetch;
 pub(crate) mod pack;
 pub(crate) mod stage;
+pub(crate) mod ustar;
 
 /// 契約の段の、未実装の誤りの文
 pub(crate) const NOT_YET: &str = "cargo xtask model: 未実装です（ADR 0089 §17 のレーン C）";
@@ -69,7 +70,7 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             out,
             deny_words,
         })
-        .map(|_| ()),
+        .map(|packed| println!("{}", packed.report())),
         Command::Stage { data, dest, id } => {
             let models = stage::models_for(id.as_deref())?;
             for model in models {

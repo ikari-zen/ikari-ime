@@ -267,7 +267,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     find(haystack, needle, false)
 }
 
-fn find(haystack: &[u8], needle: &[u8], ignore_case: bool) -> bool {
+pub(crate) fn find(haystack: &[u8], needle: &[u8], ignore_case: bool) -> bool {
     let Some(&first) = needle.first() else {
         return true;
     };
