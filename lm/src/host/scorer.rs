@@ -72,6 +72,10 @@ const NO_CAGE_NOTE: &str = "host_no_cage=1";
 /// `Failed { id: 0 }`）と、取り消した要求の遅れた返事だけなので、小さくてよい（計測で決めた値ではない）
 const REPLY_QUEUE_BOUND: usize = 4;
 
+/// 取り消して返事をまだ読んでいない要求の数の上限。健全な子は取り消した要求にも返事をするので、数件を超えて
+/// たまるのは、子が詰まっている印（これを超えたら子を回収する。計測で決めた値ではない）
+const MAX_ABANDONED: usize = 64;
+
 const READER_THREAD_NAME: &str = "ikari-lm-host-read";
 const WRITER_THREAD_NAME: &str = "ikari-lm-host-write";
 /// ログに出すデバイスの要約の上限（バイト）と、通す文字。子から来た文字列をそのままログに書かない（NFR-19）
@@ -789,7 +793,17 @@ impl HostScorer {
         LmError::Inference(format!("lm host: {what}"))
     }
 
+    /// 取り消した要求を、返事を読み捨てる対象に足す。たまりすぎたら、子が詰まっているとして回収する
+    fn abandon(&mut self, id: u64) -> Result<Vec<f32>, LmError> {
+        self.abandoned.insert(id);
+        if self.abandoned.len() > MAX_ABANDONED {
+            return Err(self.fail("stalled"));
+        }
+        Err(LmError::Cancelled)
+    }
+
     fn drop_child(&mut self) {
+        self.abandoned.clear();
         if self.live.take().is_some() {
             self.health.child_id.store(0, Ordering::Release);
         }
@@ -1026,10 +1040,7 @@ impl HostScorer {
             }) if got == id => Err(LmError::Cancelled),
             Ok(_) => Err(self.fail("unexpected reply")),
             // 印が立った。子の返事は待たず、届いたら読み捨てる
-            Err(None) => {
-                self.abandoned.insert(id);
-                Err(LmError::Cancelled)
-            }
+            Err(None) => self.abandon(id),
             Err(Some(e)) => Err(self.fail(e.word())),
         }
     }
@@ -1282,6 +1293,22 @@ mod tests {
             next_id: 0,
             abandoned: HashSet::new(),
         }
+    }
+
+    /// 取り消した要求の返事が読まれないままたまり続けたら、子を回収して失敗に数える
+    #[test]
+    fn too_many_unanswered_cancelled_requests_drop_the_child() {
+        let mut s = idle_scorer(None);
+        for id in 1..=MAX_ABANDONED as u64 {
+            assert_eq!(s.abandon(id), Err(LmError::Cancelled));
+        }
+        assert_eq!(s.health.consecutive_failures(), 0);
+        assert!(matches!(
+            s.abandon(MAX_ABANDONED as u64 + 1),
+            Err(LmError::Inference(_))
+        ));
+        assert_eq!(s.health.consecutive_failures(), 1);
+        assert!(s.abandoned.is_empty());
     }
 
     /// 空の読み・表記は送らず、子の失敗にも数えない
