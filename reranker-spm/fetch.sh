@@ -28,5 +28,8 @@ grep -v '^#' "$here/cpp/sources.tsv" | while IFS="$(printf '\t')" read -r name v
     tar -xzf "$file" -C "$root/src.tmp/$name" --strip-components 1
     echo "$name $version $commit"
 done
+# 展開した source の印: 固定の一覧（コメント以外の行。commit と archive の sha256 を含む）。build.rs と macos/scripts/build.sh が
+# cpp/sources.tsv と照らし、固定を変えたのに古い source のままリンクされるのを止める（VERSION.txt だけでは気づけない）
+grep -v '^#' "$here/cpp/sources.tsv" >"$root/src.tmp/.sources.pin"
 rm -rf "$root/src"
 mv "$root/src.tmp" "$root/src"
