@@ -134,13 +134,22 @@ fn file_matches(path: &Path, f: &ikari_resource::ModelFile) -> bool {
     meta.len() == f.size && sha256_file(path).is_ok_and(|h| h == f.sha256)
 }
 
-/// `path` がシンボリックリンクなら誤り（無いのはよい）
-fn reject_link(path: &Path) -> Result<(), CopyError> {
+/// `path` がリンクかディレクトリでない物なら、それ自体を消す（リンクの先はたどらない。無いのはよい）
+fn drop_unless_real_dir(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => Err(CopyError::Io),
-        Ok(_) => Ok(()),
+        Ok(m) if m.is_dir() => Ok(()),
+        Ok(_) => fs::remove_file(path),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(CopyError::Io),
+        Err(e) => Err(e),
+    }
+}
+
+/// `path` を本物のディレクトリにする（リンクやふつうのファイルは、それ自体を消してから作る。親は本物のディレクトリ）
+fn ensure_real_dir(path: &Path) -> io::Result<()> {
+    drop_unless_real_dir(path)?;
+    match fs::create_dir(path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        other => other,
     }
 }
 
@@ -171,9 +180,20 @@ pub fn prepare(bundle_models: &Path, data: &Path, spec: &ModelSpec) -> Result<Pr
     let files = model_files(spec)?;
     let dst = preset_copy_dir(data, spec);
     let parent = dst.parent().ok_or(CopyError::Io)?.to_path_buf();
-    // 写しの場所と `ikari-models/` は、本物のディレクトリだけを扱う（リンクはたどらない）
-    reject_link(&parent)?;
-    reject_link(&dst)?;
+    // 置き場の途中と写しの場所は、本物のディレクトリだけを扱う。リンクやふつうのファイルは、それ自体を消して作り直す
+    // （リンクの先はたどらない。消せないときだけ誤り）
+    let mut dir = data.to_path_buf();
+    for name in PRESET_COPY_PARENT {
+        dir.push(name);
+        ensure_real_dir(&dir).map_err(|_| CopyError::Io)?;
+    }
+    drop_unless_real_dir(&dst).map_err(|_| CopyError::Io)?;
+    if let Some(cache) = compile_cache_dir(data) {
+        if let Some(owner) = cache.parent() {
+            drop_unless_real_dir(owner).map_err(|_| CopyError::Io)?;
+        }
+        drop_unless_real_dir(&cache).map_err(|_| CopyError::Io)?;
+    }
     let mut prepared = Prepared {
         copied: false,
         cache_cleared: false,
@@ -521,31 +541,49 @@ mod tests {
         assert!(!cache.exists());
     }
 
-    /// 写しの場所や `ikari-models/` がリンクなら、たどらずに失敗する（リンク先に手を付けない）
+    /// 置き場の途中や写しの場所がリンク・ふつうのファイルなら、それ自体を消して作り直し、写しを用意する
+    /// （リンクの先には手を付けない）
     #[cfg(unix)]
     #[test]
-    fn links_in_place_of_the_copy_are_not_followed() {
+    fn links_and_files_in_place_of_the_folders_are_replaced_without_following() {
         use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
         let (spec, bundle, data) = fixture(tmp.path());
         let elsewhere = tmp.path().join("elsewhere");
-        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(elsewhere.join("25C56")).unwrap();
         fs::write(elsewhere.join("keep"), "x").unwrap();
+        let untouched = |what: &str| {
+            assert!(elsewhere.join("keep").exists(), "{what}");
+            assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 2, "{what}");
+        };
         let dst = preset_copy_dir(&data, spec);
         let parent = dst.parent().unwrap().to_path_buf();
+        let caches = parent.parent().unwrap().to_path_buf();
+        let owner = cache(&data).parent().unwrap().to_path_buf();
+        let ok = |what: &str| {
+            assert!(prepare(&bundle, &data, spec).is_ok(), "{what}");
+            assert!(copy_matches(&dst, &model_files(spec).unwrap()), "{what}");
+            untouched(what);
+        };
+        // `Library/Caches` がリンク
+        fs::create_dir_all(caches.parent().unwrap()).unwrap();
+        symlink(&elsewhere, &caches).unwrap();
+        ok("caches");
         // `ikari-models/` がリンク
-        fs::create_dir_all(parent.parent().unwrap()).unwrap();
+        fs::remove_dir_all(&parent).unwrap();
         symlink(&elsewhere, &parent).unwrap();
-        assert_eq!(prepare(&bundle, &data, spec), Err(CopyError::Io));
-        assert!(elsewhere.join("keep").exists());
-        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
-        // 写しの場所がリンク
-        fs::remove_file(&parent).unwrap();
-        fs::create_dir_all(&parent).unwrap();
+        ok("ikari-models");
+        // 写しの場所がリンク、次にふつうのファイル
+        fs::remove_dir_all(&dst).unwrap();
         symlink(&elsewhere, &dst).unwrap();
-        assert_eq!(prepare(&bundle, &data, spec), Err(CopyError::Io));
-        assert!(elsewhere.join("keep").exists());
-        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
+        ok("copy link");
+        fs::remove_dir_all(&dst).unwrap();
+        fs::write(&dst, "x").unwrap();
+        ok("copy file");
+        // コンパイルの結果の持ち主（`Caches/<檻役の ID>`）がリンク
+        symlink(&elsewhere, &owner).unwrap();
+        ok("cache owner");
+        assert!(!fs::symlink_metadata(&owner).is_ok_and(|m| m.file_type().is_symlink()));
     }
 
     #[test]
