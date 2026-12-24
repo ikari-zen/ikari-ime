@@ -161,7 +161,7 @@ fn resize_rejects_bad_requests() {
     assert_eq!(resize(&e, id, 0, 0, -1, vec![]).layout_rev, 1);
 }
 
-fn remove_body(id: u64, rev: u32, first: u32, count: u32) -> envelope::Body {
+pub(super) fn remove_body(id: u64, rev: u32, first: u32, count: u32) -> envelope::Body {
     envelope::Body::RemoveSegments(pb::RemoveSegments {
         conversion_id: id,
         layout_rev: rev,

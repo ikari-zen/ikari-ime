@@ -31,8 +31,8 @@ use windows_sys::Win32::System::JobObjects::{
     TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION,
-    ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetExitCodeProcess, INFINITE,
+    PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
 use super::Launcher;
@@ -67,6 +67,26 @@ fn wide_nul(s: &OsStr) -> io::Result<Vec<u16>> {
     }
     out.push(0);
     Ok(out)
+}
+
+/// 環境ブロック（`名前=値` を NUL で区切り、最後に NUL を 1 つ足す。UTF-16）
+fn environment_block(env: &[(std::ffi::OsString, std::ffi::OsString)]) -> io::Result<Vec<u16>> {
+    let mut block = Vec::new();
+    for (name, value) in env {
+        let mut entry: Vec<u16> = name.encode_wide().collect();
+        entry.push(u16::from(b'='));
+        entry.extend(value.encode_wide());
+        if entry.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "nul in environment",
+            ));
+        }
+        block.extend(entry);
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
 }
 
 /// 候補窓を入れる Job Object。閉じると（捨てると）中の子も終わる。
@@ -163,13 +183,15 @@ impl Launcher for JobLauncher {
             .transpose()?;
         let cwd_ptr = cwd.as_ref().map_or(ptr::null(), |c| c.as_ptr());
 
+        // 環境は明示して渡す（.NET の実行時の設定を引き継がせない）
+        let env_block = environment_block(&super::child_environment(std::env::vars_os()))?;
         // SAFETY: すべて 0 の値は、この構造体として正しい（使う欄はこのあと埋める）
         let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
         startup.cb = size_of::<STARTUPINFOW>() as u32;
         // SAFETY: すべて 0 の値は、この構造体として正しい（成功したら OS が埋める）
         let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: 文字列は NUL で終わり、この呼び出しの間生きている。`command_line` は書き換えてよい配列。
-        // ハンドルは継承させない
+        // ハンドルは継承させない。`env_block` は UTF-16 の環境ブロック（NUL 2 つで終わる）
         check(unsafe {
             CreateProcessW(
                 app.as_ptr(),
@@ -177,8 +199,8 @@ impl Launcher for JobLauncher {
                 ptr::null(),
                 ptr::null(),
                 0,
-                CREATE_SUSPENDED,
-                ptr::null(),
+                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                env_block.as_ptr().cast(),
                 cwd_ptr,
                 &startup,
                 &mut info,

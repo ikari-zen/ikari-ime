@@ -91,7 +91,7 @@ pub const DICT_REQUIRED: &[&str] = &["grammar.bin", "system.dict", "vectors.bin"
 pub const DICT_OPTIONAL: &[&str] = &["emoji.tsv", "postal.tsv", "BUILD_INFO"];
 const DICT_DIR: &str = "dict";
 const MODELS_DIR: &str = "models";
-/// データの場所の直下に置いてよいもの（`NOTICE.txt` と `licenses/` は `docs/dist-notices/` にあれば）
+/// データの場所の直下に置いてよいもの（`NOTICE.txt` と `licenses/` は配布の条件なので必須。下の `bundled_data_problems`）
 const DATA_TOP_DIRS: &[&str] = &[DICT_DIR, MODELS_DIR, "licenses"];
 const DATA_TOP_FILES: &[&str] = &["NOTICE.txt"];
 
@@ -354,6 +354,11 @@ pub fn find_fetch_marks(bytes: &[u8]) -> Vec<&'static str> {
         .collect()
 }
 
+/// 0 バイトでないファイルか（空の表示は表示にならない）
+fn non_empty(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
+}
+
 /// 同梱のデータ（ADR 0080 §3.1、§3.4）
 fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, String> {
     let data = at(app, DATA_REL);
@@ -375,6 +380,27 @@ fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, Str
         if !entries.iter().any(|e| e.rel == rel && e.kind == Kind::File) {
             problems.push(format!("{}: 辞書がありません", at(&data, &rel).display()));
         }
+    }
+    // 表示と許諾文は配布の条件。無いまま配る物が検査を通らないようにする
+    for name in DATA_TOP_FILES {
+        if !entries
+            .iter()
+            .any(|e| e.rel == *name && e.kind == Kind::File && non_empty(&e.path))
+        {
+            problems.push(format!(
+                "{}: 表示（{name}）がない、または空です",
+                at(&data, name).display()
+            ));
+        }
+    }
+    if !entries
+        .iter()
+        .any(|e| e.rel.starts_with("licenses/") && e.kind == Kind::File && non_empty(&e.path))
+    {
+        problems.push(format!(
+            "{}: 許諾文（licenses/ の中身のあるファイル）がありません",
+            at(&data, "licenses").display()
+        ));
     }
     let model = at(&data, &format!("{MODELS_DIR}/{}", pinned.model_file));
     match model.is_file() {

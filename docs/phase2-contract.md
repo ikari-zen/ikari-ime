@@ -130,7 +130,7 @@ ADR 0004 §6.3 の表のとおり。ページ送りは、Space が次の候補�
 ## 5. ブリッジと管理のメッセージ（フェーズ3a。ADR 0005）
 
 ### 5.1 ブリッジ（設定アプリ ⇄ 殻）
-- 輸送: 殻が `~/Library/Application Support/ikari-ime/run/bridge.sock`（`BridgeProtocol.socketRelativePath`）の Unix ドメインソケットで待つ。`run/` は 0700、ソケットは 0600。起動時に古いファイルを消してから作る。同時に受ける接続は1つだけ。
+- 輸送: 殻が `~/Library/Application Support/ikari-ime/run/bridge.sock`（`BridgeProtocol.socketRelativePath`）の Unix ドメインソケットで待つ。`run/` は 0700、ソケットは 0600。起動時に古いファイルを消してから作る。消して作り直すのは、`run/bridge.lock` の鍵（`flock`）を取れた殻だけ（ほかの殻が動いていれば、その終わりを待って引き継ぐ。#768）。同時に受ける接続は1つだけ。
 - 相手の確認: `getsockopt(LOCAL_PEERTOKEN)` の audit token からコードを得て、§2 の `SigningRequirements.settingsApp(mode:)` で確かめる。
 - 枠: 4バイト（ビッグエンディアン）の長さ + `Frame`（`proto/ikari/bridge/v1/bridge.proto`）。1つの枠の上限は 64 MiB（`BridgeLimits.maxFrameBytes`）。長さ0と上限超えは壊れた枠として接続を閉じる。輸送の実装は `macos/Sources/IkariBridge`、照合と中継の判断は `shell-core/src/bridge`。
 - 最初の枠は `BridgeHello`（`bridge_version = 1`、`BridgeProtocol.version`）。合わなければ `VERSION_MISMATCH`。

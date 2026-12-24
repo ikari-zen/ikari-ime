@@ -111,3 +111,7 @@
 - spec NFR-18・NFR-19・NFR-24、[ADR 0034](0034-diagnostic-log.md)、[ADR 0051](0051-crash-exit-record.md)、[ADR 0058](0058-offline-resource-install.md) §6、[ADR 0066](0066-security-premises.md)、[ADR 0067](0067-windows-install-layout-and-launch-chain.md) §5・§6、[ADR 0068](0068-ipc-endpoints.md) §4
 - `windows/tip/src/secure.rs`、`windows/tip/src/com/log.rs`、`core/src/user/util.rs`、`engine/src/diag.rs`、`docs/windows-real-device-check.md` の項目 32
 - 関連する Issue: #271、#274、#275、#369、#398
+
+## 追記（2026-12-25）
+
+- §4: .NET の実行時の設定（`CORECLR_*`、`DOTNET_*`、`COMPlus_*`）は、エンジンが起こす候補窓の子に引き継がせず、診断の口を切る。設定画面は engine-host が起こさないので、この経路では切れない（#766）。

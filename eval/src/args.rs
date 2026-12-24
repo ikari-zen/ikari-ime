@@ -148,6 +148,19 @@ pub(crate) struct ReplayArgs {
     /// 行ごとの結果を TSV で書き出すパス
     #[arg(long)]
     pub(crate) out_cases: Option<PathBuf>,
+    /// 2 文節以上の変換で、Convert の返事からこの時間（ms）のあとに → と Shift+← を送り、所要を測る。
+    /// engine.log を一時ディレクトリに書き、先行計算と文節の先読みの所要も表に足す（#751、#753）
+    #[arg(long)]
+    pub(crate) replay_segment_ops_ms: Option<u64>,
+    /// 送る文節の操作: nav（→ のあと Shift+←）、resize（Shift+← だけ）、commit（Enter だけ。学習は一時ディレクトリの中）、
+    /// pages（文節 1 以降の 1 ページ目を順に開く。`--out-cases` の候補の順の比較用）
+    #[arg(long, default_value = "nav", value_parser = parse_seg_op)]
+    pub(crate) replay_segment_op: ikari_eval::replay::SegOpKind,
+}
+
+fn parse_seg_op(value: &str) -> Result<ikari_eval::replay::SegOpKind, String> {
+    ikari_eval::replay::SegOpKind::parse(value)
+        .ok_or_else(|| "expected nav, resize, commit or pages".to_owned())
 }
 
 #[derive(clap::Args, Debug)]

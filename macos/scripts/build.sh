@@ -95,6 +95,7 @@ STAGE_DATA="${DATA_DIR:-$MODELS_DATA}"
 
 [[ "$DISTRIBUTION" -eq 0 || "$SIGNING" == adhoc ]] || die "--distribution は --signing adhoc と一緒に使います（配布物は未署名。team の署名は開発用）"
 [[ "$DISTRIBUTION" -eq 0 || "$ALLOW_STUB" -eq 0 ]] || die "--distribution は --allow-stub と一緒に使えません（配布物に FFI なしのスタブを入れない）"
+[[ "$DISTRIBUTION" -eq 0 || "$CONFIG" == release ]] || die "--distribution は --debug と一緒に使えません（開発用のコードが入る。#768）"
 # 配る物は辞書とモデルを同梱する（ADR 0080 §0。0.1.0 から同梱）。データなしの束を配らない
 [[ "$DISTRIBUTION" -eq 0 || -n "$DATA_DIR" ]] || die "--distribution は --data-dir が要ります（配る物は辞書とモデルを同梱する。ADR 0080 §0）"
 OUT="$(bundle_out_dir)"
@@ -107,6 +108,9 @@ OUT="$OUT$EDITION_SUFFIX"
 # エンジンの許可リストに Smoke を含めるか（配布用は含めない）
 SHELL_REQ_TARGET=shell
 [[ "$DISTRIBUTION" -eq 0 ]] || SHELL_REQ_TARGET=shell-distribution
+# 配布用は C++（SentencePiece）を共有の置き場で作らず、この作業コピーの target の中で作り直す
+# （共有の成果物を混ぜない。再現できるビルド。ADR 0069 §4.1）
+[[ "$DISTRIBUTION" -eq 0 ]] || export IKARI_SPM_SHARED_BUILD=0
 APP="$OUT/$APP_NAME"
 XPC="$APP/Contents/XPCServices/IkariEngine.xpc"
 # 檻役（ADR 0077）。LM の子を起動して回収するだけの XPC サービス（App Sandbox だけ。子はこの Sandbox を引き継ぐ）
@@ -664,10 +668,21 @@ verify_bundled_data() {
   echo "bundled data: sealed by the engine signature, $(wc -l <"$BUNDLED_DATA_LIST" | tr -d ' ') files match the staged sha256, model matches the pinned sha256"
 }
 
+# 配布用: 開発用の偽の殻（`#if DEBUG`）が実行ファイルに無いこと（#768）。短い文字列は strings に出ないので、シンボルの型名で見る。
+# シンボルを読めない（strip されたなど）ときに素通りしないよう、必ずある型名（SocketConnector）も確かめる
+verify_no_dev_code() {
+  local symbols
+  symbols="$(nm "$1")" || die "$1 のシンボルを読めません"
+  [[ "$symbols" == *SocketConnector* ]] || die "$1 のシンボルに型名がありません（開発用のコードの有無を確かめられない）"
+  [[ "$symbols" != *FakeShell* && "$symbols" != *FakeBridgeConnector* ]] || die "配布用の設定アプリに開発用の偽の殻があります"
+  echo "settings app: no development-only code"
+}
+
 # 設定アプリ（ADR 0005 §6.2、§10.1「署名」）: Hardened Runtime、Sandbox なし、network の権限なし（NFR-17）、
 # 殻の署名要件（SigningRequirements.settingsApp）を満たす、外側の署名に封印されている
 verify_settings_app() {
   codesign --verify --deep --strict --verbose=2 "$SETTINGS"
+  [[ "$DISTRIBUTION" -eq 0 ]] || verify_no_dev_code "$SETTINGS/Contents/MacOS/IkariSettings"
 
   local info identifier
   info="$(codesign -dv "$SETTINGS" 2>&1)"

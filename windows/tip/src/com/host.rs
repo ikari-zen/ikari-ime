@@ -1,6 +1,6 @@
 //! `Shell` を作る（設定と資源の場所、トランスポート、時計）。
 //!
-//! - 設定: `%LOCALAPPDATA%\ikari-ime\settings.tsv`（開発用の口の feature があるビルドは、環境変数で指定した場所）。`core::user::UserDir` と同じ決め方を、
+//! - 設定: `<LocalAppData>\ikari-ime\settings.tsv`（開発用の口の feature があるビルドは、環境変数で指定した場所）。`core::user::UserDir` と同じ決め方を、
 //!   DLL に `ikari-core`（辞書など）を入れないために、ここで繰り返す。場所が決められなければ空の設定（既定値）で動く。
 //! - 資源（キー割り当ての表など）: DLL と同じ場所の `resources`（`deploy::resources_dir`）。DLL は版ごとのフォルダ
 //!   `<インストール先>\tip\<版>\` に置くので、資源も版ごとに分かれる（ADR 0063 §3 の 1）。
@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ikari_shell_core::{SettingsSource, Shell, ShellConfig, SystemClock};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
 use super::connector::PipeConnector;
 use super::{dll, log, process_facts};
@@ -20,10 +22,9 @@ use crate::deploy;
 use crate::latency::{self, Meter};
 use crate::transport::{DownSink, PipeTransport};
 
-/// `core::user::dir` の `USER_DIR_ENV`・`LOCAL_APPDATA_ENV`・`APP_DIR_NAME` と同じ値
+/// `core::user::dir` の `USER_DIR_ENV`・`APP_DIR_NAME` と同じ値
 #[cfg(feature = "dev-knobs")]
 const USER_DIR_ENV: &str = "IKARI_USER_DIR";
-const LOCAL_APPDATA_ENV: &str = "LOCALAPPDATA";
 const APP_DIR_NAME: &str = "ikari-ime";
 /// `engine::SETTINGS_FILE_NAME` と同じ値
 const SETTINGS_FILE_NAME: &str = "settings.tsv";
@@ -32,6 +33,7 @@ pub(super) const MAX_LONG_PATH: usize = 32_768;
 /// 最初に読むパスのバッファ
 pub(super) const INITIAL_PATH_LEN: usize = 260;
 
+#[cfg(feature = "dev-knobs")]
 fn env_dir(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
@@ -44,7 +46,21 @@ pub fn user_dir() -> Option<PathBuf> {
     if let Some(dir) = env_dir(USER_DIR_ENV) {
         return Some(dir);
     }
-    env_dir(LOCAL_APPDATA_ENV).map(|local| local.join(APP_DIR_NAME))
+    // 環境変数（`LOCALAPPDATA`）は読まず、OS の既知のフォルダから取る。ローカルの絶対パスでなければ使わない
+    local_app_data()
+        .filter(|local| deploy::is_local_absolute_dir(local))
+        .map(|local| local.join(APP_DIR_NAME))
+}
+
+/// `SHGetKnownFolderPath(FOLDERID_LocalAppData)`
+fn local_app_data() -> Option<PathBuf> {
+    // SAFETY: 成功すると OS が確保した NUL 終端の文字列が返る。読んでから CoTaskMemFree で解放する
+    unsafe {
+        let raw = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None).ok()?;
+        let path = PathBuf::from(OsString::from_wide(raw.as_wide()));
+        CoTaskMemFree(Some(raw.as_ptr() as *const _));
+        Some(path)
+    }
 }
 
 /// `module` の実行ファイルのパス（`None` は今のプロセスの exe）。

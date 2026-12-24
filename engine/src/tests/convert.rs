@@ -402,6 +402,19 @@ fn convert_log_has_gap_and_confident_without_text() {
 }
 
 #[test]
+fn secure_convert_log_has_no_reading_derived_numbers() {
+    let (e, dir) = logged_engine(0, test_budget(), "log-secure-nums");
+    begin(&e, 1, true);
+    send(&e, convert_req(1, READING, 1, 0));
+    let line = last_convert_line(&e, &dir);
+    for key in ["gap=", "confident=", "segments=", "rlen="] {
+        assert!(!line.contains(key), "{line}");
+    }
+    assert!(line.contains("qlen="), "{line}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn convert_log_has_rlen_and_qlen_as_numbers_only() {
     let (e, dir) = logged_engine(0, test_budget(), "log-rlen");
     begin(&e, 1, false);
