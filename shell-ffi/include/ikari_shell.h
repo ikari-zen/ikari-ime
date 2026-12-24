@@ -175,8 +175,9 @@ typedef struct {
     uint8_t has_total;
 } IkariSettingsFetchStatus;
 
-// 取得を始める。IKARI_SHELL_OK なら *out に値を書く。失敗（IKARI_SHELL_ERR_FAILED）は *msg に文を書く。
-// out が NULL なら IKARI_SHELL_ERR_NULL、引数が使えなければ IKARI_SHELL_ERR_ARG。
+// 取得を始める。macOS の製品はモデルの取得を持たない（ADR 0089 §0 の 14。モデルは同梱）ので、どの kind も
+// IKARI_SHELL_ERR_ARG を返し、*out は書かない（out が NULL なら IKARI_SHELL_ERR_NULL）。口の形は Windows と同じに残す。
+// 版の確認は ikari_settings_version_check_start。
 int32_t ikari_settings_fetch_start(int32_t kind,
     const uint8_t *a, size_t a_len, const uint8_t *format, size_t format_len,
     const uint8_t *sha256, size_t sha256_len, const uint8_t *name, size_t name_len,

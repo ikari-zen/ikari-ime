@@ -282,7 +282,12 @@ impl Engine {
 
         let lock = EngineLock::acquire(&data_dir).map_err(|e| EngineError::Open(e.to_string()))?;
         // inbox のモデルの束を取り込む（D-4 の条件 1。モデルのハンドルを開く前に、ここ 1 か所で）
-        let imported = model_import::import_models(&data_dir, &model_select::format_words());
+        // 製品の LM は 1 つなので、macOS の製品は取り込まない（ADR 0089 §0 の 14。Windows と開発用は取り込む）
+        let imported = if settings::reads_lm_model() {
+            model_import::import_models(&data_dir, &model_select::format_words())
+        } else {
+            Vec::new()
+        };
         // 別プロセスの子があれば、このビルドに llama.cpp が無くても LM を使える
         let lm_host = lm_host.resolve();
         // どのモデルを、どの檻の段で読むか（ADR 0060 §7、ADR 0072 §12.8 の 1。`model_select`）。

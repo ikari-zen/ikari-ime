@@ -214,19 +214,49 @@ pub fn parse(text: &str) -> Settings {
     settings
 }
 
+/// この実行物が `lm.model`（モデルの自由指定とプリセットの ID）と、モデルの取り込み（`inbox/`）を読むか
+/// （ADR 0089 §0 の 14）。製品の LM は 1 つなので、macOS の製品は読まない。段 2 つきで自由指定を出す OS
+/// （Windows。`USER_MODELS_OFFERED`）、開発用の feature `lm-zenz`、開発用のビルド（`dev-knobs`）、テストは読む
+pub const fn reads_lm_model() -> bool {
+    reads_lm_model_with(
+        ikari_resource::platform::USER_MODELS_OFFERED,
+        cfg!(any(test, feature = "lm-zenz", feature = "dev-knobs")),
+    )
+}
+
+const fn reads_lm_model_with(user_models_offered: bool, development: bool) -> bool {
+    user_models_offered || development
+}
+
 /// 読めなければ既定値。
 pub fn load(data_dir: &Path) -> Settings {
     ikari_textfile::read_to_string_limited(
         data_dir.join(SETTINGS_FILE_NAME),
         ikari_textfile::MAX_SETTINGS_FILE_BYTES,
     )
-    .map(|text| parse(&text))
+    .map(|text| {
+        let mut settings = parse(&text);
+        if !reads_lm_model() {
+            settings.lm_model = None;
+        }
+        settings
+    })
     .unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 製品（自由指定を出さない OS で、開発用でもない）は `lm.model` を読まない。ほかは読む（ADR 0089 §0 の 14）
+    #[test]
+    fn the_product_does_not_read_lm_model_but_windows_and_development_do() {
+        assert!(!reads_lm_model_with(false, false));
+        assert!(reads_lm_model_with(true, false));
+        assert!(reads_lm_model_with(false, true));
+        // このテストのビルドは開発用に当たる
+        assert!(reads_lm_model());
+    }
 
     #[test]
     fn reads_the_engine_keys() {

@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use ikari_shell_core::settings::fetch::text::{fetch_error, fetch_snapshot};
 use ikari_shell_core::settings::fetch::{FetchRequest, FetchTask, Launcher, Snapshot};
 
-use super::{IKARI_SETTINGS_FETCH_PRESET, IKARI_SETTINGS_FETCH_URL, IkariSettingsFetchStatus};
+use super::IkariSettingsFetchStatus;
 use crate::IkariShellBuf;
 use crate::fetch_launcher::ProductLauncher;
 use crate::shell::{
@@ -24,20 +24,6 @@ fn guarded(f: impl FnOnce() -> i32) -> i32 {
 }
 
 /// # Safety
-/// `ptr` は null（`len` は 0）か、`len` バイトを読めること。
-unsafe fn read_str<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
-    if ptr.is_null() {
-        return (len == 0).then_some("");
-    }
-    // SAFETY: 呼び出しの約束
-    std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) }).ok()
-}
-
-fn non_empty(s: &str) -> Option<String> {
-    (!s.is_empty()).then(|| s.to_owned())
-}
-
-/// # Safety
 /// `msg` は null か、書き込める `IkariShellBuf` を指すこと。
 unsafe fn write_msg(msg: *mut IkariShellBuf, text: &str) {
     if !msg.is_null() {
@@ -46,53 +32,32 @@ unsafe fn write_msg(msg: *mut IkariShellBuf, text: &str) {
     }
 }
 
-/// 取得を始める。成功したら `*out` に値を書く（`ikari_settings_fetch_free` で必ず解放する）。
-/// 失敗（`ERR_ARG`: 引数が使えない、`ERR_FAILED`: 起こせない）は `msg` に文を書く。
+/// 取得を始める。**macOS の製品は、モデルの取得（表のモデル、自由指定の URL）を持たない**（ADR 0089 §0 の 14。モデルは
+/// 同梱）ので、どの `kind` も引数が使えない（`IKARI_SHELL_ERR_ARG`）と同じに断り、子を起こさず `*out` も書かない。
+/// 残るのは版の確認（[`ikari_settings_version_check_start`]）だけ。口の名前と引数は、Windows と同じ形のまま残す
+/// （取得の核 `FetchTask` と `FetchRequest::Preset`・`Url` は Windows が使うので `shell-core` に残す）。
 ///
 /// # Safety
-/// 文字列は null（長さ 0）か読める UTF-8。`out` は書き込める。`msg` は null か書き込める。
+/// `out` は null か書き込める（文字列の引数は読まない）。
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn ikari_settings_fetch_start(
-    kind: i32,
-    a: *const u8,
-    a_len: usize,
-    format: *const u8,
-    format_len: usize,
-    sha256: *const u8,
-    sha256_len: usize,
-    name: *const u8,
-    name_len: usize,
+    _kind: i32,
+    _a: *const u8,
+    _a_len: usize,
+    _format: *const u8,
+    _format_len: usize,
+    _sha256: *const u8,
+    _sha256_len: usize,
+    _name: *const u8,
+    _name_len: usize,
     out: *mut *mut IkariSettingsFetch,
-    msg: *mut IkariShellBuf,
+    _msg: *mut IkariShellBuf,
 ) -> i32 {
     if out.is_null() {
         return IKARI_SHELL_ERR_NULL;
     }
-    // SAFETY: 呼び出しの約束
-    let strings = unsafe {
-        (
-            read_str(a, a_len),
-            read_str(format, format_len),
-            read_str(sha256, sha256_len),
-            read_str(name, name_len),
-        )
-    };
-    let (Some(a), Some(format), Some(sha256), Some(name)) = strings else {
-        return IKARI_SHELL_ERR_ARG;
-    };
-    let request = match kind {
-        IKARI_SETTINGS_FETCH_PRESET if !a.is_empty() => FetchRequest::Preset { id: a.to_owned() },
-        IKARI_SETTINGS_FETCH_URL if !a.is_empty() && !format.is_empty() => FetchRequest::Url {
-            url: a.to_owned(),
-            format: format.to_owned(),
-            sha256: non_empty(sha256),
-            name: non_empty(name),
-        },
-        _ => return IKARI_SHELL_ERR_ARG,
-    };
-    // SAFETY: 呼び出しの約束（`out` は null でなく書き込める。`msg` は null か書き込める）
-    unsafe { start_and_write(&ProductLauncher, &request, out, msg) }
+    IKARI_SHELL_ERR_ARG
 }
 
 /// 起こして、成功なら `*out` に値を、失敗なら `msg` に文を書く
@@ -252,6 +217,7 @@ mod tests {
     use ikari_shell_core::settings::fetch::text::FetchErrorCode;
     use ikari_shell_core::settings::fetch::{Phase, Running};
 
+    use super::super::{IKARI_SETTINGS_FETCH_PRESET, IKARI_SETTINGS_FETCH_URL};
     use super::*;
     #[cfg(unix)]
     use crate::fetch_launcher::spawn_running;
@@ -400,31 +366,35 @@ mod tests {
         }
     }
 
+    /// macOS の製品は、モデルの取得を持たない（ADR 0089 §0 の 14）。どの kind も、子を起こさず `ERR_ARG`
     #[test]
-    fn launch_failure_reports_the_tool_text_without_a_handle() {
-        // テストの exe は束の中にないので、製品の起こし方は起こせない
-        let mut out = ptr::null_mut();
-        let mut msg = IkariShellBuf::EMPTY;
-        let a = "zenz-small";
-        // SAFETY: 文字列は生きていて、`out` と `msg` は書き込める
-        let code = unsafe {
-            ikari_settings_fetch_start(
-                IKARI_SETTINGS_FETCH_PRESET,
-                a.as_ptr(),
-                a.len(),
-                ptr::null(),
-                0,
-                ptr::null(),
-                0,
-                ptr::null(),
-                0,
-                &mut out,
-                &mut msg,
-            )
-        };
-        assert_eq!(code, IKARI_SHELL_ERR_FAILED);
-        assert!(out.is_null());
-        assert_eq!(take_text(msg), fetch_error(FetchErrorCode::Tool));
+    fn the_product_does_not_fetch_models() {
+        for (kind, a) in [
+            (IKARI_SETTINGS_FETCH_PRESET, "zenz-small"),
+            (IKARI_SETTINGS_FETCH_URL, "https://example.com/x.gguf"),
+        ] {
+            let mut out = ptr::null_mut();
+            let mut msg = IkariShellBuf::EMPTY;
+            // SAFETY: 文字列は生きていて、`out` と `msg` は書き込める
+            let code = unsafe {
+                ikari_settings_fetch_start(
+                    kind,
+                    a.as_ptr(),
+                    a.len(),
+                    b"zenz-v3".as_ptr(),
+                    7,
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    0,
+                    &mut out,
+                    &mut msg,
+                )
+            };
+            assert_eq!(code, IKARI_SHELL_ERR_ARG, "{kind}");
+            assert!(out.is_null());
+            assert!(msg.ptr.is_null() || msg.len == 0);
+        }
     }
 
     #[test]
