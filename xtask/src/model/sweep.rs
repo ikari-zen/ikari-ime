@@ -46,6 +46,10 @@ const MANIFEST_FILE: &str = "manifest.txt";
 /// manifest の、比べない（参考だけの）キーの接頭辞
 const INFO_PREFIX: &str = "info.";
 const SET_KEY_PREFIX: &str = "set.";
+/// 辞書ディレクトリの、BUILD_INFO に入らない表（変換の結果に効く）
+const DICT_EXTRA_FILES: [&str; 2] = ["postal.tsv", "emoji.tsv"];
+const DICT_FILE_ABSENT: &str = "absent";
+const LOCK_FILE: &str = ".sweep.lock";
 const SUMMARY_HEADER: &str = "config\tset\tn\ttop1\tdev_n\tdev_top1\ttest_n\ttest_top1";
 /// `--out-cases` の列（id kind context reading expected top1 rank cold_ms warm_p99_ms tags split）の位置
 const COL_ID: usize = 0;
@@ -98,7 +102,7 @@ pub struct Args {
     #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_PROBE_FILE)]
     probe_file: Option<PathBuf>,
     /// 1 セットの上限の秒数。超えたら `ikari-eval` を止めて、失敗に数える
-    #[arg(long, default_value = DEFAULT_SET_TIMEOUT_SECS)]
+    #[arg(long, default_value = DEFAULT_SET_TIMEOUT_SECS, value_parser = clap::value_parser!(u64).range(1..))]
     set_timeout_secs: u64,
     /// 測らず、あるぶんの結果から表だけ作り直す（manifest がない古い出力でも読める）
     #[arg(long)]
@@ -139,7 +143,7 @@ fn parse_configs(text: &str) -> Result<Vec<Config>, XtaskError> {
                     let v = value
                         .parse::<f64>()
                         .ok()
-                        .filter(|v| v.is_finite() && *v >= 0.0);
+                        .filter(|v| v.is_finite() && *v >= 0.0 && !v.is_sign_negative());
                     let v = v.ok_or_else(|| {
                         XtaskError(format!("alpha は 0 以上の数でなければなりません: {pair}"))
                     })?;
@@ -206,6 +210,22 @@ fn tally(cases_tsv: &str) -> Tally {
         }
     }
     t
+}
+
+/// LM が働いていない結果の理由（LM の呼び出しが 0、または全部時間切れ）。働いていれば None
+fn lm_not_working(stats: Option<(u64, u64)>) -> Option<String> {
+    match stats {
+        None | Some((0, _)) => Some("LM の呼び出しが 0 件".to_owned()),
+        Some((calls, timeouts)) if timeouts >= calls => {
+            Some(format!("{calls} 件の呼び出しが全部時間切れ"))
+        }
+        Some(_) => None,
+    }
+}
+
+fn with_ext(base: &Path, ext: &str) -> PathBuf {
+    // 名前に小数点を含む（a2.0_t6000）ので、`with_extension` ではなく後ろに足す
+    PathBuf::from(format!("{}.{ext}", base.display()))
 }
 
 /// `ikari-eval` の標準出力の「- LM: 呼び出し 147 / 時間切れ 0 (0.0%) / …」から（呼び出し, 時間切れ）
@@ -612,8 +632,20 @@ fn manifest_conflicts(old: &Manifest, new: &Manifest) -> Vec<String> {
 fn hash_tree(dir: &Path) -> std::io::Result<String> {
     fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
         for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.is_dir() {
+            let entry = entry?;
+            // ドットで始まるファイル（.DS_Store など）は、OS が足すので指紋に入れない
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let file_type = entry.file_type()?;
+            if file_type.is_symlink() {
+                return Err(std::io::Error::other(format!(
+                    "シンボリックリンクは指紋にできません: {}",
+                    path.display()
+                )));
+            }
+            if file_type.is_dir() {
                 walk(&path, base, out)?;
             } else {
                 let rel = path.strip_prefix(base).unwrap_or(&path);
@@ -632,15 +664,32 @@ fn hash_tree(dir: &Path) -> std::io::Result<String> {
     Ok(sha256_hex(digest.as_bytes()))
 }
 
-/// 作業ツリーの git の版（未コミットの変更があれば、その差分の指紋も付ける）
+/// 変換の結果に効く場所（git の pathspec）。ソース、Cargo の設定、reranker-spm の実装。文書（*.md）の変更では変わらない
+const GIT_PATHSPEC: [&str; 5] = [
+    "*.rs",
+    "*Cargo.toml",
+    "Cargo.lock",
+    "reranker-spm",
+    ":(exclude)*.md",
+];
+
+/// 変換に効く場所の git の版: その場所を最後に変えたコミットと、未コミットの差分の指紋。
+/// 文書だけのコミットでは変わらない（再開が止まらない）。
 fn git_version(root: &Path) -> String {
-    let head = capture(git(root).args(["rev-parse", "HEAD"]))
-        .map_or_else(|| "unknown".to_owned(), |s| s.trim().to_owned());
-    let diff = capture(git(root).args(["diff", "HEAD"])).unwrap_or_default();
+    let last = capture(
+        git(root)
+            .args(["log", "-1", "--format=%H", "--"])
+            .args(GIT_PATHSPEC),
+    )
+    .map(|s| s.trim().to_owned())
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| "unknown".to_owned());
+    let diff =
+        capture(git(root).args(["diff", "HEAD", "--"]).args(GIT_PATHSPEC)).unwrap_or_default();
     if diff.is_empty() {
-        head
+        last
     } else {
-        format!("{head}+{}", &sha256_hex(diff.as_bytes())[..16])
+        format!("{last}+{}", &sha256_hex(diff.as_bytes())[..16])
     }
 }
 
@@ -650,6 +699,7 @@ struct Conditions<'a> {
     dict: &'a Path,
     compute: &'a str,
     sets: &'a [String],
+    probes: Option<&'a [Probe]>,
 }
 
 fn build_manifest(c: &Conditions<'_>) -> Result<Manifest, XtaskError> {
@@ -671,6 +721,22 @@ fn build_manifest(c: &Conditions<'_>) -> Result<Manifest, XtaskError> {
         "dict_build_info_sha256".into(),
         sha256_file(&build_info).map_err(|e| io("辞書の BUILD_INFO ", &build_info, e))?,
     );
+    // BUILD_INFO に入らない表（住所・絵文字）も、変換の結果に効く
+    for file in DICT_EXTRA_FILES {
+        let path = c.dict.join(file);
+        let digest = if path.exists() {
+            sha256_file(&path).map_err(|e| io("辞書の表を", &path, e))?
+        } else {
+            DICT_FILE_ABSENT.to_owned()
+        };
+        m.insert(format!("dict_{file}_sha256"), digest);
+    }
+    if let Some(probes) = c.probes {
+        m.insert(
+            "probes_sha256".into(),
+            sha256_hex(probe_set(probes).as_bytes()),
+        );
+    }
     m.insert("compute".into(), c.compute.to_owned());
     m.insert("lm_budget_ms".into(), LM_BUDGET_MS.to_owned());
     m.insert("lm_deadline_ms".into(), LM_DEADLINE_MS.to_owned());
@@ -864,7 +930,7 @@ impl Runner<'_> {
         base: &Path,
     ) -> Result<bool, XtaskError> {
         // 構成の名前は小数点を含む（a2.0_t6000）ので、`with_extension` ではなく後ろに足す
-        let ext = |e: &str| PathBuf::from(format!("{}.{e}", base.display()));
+        let ext = |e: &str| with_ext(base, e);
         for e in ["tsv", DONE_EXT, "md", "err"] {
             let _ = fs::remove_file(ext(e));
         }
@@ -881,14 +947,27 @@ impl Runner<'_> {
         let outcome = run_with_timeout(&mut command, self.timeout)
             .map_err(|e| XtaskError(format!("ikari-eval を起動できません: {e}")))?;
         let produced = fs::metadata(ext("tsv")).is_ok_and(|m| m.len() > 0);
-        if is_ok(&outcome) && produced {
+        let problem = if !(is_ok(&outcome) && produced) {
+            Some(format!(
+                "{label}: {}。{} を見てください",
+                describe(&outcome),
+                ext("err").display()
+            ))
+        } else if conf_path.is_some() {
+            // LM が働いていない結果（呼び出し 0、全部時間切れ）は、LM なしと同じ数になる。成功に数えない
+            let md = fs::read_to_string(ext("md")).unwrap_or_default();
+            lm_not_working(parse_lm_line(&md)).map(|why| {
+                format!(
+                    "{label}: LM が働いていません（{why}）。{} を見てください",
+                    ext("md").display()
+                )
+            })
+        } else {
+            None
+        };
+        let Some(reason) = problem else {
             return Ok(true);
-        }
-        let reason = format!(
-            "{label}: {}。{} を見てください",
-            describe(&outcome),
-            ext("err").display()
-        );
+        };
         eprintln!("warning: {reason}");
         if conf_path.is_some() && self.lm_successes == 0 {
             return Err(XtaskError(format!(
@@ -914,7 +993,7 @@ impl Runner<'_> {
         };
         for set in sets {
             let base = dir.join(set);
-            if base.with_extension(DONE_EXT).exists() {
+            if with_ext(&base, DONE_EXT).exists() {
                 continue;
             }
             println!("==> {name} {set}");
@@ -925,7 +1004,7 @@ impl Runner<'_> {
                 conf_path.as_deref(),
                 &base,
             )? {
-                write_file(&base.with_extension(DONE_EXT), "")?;
+                write_file(&with_ext(&base, DONE_EXT), "")?;
                 if config.is_some() {
                     self.lm_successes += 1;
                 }
@@ -957,14 +1036,50 @@ impl Runner<'_> {
             Some(c) => Some(self.write_conf(name, c)?),
             None => None,
         };
+        let base = dir.join(name);
+        if with_ext(&base, DONE_EXT).exists() {
+            return Ok(());
+        }
         println!("==> probe {name}");
-        self.measure(
+        if self.measure(
             &format!("probe {name}"),
             &set_path,
             conf_path.as_deref(),
-            &dir.join(name),
-        )?;
+            &base,
+        )? {
+            write_file(&with_ext(&base, DONE_EXT), "")?;
+        }
         Ok(())
+    }
+}
+
+/// `--out` の排他。同じ場所を 2 つの実行が同時に測らないための印（終わると消える）
+struct LockGuard(PathBuf);
+
+impl LockGuard {
+    fn acquire(out: &Path) -> Result<Self, XtaskError> {
+        let path = out.join(LOCK_FILE);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                use std::io::Write;
+                let _ = writeln!(file, "{}", std::process::id());
+                Ok(Self(path))
+            }
+            Err(e) => Err(XtaskError(format!(
+                "{} を使っている実行があります（{e}）。ほかに動いていなければ、このファイルを消してください",
+                path.display()
+            ))),
+        }
+    }
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -980,11 +1095,7 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
     let out = absolute(&args.out)?;
     let probes = match &args.probe_file {
         Some(path) => {
-            let path = if path.is_absolute() {
-                path.clone()
-            } else {
-                root.join(path)
-            };
+            let path = absolute(path)?;
             let text = fs::read_to_string(&path)
                 .map_err(|e| XtaskError(format!("{} を読めません: {e}", path.display())))?;
             Some(parse_probes(&text)?)
@@ -1009,6 +1120,7 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
         };
         let sets = list_sets(&root.join(SETS_DIR), &args.sets, args.skip_carry)?;
         create_dir(&out)?;
+        let _lock = LockGuard::acquire(&out)?;
         build(&root, "ikari-eval")?;
 
         // 条件を書く。前回と違えば止める（古い結果が混ざらないように）
@@ -1018,6 +1130,7 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             dict: &dict,
             compute: &args.compute,
             sets: &sets,
+            probes: probes.as_deref(),
         })?;
         let manifest_path = out.join(MANIFEST_FILE);
         let mut merged = manifest.clone();
@@ -1045,7 +1158,11 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
                 }
             }
         }
-        write_file(&manifest_path, &render_manifest(&merged))?;
+        // 途中で止まっても壊れた manifest が残らないよう、一時ファイル経由で置き換える
+        let tmp = out.join(format!(".{MANIFEST_FILE}.tmp"));
+        write_file(&tmp, &render_manifest(&merged))?;
+        fs::rename(&tmp, &manifest_path)
+            .map_err(|e| XtaskError(format!("{} を置けません: {e}", manifest_path.display())))?;
 
         let targets = target_dir(&root).join("release");
         let res_dir = out.join("res");
@@ -1100,7 +1217,11 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
         let mut ranks = BTreeMap::new();
         for name in &order {
             let Ok(text) = fs::read_to_string(out.join("probe").join(format!("{name}.tsv"))) else {
-                if !args.report_only {
+                // 測定の失敗はすでに数えてある（二重に数えない）
+                let counted = failures
+                    .iter()
+                    .any(|f| f.starts_with(&format!("probe {name}")));
+                if !args.report_only && !counted {
                     failures.push(format!("probe {name}: 結果がありません"));
                 }
                 continue;
@@ -1420,6 +1541,52 @@ mod tests {
         assert_eq!(
             PathBuf::from(format!("{}.{}", base.display(), "tsv")),
             Path::new("/x/probe/a2.0_t6000.tsv")
+        );
+    }
+
+    #[test]
+    fn lm_not_working_is_detected() {
+        assert!(lm_not_working(None).is_some());
+        assert!(lm_not_working(Some((0, 0))).is_some());
+        assert!(lm_not_working(Some((10, 10))).is_some());
+        assert!(lm_not_working(Some((10, 9))).is_none());
+        assert!(lm_not_working(Some((147, 0))).is_none());
+    }
+
+    #[test]
+    fn configs_reject_negative_zero() {
+        assert!(parse_configs("a=-0.0,t=1").is_err());
+        assert!(parse_configs("a=0,t=1").is_ok());
+    }
+
+    #[test]
+    fn hash_tree_skips_dotfiles_and_rejects_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("f"), "x").unwrap();
+        let before = hash_tree(dir.path()).unwrap();
+        fs::write(dir.path().join(".DS_Store"), "junk").unwrap();
+        assert_eq!(hash_tree(dir.path()).unwrap(), before);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("f", dir.path().join("link")).unwrap();
+            assert!(hash_tree(dir.path()).is_err());
+        }
+    }
+
+    #[test]
+    fn lock_is_exclusive_and_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = LockGuard::acquire(dir.path()).unwrap();
+        assert!(LockGuard::acquire(dir.path()).is_err());
+        drop(first);
+        assert!(LockGuard::acquire(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn with_ext_keeps_dots() {
+        assert_eq!(
+            with_ext(Path::new("/x/a2.0_t6000"), "done"),
+            Path::new("/x/a2.0_t6000.done")
         );
     }
 
