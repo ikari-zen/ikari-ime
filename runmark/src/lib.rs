@@ -166,6 +166,12 @@ impl Drop for RunMark {
 
 /// 前回の印を読んで判定する。印がなければ None、読めない・壊れていれば `Unknown`
 fn read_prev(path: &Path) -> Option<PrevExit> {
+    // 通常のファイルでないもの（FIFO など）は、開くと止まることがあるので開かない
+    match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() => return Some(PrevExit::UNKNOWN),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        _ => {}
+    }
     let mut file = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
@@ -258,6 +264,10 @@ fn recreate(path: &Path) -> Option<File> {
         }
         builder.create(parent).ok()?;
     }
+    // 通常のファイルでないもの（FIFO など）は、書き込みで開くと止まることがあるので開かない
+    if fs::metadata(path).is_ok_and(|m| !m.is_file()) {
+        return None;
+    }
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -292,8 +302,9 @@ pub fn install_signal_handlers() {
 /// panic の記録の送り先。引数は `(thread の語, 絞り込んだ場所)`（メッセージは渡さない）
 pub type PanicSink = Box<dyn Fn(&str, &str) + Send + Sync + 'static>;
 
-/// panic の hook を入れる。`sink` へ `(thread の語, 絞り込んだ場所)` を渡す。前の hook は呼んでから記録する。
-/// メッセージは `sink` に渡さない。呼ぶたびに hook が重なるので、プロセスの入口で 1 回だけ呼ぶ。
+/// panic の hook を入れる。`sink` へ `(thread の語, 絞り込んだ場所)` を渡す。
+/// 前の hook（既定のものは文面を標準エラーに出す）は、`dev-knobs` のビルドだけ呼ぶ。
+/// メッセージは `sink` にも標準エラーにも渡さない。呼ぶたびに hook が重なるので、プロセスの入口で 1 回だけ呼ぶ。
 ///
 /// thread の語: Rust の main のスレッドは `main`、`ikari-` で始まる名前（英小文字・数字・`-`、
 /// 32 バイトまで）はそのまま、ほか（名前なし、Swift などが作ったスレッド）は `other`。
@@ -301,7 +312,9 @@ pub type PanicSink = Box<dyn Fn(&str, &str) + Send + Sync + 'static>;
 pub fn install_panic_hook(sink: PanicSink) {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        prev(info);
+        if cfg!(feature = "dev-knobs") {
+            prev(info);
+        }
         let loc = info
             .location()
             .map(|l| format!("{}:{}", l.file(), l.line()));
@@ -593,7 +606,7 @@ mod tests {
             .env(CHILD_MODE, mode)
             .env(CHILD_PATH, path)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap())
@@ -652,13 +665,61 @@ mod tests {
         assert_eq!((p.exit, p.sig, p.up_s), (Exit::Unknown, None, None));
     }
 
+    /// 印の場所が通常のファイルでない（FIFO）ときは、開かずに不明とする
+    #[cfg(unix)]
+    #[test]
+    fn a_non_regular_mark_path_is_unknown_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fifo.run");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_prev(&path)));
+        let prev = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(prev.map(|p| p.exit), Some(Exit::Unknown));
+    }
+
+    /// 印の場所が通常のファイルでないとき、`begin` は止まらずに返る（印なしで続く）
+    #[cfg(unix)]
+    #[test]
+    fn begin_returns_promptly_when_the_mark_path_is_not_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fifo2.run");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (_mark, prev) = RunMark::begin(&path);
+            tx.send(prev.map(|p| p.exit))
+        });
+        let prev = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(prev, None);
+    }
+
     #[cfg(unix)]
     #[test]
     fn panic_hook_passes_thread_and_location_but_not_the_message() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut child, lines) = spawn_child("panic", &dir.path().join("child.run"));
+        let (child, lines) = spawn_child("panic", &dir.path().join("child.run"));
         let out: Vec<String> = lines.collect();
-        child.wait().unwrap();
+        let output = child.wait_with_output().unwrap();
+        // macOS の製品のビルドでは、既定の hook の文面も標準エラーに出さない
+        #[cfg(not(feature = "dev-knobs"))]
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("secret"),
+            "stderr に文面が出ている"
+        );
+        let _ = output;
         let panics: Vec<&String> = out.iter().filter(|l| l.starts_with("panic ")).collect();
         assert_eq!(panics.len(), 1, "{out:?}");
         // ワークスペースの中の相対パスと行は残る

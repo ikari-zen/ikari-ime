@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# 開発用のビルドだけ、入れる前の panic の hook（既定は文面を標準エラーに出す）も呼ぶ
+dev-knobs = []
+
 [dependencies]
 
 # シグナルの処理（sigaction、write、raise。ADR 0051 §4.2）。unsafe は src/signal.rs に閉じる
