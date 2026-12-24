@@ -54,6 +54,8 @@ pub(crate) struct MockSeam {
     /// 塊を初めて作るときにかかる時間（LM の待ちの代わり）
     delay: Mutex<Duration>,
     calls: Mutex<Vec<Call>>,
+    /// 読み全体の変換を `&mut` で借りたときに 1 回だけ呼ぶもの（変換のロックの中。競合の再現用）
+    on_whole_mut: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// 再変換で受けた (表記, 左文脈, 確定履歴)
     reconverted: Mutex<Vec<(String, String, Vec<Commit>)>>,
 }
@@ -66,6 +68,7 @@ impl MockSeam {
             splits: Mutex::new(HashMap::new()),
             delay: Mutex::new(Duration::ZERO),
             calls: Mutex::new(Vec::new()),
+            on_whole_mut: Mutex::new(None),
             reconverted: Mutex::new(Vec::new()),
         })
     }
@@ -80,6 +83,11 @@ impl MockSeam {
 
     pub fn set_delay(&self, delay: Duration) {
         *self.delay.lock().unwrap() = delay;
+    }
+
+    /// 次に読み全体の変換を `&mut` で借りたときに、1 回だけ `f` を呼ぶ
+    pub fn on_next_whole_mut(&self, f: impl FnOnce() + Send + 'static) {
+        *self.on_whole_mut.lock().unwrap() = Some(Box::new(f));
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -237,6 +245,10 @@ impl SegConv for MockSeg {
     }
 
     fn whole_mut(&mut self) -> &mut Conversion {
+        let hook = self.seam.on_whole_mut.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
         &mut self.whole
     }
 

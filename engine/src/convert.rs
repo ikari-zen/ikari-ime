@@ -187,11 +187,10 @@ pub(crate) fn is_confident(gap: i32, lm_applied: bool) -> bool {
     gap >= threshold
 }
 
-/// 読み全体の候補の、1 位と 2 位のスコアの差（`page_candidates` のあとに呼ぶ）。
+/// 読み全体の候補の、1 位と 2 位のスコアの差（`page_candidates` のあとに、同じロックの中で呼ぶ）。
 /// 候補が 1 件だけ（次もない）なら None（一覧を出す意味がないので confident）
-fn top_gap(conv: &SharedConversion, has_next: bool) -> Gap {
-    let mut entry = lock_mutex(conv);
-    match entry.whole_mut().generated() {
+fn top_gap(entry: &SegEntry, has_next: bool) -> Gap {
+    match entry.whole().generated() {
         [first, second, ..] => Gap::Known(second.score.saturating_sub(first.score)),
         [_] if !has_next => Gap::Single,
         _ => Gap::Unknown,
@@ -402,15 +401,14 @@ impl Inner {
             }
         };
 
-        // 先行計算が Ready にしたあと、文節 0 を作っている先読みがロックを持っていれば止める（#753。
-        // 文節 0 はこの下で LM なしで作る。ADR 0006 §3.4）
-        let (candidates, has_next) = page_candidates(
-            &mut self.lock_conversion(session, &conv, None).0,
-            0,
-            page_size,
-            Some(Instant::now()),
-        )?;
-        let gap = top_gap(&conv, has_next);
+        // 前の変換の先読みと、先行計算が Ready にしたあとに文節 0 を作っている先読みを止める（#753。
+        // 文節 0 はこの下で LM なしで作る。ADR 0006 §3.4）。このあとに来る文節 0 の依頼が割り込んで
+        // LM を待たせないよう、ロックは文節 0 ができるまで放さない
+        self.lookahead.forget_session(session);
+        let (mut entry, _) = self.lock_conversion(session, &conv, None);
+        let (candidates, has_next) =
+            page_candidates(&mut entry, 0, page_size, Some(Instant::now()))?;
+        let gap = top_gap(&entry, has_next);
         let (confident, gap_note) = match gap {
             Gap::Known(g) => (is_confident(g, lm_applied), g.to_string()),
             Gap::Single => (true, "na".to_string()),
@@ -418,7 +416,6 @@ impl Inner {
         };
         let conversion_id = self.next_conversion.fetch_add(1, Ordering::Relaxed);
         let layout = {
-            let mut entry = lock_mutex(&conv);
             let layout = entry.layout().clone();
             // 1 文節なら、文節 0 の列は読み全体の列そのもの（ADR 0006 §2.3）
             let (page0, page0_next) = if layout.spans.len() == 1 {
@@ -441,9 +438,9 @@ impl Inner {
                 micros_u32(started),
             )
         };
-        // 前の変換の先読みは捨てる。2 文節以上なら、返事のあとに文節 1 以降の 1 ページ目を裏で作る
-        // （秘密の入力は先読みしない。ADR 0006 §3.4、§5.3）
-        self.lookahead.forget_session(session);
+        drop(entry);
+        // 2 文節以上なら、返事のあとに文節 1 以降の 1 ページ目を裏で作る（秘密の入力は先読みしない。
+        // ADR 0006 §3.4、§5.3）
         if !secure && layout.segments.len() >= 2 {
             self.lookahead.submit(LookJob::new(
                 session,

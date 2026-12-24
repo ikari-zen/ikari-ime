@@ -3,7 +3,9 @@
 use super::resize::resize_body;
 use super::segment_page::{choice, seg_page, two_segments};
 use super::*;
-use crate::segments::{LookJob, LookaheadQueue};
+use crate::cache::{CacheEntry, CacheKey, PrefetchContext, SharedConversion};
+use crate::segments::{LookJob, LookaheadQueue, SegEntry, SegmentSeam};
+use ikari_stack::LmTrace;
 
 fn chunk_calls(seam: &MockSeam, seg: usize) -> Vec<crate::mock_seam::Call> {
     seam.calls()
@@ -285,4 +287,64 @@ fn a_new_reading_stops_segment_zero_of_the_old_prefetch() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// 先行計算が Ready にした（文節 0 はまだ依頼していない）変換を、キャッシュに置く
+fn ready_without_segment_zero(e: &Engine, seam: &MockSeam, rev: u64) -> SharedConversion {
+    let whole = e.inner.stack().converter.convert_until(
+        READING,
+        &ikari_core::Context::default(),
+        Some(Instant::now()),
+    );
+    let conv = Arc::new(Mutex::new(SegEntry::new(seam.segment(whole))));
+    let entry = CacheEntry::with_context(
+        CacheKey {
+            session: sk(1),
+            reading: READING.to_owned(),
+            context_rev: rev,
+        },
+        PrefetchContext::new(None, 0),
+    );
+    entry.set_ready(Arc::clone(&conv), false, LmTrace::default());
+    lock_mutex(&e.inner.cache).insert(entry);
+    conv
+}
+
+/// 競合の再現を繰り返す回数（ロックを放した短い間に、ほかのスレッドが取れるかは決まらないので）
+const RACE_ROUNDS: u64 = 100;
+
+#[test]
+fn convert_keeps_the_conversion_locked_until_segment_zero_is_made() {
+    let (e, seam, _mock) = seg_engine();
+    seam.split(READING, &[2]);
+    begin(&e, 1, false);
+    for round in 0..RACE_ROUNDS {
+        let conv = ready_without_segment_zero(&e, &seam, round);
+        let before = chunk_calls(&seam, 0).len();
+        let (tell, told) = std::sync::mpsc::channel();
+        // Convert がロックを取ったら、Ready の直後に来た文節 0 の先読みに見立てたスレッドがロックを狙う。
+        // 途中で取れると、先読みが文節 0 の LM を待つ間、Convert も待つことになる
+        let watcher = Arc::clone(&seam);
+        seam.on_next_whole_mut(move || {
+            let (ready, started) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = ready.send(());
+                let held = loop {
+                    if let Ok(held) = conv.try_lock() {
+                        break held;
+                    }
+                    std::hint::spin_loop();
+                };
+                let made = chunk_calls(&watcher, 0).len() > before;
+                drop(held);
+                let _ = tell.send(made);
+            });
+            let _ = started.recv();
+        });
+        let _ = convert(&e, 1, READING, round);
+        assert!(
+            told.recv().expect("the watcher answers"),
+            "round {round}: Convert let go of the conversion before segment 0 was made"
+        );
+    }
 }
