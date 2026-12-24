@@ -210,13 +210,46 @@ pub struct RowOutcome {
     pub seg_ops: Option<SegOps>,
 }
 
-/// Convert のあとの文節の操作の所要（殻から見た往復。文節の先読みとロックを取り合う時間を含む。#751）
-#[derive(Clone, Debug, PartialEq)]
+/// Convert のあとの文節の操作の所要（殻から見た往復。文節の先読みとロックを取り合う時間を含む。#751）。
+/// 送らなかった操作は None
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SegOps {
     /// 文節 1 の 1 ページ目（→）
-    pub page: Duration,
+    pub page: Option<Duration>,
     /// 文節 0 を 1 文字縮める（Shift+←）
-    pub resize: Duration,
+    pub resize: Option<Duration>,
+    /// 全体の確定（Enter。`CommitSegments`。学習は一時ディレクトリの中だけ）
+    pub commit: Option<Duration>,
+}
+
+/// Convert のあとに送る文節の操作の組
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegOpKind {
+    /// → のあと Shift+←
+    Nav,
+    /// Shift+← だけ
+    Resize,
+    /// Enter（確定）だけ
+    Commit,
+}
+
+impl SegOpKind {
+    pub fn parse(word: &str) -> Option<SegOpKind> {
+        match word {
+            "nav" => Some(SegOpKind::Nav),
+            "resize" => Some(SegOpKind::Resize),
+            "commit" => Some(SegOpKind::Commit),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            SegOpKind::Nav => "→（文節 1 の 1 ページ目）、続けて Shift+←（文節 0 を縮める）",
+            SegOpKind::Resize => "Shift+←（文節 0 を縮める）だけ",
+            SegOpKind::Commit => "Enter（CommitSegments、全文節 0 番）だけ",
+        }
+    }
 }
 
 /// nearest-rank 法の分位（昇順の `ceil(p * n) - 1` 番目）。空なら 0
@@ -434,7 +467,7 @@ pub fn parse_log_times(text: &str) -> LogTimes {
         let took = Duration::from_micros(micros);
         let note: Vec<&str> = cells.collect();
         match kind {
-            "lookahead_done" => out.lookahead.push(took),
+            "lookahead_done" if !note.contains(&"cancelled=1") => out.lookahead.push(took),
             "prefetch_done" if !note.contains(&"cancelled=1") => {
                 let calls = note
                     .iter()
@@ -468,6 +501,7 @@ pub struct SegmentSummary {
     pub multi: LateCount,
     pub page: Spread,
     pub resize: Spread,
+    pub commit: Spread,
     pub prefetch_one_call: Spread,
     pub prefetch_more_calls: Spread,
     pub lookahead: Spread,
@@ -477,6 +511,7 @@ pub fn summarize_segments(outcomes: &[RowOutcome], log: &LogTimes) -> SegmentSum
     let mut s = SegmentSummary::default();
     let mut pages = Vec::new();
     let mut resizes = Vec::new();
+    let mut commits = Vec::new();
     for o in outcomes {
         let count = if o.segments >= 2 {
             &mut s.multi
@@ -487,26 +522,32 @@ pub fn summarize_segments(outcomes: &[RowOutcome], log: &LogTimes) -> SegmentSum
         count.late += usize::from(o.verdict == LmVerdict::LmPrefetchLate);
         count.applied += usize::from(o.verdict == LmVerdict::LmApplied);
         if let Some(ops) = &o.seg_ops {
-            pages.push(ops.page);
-            resizes.push(ops.resize);
+            pages.extend(ops.page);
+            resizes.extend(ops.resize);
+            commits.extend(ops.commit);
         }
     }
     s.page = Spread::of(pages);
     s.resize = Spread::of(resizes);
+    s.commit = Spread::of(commits);
     s.prefetch_one_call = Spread::of(log.prefetch_one_call.clone());
     s.prefetch_more_calls = Spread::of(log.prefetch_more_calls.clone());
     s.lookahead = Spread::of(log.lookahead.clone());
     s
 }
 
-pub fn render_segments_markdown(s: &SegmentSummary, delay: Option<Duration>) -> String {
+pub fn render_segments_markdown(s: &SegmentSummary, ops: Option<(Duration, SegOpKind)>) -> String {
     let mut out = String::new();
-    let delay = delay.map_or("送らない".to_owned(), |d| {
-        format!("{} ms", d.as_millis())
+    let ops = ops.map_or("送らない".to_owned(), |(d, kind)| {
+        format!(
+            "Convert の返事から {} ms 後に {}",
+            d.as_millis(),
+            kind.label()
+        )
     });
     let _ = writeln!(
         out,
-        "\n## 文節（#751、#753）\n\n- 文節の操作: Convert の返事から {delay} 後に →（文節 1 の 1 ページ目）、続けて Shift+←（文節 0 を縮める）\n"
+        "\n## 文節（#751、#753）\n\n- 文節の操作（2 文節以上の行だけ）: {ops}\n"
     );
     let _ = writeln!(
         out,
@@ -530,6 +571,7 @@ pub fn render_segments_markdown(s: &SegmentSummary, delay: Option<Duration>) -> 
     for (name, v) in [
         ("→ 文節 1 の 1 ページ目（往復）", &s.page),
         ("Shift+← 区切り直し（往復）", &s.resize),
+        ("Enter 確定（往復）", &s.commit),
         (
             "prefetch_done lm_calls=1（Ready まで）",
             &s.prefetch_one_call,
@@ -552,24 +594,19 @@ pub fn render_segments_markdown(s: &SegmentSummary, delay: Option<Duration>) -> 
     out
 }
 
-/// ケース別の TSV（id, verdict, top1, first_page_us, infer_us, segments, page_us, resize_us）。
-/// 文節の操作を測っていない行の page_us と resize_us は空
+/// ケース別の TSV（id, verdict, top1, first_page_us, infer_us, segments, page_us, resize_us, commit_us）。
+/// 送らなかった操作の欄は空
 pub fn render_cases_tsv(outcomes: &[RowOutcome]) -> String {
-    let mut out =
-        String::from("id\tverdict\ttop1\tfirst_page_us\tinfer_us\tsegments\tpage_us\tresize_us\n");
+    let mut out = String::from(
+        "id\tverdict\ttop1\tfirst_page_us\tinfer_us\tsegments\tpage_us\tresize_us\tcommit_us\n",
+    );
     for o in outcomes {
-        let (page, resize) = o
-            .seg_ops
-            .as_ref()
-            .map_or((String::new(), String::new()), |s| {
-                (
-                    s.page.as_micros().to_string(),
-                    s.resize.as_micros().to_string(),
-                )
-            });
+        let us = |d: Option<Duration>| d.map_or(String::new(), |d| d.as_micros().to_string());
+        let ops = o.seg_ops.clone().unwrap_or_default();
+        let (page, resize, commit) = (us(ops.page), us(ops.resize), us(ops.commit));
         let _ = writeln!(
             out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{page}\t{resize}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{page}\t{resize}\t{commit}",
             o.id,
             o.verdict.as_str_name(),
             u8::from(o.top1),
@@ -736,7 +773,7 @@ impl ReplayEngine {
         plan: &RowPlan,
         rev: u64,
         page_size: u32,
-        seg_delay: Option<Duration>,
+        seg_ops: Option<(Duration, SegOpKind)>,
     ) -> Result<RowOutcome, String> {
         let context = pb::SurroundingText {
             left: case.context.clone(),
@@ -781,10 +818,15 @@ impl ReplayEngine {
             .layout
             .as_ref()
             .map_or((0, 0), |l| (l.segments.len(), l.layout_rev));
-        let seg_ops = match seg_delay {
-            Some(delay) if segments >= 2 => {
-                Some(self.segment_ops(reply.conversion_id, layout_rev, replied + delay)?)
-            }
+        let committed = matches!(seg_ops, Some((_, SegOpKind::Commit))) && segments >= 2;
+        let seg_ops = match seg_ops {
+            Some((delay, kind)) if segments >= 2 => Some(self.segment_ops(
+                reply.conversion_id,
+                layout_rev,
+                segments,
+                replied + delay,
+                kind,
+            )?),
             _ => None,
         };
         let report = reply.lm_report.unwrap_or_default();
@@ -800,51 +842,66 @@ impl ReplayEngine {
             segments,
             seg_ops,
         };
-        // 変換は使い終わった（殻が候補窓を閉じたときと同じ）。確定（学習）は送らない
-        self.call(envelope::Body::Cancel(pb::Cancel {
-            conversion_id: reply.conversion_id,
-        }))?;
+        // 変換は使い終わった（殻が候補窓を閉じたときと同じ）。確定（学習）は送らない（確定を測った行を除く）
+        if !committed {
+            self.call(envelope::Body::Cancel(pb::Cancel {
+                conversion_id: reply.conversion_id,
+            }))?;
+        }
         Ok(outcome)
     }
 }
 
 impl ReplayEngine {
-    /// `due` まで待ってから、文節 1 の 1 ページ目（→）と、文節 0 を 1 文字縮める（Shift+←）を送り、それぞれの
-    /// 往復の時間を返す。確定（学習）は送らない（確定も同じ変換のロックを待つので、待ちは → と同じ形になる）
+    /// `due` まで待ってから、`kind` の操作を送り、それぞれの往復の時間を返す
     fn segment_ops(
         &mut self,
         conversion_id: u64,
         layout_rev: u32,
+        segments: usize,
         due: Instant,
+        kind: SegOpKind,
     ) -> Result<SegOps, String> {
         if let Some(rest) = due.checked_duration_since(Instant::now()) {
             std::thread::sleep(rest);
         }
-        let first = pb::SegmentChoice {
+        let first = || pb::SegmentChoice {
             candidate_index: 0,
             literal: String::new(),
         };
-        let started = Instant::now();
-        self.call(envelope::Body::SegmentPage(pb::SegmentPageRequest {
-            conversion_id,
-            layout_rev,
-            segment: 1,
-            index: 0,
-            left: vec![first],
-        }))?;
-        let page = started.elapsed();
-        let started = Instant::now();
-        self.call(envelope::Body::ResizeSegment(pb::ResizeSegment {
-            conversion_id,
-            layout_rev,
-            segment: 0,
-            delta: -1,
-            left: Vec::new(),
-        }))?;
-        Ok(SegOps {
-            page,
-            resize: started.elapsed(),
-        })
+        let mut ops = SegOps::default();
+        if kind == SegOpKind::Nav {
+            let started = Instant::now();
+            self.call(envelope::Body::SegmentPage(pb::SegmentPageRequest {
+                conversion_id,
+                layout_rev,
+                segment: 1,
+                index: 0,
+                left: vec![first()],
+            }))?;
+            ops.page = Some(started.elapsed());
+        }
+        if matches!(kind, SegOpKind::Nav | SegOpKind::Resize) {
+            let started = Instant::now();
+            self.call(envelope::Body::ResizeSegment(pb::ResizeSegment {
+                conversion_id,
+                layout_rev,
+                segment: 0,
+                delta: -1,
+                left: Vec::new(),
+            }))?;
+            ops.resize = Some(started.elapsed());
+        }
+        if kind == SegOpKind::Commit {
+            let started = Instant::now();
+            self.call(envelope::Body::CommitSegments(pb::CommitSegments {
+                conversion_id,
+                layout_rev,
+                choices: (0..segments).map(|_| first()).collect(),
+            }))?;
+            ops.commit = Some(started.elapsed());
+        }
+        Ok(ops)
     }
 }
 
@@ -854,8 +911,8 @@ pub struct ReplayOptions {
     pub seed: u64,
     pub settle: Duration,
     pub limit: Option<usize>,
-    /// 文節の操作を送るまでの、Convert の返事からの時間（None なら送らない。#751）
-    pub segment_ops: Option<Duration>,
+    /// 文節の操作を送るまでの、Convert の返事からの時間と操作の組（None なら送らない。#751）
+    pub segment_ops: Option<(Duration, SegOpKind)>,
 }
 
 /// セットを再生する。経過は `progress` に渡す（件数ごと）
@@ -1050,8 +1107,9 @@ mod tests {
             infer: Duration::ZERO,
             segments,
             seg_ops: ops.map(|ms| SegOps {
-                page: Duration::from_millis(ms),
-                resize: Duration::from_millis(ms * 2),
+                page: Some(Duration::from_millis(ms)),
+                resize: Some(Duration::from_millis(ms * 2)),
+                commit: None,
             }),
         };
         let s = summarize_segments(
@@ -1066,7 +1124,7 @@ mod tests {
         assert_eq!((s.multi.rows, s.multi.late, s.multi.applied), (2, 1, 1));
         assert_eq!(s.page.n, 2);
         assert_eq!(s.resize.max, Duration::from_millis(10));
-        let md = render_segments_markdown(&s, Some(Duration::ZERO));
+        let md = render_segments_markdown(&s, Some((Duration::ZERO, SegOpKind::Nav)));
         assert!(md.contains("50.0%（1）"), "{md}");
     }
 

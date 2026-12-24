@@ -111,6 +111,14 @@ pub(crate) struct ReplayArgs {
     /// engine.log を一時ディレクトリに書き、先行計算と文節の先読みの所要も表に足す（#751、#753）
     #[arg(long)]
     pub(crate) replay_segment_ops_ms: Option<u64>,
+    /// 送る文節の操作: nav（→ のあと Shift+←）、resize（Shift+← だけ）、commit（Enter だけ。学習は一時ディレクトリの中）
+    #[arg(long, default_value = "nav", value_parser = parse_seg_op)]
+    pub(crate) replay_segment_op: ikari_eval::replay::SegOpKind,
+}
+
+fn parse_seg_op(value: &str) -> Result<ikari_eval::replay::SegOpKind, String> {
+    ikari_eval::replay::SegOpKind::parse(value)
+        .ok_or_else(|| "expected nav, resize or commit".to_owned())
 }
 
 #[derive(clap::Args, Debug)]

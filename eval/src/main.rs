@@ -433,7 +433,9 @@ fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
         lm_deadline: args.lm_deadline_ms.map(Duration::from_millis),
         engine_log: args.replay_segment_ops_ms.is_some(),
     };
-    let segment_ops = args.replay_segment_ops_ms.map(Duration::from_millis);
+    let segment_ops = args
+        .replay_segment_ops_ms
+        .map(|ms| (Duration::from_millis(ms), args.replay_segment_op));
     let mut engine = ReplayEngine::open(&setup)?;
     let opts = ReplayOptions {
         seed: args.replay_seed,
