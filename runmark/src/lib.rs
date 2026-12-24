@@ -282,10 +282,8 @@ fn recreate(path: &Path) -> Option<File> {
         }
         builder.create(parent).ok()?;
     }
-    // 通常のファイルでないもの（FIFO など）は、書き込みで開くと止まることがあるので開かない
-    if fs::metadata(path).is_ok_and(|m| !m.is_file()) {
-        return None;
-    }
+    // 通常のファイルでないもの（FIFO など）は、開かずに消してから新しいファイルとして作る
+    // （`create_mark` は開く前に `remove_file` するので、止まらない）
     let mut file = create_mark(path).ok()?;
     let start_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -790,7 +788,8 @@ mod tests {
             tx.send(prev.map(|p| p.exit))
         });
         let prev = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-        assert_eq!(prev, None);
+        // 前の印は読めないので Unknown。場所は消されて新しい印が作られる
+        assert_eq!(prev, Some(Exit::Unknown));
     }
 
     #[cfg(unix)]
