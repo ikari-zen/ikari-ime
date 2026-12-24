@@ -70,7 +70,7 @@ use prost::Message;
 
 use crate::cache::{
     CacheEntry, CacheKey, CacheOutcome, ConversionTable, Job, MissReason, PrefetchCache,
-    PrefetchContext, PrefetchQueue, SharedConversion, lock as lock_mutex,
+    PrefetchContext, PrefetchQueue, lock as lock_mutex,
 };
 use crate::connection::{ConnectionIds, SessionKey};
 use crate::context_limits::ContextLimits;

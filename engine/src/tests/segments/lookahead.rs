@@ -5,7 +5,7 @@ use super::segment_page::{choice, seg_page, two_segments};
 use super::*;
 use crate::cache::{CacheEntry, CacheKey, PrefetchContext, SharedConversion};
 use crate::segments::{LookJob, LookaheadQueue, SegEntry, SegmentSeam};
-use ikari_stack::LmTrace;
+use ikari_stack::{CancelToken, LmTrace};
 
 fn chunk_calls(seam: &MockSeam, seg: usize) -> Vec<crate::mock_seam::Call> {
     seam.calls()
@@ -347,4 +347,32 @@ fn convert_keeps_the_conversion_locked_until_segment_zero_is_made() {
             "round {round}: Convert let go of the conversion before segment 0 was made"
         );
     }
+}
+
+#[test]
+fn a_late_segment_zero_job_does_not_displace_the_lookahead_of_convert() {
+    let (e, seam, _mock) = seg_engine();
+    let r = two_segments(&e, &seam);
+    let (conv, page_size, _) = lock_mutex(&e.inner.conversions)
+        .get(ConnectionId::DEFAULT, r.conversion_id)
+        .unwrap();
+    let first =
+        || LookJob::first_segment(sk(1), Arc::clone(&conv), page_size, 0, CancelToken::new());
+    let queue = LookaheadQueue::default();
+    // 待っている依頼も、処理中の依頼も、文節 0 の依頼では止まらない（Space が先行計算を待ちきれなかったとき、
+    // 先行計算は Convert のあとに終わって文節 0 を依頼する）
+    let rest = LookJob::new(sk(1), Arc::clone(&conv), page_size, 0);
+    let ctl = Arc::clone(&rest.ctl);
+    queue.submit(rest);
+    queue.submit(first());
+    assert!(!ctl.is_cancelled());
+    let running = queue.next().unwrap();
+    assert!(Arc::ptr_eq(&running.ctl, &ctl));
+    queue.submit(first());
+    assert!(!ctl.is_cancelled());
+    // 終わったあとなら受け取る
+    queue.finish(&running);
+    assert!(queue.is_idle(sk(1)));
+    queue.submit(first());
+    assert!(!queue.is_idle(sk(1)));
 }

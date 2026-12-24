@@ -407,13 +407,13 @@ fn check_rev(entry: &SegEntry, rev: u32) -> Result<(), Fail> {
 const NOT_BUILDING: usize = usize::MAX;
 
 /// 先読み 1 件の止め方と進み具合（待ち行列と、先読みのスレッドで共有する）
-#[derive(Default)]
 pub(crate) struct LookControl {
     /// 新しい依頼や `Prefetch`、セッションの終わり、同じ変換への利用者の要求（`preempt`）で立てる。
     /// 先読みのスレッドの LM の範囲（`lm_cancel::scope`）にも渡すので、LM の待ちの途中でも止まる（#751）
     cancel: CancelToken,
     /// いま作っている文節（作っていなければ `NOT_BUILDING`）
     building: AtomicUsize,
+    span: LookSpan,
 }
 
 impl LookControl {
@@ -440,7 +440,6 @@ pub(crate) struct LookJob {
     /// 依頼したときの区切りの版。区切り直しがあったら続けない（`Resize` が作り直す）
     pub rev: u32,
     pub ctl: Arc<LookControl>,
-    span: LookSpan,
     seq: u64,
 }
 
@@ -485,8 +484,8 @@ impl LookJob {
             ctl: Arc::new(LookControl {
                 cancel,
                 building: AtomicUsize::new(NOT_BUILDING),
+                span,
             }),
-            span,
             seq: 0,
         }
     }
@@ -510,15 +509,28 @@ pub(crate) struct LookaheadQueue {
 }
 
 impl LookaheadQueue {
-    /// 依頼を置く。同じセッションの古い依頼は、待っていても処理中でも止める
+    /// 依頼を置く。同じセッションの古い依頼は、待っていても処理中でも止める。
+    /// ただし文節 0 の依頼（先行計算のスレッドから、Convert と前後して来る）は、文節 1 以降の依頼があれば
+    /// 捨てる。そのときは Convert がもう返事をしていて、文節 0 は要らない（#753）
     pub fn submit(&self, mut job: LookJob) {
         let mut state = lock_mutex(&self.state);
         if state.closed {
             return;
         }
+        let mut all_running = lock_mutex(&self.running);
+        let is_rest = |ctl: &LookControl| ctl.span == LookSpan::Rest;
+        if job.ctl.span == LookSpan::First
+            && (state
+                .jobs
+                .get(&job.session)
+                .is_some_and(|j| is_rest(&j.ctl))
+                || all_running.get(&job.session).is_some_and(|c| is_rest(c)))
+        {
+            return;
+        }
         state.seq += 1;
         job.seq = state.seq;
-        if let Some(running) = lock_mutex(&self.running).remove(&job.session) {
+        if let Some(running) = all_running.remove(&job.session) {
             running.cancel.cancel();
         }
         if let Some(old) = state.jobs.insert(job.session, job) {
@@ -627,7 +639,7 @@ impl crate::Inner {
         // 止める印を LM にも渡す（利用者の要求が来たら、LM の待ちの途中でもロックを放す。#751）
         let _cancel_scope = lm_cancel::scope(job.ctl.cancel.clone());
         let count = lock_mutex(&job.conv).layout().spans.len();
-        let segs = match job.span {
+        let segs = match job.ctl.span {
             LookSpan::First => 0..count.min(1),
             LookSpan::Rest => 1..count,
         };
@@ -652,7 +664,7 @@ impl crate::Inner {
         }
         let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         // 作った範囲と、止められたかの印（固定の語だけ。NFR-19）
-        let span = match job.span {
+        let span = match job.ctl.span {
             LookSpan::First => "span=first",
             LookSpan::Rest => "span=rest",
         };
