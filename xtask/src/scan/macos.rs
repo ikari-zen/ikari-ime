@@ -107,11 +107,14 @@ const MACHO_MAGICS: &[[u8; 4]] = &[
 struct Pinned<'a> {
     model_file: &'a str,
     model_sha256: &'a str,
+    /// 檻役の束に ikari-reranker の同梱が必須か。配る束（この検査の用途）は真。試験の偽の束は偽にできる
+    require_cage_models: bool,
 }
 
 const PINNED: Pinned<'static> = Pinned {
     model_file: ZENZ_SMALL_FILE_NAME,
     model_sha256: ZENZ_SMALL_SHA256,
+    require_cage_models: true,
 };
 
 /// 束の問題の文を返す（空なら合格）。束として読めなければ Err
@@ -132,11 +135,13 @@ fn check_with(app: &Path, edition: Edition, pinned: &Pinned) -> Result<Vec<Strin
     problems.extend(data_helper_problems(app, edition, &entries)?);
     problems.extend(executable_problems(app, edition, &entries)?);
     problems.extend(bundled_data_problems(app, pinned)?);
-    // 檻役の束に ikari-reranker を同梱していれば、表と完全に合うこと（無ければ検査しない。ADR 0089 §9）
+    // 檻役の束の ikari-reranker は、表と完全に合うこと。この検査は配る束（dmg の中）に使うので、同梱が無ければ誤り
+    // （ADR 0089 §9・§17。開発の束は `--no-lm` や `--lm-zenz` で作るが、`scan-product --macos-app` には渡さない）
     let reranker_rows = crate::model::stage::models_for(None).map_err(|e| e.to_string())?;
     problems.extend(super::models::cage_models_problems(
         &super::models::cage_models_path(app),
         &reranker_rows,
+        pinned.require_cage_models,
     )?);
     Ok(problems)
 }

@@ -23,13 +23,26 @@ pub fn cage_models_path(app: &Path) -> PathBuf {
         .fold(app.to_path_buf(), |p, part| p.join(part))
 }
 
-/// `models_dir`（無ければ検査しない = 何も同梱していない束）の問題の文。`specs` は束に入れるべき表の行
+/// `models_dir` の問題の文。`specs` は束に入れるべき表の行。
+/// `required` は配る束（`scan-product --macos-app`。ADR 0089 §9・§17）で真: `models_dir` が無い、または `specs` の行が
+/// 1 つも無いと誤り（モデルの入っていない配布物を通さない）。偽（開発の束。`--no-lm` など）は、`models_dir` が無ければ検査しない
 pub fn cage_models_problems(
     models_dir: &Path,
     specs: &[&ModelSpec],
+    required: bool,
 ) -> Result<Vec<String>, String> {
+    if required && specs.is_empty() {
+        return Err("束に入れるべきモデルの行が表にありません".to_owned());
+    }
     if !models_dir.exists() {
-        return Ok(Vec::new());
+        return Ok(if required {
+            vec![format!(
+                "{}: 製品のモデルがありません（配る束には檻役の models/ に表のモデルが要る。ADR 0089 §9）",
+                models_dir.display()
+            )]
+        } else {
+            Vec::new()
+        });
     }
     let mut problems = Vec::new();
     let read = std::fs::read_dir(models_dir)
@@ -136,12 +149,39 @@ mod tests {
     #[test]
     fn matching_and_absent_models_pass() {
         let (_d, models, spec) = setup(&FILES);
-        assert!(cage_models_problems(&models, &[spec]).unwrap().is_empty());
         assert!(
-            cage_models_problems(&models.join("none"), &[spec])
+            cage_models_problems(&models, &[spec], false)
                 .unwrap()
                 .is_empty()
         );
+        assert!(
+            cage_models_problems(&models.join("none"), &[spec], false)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_distribution_without_the_model_fails() {
+        let (_d, models, spec) = setup(&FILES);
+        // 入っていれば通る
+        assert!(
+            cage_models_problems(&models, &[spec], true)
+                .unwrap()
+                .is_empty()
+        );
+        // models/ が無い
+        let none = models.join("none");
+        assert_eq!(cage_models_problems(&none, &[spec], true).unwrap().len(), 1);
+        // models/ はあるが、表のモデルのディレクトリが無い
+        std::fs::remove_dir_all(models.join(spec.id)).unwrap();
+        assert!(
+            !cage_models_problems(&models, &[spec], true)
+                .unwrap()
+                .is_empty()
+        );
+        // 表に行が無いのは、検査が空振りしているので誤り
+        assert!(cage_models_problems(&models, &[], true).is_err());
     }
 
     #[test]
@@ -149,22 +189,31 @@ mod tests {
         let (_d, models, spec) = setup(&FILES);
         let id = models.join(spec.id);
         std::fs::write(id.join("extra"), "x").unwrap();
-        assert_eq!(cage_models_problems(&models, &[spec]).unwrap().len(), 1);
+        assert_eq!(
+            cage_models_problems(&models, &[spec], false).unwrap().len(),
+            1
+        );
         std::fs::remove_file(id.join("extra")).unwrap();
         std::fs::write(id.join("a.txt"), "zzz").unwrap();
-        assert_eq!(cage_models_problems(&models, &[spec]).unwrap().len(), 1);
+        assert_eq!(
+            cage_models_problems(&models, &[spec], false).unwrap().len(),
+            1
+        );
         std::fs::write(id.join("a.txt"), "aaa").unwrap();
         std::fs::create_dir(models.join("other")).unwrap();
         std::fs::create_dir(models.parent().unwrap().join("ikari-models")).unwrap();
         std::fs::create_dir(models.parent().unwrap().join(".x.tmp.1")).unwrap();
-        assert_eq!(cage_models_problems(&models, &[spec]).unwrap().len(), 3);
+        assert_eq!(
+            cage_models_problems(&models, &[spec], false).unwrap().len(),
+            3
+        );
     }
 
     #[test]
     fn an_internal_name_in_a_model_file_fails() {
         let files: [(&str, &[u8]); 1] = [("a.txt", b"made by SUSANOO")];
         let (_d, models, spec) = setup(&files);
-        let problems = cage_models_problems(&models, &[spec]).unwrap();
+        let problems = cage_models_problems(&models, &[spec], false).unwrap();
         assert_eq!(problems.len(), 1);
         assert!(problems[0].contains("susanoo"));
     }
