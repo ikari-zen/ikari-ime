@@ -11,6 +11,7 @@ ADR が根拠として参照しているレポートは、リンクを壊さな�
 
 | ファイル | 日付 | 区分 | 何の数値か | 今のコードで再現できるか |
 | --- | --- | --- | --- | --- |
+| [perf-lookahead-2026-12-24.md](perf-lookahead-2026-12-24.md) | 2026-12-24 | 判断の根拠（凍結） | 文節の先読みのロック（#751）と先行計算の Ready（#753）の前後。`ikari-eval replay` の `segments.tsv`（ikari-reranker-130m-r1、同じプロセス、Neural Engine、k = 1、3）。Convert 直後の Shift+← p99 56.4 → 6.3 ms（k = 1）、2 文節以上の Ready p99 52〜54 → 33〜34 ms（k = 1）、2 文節以上の wait_miss 4.7〜31.8% → 0〜1.2%（k = 3） | 再現できる（`--replay-segment-ops-ms`、`--replay-segment-op`。前は main `5a003c5` のエンジンでビルドする） |
 | [lm-cancel-replay-486-2026-11-22.md](lm-cancel-replay-486-2026-11-22.md) | 2026-11-22 | 判断の根拠（凍結） | 取り消し（ADR 0074）の前後の再生の評価（ADR 0065 §3.4）。人工の遅延 k = 1、3、6 で、LM が付く率と 1 位。k = 3 で取り消しにより付く率が約 6〜11 ポイント上がる（72〜78% 対 66〜67%）。X は決めていない | 条件つき（`ikari-eval replay` と、取り消しを無効にした捨てブランチが要る） |
 | [lm-decode-abort-486-2026-11-21.md](lm-decode-abort-486-2026-11-21.md) | 2026-11-21 | 判断の根拠（凍結） | LM の推論 1 回の中の decode の時間（Mac の Metal・CPU、N150 VM の Vulkan・CPU）と、abort callback が呼ばれる回数・止まるか（ADR 0074 §8、#486）。GPU では止まらず、CPU だけ止まる | 条件つき（スパイクのコード `spike/lm-cancel-measure-486` と VM が要る） |
 | [webwords-sweep-2026-11-06.md](webwords-sweep-2026-11-06.md) | 2026-11-06 | 保留（ADR 0055 段 1。値はユーザーの確認待ち） | Wikipedia 日本語版の外来語（普通名詞）の掃引。df の下限 {5, 10, 20} × 基準コスト {9000, 11000〜17000} の 24 点で、全セット + AJIMEE の 1 位の悪化、leave-one-out と guard、ばーじょにんぐ の順位、辞書の大きさ。df5 の 14000〜16000 の LM あり、phr。値は決めていない | 再現できる（§7 の手順。`eval/scripts/webwords_*`。ダンプと一覧は scratch） |
