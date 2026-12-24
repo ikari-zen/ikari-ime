@@ -261,6 +261,8 @@ pub(super) fn spawn_via_cage(
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CageTarget<'a> {
     Gguf(&'a crate::host::ModelHandle),
+    // macOS 以外では檻役の起動がないので、中身は読まれない
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Preset(
         &'static ikari_resource::ModelSpec,
         crate::host::cage::ComputeUnits,
