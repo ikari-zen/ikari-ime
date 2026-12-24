@@ -408,6 +408,32 @@ fn missing_or_wrong_bundled_data_fails() {
         "モデルの sha256 が表の値と違います",
     );
 
+    let fake = Fake::new(Edition::Normal);
+    std::fs::remove_file(at(&fake.data(), "NOTICE.txt")).unwrap();
+    fake.reseal();
+    assert_one(
+        &fake.problems(Edition::Normal),
+        "表示（NOTICE.txt）がない、または空",
+    );
+
+    let fake = Fake::new(Edition::Normal);
+    write(&fake.data(), "NOTICE.txt", b"");
+    fake.reseal();
+    assert_one(
+        &fake.problems(Edition::Normal),
+        "表示（NOTICE.txt）がない、または空",
+    );
+
+    let fake = Fake::new(Edition::Normal);
+    write(&fake.data(), "licenses/Apache-2.0.txt", b"");
+    fake.reseal();
+    assert_one(&fake.problems(Edition::Normal), "許諾文（licenses/");
+
+    let fake = Fake::new(Edition::Normal);
+    std::fs::remove_dir_all(at(&fake.data(), "licenses")).unwrap();
+    fake.reseal();
+    assert_one(&fake.problems(Edition::Normal), "許諾文（licenses/");
+
     let fake = Fake::new(Edition::Offline);
     std::fs::remove_dir_all(fake.data()).unwrap();
     assert_one(

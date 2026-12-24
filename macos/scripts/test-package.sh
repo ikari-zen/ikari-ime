@@ -405,6 +405,29 @@ else
   fail "--data-dir の理由が想定と違う: $out"
 fi
 
+# ---- 表示（NOTICE.txt）と許諾文（licenses/）が欠けた・空の元では、束を作る段階で止まる（D-05）
+notice_case() { # <名前> <NOTICE の中身（- は作らない）> <licenses の中身（- はディレクトリを作らない、空は空のディレクトリ）>
+  local name="$1" notice="$2" lic="$3" dir="$TMP/notice-$1" out
+  mkdir -p "$dir"
+  [[ "$notice" == - ]] || printf '%s' "$notice" >"$dir/NOTICE.txt"
+  if [[ "$lic" != - ]]; then
+    mkdir -p "$dir/licenses"
+    if [[ "$lic" == @ ]]; then : >"$dir/licenses/L.txt"; elif [[ -n "$lic" ]]; then printf '%s' "$lic" >"$dir/licenses/L.txt"; fi
+  fi
+  if out="$(IKARI_NOTICE_DIR="$dir" bash -c 'source "$1/lib.sh"; source "$1/lib-data.sh"; stage_bundled_data "$2" "$3" "$4"' _ "$IKARI_SCRIPTS_DIR" "$SRC" "$dir/out" "$dir/list" 2>&1)"; then
+    fail "表示の欠け（${name}）が通ってしまった"
+  elif [[ "$out" == *"NOTICE.txt"* || "$out" == *"licenses/"* ]]; then
+    echo "ok: 表示の欠け（${name}）は束を作る段階で落ちる"
+  else
+    fail "表示の欠け（${name}）の理由が想定と違う: $out"
+  fi
+}
+notice_case no-notice - text
+notice_case empty-notice "" text
+notice_case no-licenses text -
+notice_case empty-licenses-dir text ""
+notice_case empty-license-file text @
+
 if [[ "$failures" -gt 0 ]]; then
   printf '%d 件失敗\n' "$failures" >&2
   exit 1

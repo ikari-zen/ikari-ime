@@ -3,7 +3,7 @@
 ikari-ime の今の構成を 1 か所にまとめた地図。判断の理由は書かない（ADR へのリンクにする）。
 構成を変えたコミットで一緒に直すこと。要件は [spec](ikari-ime_spec.md)、日付つきの判断の記録は [ADR の索引](adr/README.md)。
 
-状態（2026-11-14 に直した）: macOS 版は、入力メニュー、設定アプリ「ikari 設定」、ユーザー辞書と学習の管理（[ADR 0005](adr/0005-macos-settings-and-indicator.md)）。独自のモード表示は持たない（ADR 0005 §15.2）。英語のモード（打鍵を素通しにする）は B44 で足した（[ADR 0026](adr/0026-english-mode-and-key-stats.md)。下の「入力モードと入力ソース」）。殻の判断は Rust の `shell-core` に移した（[ADR 0041](adr/0041-shell-state-machine-in-rust.md)）。Windows は `pipe`・`windows/engine-host`・`windows/tip`（TIP の DLL）まで作ってあり、実機（VM）で確かめている途中（下の 2.1）。候補窓（`windows/candidate`、`windows/candidate-ui`）、設定画面（`windows/settings`、`windows/settings-ui`）、取得の部品（`fetch`、`ikari-data`）、インストーラ補助（`windows/installer/helper`）も実装がある。
+状態（2026-11-14 に直した。下の「依存の向き」は 2026-12-25 に `cargo metadata` から作り直した）: macOS 版は、入力メニュー、設定アプリ「ikari 設定」、ユーザー辞書と学習の管理（[ADR 0005](adr/0005-macos-settings-and-indicator.md)）。独自のモード表示は持たない（ADR 0005 §15.2）。英語のモード（打鍵を素通しにする）は B44 で足した（[ADR 0026](adr/0026-english-mode-and-key-stats.md)。下の「入力モードと入力ソース」）。殻の判断は Rust の `shell-core` に移した（[ADR 0041](adr/0041-shell-state-machine-in-rust.md)）。Windows は `pipe`・`windows/engine-host`・`windows/tip`（TIP の DLL）まで作ってあり、実機（VM）で確かめている途中（下の 2.1）。候補窓（`windows/candidate`、`windows/candidate-ui`）、設定画面（`windows/settings`、`windows/settings-ui`）、取得の部品（`fetch`、`ikari-data`）、インストーラ補助（`windows/installer/helper`）も実装がある。
 
 ## 1. crate（Rust、workspace）
 
@@ -41,22 +41,32 @@ ikari-ime の今の構成を 1 か所にまとめた地図。判断の理由は�
 ### 依存の向き（矢印は「依存する」。循環なし）
 
 ```
-dict-format ← dict-builder
-dict-format ← resource
-dict-format, input ← core ← lm（optional: llama-cpp-2）
-core, lm（optional）← stack ← engine ← engine-ffi（staticlib）
-core, dict-format ← import
-core, stack, import（+ lm optional）← cli, eval
-input, proto ← shell-core ← shell-ffi（staticlib）
-proto ← engine
-engine, pipe, shell-core, core ← windows/engine-host（shell-core は設定のパイプのため。core はデータの置き場所の決め方）
-shell-core, pipe ← windows/tip
-shell-core, pipe, proto ← windows/candidate（windows/tip も使う）
-textfile ← core, dict-builder, engine, import, shell-core, xtask
-runmark ← engine, shell-core, shell-ffi
-resource ← engine, lm, shell-core, fetch, windows/settings, windows/installer/helper
-testtime（dev のみ）← pipe, engine, lm, windows/tip, windows/engine-host
+ikari-candidate → ikari-pipe, ikari-proto, ikari-shell-core
+ikari-cli → ikari-core, ikari-import, ikari-input, ikari-stack
+ikari-core → ikari-dict-format, ikari-input, ikari-textfile
+ikari-data → ikari-core, ikari-pipe, ikari-resource, ikari-sandbox
+ikari-dict-builder → ikari-dict-format, ikari-textfile
+ikari-engine → ikari-core, ikari-proto, ikari-resource, ikari-runmark, ikari-stack, ikari-textfile
+ikari-engine-ffi → ikari-engine, ikari-proto, ikari-stack
+ikari-engine-host → ikari-core, ikari-engine, ikari-pipe, ikari-proto, ikari-shell-core
+ikari-eval → ikari-core, ikari-dict-format, ikari-engine, ikari-import, ikari-proto, ikari-stack
+ikari-fuzz → ikari-core, ikari-dict-format, ikari-input, ikari-lm, ikari-pipe, ikari-resource, ikari-shell-core
+ikari-import → ikari-core, ikari-dict-format, ikari-textfile
+ikari-lm → ikari-core, ikari-reranker, ikari-resource, ikari-sandbox
+ikari-npu-probe → ikari-lm
+ikari-reranker → ikari-reranker-spm
+ikari-resource → ikari-dict-format, ikari-textfile
+ikari-settings-core → ikari-pipe, ikari-proto, ikari-resource, ikari-sandbox, ikari-shell-core
+ikari-setup-helper → ikari-pipe
+ikari-shell-core → ikari-input, ikari-proto, ikari-resource, ikari-runmark, ikari-textfile
+ikari-shell-ffi → ikari-proto, ikari-runmark, ikari-shell-core
+ikari-stack → ikari-core, ikari-lm, ikari-resource
+ikari-tip → ikari-candidate, ikari-pipe, ikari-shell-core
+xtask → ikari-resource, ikari-textfile
 ```
+
+- 上は、通常の依存（optional を含む）だけ（`cargo metadata` の出力。dev の依存は除く。crate 名は `ikari-` つき。`ikari-data` は `fetch`、`ikari-sandbox` は `windows/sandbox`、`ikari-tip` は `windows/tip`、`ikari-settings-core` は `windows/settings`、`ikari-setup-helper` は `windows/installer/helper`、`ikari-engine-host` は `windows/engine-host`、`ikari-candidate` は `windows/candidate`、`ikari-npu-probe` は `tools/npu-probe`）。`ikari-testtime` は dev のみで、pipe、engine、lm、windows/tip、windows/engine-host が使う。`ikari-lm` の `ikari-reranker`（macOS の製品の子。feature `reranker`）は optional。
+- `ikari-stack` は `ikari-lm` に必ず依存する（feature で外れない）。llama.cpp が入るかは `ikari-lm` の feature `llama` / `metal` / `vulkan` で決まる。`ikari-fuzz` は fuzz 用で配らない。
 
 - `lm` と `engine-ffi` は feature なしなら llama.cpp をビルドしないので、`cargo build` / `cargo test` は workspace 全体を対象にする。
 - LM（zenz）を有効にする feature は `lm-zenz`（GPU なし。2026-12 に `lm` から改名。ADR 0089 §17 R）、`lm-metal`（`cli`、`eval`、`stack`、`engine`）、`lm-vulkan`（Windows。`eval`、`stack`、`engine`。ADR 0059）。製品のエンジン（`engine-ffi`、`windows/engine-host`）はこれらの feature を持たず、llama.cpp を入れない。LM は別プロセスの `ikari-lm-host`（`lm` の `metal` / `vulkan`）だけが持つ（ADR 0072 §5）。`lm` crate の中は `llama` / `metal` / `vulkan`。Vulkan はバックエンドを別の DLL にして exe の隣の `backends\` から読み、GPU が使えなければ CPU に落ちる（デバイスの選択は `lm/src/llama.rs`、設定は `engine.lm_compute`（2026-12 に `engine.lm_gpu` から改名。ADR 0089 §10）。製品の macOS は Core ML の ikari-reranker（`ikari-reranker`・`ikari-reranker-spm` crate、feature `lm-reranker`）を別プロセスの `ikari-lm-host` が持ち、檻役（`IkariLMCage.xpc`）がモデルをコンテナへ写して sha256 を照らしてから子を起こす。続けて失敗したら CPU の子へは切り替えず、辞書の順で続ける。ADR 0089 §8）。
