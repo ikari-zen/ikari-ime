@@ -752,3 +752,142 @@ fn a_reset_after_a_failed_import_reload_keeps_the_imported_learning() {
         "the imported row was overwritten by the reset: {records:?}"
     );
 }
+
+/// 読み直しの失敗が続くと、再試行の間隔が延びる。成功すると戻る（#801）
+#[test]
+fn reload_retries_back_off_while_failures_continue() {
+    use crate::data::reload_retry_interval;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    // 間隔は 1 秒から倍々で、上限で止まる
+    assert_eq!(reload_retry_interval(1), DATA_CHECK_INTERVAL);
+    assert_eq!(reload_retry_interval(2), DATA_CHECK_INTERVAL * 2);
+    assert_eq!(reload_retry_interval(3), DATA_CHECK_INTERVAL * 4);
+    assert_eq!(reload_retry_interval(100), RELOAD_RETRY_MAX);
+
+    let a = Real::new();
+    begin(a.e(), 1, false);
+    commit_first(a.e(), 1, "いかり");
+    a.e().inner.save_now();
+    let b = Real::new();
+    add_initial_row(b.e(), 9);
+    save_learning(b.e());
+    let content = export(b.e()).content;
+
+    // 読み直しが失敗して stale になり、そのあとも失敗し続ける
+    a.e().inner.fail_all_rebuilds.store(true, SeqCst);
+    let applied = import(a.e(), &content, false);
+    assert!(applied.applied && applied.issue.is_some(), "{applied:?}");
+    assert!(lock_mutex(&a.e().inner.save).stale);
+
+    let watch = a.e().inner.watch.as_ref().unwrap();
+    let attempts = || a.e().inner.rebuild_attempts.load(SeqCst);
+    let patrol = |failed_ago: Duration| {
+        let mut w = lock_mutex(watch);
+        w.last_check = Instant::now() - DATA_CHECK_INTERVAL * 2;
+        w.reload_failed_at_for_test(failed_ago);
+        drop(w);
+        a.e().inner.refresh_data();
+    };
+    // 見回りのスレッドと重なると確認が飛ぶので、試みが増えるまで上限つきで繰り返す
+    let wait_attempt = |from: usize, failed_ago: Duration| {
+        let deadline = Instant::now() + ikari_testtime::scaled(Duration::from_secs(5));
+        while attempts() == from && Instant::now() < deadline {
+            patrol(failed_ago);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(attempts() > from, "no retry");
+    };
+    let before = attempts();
+    wait_attempt(before, RELOAD_RETRY_MAX * 2);
+    assert!(lock_mutex(watch).reload_failures >= 1);
+
+    // 失敗の直後は、確認の間隔が過ぎても再試行しない
+    let n = attempts();
+    for _ in 0..5 {
+        patrol(Duration::ZERO);
+    }
+    assert_eq!(attempts(), n, "retried inside the backoff interval");
+
+    // 上限を過ぎれば、もう一度試す
+    wait_attempt(n, RELOAD_RETRY_MAX * 2);
+
+    // 成功したら印が外れ、失敗の回数は 0 に戻る
+    a.e().inner.fail_all_rebuilds.store(false, SeqCst);
+    let deadline = Instant::now() + ikari_testtime::scaled(Duration::from_secs(5));
+    while lock_mutex(&a.e().inner.save).stale && Instant::now() < deadline {
+        patrol(RELOAD_RETRY_MAX * 2);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!lock_mutex(&a.e().inner.save).stale);
+    assert_eq!(lock_mutex(watch).reload_failures, 0);
+}
+
+/// #801 のレビュー: 間隔の段階、新しい変化は待たせない、管理の成功で戻る、新しい変化の失敗は数え直す
+#[test]
+fn reload_backoff_respects_streak_fresh_changes_and_admin_success() {
+    use pb::ProfileWeightKind::ProfileWeightOften as Often;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let a = Real::new();
+    begin(a.e(), 1, false);
+    commit_first(a.e(), 1, "いかり");
+    a.e().inner.save_now();
+    let b = Real::new();
+    add_initial_row(b.e(), 9);
+    save_learning(b.e());
+    let content = export(b.e()).content;
+    a.e().inner.fail_all_rebuilds.store(true, SeqCst);
+    let applied = import(a.e(), &content, false);
+    assert!(applied.applied && applied.issue.is_some(), "{applied:?}");
+
+    let watch = a.e().inner.watch.as_ref().unwrap();
+    let attempts = || a.e().inner.rebuild_attempts.load(SeqCst);
+    // 見回りのスレッドとぶつかる確認の飛びを避けるため、試みが起きなかったときの数え方に注意する
+    let patrol = |streak: u32, failed_ago: Duration, pending: bool| {
+        let mut w = lock_mutex(watch);
+        w.last_check = Instant::now() - DATA_CHECK_INTERVAL * 2;
+        w.reload_failures = streak;
+        w.postal_pending = pending;
+        w.reload_failed_at_for_test(failed_ago);
+        drop(w);
+        a.e().inner.refresh_data();
+    };
+
+    // 失敗 3 回の間隔は 4 秒。2 秒前の失敗なら試さない。5 秒前なら試す
+    // （見回りのスレッドが先に試すことがあるので、試さない側は数が動かないことだけを見る）
+    // 先に 1 回見回って、取り込みで書いたファイルの変化を確認済みにする
+    patrol(3, Duration::from_secs(5), false);
+    let n = attempts();
+    for _ in 0..5 {
+        patrol(3, Duration::from_secs(2), true);
+    }
+    assert_eq!(attempts(), n, "retried inside the 4 s interval");
+    // 待っている間も、郵便番号の再試行の印は消えない
+    assert!(lock_mutex(watch).postal_pending);
+    let deadline = Instant::now() + ikari_testtime::scaled(Duration::from_secs(5));
+    while attempts() == n && Instant::now() < deadline {
+        patrol(3, Duration::from_secs(5), false);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(attempts() > n, "no retry after the interval");
+
+    // 待ちの間でも、ユーザー辞書の新しい変化はすぐ試す。失敗しても回数は 1 から数え直す
+    let n = attempts();
+    let dict = lock_mutex(watch).paths[0].clone();
+    std::fs::write(&dict, "いかり\tイカリ\t100\n").unwrap();
+    let deadline = Instant::now() + ikari_testtime::scaled(Duration::from_secs(5));
+    while attempts() == n && Instant::now() < deadline {
+        patrol(5, Duration::ZERO, false);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(attempts() > n, "a fresh change waited for the backoff");
+    assert_eq!(lock_mutex(watch).reload_failures, 1);
+
+    // 管理の要求（プロファイル設定）の成功で、失敗の回数は 0 に戻る
+    a.e().inner.fail_all_rebuilds.store(false, SeqCst);
+    lock_mutex(watch).reload_failures = 4;
+    let reply = profile_set(a.e(), vec![profile_state("it", Often)]);
+    let _ = reply;
+    assert_eq!(lock_mutex(watch).reload_failures, 0);
+}

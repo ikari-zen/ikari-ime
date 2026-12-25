@@ -18,6 +18,9 @@ ikari-runmark.workspace = true
 ikari-shell-core.workspace = true
 prost.workspace = true
 
+[dev-dependencies]
+ikari-testtime.workspace = true
+
 # 取得の子の起動（`posix_spawn`。`src/fetch_launcher/apple.rs` だけが使う。ADR 0068 §6.1）。通常版（`online`）だけ
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { version = "0.2", optional = true }

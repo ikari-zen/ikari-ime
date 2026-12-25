@@ -32,7 +32,7 @@ use bridge_link::{BridgeLink, BridgeWork};
 use settings_backend::{SettingsBackend, load_keymap};
 
 use crate::diag::DiagEnd;
-use crate::engine::EngineLink;
+use crate::engine::{EngineAvailability, EngineLink};
 use crate::english::{
     EnglishKeyClass, EnglishMode, EnglishShortcodeEnvironment, EnglishTextOutcome, InputMode,
 };
@@ -159,7 +159,7 @@ pub struct Shell {
     pending_lm_poll: Option<(u32, u64)>,
     last_menu: Option<MenuModel>,
     /// 最後にメニューを作ったときの入力（設定の版、LM の状態、分野の版）。同じなら作り直さない（打鍵ごとの手間を減らす）
-    menu_inputs: Option<(u64, Option<EngineLmState>, u64)>,
+    menu_inputs: Option<(u64, Option<EngineLmState>, u64, EngineAvailability)>,
     /// 分野を受け取るたびに進める
     profile_version: u64,
 
@@ -856,7 +856,7 @@ impl Shell {
         Vec::new()
     }
 
-    fn menu_model(&self) -> MenuModel {
+    fn menu_model(&self, availability: EngineAvailability) -> MenuModel {
         let settings = self.settings.snapshot();
         let mut state = InputMenuState::new(
             settings.keymap_preset,
@@ -865,6 +865,7 @@ impl Shell {
         );
         state.lm_state = self.lm_state;
         state.profile = self.profile.clone();
+        state.engine_availability = availability;
         crate::menu::build(&state)
     }
 
@@ -950,10 +951,16 @@ impl Shell {
             self.panel_hidden();
         }
         actions.append(&mut self.pending_bridge);
-        let inputs = (self.settings.version(), self.lm_state, self.profile_version);
+        let availability = self.engine.availability();
+        let inputs = (
+            self.settings.version(),
+            self.lm_state,
+            self.profile_version,
+            availability,
+        );
         if self.menu_inputs != Some(inputs) {
             self.menu_inputs = Some(inputs);
-            let menu = self.menu_model();
+            let menu = self.menu_model(availability);
             if self.last_menu.as_ref() != Some(&menu) {
                 self.last_menu = Some(menu.clone());
                 actions.push(ShellAction::ShowMenu(menu));

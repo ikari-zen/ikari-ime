@@ -36,7 +36,13 @@ pub(crate) struct DataWatch {
     postal_path: PathBuf,
     postal_known: Stamp,
     /// 表の変化を見つけたが、組み立て直しに失敗して反映できていない。次の確認で、もう一度変わったものとして扱う
-    postal_pending: bool,
+    pub(crate) postal_pending: bool,
+    /// 直近の `postal_changed` が、表のファイルそのものの変化によるか（再試行ではなく）
+    postal_fresh: bool,
+    /// 読み直しの失敗が続いた回数（成功で 0 に戻る。再試行の間隔を延ばす。#801）
+    pub(crate) reload_failures: u32,
+    /// 最後に読み直しに失敗した時刻
+    reload_failed_at: Instant,
     pub(crate) last_check: Instant,
 }
 
@@ -55,6 +61,9 @@ impl DataWatch {
             postal_known: stamp(&postal_path),
             postal_path,
             postal_pending: false,
+            postal_fresh: false,
+            reload_failures: 0,
+            reload_failed_at: Instant::now(),
             last_check: Instant::now(),
         }
     }
@@ -76,10 +85,44 @@ impl DataWatch {
     /// 郵便番号の表が前回と違えば true（確認した値を覚える）。
     pub(crate) fn postal_changed(&mut self) -> bool {
         let now = stamp(&self.postal_path);
-        let changed = now != self.postal_known || self.postal_pending;
+        self.postal_fresh = now != self.postal_known;
+        let changed = self.postal_fresh || self.postal_pending;
         self.postal_known = now;
         self.postal_pending = false;
         changed
+    }
+
+    /// 読み直しの結果を覚える。失敗が続くほど次の再試行までの間隔が延びる（#801）
+    /// `fresh`（ファイルの新しい変化）での失敗は再試行ではないので、回数を足さず 1 から数え直す
+    fn note_reload(&mut self, ok: bool, fresh: bool) {
+        if ok {
+            self.reload_failures = 0;
+        } else {
+            self.reload_failures = if fresh {
+                1
+            } else {
+                self.reload_failures.saturating_add(1)
+            };
+            self.reload_failed_at = Instant::now();
+        }
+    }
+
+    /// 管理の経路（インポート、設定、リセットの開き直し）で組み立て直しに成功した
+    pub(crate) fn reload_succeeded(&mut self) {
+        self.reload_failures = 0;
+    }
+
+    /// テストだけ: 最後の失敗を `ago` 前のことにする（起動直後の `Instant` は引けないことがある）
+    #[cfg(test)]
+    pub(crate) fn reload_failed_at_for_test(&mut self, ago: Duration) {
+        let now = Instant::now();
+        self.reload_failed_at = now.checked_sub(ago).unwrap_or(now);
+    }
+
+    /// 失敗の再試行（ファイルの新しい変化によらない）を、まだ待つべきか
+    fn retry_is_backing_off(&self) -> bool {
+        self.reload_failures > 0
+            && self.reload_failed_at.elapsed() < reload_retry_interval(self.reload_failures)
     }
 
     /// 絵文字の表が前回と違えば true（確認した値を覚える）。
@@ -89,6 +132,19 @@ impl DataWatch {
         self.emoji_known = now;
         changed
     }
+}
+
+/// 読み直しの失敗が `failures` 回続いているときの、次の再試行までの間隔
+/// （初めは `DATA_CHECK_INTERVAL`、失敗のたびに `RELOAD_RETRY_FACTOR` 倍、`RELOAD_RETRY_MAX` まで。暫定値）
+pub(crate) fn reload_retry_interval(failures: u32) -> Duration {
+    let mut interval = DATA_CHECK_INTERVAL;
+    for _ in 1..failures {
+        interval = interval.saturating_mul(RELOAD_RETRY_FACTOR);
+        if interval >= RELOAD_RETRY_MAX {
+            return RELOAD_RETRY_MAX;
+        }
+    }
+    interval.min(RELOAD_RETRY_MAX)
 }
 
 /// 郵便番号の表が読めて検査に通るか（表の置き場所を選ぶ検査。ADR 0080 §3.2）
@@ -181,8 +237,17 @@ impl Inner {
         if !data_changed && !postal_changed && !stale {
             return;
         }
+        // 失敗の再試行だけなら、間隔を延ばす（ユーザー辞書などの新しい変化は待たせない。#801）
+        let fresh = data_changed || watch.postal_fresh;
+        if !fresh && watch.retry_is_backing_off() {
+            // 表の変化を見つけた印は、次の確認に持ち越す
+            watch.postal_pending |= postal_changed;
+            return;
+        }
         if stale {
-            if !self.reopen_stale_learning(rebuild, postal_changed) && postal_changed {
+            let ok = self.reopen_stale_learning(rebuild, postal_changed);
+            watch.note_reload(ok, fresh);
+            if !ok && postal_changed {
                 watch.postal_pending = true;
             }
             return;
@@ -192,7 +257,9 @@ impl Inner {
             // 表のファイルが変わったときだけ読み直す（読み込みは数十 ms かかるので、ほかの理由の組み立て直しでは使い回す）
             reuse.postal = None;
         }
-        if !self.rebuild_stack(rebuild, &reuse) && postal_changed {
+        let ok = self.rebuild_stack(rebuild, &reuse);
+        watch.note_reload(ok, fresh);
+        if !ok && postal_changed {
             watch.postal_pending = true;
         }
     }
@@ -228,7 +295,11 @@ impl Inner {
     /// 管理の要求（`admin.rs`）も使う。
     pub(crate) fn rebuild_stack(&self, rebuild: &StackBuilder, reuse: &Reuse) -> bool {
         #[cfg(test)]
-        let injected = self.fail_next_rebuild.swap(false, Ordering::SeqCst);
+        let injected = {
+            self.rebuild_attempts.fetch_add(1, Ordering::SeqCst);
+            self.fail_next_rebuild.swap(false, Ordering::SeqCst)
+                | self.fail_all_rebuilds.load(Ordering::SeqCst)
+        };
         #[cfg(not(test))]
         let injected = false;
         match if injected { None } else { Some(rebuild(reuse)) } {
