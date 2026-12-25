@@ -11,6 +11,7 @@ ADR が根拠として参照しているレポートは、リンクを壊さな�
 
 | ファイル | 日付 | 区分 | 何の数値か | 今のコードで再現できるか |
 | --- | --- | --- | --- | --- |
+| [small-kana-795-20261226.md](small-kana-795-20261226.md) | 2026-12-26 | 現行の基準 | 読みにない小書き母音かなを足す表記（ねェ・わァ・なァ）の規則（#795）。Sudachi の小書きつき 166 項目のうち、残る/外れる件数と代表例。snapshot（LM なし）の前後で 1 位の悪化 0 | 再現できる（`core` の ignore の試験。コマンドはレポート末尾） |
 | [learning-retention-20261225.md](learning-retention-20261225.md) | 2026-12-25 | 現行の基準 | 学習の上限（20 万行）での刈り込み（`last_day` の古い順）の保持の曲線（先に学習した 40 項目が K 回の確定のあとも 1 位か。上限 250〜4000 行、K = 50〜1600、LM なし）、save の止まり（20・22・40 万行）、1 行の最大バイト（685 バイト、20 万行で 137 MB）。値は決めていない | 再現できる（`ikari-eval retention`、`core` の ignore の試験。コマンドはレポート冒頭） |
 | [learning-prune-blocking-20261225.md](learning-prune-blocking-20261225.md) | 2026-12-25 | 現行の基準 | 上限（20 万行）を超えたあとの保存が、順位付けと確定を待たせる時間の前後（20・22・40 万行）。最大の待ちは 22〜201 ms から 1〜4 ms へ | 再現できる（`cargo test -p ikari-core --release --lib retention_save_blocking -- --ignored --nocapture`） |
 | [perf-lookahead-2026-12-24.md](perf-lookahead-2026-12-24.md) | 2026-12-24 | 判断の根拠（凍結） | 文節の先読みのロック（#751）と先行計算の Ready（#753）の前後。`ikari-eval replay` の `segments.tsv`（ikari-reranker-130m-r1、同じプロセス、Neural Engine、k = 1、3）。Convert 直後の Shift+← p99 56.4 → 6.3 ms（k = 1）、2 文節以上の Ready p99 52〜54 → 33〜34 ms（k = 1）、2 文節以上の wait_miss 4.7〜31.8% → 0〜1.2%（k = 3。k = 1 は前後とも 0%）。1 ページ目の候補の順は、k = 1 で LM が付いた行は前後で同じ | 再現できる（`--replay-segment-ops-ms`、`--replay-segment-op`。前は main `5a003c5` のエンジンでビルドする） |
