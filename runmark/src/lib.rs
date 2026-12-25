@@ -339,6 +339,7 @@ pub type PanicSink = Box<dyn Fn(&str, &str) + Send + Sync + 'static>;
 
 /// panic の hook を入れる。`sink` へ `(thread の語, 絞り込んだ場所)` を渡す。
 /// 前の hook（既定のものは文面を標準エラーに出す）は、`dev-knobs` のビルドだけ呼ぶ。
+/// 標準エラーには、どのビルドでも `sink` と同じ 2 つの語だけを 1 行書く（`sink` の送り先がまだないときの手がかり）。
 /// メッセージは `sink` にも標準エラーにも渡さない。呼ぶたびに hook が重なるので、プロセスの入口で 1 回だけ呼ぶ。
 ///
 /// thread の語: Rust の main のスレッドは `main`、`ikari-` で始まる名前（英小文字・数字・`-`、
@@ -355,7 +356,10 @@ pub fn install_panic_hook(sink: PanicSink) {
             .map(|l| format!("{}:{}", l.file(), l.line()));
         let loc = loc.as_deref().map_or(EXTERNAL_LOCATION, sanitize_location);
         let thread = std::thread::current();
-        sink(thread_word(thread.name()), loc);
+        let thread = thread_word(thread.name());
+        // 書けなくても続ける（`eprintln!` は書けないと panic する。hook の中の panic はプロセスを終わらせる）
+        let _ = writeln!(std::io::stderr(), "ikari: panic thread={thread} loc={loc}");
+        sink(thread, loc);
     }));
 }
 
@@ -805,7 +809,13 @@ mod tests {
             !String::from_utf8_lossy(&output.stderr).contains("secret"),
             "stderr に文面が出ている"
         );
-        let _ = output;
+        // 絞り込んだ場所は、どのビルドでも標準エラーに残る
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .any(|l| l.starts_with("ikari: panic thread=ikari-test loc=runmark/src/lib.rs:")),
+            "stderr に場所が出ていない"
+        );
         let panics: Vec<&String> = out.iter().filter(|l| l.starts_with("panic ")).collect();
         assert_eq!(panics.len(), 1, "{out:?}");
         // ワークスペースの中の相対パスと行は残る
