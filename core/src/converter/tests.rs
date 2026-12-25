@@ -1255,6 +1255,43 @@ fn kana_only_surface_with_small_kana_is_shown_only_when_reading_has_it() {
 }
 
 #[test]
+fn user_dictionary_words_with_small_kana_are_not_excluded() {
+    // 目的: ユーザー辞書の登録語は一級市民。システム辞書の語だけに小書きの規則をかける（#795、ユーザー決定）
+    use crate::dict::{DictionarySet, InMemoryDictionary};
+    let entries = [("らんうえい", "ランウェイ"), ("みこ", "ミィコ")];
+    let build = |with_user: bool| {
+        let g = grammar();
+        let mut system = TestDict::new(g.grammar_id());
+        for (reading, surface) in entries {
+            system.add(reading, surface, ID_NOUN, ID_NOUN, 100, 0);
+        }
+        let mut set = DictionarySet::new();
+        set.push(Arc::new(system)).unwrap();
+        if with_user {
+            let mut user = InMemoryDictionary::new(g.grammar_id());
+            for (reading, surface) in entries {
+                user.insert(reading, surface, ID_NOUN, ID_NOUN, 100, 0);
+            }
+            set.push(Arc::new(user)).unwrap();
+        }
+        Converter::builder(Arc::new(set), Arc::new(g))
+            .build()
+            .unwrap()
+    };
+    // 登録すると出る（1 位）
+    let with_user = build(true);
+    for (reading, surface) in entries {
+        let mut conv = with_user.convert(reading, &Context::new());
+        assert_eq!(conv.page(0).unwrap().candidates[0].surface, surface);
+    }
+    // 登録しない（システム辞書だけ）と出ない
+    let system_only = build(false);
+    for (reading, surface) in entries {
+        assert!(!small_kana_surfaces(&system_only, reading).contains(&surface.to_owned()));
+    }
+}
+
+#[test]
 fn adds_uninput_small_kana_predicate() {
     use super::conversion::adds_uninput_small_kana as f;
     // 追加する（かなだけ。読みに小書きも大きい母音もない）
@@ -1300,7 +1337,7 @@ fn adds_uninput_small_kana_predicate() {
     assert!(!f("寝", "ね"));
 }
 
-/// Sudachi の lex.csv で、読みに小書き母音かながない小書きつきの表記が、規則で残る・外れるかを数える（#795）。
+/// Sudachi の lex.csv で、小書き母音かなを含む表記が、規則で残る（読みに同じ小書きがある）・外れるかを数える（#795）。
 /// 実データが要る（`IKARI_SUDACHI_DIR`。補助記号の項目は除く）。`IKARI_SMALL_KANA_REPORT` に一覧を書く。
 /// `IKARI_SUDACHI_DIR=data/raw/sudachi-20261015 IKARI_SMALL_KANA_REPORT=out.tsv cargo test -p ikari-core --lib sudachi_small_kana -- --ignored --nocapture`
 #[test]
@@ -1326,8 +1363,7 @@ fn sudachi_small_kana_census() {
                 continue;
             };
             let has_small = surface.contains(SMALL);
-            let reading_has_small = reading.contains(SMALL);
-            if pos1 == SYMBOL_POS1 || !has_small || reading_has_small {
+            if pos1 == SYMBOL_POS1 || !has_small {
                 continue;
             }
             if !seen.insert((surface.to_owned(), reading.to_owned())) {

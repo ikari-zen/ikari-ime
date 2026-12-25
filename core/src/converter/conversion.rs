@@ -11,7 +11,7 @@ use super::options::KANA_COST_BASIS_POOL;
 use crate::analysis::AnalyzedContext;
 use crate::candidate::{Candidate, CandidateOrigin, Segment};
 use crate::context::Context;
-use crate::dict::{Dictionary, Grammar, WordId};
+use crate::dict::{Dictionary, Grammar, SYSTEM_SLOT, WordId};
 use crate::lattice::Lattice;
 use crate::nbest::{NBest, Path};
 use crate::pos::pos1;
@@ -46,6 +46,17 @@ fn segment_spans(cand: &Candidate) -> Vec<(u32, u32)> {
             (start, pos)
         })
         .collect()
+}
+
+/// システム辞書の語の表記が、読みにない小書き母音かなを足しているか（`adds_uninput_small_kana`）。
+/// ユーザー辞書など、システム辞書以外の語はユーザーが登録した表記なので対象にしない（ユーザー決定 2026-12-26。
+/// ユーザー辞書は一級市民。らんうえい → ランウェイ、みこ → ミィコ を登録すれば、そのとおり出る）。
+pub(super) fn excludes_uninput_small_kana(
+    word: Option<WordId>,
+    surface: &str,
+    reading: &str,
+) -> bool {
+    word.is_some_and(|w| w.dict == SYSTEM_SLOT) && adds_uninput_small_kana(surface, reading)
 }
 
 /// 表記が、読み（lattice の部分文字列。ひらがなに正規化済み）にない小書き母音かなを足しているか。
@@ -400,7 +411,7 @@ impl Conversion {
                 Some(word) => self.dict.entry(word)?.surface,
                 None => reading,
             };
-            if adds_uninput_small_kana(seg_surface, reading) {
+            if excludes_uninput_small_kana(node.word, seg_surface, reading) {
                 return None;
             }
             surface.push_str(seg_surface);
