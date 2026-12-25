@@ -18,8 +18,8 @@ use ikari_dict_format::reading::normalize_key;
 
 use super::features::extract_named;
 use super::util::{
-    check_schema, fnv1a64, fnv1a64_continue, has_cell_breaker, parse_error, parse_header,
-    read_optional, write_atomic,
+    MAX_USER_FILE_BYTES, check_schema, fnv1a64, fnv1a64_continue, has_cell_breaker, parse_error,
+    parse_header, read_optional, write_atomic,
 };
 use super::{ContextFeatures, RecentChoices, RecentClock, UserDataError};
 use crate::candidate::{CandidateOrigin, Segment};
@@ -31,7 +31,20 @@ use crate::vectors::WordVectors;
 pub const LEARNING_SCHEMA: u32 = 1;
 /// 保存する行数の上限。超えたら `last_day` の古いものから捨てる。
 pub const MAX_LEARNING_ROWS: usize = 200_000;
+/// 保存する大きさの上限（バイト。ヘッダを含む）。行数の上限と両方を守る。
+/// 暫定（未計測）。読む側の上限（`MAX_USER_FILE_BYTES`）より小さいことだけを条件に置いた
+pub(super) const MAX_LEARNING_BYTES: usize = 48 * 1024 * 1024;
+const _: () = assert!((MAX_LEARNING_BYTES as u64) < MAX_USER_FILE_BYTES);
+/// インポートで受け取る学習の 1 行の長さの上限（バイト）。インポートの検証だけが見る（`open` は見ない）。
+/// 暫定（未計測）。今の版が書ける最長の行の見積り（約 28 KB。32 文節がどれもユーザー辞書の最長の表記）より大きい値
+pub(super) const MAX_LEARNING_LINE_BYTES: usize = 64 * 1024;
 const PERCENT_FULL: usize = 100;
+/// 上限を超えたとき、上限の何 % まで刈るか（余裕 5%。保存のたびに刈り込みが走らないように）。暫定（未計測）
+const PRUNE_FLOOR_PERCENT: usize = 95;
+/// 1 回の `save` で直列化をやり直す回数の上限。刈った直後に行が増え続けても、保存が終わらなくなるのを避ける
+const SAVE_ATTEMPTS: usize = 3;
+/// 残す退避ファイル（`.bad`）の数（新しいものから）。暫定（未計測。`backups/` の数に合わせた）
+const KEPT_QUARANTINED: usize = 3;
 /// 刈り込みの順を決める材料（1 行ぶん。キーの中身は見せない）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PruneRow {
@@ -89,8 +102,10 @@ pub fn default_prune_order(row: &PruneRow) -> u64 {
 /// Rewriter の候補は表記ではなく書式を学習する（`@rw:<name>:<format>`）。
 pub const REWRITER_KEY_PREFIX: &str = "@rw:";
 
-/// `save` が読み取りロックを持ち続ける行数の上限
+/// `save` が（刈り込みを含めて）ロックを持ち続ける行数の上限
 const SAVE_CHUNK_ROWS: usize = 2048;
+/// ヘッダと列の見出しの行数
+const HEADER_LINES: usize = 2;
 const HEADER_NAME: &str = "#ikari-learning";
 const COLUMNS: &str = "layer\tsource\tunit\treading\tsurface\tsegments\tfeature\tcount\tlast_day";
 const COLUMN_COUNT: usize = 9;
@@ -184,6 +199,39 @@ struct Stat {
 
 type Rows = BTreeMap<Key, Stat>;
 
+/// 刈り込みの候補の 1 行。`count` と `last_day` は読んだときの値で、消す直前に変わっていないかを見る。
+struct Ranked {
+    rank: u64,
+    key: Key,
+    count: u32,
+    last_day: u32,
+    /// ファイルでの 1 行の大きさ（改行を含む）
+    bytes: usize,
+}
+
+/// 保存の上限（行数とバイト数）と、超えたときに刈る先。
+#[derive(Clone, Copy, Debug)]
+struct SaveLimits {
+    rows: usize,
+    bytes: usize,
+    floor_percent: usize,
+}
+
+impl SaveLimits {
+    fn allows(&self, rows: usize, bytes: usize) -> bool {
+        rows <= self.rows && bytes <= self.bytes
+    }
+
+    /// `limit` を超えていれば刈る先、超えていなければ今の値のまま。
+    fn target(&self, current: usize, limit: usize) -> usize {
+        if current <= limit {
+            return current;
+        }
+        let pct = self.floor_percent;
+        limit / PERCENT_FULL * pct + limit % PERCENT_FULL * pct / PERCENT_FULL
+    }
+}
+
 /// 確定を記録するときの重み（ADR 0057）。ファイルの形式は変えず、`count` を何回分増やすかだけを決める。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordPolicy {
@@ -205,6 +253,17 @@ impl Default for RecordPolicy {
     }
 }
 
+/// `LearningStore::save` が書いた量。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SaveStats {
+    /// 書いた行数（ヘッダを除く）
+    pub rows: usize,
+    /// 書いたバイト数
+    pub bytes: usize,
+    /// 刈り込みで消した行数（刈り込みがなければ 0）
+    pub pruned: usize,
+}
+
 /// 学習の記録。メモリに全件を持ち、`save` で TSV に書く（一時ファイル + rename）。
 pub struct LearningStore {
     policy: RwLock<RecordPolicy>,
@@ -214,9 +273,11 @@ pub struct LearningStore {
     grammar: OnceLock<Arc<dyn Grammar>>,
     /// 保存時の行数の上限（既定は `MAX_LEARNING_ROWS`。変えられるのは `dev-knobs` だけ）
     max_rows: AtomicUsize,
+    /// 保存時の大きさの上限（既定は `MAX_LEARNING_BYTES`。変えるのはテストだけ）
+    max_bytes: AtomicUsize,
     /// 刈り込みの順（既定は `default_prune_order`。変えられるのは `dev-knobs` だけ）
     prune_order: RwLock<PruneOrderFn>,
-    /// 上限を超えたとき、上限の何 % まで刈るか（既定 100。変えられるのは `dev-knobs` だけ）
+    /// 上限を超えたとき、上限の何 % まで刈るか（既定は `PRUNE_FLOOR_PERCENT`。変えられるのは `dev-knobs` だけ）
     prune_floor_percent: AtomicUsize,
     /// 上限を超えて刈り込みが走った回数（評価用の計数）
     prune_events: AtomicUsize,
@@ -244,22 +305,23 @@ impl LearningStore {
             rows: RwLock::new(rows),
             grammar: OnceLock::new(),
             max_rows: AtomicUsize::new(MAX_LEARNING_ROWS),
+            max_bytes: AtomicUsize::new(MAX_LEARNING_BYTES),
             prune_order: RwLock::new(default_prune_order),
-            prune_floor_percent: AtomicUsize::new(PERCENT_FULL),
+            prune_floor_percent: AtomicUsize::new(PRUNE_FLOOR_PERCENT),
             prune_events: AtomicUsize::new(0),
             recent: RecentChoices::new(clock),
         })
     }
 
-    /// `open` と同じで、ファイルの中身が不正なとき（列、値、重複、UTF-8）は、そのファイルを `<名前>.bad`（あれば `.bad.1`、`.2` …）へ
+    /// `open` と同じで、ファイルの中身が不正なとき（列、値、重複、UTF-8）、読む量の上限を超えるとき、通常のファイルでないときは、それを `<名前>.bad`（あれば `.bad.1`、`.2` …）へ
     /// 移し（rename。中身も権限も変えない）、空の学習で開く。壊れた学習ファイルで日本語が打てなくなるのを避けるため。
-    /// 移した先を 2 つ目の値で返す（正常なら None）。移せなかったとき、読み取りの失敗、`Schema` の不一致（新しい版の形式）は、元のエラーを返して何も変えない（データを失わない側）。
+    /// 移した先を 2 つ目の値で返す（正常なら None）。退避したものは新しい `KEPT_QUARANTINED` 個だけ残す。移せなかったとき、読み取りの失敗（権限、I/O）、`Schema` の不一致（新しい版の形式）は、元のエラーを返して何も変えない（データを失わない側）。
     pub fn open_or_quarantine(path: &Path) -> Result<(Self, Option<PathBuf>), UserDataError> {
         match Self::open(path) {
             Ok(store) => Ok((store, None)),
-            // 退避するのは「内容が不正」だけ。読み取りの失敗（権限、I/O、ディレクトリ）と、
+            // 退避するのは、次の起動でも同じ理由で読めないものだけ。読み取りの失敗（権限、I/O）と、
             // 新しい版が書いた形式（Schema。ダウングレード）は、触らずエラーで止める
-            Err(err) if !is_corrupt_content(&err) => Err(err),
+            Err(err) if !is_unusable_file(&err, path) => Err(err),
             Err(err) => {
                 let moved = quarantine(path).map_err(|_| err)?;
                 Ok((Self::open(path)?, Some(moved)))
@@ -270,6 +332,49 @@ impl LearningStore {
     /// 学習ファイルの中身を検証する（エクスポートのインポートの事前検証用）。
     pub fn validate_text(text: &str) -> Result<(), UserDataError> {
         parse(text, Path::new(LEARNING_SECTION_NAME)).map(|_| ())
+    }
+
+    /// インポートで受け取る学習の大きさ、行数、1 行の長さを確かめる。形式は見ない（`validate_text`）。
+    /// 今あるファイルを開くときは使わない（長い行があるだけで、学習が全部退避されるのを避ける）。
+    pub(super) fn check_import_limits(text: &str) -> Result<(), UserDataError> {
+        if text.len() > MAX_LEARNING_BYTES {
+            return Err(UserDataError::Invalid(format!(
+                "学習が大きすぎます（{} バイト。上限 {MAX_LEARNING_BYTES} バイト）",
+                text.len()
+            )));
+        }
+        let mut rows = 0;
+        for (i, line) in text.lines().enumerate() {
+            if line.len() > MAX_LEARNING_LINE_BYTES {
+                return Err(UserDataError::Invalid(format!(
+                    "学習の {} 行目が長すぎます（{} バイト。上限 {MAX_LEARNING_LINE_BYTES} バイト）",
+                    i + 1,
+                    line.len()
+                )));
+            }
+            rows += usize::from(i >= HEADER_LINES && !line.is_empty());
+        }
+        if rows > MAX_LEARNING_ROWS {
+            return Err(UserDataError::Invalid(format!(
+                "学習の行が多すぎます（{rows} 行。上限 {MAX_LEARNING_ROWS} 行）"
+            )));
+        }
+        Ok(())
+    }
+
+    /// 退避した学習ファイル（`.bad`）をすべて消す（学習を全部リセットしたとき）。
+    /// 消せないものがあっても残りは消し、最初の失敗を返す。フォルダは学習のファイルではないので触らない。
+    pub fn remove_quarantined(&self) -> std::io::Result<()> {
+        let mut result = Ok(());
+        for (_, file) in list_quarantined(&self.path)? {
+            match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound && !file.is_dir() => {
+                    result = result.and(Err(e));
+                }
+                _ => {}
+            }
+        }
+        result
     }
 
     /// 品詞名を引く文法を結びつける。結びつけると、特徴量の `Prev` が品詞1（`名詞` など）で作られ、
@@ -451,19 +556,86 @@ impl LearningStore {
             .retain(|k, _| !(k.layer == Layer::Initial && k.source == source));
     }
 
-    /// 行数の上限を守って保存する（一時ファイル + rename）。
-    pub fn save(&self) -> Result<(), UserDataError> {
-        // 書き込みロックは刈り込みが要るときだけ。直列化は読み取りロックで行い、順位付けの lookup を待たせない
-        let max = self.max_rows.load(Ordering::Relaxed);
-        if self.read().len() > max {
-            let order = *self.prune_order.read().unwrap_or_else(|e| e.into_inner());
-            self.prune_events.fetch_add(1, Ordering::Relaxed);
-            let pct = self.prune_floor_percent.load(Ordering::Relaxed);
-            let target = max / PERCENT_FULL * pct + max % PERCENT_FULL * pct / PERCENT_FULL;
-            prune(&mut self.write(), target, order);
+    /// 行数とバイト数の上限を守って保存する（一時ファイル + rename）。上限を超えるものは書かない
+    /// （書いたファイルは、必ず次の `open` で読める大きさになる）。
+    pub fn save(&self) -> Result<SaveStats, UserDataError> {
+        let limits = self.save_limits();
+        let mut pruned = 0;
+        for _ in 0..SAVE_ATTEMPTS {
+            if self.len() > limits.rows {
+                pruned += self.prune(limits);
+            }
+            // 直列化の間にも行は増えるので、書く直前の量で確かめる
+            let (text, rows) = self.serialize_in_chunks();
+            if limits.allows(rows, text.len()) {
+                write_atomic(&self.path, &text)?;
+                return Ok(SaveStats {
+                    rows,
+                    bytes: text.len(),
+                    pruned,
+                });
+            }
+            drop(text);
+            pruned += self.prune(limits);
         }
-        let text = self.serialize_in_chunks();
-        write_atomic(&self.path, &text)
+        Err(UserDataError::Invalid(
+            "学習が保存の上限に収まりません".to_string(),
+        ))
+    }
+
+    fn save_limits(&self) -> SaveLimits {
+        SaveLimits {
+            rows: self.max_rows.load(Ordering::Relaxed),
+            bytes: self.max_bytes.load(Ordering::Relaxed),
+            floor_percent: self.prune_floor_percent.load(Ordering::Relaxed),
+        }
+    }
+
+    /// 上限を超えた分を刈り、消した行数を返す。順位付けと確定を待たせないよう、読み出しは分割した
+    /// 読み取りロック、並べ替えはロックの外、削除は小分けの書き込みロックで行う。
+    fn prune(&self, limits: SaveLimits) -> usize {
+        self.prune_events.fetch_add(1, Ordering::Relaxed);
+        let victims = select_victims(self.rank_in_chunks(), limits, self.salt);
+        self.remove_unchanged(&victims)
+    }
+
+    /// 全行の刈り込みの順と大きさを読み出す。
+    fn rank_in_chunks(&self) -> Vec<Ranked> {
+        let order = *self.prune_order.read().unwrap_or_else(|e| e.into_inner());
+        let mut ranked = Vec::with_capacity(self.len());
+        let mut line = String::new();
+        self.for_each_in_chunks(|k, v| {
+            line.clear();
+            serialize_row(&mut line, k, v);
+            ranked.push(Ranked {
+                rank: order(&prune_row(k, v)),
+                key: k.clone(),
+                count: v.count,
+                last_day: v.last_day,
+                bytes: line.len(),
+            });
+        });
+        ranked
+    }
+
+    /// `victims` のうち、読み出したあとに変わっていない行だけを消す（刈り込み中に確定された行は残す）。
+    fn remove_unchanged(&self, victims: &[Ranked]) -> usize {
+        let mut removed = 0;
+        for chunk in victims.chunks(SAVE_CHUNK_ROWS) {
+            let mut rows = self.write();
+            for v in chunk {
+                let unchanged = rows
+                    .get(&v.key)
+                    .is_some_and(|s| s.count == v.count && s.last_day == v.last_day);
+                if unchanged {
+                    rows.remove(&v.key);
+                    removed += 1;
+                }
+            }
+            drop(rows);
+            std::thread::yield_now();
+        }
+        removed
     }
 
     /// 評価用: 保存時の行数の上限を替える（製品は `MAX_LEARNING_ROWS` 固定）。
@@ -472,7 +644,7 @@ impl LearningStore {
         self.max_rows.store(max, Ordering::Relaxed);
     }
 
-    /// 評価用: 上限を超えたとき、上限の何 % まで刈るか（1〜100。製品は 100 固定）。
+    /// 評価用: 上限を超えたとき、上限の何 % まで刈るか（1〜100。製品は `PRUNE_FLOOR_PERCENT` 固定）。
     #[cfg(feature = "dev-knobs")]
     pub fn set_prune_floor_percent_for_eval(&self, percent: usize) {
         self.prune_floor_percent
@@ -491,11 +663,10 @@ impl LearningStore {
         *self.prune_order.write().unwrap_or_else(|e| e.into_inner()) = order;
     }
 
-    /// 読み取りロックを `SAVE_CHUNK_ROWS` 行ごとに放しながら直列化する。20 万行を 1 回のロックで
-    /// 直列化すると、書き込み待ちが入って lookup まで約 0.1 秒止まる。行どうしは独立なので、
+    /// 全行を、キーの順に `f` へ渡す。読み取りロックは `SAVE_CHUNK_ROWS` 行ごとに放す。20 万行を 1 回の
+    /// ロックで読むと、書き込み待ちが入って lookup まで約 0.1 秒止まる。行どうしは独立なので、
     /// 途中の更新を拾う・拾わないは問題にならない（次の save で揃う）。
-    fn serialize_in_chunks(&self) -> String {
-        let mut out = serialize_header(self.salt);
+    fn for_each_in_chunks(&self, mut f: impl FnMut(&Key, &Stat)) {
         let mut after: Option<Key> = None;
         loop {
             let rows = self.read();
@@ -505,14 +676,29 @@ impl LearningStore {
             };
             let mut last = None;
             for (k, v) in range.take(SAVE_CHUNK_ROWS) {
-                serialize_row(&mut out, k, v);
+                f(k, v);
                 last = Some(k);
             }
-            match last.cloned() {
-                Some(k) => after = Some(k),
-                None => return out,
+            let last = last.cloned();
+            drop(rows);
+            if last.is_none() {
+                return;
             }
+            after = last;
+            // 放した直後に取り直すと、待っているスレッドが入れないことがある
+            std::thread::yield_now();
         }
+    }
+
+    /// ファイルの中身と行数。
+    fn serialize_in_chunks(&self) -> (String, usize) {
+        let mut out = serialize_header(self.salt);
+        let mut count = 0;
+        self.for_each_in_chunks(|k, v| {
+            serialize_row(&mut out, k, v);
+            count += 1;
+        });
+        (out, count)
     }
 
     pub fn salt(&self) -> u64 {
@@ -640,33 +826,40 @@ fn bump(rows: &mut Rows, key: Key, segments: &str, today: u32, weight: u32, refr
     stat.last_day = stat.last_day.max(today);
 }
 
-/// `order` の小さい行から捨てて `max` 行にする（既定は `last_day` の古い順。同じ値ならキーの順）。
-fn prune(rows: &mut Rows, max: usize, order: PruneOrderFn) {
-    if rows.len() <= max {
-        return;
+fn prune_row(k: &Key, v: &Stat) -> PruneRow {
+    PruneRow {
+        layer: k.layer,
+        unit: k.unit,
+        unconditional: k.feature == 0,
+        count: v.count,
+        last_day: v.last_day,
+        key_hash: key_hash(k),
     }
-    let mut ranked: Vec<(u64, &Key)> = rows
-        .iter()
-        .map(|(k, v)| {
-            let row = PruneRow {
-                layer: k.layer,
-                unit: k.unit,
-                unconditional: k.feature == 0,
-                count: v.count,
-                last_day: v.last_day,
-                key_hash: key_hash(k),
-            };
-            (order(&row), k)
-        })
-        .collect();
-    ranked.sort();
-    let drop: Vec<Key> = ranked[..rows.len() - max]
-        .iter()
-        .map(|(_, k)| (*k).clone())
-        .collect();
-    for k in drop {
-        rows.remove(&k);
+}
+
+/// 上限に収めるために消す行を、`rank` の小さい順（同じ値ならキーの順）に選ぶ。上限以内なら空。
+/// 1 行だけで刈る先の大きさを超える行は残しようがないので、ほかの行を巻き込まないよう先に選ぶ。
+fn select_victims(mut ranked: Vec<Ranked>, limits: SaveLimits, salt: u64) -> Vec<Ranked> {
+    let header = serialize_header(salt).len();
+    let mut rows = ranked.len();
+    let mut bytes = header + ranked.iter().map(|r| r.bytes).sum::<usize>();
+    if limits.allows(rows, bytes) {
+        return Vec::new();
     }
+    let row_target = limits.target(rows, limits.rows);
+    let byte_target = limits.target(bytes, limits.bytes);
+    let fits_alone = |r: &Ranked| header + r.bytes <= byte_target;
+    ranked.sort_unstable_by(|a, b| {
+        (fits_alone(a), a.rank, &a.key).cmp(&(fits_alone(b), b.rank, &b.key))
+    });
+    let mut cut = 0;
+    while cut < ranked.len() && (rows > row_target || bytes > byte_target) {
+        rows -= 1;
+        bytes -= ranked[cut].bytes;
+        cut += 1;
+    }
+    ranked.truncate(cut);
+    ranked
 }
 
 fn key_hash(k: &Key) -> u64 {
@@ -725,11 +918,17 @@ fn serialize(salt: u64, rows: &Rows) -> String {
     out
 }
 
-/// ファイルの中身が不正か（退避してよいエラー）。`read_to_string` が `InvalidData` を返すのは UTF-8 が不正なときだけ
-fn is_corrupt_content(err: &UserDataError) -> bool {
+/// 次の起動でも同じ理由で使えないファイルか（退避してよいエラー）。`read_optional` が `InvalidData` を返すのは
+/// UTF-8 が不正なとき、`FileTooLarge` は読む量の上限を超えるとき、`InvalidInput` は通常のファイルでないとき
+fn is_unusable_file(err: &UserDataError, path: &Path) -> bool {
+    use std::io::ErrorKind;
     match err {
         UserDataError::Parse { .. } | UserDataError::Invalid(_) => true,
-        UserDataError::Io(e) => e.kind() == std::io::ErrorKind::InvalidData,
+        UserDataError::Io(e) => match e.kind() {
+            ErrorKind::InvalidData | ErrorKind::FileTooLarge => true,
+            ErrorKind::InvalidInput => !std::fs::metadata(path).is_ok_and(|m| m.is_file()),
+            _ => false,
+        },
         UserDataError::Schema { .. } => false,
     }
 }
@@ -737,23 +936,78 @@ fn is_corrupt_content(err: &UserDataError) -> bool {
 /// 退避先の拡張子（`learning.tsv` → `learning.tsv.bad`）
 const QUARANTINE_SUFFIX: &str = "bad";
 
-/// `path` を同じフォルダの `.bad`（あれば `.bad.1`、`.2` …。上限なし。上書きしない）へ移す。移した先を返す。
+/// `path` を同じフォルダの `.bad`（あれば、いちばん大きい番号の次の `.bad.<n>`。上書きしない）へ移し、
+/// 古い退避ファイルを消して `KEPT_QUARANTINED` 個にする。移した先を返す。
 fn quarantine(path: &Path) -> std::io::Result<PathBuf> {
-    let base = path.as_os_str().to_owned();
-    let with = |suffix: String| {
-        let mut s = base.clone();
-        s.push(".");
-        s.push(suffix);
-        PathBuf::from(s)
-    };
-    let mut candidate = with(QUARANTINE_SUFFIX.to_owned());
-    let mut n: u64 = 0;
-    while std::fs::symlink_metadata(&candidate).is_ok() {
-        n += 1;
-        candidate = with(format!("{QUARANTINE_SUFFIX}.{n}"));
+    let next = list_quarantined(path)
+        .unwrap_or_default()
+        .last()
+        .map_or(0, |(n, _)| n.wrapping_add(1));
+    let mut n = next;
+    let mut moved = quarantine_path(path, n);
+    while std::fs::symlink_metadata(&moved).is_ok() {
+        n = n.wrapping_add(1);
+        moved = quarantine_path(path, n);
     }
-    std::fs::rename(path, &candidate)?;
-    Ok(candidate)
+    std::fs::rename(path, &moved)?;
+
+    let others: Vec<PathBuf> = list_quarantined(path)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, file)| file)
+        .filter(|file| *file != moved)
+        .collect();
+    let excess = others.len().saturating_sub(KEPT_QUARANTINED - 1);
+    for old in &others[..excess] {
+        // 消せなくても、起動は続ける（次の退避でもう一度試す）
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(moved)
+}
+
+/// `n` 番目の退避先（0 は番号なしの `.bad`）。
+fn quarantine_path(path: &Path, n: u64) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(QUARANTINE_SUFFIX);
+    if n > 0 {
+        name.push(format!(".{n}"));
+    }
+    PathBuf::from(name)
+}
+
+/// `path` の退避ファイルを番号の昇順（古い順）に並べる。フォルダがなければ空。
+fn list_quarantined(path: &Path) -> std::io::Result<Vec<(u64, PathBuf)>> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let entries = match std::fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let first = quarantine_path(path, 0);
+    let first_name = first.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let mut found = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(first_name)) else {
+            continue;
+        };
+        let number = match rest.strip_prefix('.') {
+            Some(digits) => digits.parse().ok().filter(|n: &u64| *n > 0),
+            None => rest.is_empty().then_some(0),
+        };
+        // `.bad.007` のような、ここで作らない名前は数えない
+        if let Some(n) = number
+            && quarantine_path(path, n).file_name() == Some(&*name)
+        {
+            found.push((n, quarantine_path(path, n)));
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 fn parse(text: &str, file: &Path) -> Result<(u64, Rows), UserDataError> {
@@ -1134,9 +1388,19 @@ mod tests {
         assert!(store.is_empty());
     }
 
+    /// 余裕なしで `max` 行まで刈る。
+    fn prune_to(store: &LearningStore, max: usize) -> usize {
+        store.prune(SaveLimits {
+            rows: max,
+            bytes: usize::MAX,
+            floor_percent: PERCENT_FULL,
+        })
+    }
+
     #[test]
     fn prune_drops_oldest_rows_first() {
-        let mut rows = Rows::new();
+        let (_d, store) = open_tmp();
+        let mut rows = store.write();
         for (i, day) in [5u32, 1, 9, 3].into_iter().enumerate() {
             rows.insert(
                 Key {
@@ -1154,15 +1418,17 @@ mod tests {
                 },
             );
         }
-        prune(&mut rows, 2, default_prune_order);
-        let mut days: Vec<u32> = rows.values().map(|s| s.last_day).collect();
+        drop(rows);
+        assert_eq!(prune_to(&store, 2), 2);
+        let mut days: Vec<u32> = store.read().values().map(|s| s.last_day).collect();
         days.sort();
         assert_eq!(days, vec![5, 9]);
     }
 
     #[test]
     fn prune_order_is_replaceable() {
-        let mut rows = Rows::new();
+        let (_d, store) = open_tmp();
+        let mut rows = store.write();
         for (i, (count, day)) in [(1u32, 9u32), (7, 1), (3, 5)].into_iter().enumerate() {
             rows.insert(
                 Key {
@@ -1181,8 +1447,10 @@ mod tests {
             );
         }
         // 回数の少ない順に捨てる案: 古くても回数の多い行が残る
-        prune(&mut rows, 1, |r| u64::from(r.count));
-        assert_eq!(rows.values().next().map(|s| s.count), Some(7));
+        drop(rows);
+        *store.prune_order.write().unwrap() = |r| u64::from(r.count);
+        assert_eq!(prune_to(&store, 1), 2);
+        assert_eq!(store.read().values().next().map(|s| s.count), Some(7));
     }
 
     #[test]
@@ -1253,11 +1521,13 @@ mod tests {
             let mut times: Vec<Vec<std::time::Duration>> = vec![Vec::new(); orders.len()];
             for _ in 0..REPEATS {
                 for (i, (_, order)) in orders.iter().enumerate() {
-                    let mut rows = base.clone();
+                    let (_d, store) = open_tmp();
+                    *store.write() = base.clone();
+                    *store.prune_order.write().unwrap() = *order;
                     let t = Instant::now();
-                    prune(&mut rows, MAX_LEARNING_ROWS, *order);
+                    prune_to(&store, MAX_LEARNING_ROWS);
                     times[i].push(t.elapsed());
-                    assert_eq!(rows.len(), MAX_LEARNING_ROWS);
+                    assert_eq!(store.len(), MAX_LEARNING_ROWS);
                 }
             }
             for (i, (name, _)) in orders.iter().enumerate() {
@@ -1534,6 +1804,247 @@ mod tests {
         }
     }
 
+    fn quarantined_names(dir: &Path) -> Vec<String> {
+        list_quarantined(&dir.join("learning.tsv"))
+            .unwrap()
+            .iter()
+            .map(|(_, p)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn file_over_the_read_limit_is_quarantined_and_opens_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("learning.tsv");
+        // 中身は読まれないので、大きさだけを作る（スパースファイル）
+        let file = std::fs::File::create(&p).unwrap();
+        file.set_len(MAX_USER_FILE_BYTES + 1).unwrap();
+        drop(file);
+        let (store, moved) = LearningStore::open_or_quarantine(&p).unwrap();
+        assert!(store.is_empty());
+        assert_eq!(
+            std::fs::metadata(moved.unwrap()).unwrap().len(),
+            MAX_USER_FILE_BYTES + 1
+        );
+        // 次の起動は、ふつうに開ける
+        store.save().unwrap();
+        assert!(LearningStore::open_or_quarantine(&p).unwrap().1.is_none());
+    }
+
+    #[test]
+    fn directory_in_place_of_the_file_is_quarantined() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("learning.tsv");
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("inside"), "x").unwrap();
+        let (store, moved) = LearningStore::open_or_quarantine(&p).unwrap();
+        // フォルダの中身には触らない（リセットでも消さない）
+        store.remove_quarantined().unwrap();
+        assert!(moved.unwrap().join("inside").exists());
+        store.save().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_in_place_of_the_file_is_quarantined() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::FileTypeExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("learning.tsv");
+        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` は NUL で終わる有効な文字列で、呼び出しの間生きている
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let (store, moved) = LearningStore::open_or_quarantine(&p).unwrap();
+        assert!(store.is_empty());
+        let kind = std::fs::symlink_metadata(moved.unwrap()).unwrap();
+        assert!(kind.file_type().is_fifo());
+        store.save().unwrap();
+        assert!(LearningStore::open_or_quarantine(&p).unwrap().1.is_none());
+    }
+
+    #[test]
+    fn open_keeps_long_lines() {
+        let (_d, store) = open_tmp();
+        store.write().insert(
+            Key {
+                surface: "長".repeat(MAX_LEARNING_LINE_BYTES),
+                ..test_key(0)
+            },
+            test_stat(1),
+        );
+        store.save().unwrap();
+        let (again, moved) = LearningStore::open_or_quarantine(store.path()).unwrap();
+        assert!(moved.is_none());
+        assert_eq!(again.records(), store.records());
+    }
+
+    #[test]
+    fn only_the_newest_quarantined_files_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("learning.tsv");
+        let unrelated = ["learning.tsv.bad.x", "learning.tsv.bad.007", "other.bad"];
+        for name in unrelated {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        const ROUNDS: usize = KEPT_QUARANTINED + 3;
+        for n in 0..ROUNDS {
+            std::fs::write(&p, format!("broken {n}\n")).unwrap();
+            let (_, moved) = LearningStore::open_or_quarantine(&p).unwrap();
+            let body = std::fs::read_to_string(moved.unwrap()).unwrap();
+            assert_eq!(body, format!("broken {n}\n"));
+        }
+        let expected: Vec<String> = (ROUNDS - KEPT_QUARANTINED..ROUNDS)
+            .map(|n| format!("learning.tsv.bad.{n}"))
+            .collect();
+        assert_eq!(quarantined_names(dir.path()), expected);
+
+        // 番号が端まで来ていても、上書きせずに退避でき、今のものが残る
+        std::fs::write(quarantine_path(&p, u64::MAX), "last").unwrap();
+        std::fs::write(&p, "broken again\n").unwrap();
+        let (store, moved) = LearningStore::open_or_quarantine(&p).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(moved.unwrap()).unwrap(),
+            "broken again\n"
+        );
+        assert_eq!(quarantined_names(dir.path()).len(), KEPT_QUARANTINED);
+
+        store.remove_quarantined().unwrap();
+        assert!(quarantined_names(dir.path()).is_empty());
+        for name in unrelated {
+            assert!(dir.path().join(name).exists(), "{name}");
+        }
+    }
+
+    fn test_key(i: usize) -> Key {
+        Key {
+            reading: format!("よみ{i:04}"),
+            unit: Unit::Phrase,
+            feature: i as u64,
+            layer: Layer::Usage,
+            source: 0,
+            surface: format!("表記{i:04}"),
+        }
+    }
+
+    fn test_stat(last_day: u32) -> Stat {
+        Stat {
+            segments: String::new(),
+            count: 1,
+            last_day,
+        }
+    }
+
+    fn days(store: &LearningStore) -> Vec<u32> {
+        let mut days: Vec<u32> = store.records().iter().map(|r| r.last_day).collect();
+        days.sort_unstable();
+        days
+    }
+
+    #[test]
+    fn save_over_the_row_limit_prunes_to_the_floor() {
+        let (_d, store) = open_tmp();
+        store.max_rows.store(100, Ordering::Relaxed);
+        for i in 0..101 {
+            store.write().insert(test_key(i), test_stat(i as u32));
+        }
+        let stats = store.save().unwrap();
+        assert_eq!(stats.rows, PRUNE_FLOOR_PERCENT);
+        assert_eq!(stats.pruned, 101 - PRUNE_FLOOR_PERCENT);
+        assert_eq!(days(&store)[0] as usize, stats.pruned);
+        // 上限以内なら刈らない
+        assert_eq!(store.save().unwrap().pruned, 0);
+    }
+
+    #[test]
+    fn save_over_the_byte_limit_prunes_oldest_and_reopens() {
+        let (_d, store) = open_tmp();
+        for i in 0..200 {
+            store.write().insert(test_key(i), test_stat(i as u32));
+        }
+        let full = store.save().unwrap();
+        let limit = full.bytes - 1;
+        store.max_bytes.store(limit, Ordering::Relaxed);
+        let stats = store.save().unwrap();
+        assert!(stats.pruned > 0);
+        assert!(stats.bytes <= limit * PRUNE_FLOOR_PERCENT / PERCENT_FULL);
+        assert_eq!(
+            std::fs::metadata(store.path()).unwrap().len(),
+            stats.bytes as u64
+        );
+        // 古い行から消えている
+        assert_eq!(days(&store)[0] as usize, stats.pruned);
+        let again = LearningStore::open(store.path()).unwrap();
+        assert_eq!(again.records(), store.records());
+    }
+
+    #[test]
+    fn a_row_that_can_never_fit_does_not_take_the_others_with_it() {
+        let (_d, store) = open_tmp();
+        const LIMIT: usize = 2000;
+        store.max_bytes.store(LIMIT, Ordering::Relaxed);
+        for i in 0..3 {
+            store.write().insert(test_key(i), test_stat(1));
+        }
+        let big = Key {
+            surface: "x".repeat(LIMIT),
+            ..test_key(9)
+        };
+        // いちばん新しい行でも、収まらなければ先に消える
+        store.write().insert(big, test_stat(9));
+        let stats = store.save().unwrap();
+        assert_eq!((stats.rows, stats.pruned), (3, 1));
+    }
+
+    /// 製品の上限そのもので、最大の行（685 バイト）が 20 万行を超えても、書いたファイルを必ず開ける
+    #[test]
+    fn the_largest_rows_beyond_the_limit_save_and_reopen() {
+        let (_d, store) = open_tmp();
+        const LINE_BYTES: usize = 685;
+        {
+            let mut rows = store.write();
+            let mut stat = test_stat(1);
+            stat.segments = "x".repeat(LINE_BYTES);
+            for i in 0..=MAX_LEARNING_ROWS {
+                rows.insert(
+                    Key {
+                        reading: format!("{i:06}"),
+                        surface: "y".into(),
+                        ..test_key(i)
+                    },
+                    stat.clone(),
+                );
+            }
+        }
+        let stats = store.save().unwrap();
+        assert!(stats.bytes <= MAX_LEARNING_BYTES);
+        assert_eq!(stats.rows + stats.pruned, MAX_LEARNING_ROWS + 1);
+        assert_eq!(LearningStore::open(store.path()).unwrap().len(), stats.rows);
+    }
+
+    #[test]
+    fn rows_updated_while_pruning_are_kept() {
+        let (_d, store) = open_tmp();
+        for i in 0..4 {
+            store.write().insert(test_key(i), test_stat(i as u32));
+        }
+        let limits = SaveLimits {
+            rows: 1,
+            bytes: usize::MAX,
+            floor_percent: PERCENT_FULL,
+        };
+        let victims = select_victims(store.rank_in_chunks(), limits, store.salt());
+        assert_eq!(victims.len(), 3);
+        // 選んだあと、消す前に、1 行は確定され、1 行は日付だけ新しくなり、1 行は先に消えている
+        bump(&mut store.write(), test_key(0), "", 0, 1, false);
+        bump(&mut store.write(), test_key(1), "", 9, 0, true);
+        store.write().remove(&test_key(2));
+        assert_eq!(store.remove_unchanged(&victims), 0);
+        let rows = store.read();
+        assert_eq!(rows[&test_key(0)].count, 2);
+        assert_eq!(rows[&test_key(1)].last_day, 9);
+        assert_eq!(rows.len(), 3);
+    }
+
     #[test]
     fn valid_or_missing_file_is_not_moved() {
         let dir = tempfile::tempdir().unwrap();
@@ -1566,15 +2077,7 @@ mod tests {
     fn read_failures_are_not_moved() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        // ディレクトリが learning.tsv の位置にある
         let p = dir.path().join("learning.tsv");
-        std::fs::create_dir(&p).unwrap();
-        assert!(matches!(
-            LearningStore::open_or_quarantine(&p),
-            Err(UserDataError::Io(_))
-        ));
-        assert!(p.is_dir());
-        std::fs::remove_dir(&p).unwrap();
         // 読めない権限（root は権限を無視するので、読めてしまうときは確かめない）
         std::fs::write(&p, b"broken\n").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -1638,6 +2141,38 @@ mod tests {
         let text = serialize(store.salt(), &store.read());
         assert!(!text.contains("極秘"));
         assert!(store.records().iter().any(|r| r.feature != 0));
+    }
+
+    #[test]
+    fn save_returns_stats_matching_the_file() {
+        let (_d, store) = open_tmp();
+        {
+            let mut rows = store.write();
+            for i in 0..3 {
+                rows.insert(
+                    Key {
+                        reading: format!("よみ{i}"),
+                        unit: Unit::Phrase,
+                        feature: i,
+                        layer: Layer::Usage,
+                        source: 0,
+                        surface: format!("表記{i}"),
+                    },
+                    Stat {
+                        segments: format!("表記{i}/よみ{i}/0"),
+                        count: 1,
+                        last_day: 1,
+                    },
+                );
+            }
+        }
+        let stats = store.save().unwrap();
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        assert_eq!(stats.bytes, text.len());
+        assert_eq!(stats.rows, 3);
+        assert_eq!(stats.pruned, 0);
+        let data_lines = text.lines().filter(|l| !l.starts_with('#')).count();
+        assert!(data_lines >= stats.rows);
     }
 
     /// 計測用（`cargo test -p ikari-core --release save_blocking -- --ignored --nocapture`）。

@@ -889,6 +889,9 @@ version = "0.1.0"
 [[package]]
 name = "ikari-textfile"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "ikari-tip"

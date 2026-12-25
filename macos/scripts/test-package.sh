@@ -390,6 +390,17 @@ else
   fail "--distribution --debug の理由が想定と違う: $out"
 fi
 
+# --distribution は環境変数による差し替えを受けない（SC-08）
+for var in IKARI_NOTICE_DIR IKARI_SPM_SRC; do
+  if out="$(env "$var=$TMP" "$IKARI_SCRIPTS_DIR/build.sh" --signing adhoc --distribution 2>&1)"; then
+    fail "--distribution が $var を受けて通ってしまった"
+  elif [[ "$out" == *"--distribution では $var を使えません"* ]]; then
+    echo "ok: --distribution は $var を拒む"
+  else
+    fail "--distribution の $var の理由が想定と違う: $out"
+  fi
+done
+
 if out="$("$IKARI_SCRIPTS_DIR/build.sh" --edition nope 2>&1)"; then
   fail "--edition nope が通ってしまった"
 elif [[ "$out" == *"--edition は normal か offline"* ]]; then

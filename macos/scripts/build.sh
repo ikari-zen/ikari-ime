@@ -96,6 +96,12 @@ STAGE_DATA="${DATA_DIR:-$MODELS_DATA}"
 [[ "$DISTRIBUTION" -eq 0 || "$SIGNING" == adhoc ]] || die "--distribution は --signing adhoc と一緒に使います（配布物は未署名。team の署名は開発用）"
 [[ "$DISTRIBUTION" -eq 0 || "$ALLOW_STUB" -eq 0 ]] || die "--distribution は --allow-stub と一緒に使えません（配布物に FFI なしのスタブを入れない）"
 [[ "$DISTRIBUTION" -eq 0 || "$CONFIG" == release ]] || die "--distribution は --debug と一緒に使えません（開発用のコードが入る。#768）"
+# 配布のビルドでは、環境変数による差し替え（NOTICE の置き場、SentencePiece のソースの置き場）を受けない（SC-08。
+# 配る物が、手元の環境に左右されないようにする）
+if [[ "$DISTRIBUTION" -eq 1 ]]; then
+  [[ -z "${IKARI_NOTICE_DIR:-}" ]] || die "--distribution では IKARI_NOTICE_DIR を使えません（配る物の NOTICE は docs/dist-notices/ だけから取る）"
+  [[ -z "${IKARI_SPM_SRC:-}" ]] || die "--distribution では IKARI_SPM_SRC を使えません（SentencePiece のソースは既定の置き場に、固定の sha256 を照らして取る）"
+fi
 # 配る物は辞書とモデルを同梱する（ADR 0080 §0。0.1.0 から同梱）。データなしの束を配らない
 [[ "$DISTRIBUTION" -eq 0 || -n "$DATA_DIR" ]] || die "--distribution は --data-dir が要ります（配る物は辞書とモデルを同梱する。ADR 0080 §0）"
 OUT="$(bundle_out_dir)"
@@ -266,6 +272,8 @@ build_rust() {
       && [[ "$(grep -v '^#' "$IKARI_ROOT/reranker-spm/cpp/sources.tsv")" == "$(<"$spm_src/.sources.pin")" ]]; then
       spm_pin_ok=1
     fi
+    # 配布のビルドは、展開済みのキャッシュを信用せず、毎回 fetch.sh で固定の sha256 を照らして展開し直す（SC-08）
+    [[ "$DISTRIBUTION" -eq 0 ]] || spm_pin_ok=0
     if [[ "$spm_pin_ok" == 0 ]]; then
       [[ -z "${IKARI_SPM_SRC:-}" ]] || die "IKARI_SPM_SRC（$spm_src）がない、または reranker-spm/cpp/sources.tsv の固定と合いません（reranker-spm/fetch.sh <置き場> で作り直す）"
       log "SentencePiece のソースを取る（reranker-spm/fetch.sh。無い、または固定が変わった）"

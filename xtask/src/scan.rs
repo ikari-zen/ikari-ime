@@ -34,6 +34,7 @@ pub const DEV_STRINGS: &[&str] = &[
     "ikari-tip: ",
     "--data-dir",
     "IKARI_LM_TIMING_LOG",
+    "IKARI_LM_CAGE",
 ];
 
 /// 製品に入れてはいけない測定ツール（`tools/npu-probe`。ADR 0075 §4）の印。crate の名前（ASCII と UTF-16LE）と、

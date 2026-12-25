@@ -42,6 +42,11 @@ const DETAIL_RELOAD_FAILED: &str = "saved, but reloading the dictionary failed";
 
 /// バックアップを取れなかったとき（取れなければ、消す操作もしない）
 const BACKUP_FAILED: Fail = Fail::new(ErrorCode::Internal, "backup failed");
+/// 学習は消したが、退避したファイル（`.bad`）を消せなかったとき（もう一度リセットすれば、また試す）
+const QUARANTINE_NOT_REMOVED: Fail = Fail::new(
+    ErrorCode::Internal,
+    "quarantined learning files not removed",
+);
 // `ExportReply` と `ProfileReply` には失敗（`DataIssue`）を入れる場所がないので、`ErrorReply` で返す
 const EXPORT_FAILED: Fail = Fail::new(ErrorCode::Internal, "export failed");
 const EXPORT_TOO_LARGE: Fail = Fail::new(ErrorCode::Internal, "export too large");
@@ -402,6 +407,8 @@ impl Inner {
     }
 
     /// 層ごとのリセット。先にバックアップを取り（取れなければ何も消さない）、消したらすぐ保存する。
+    /// 全部の層を消すときは、退避した学習ファイル（`.bad`）も消す（2026-12-25 ユーザー決定。
+    /// 消したつもりの語を残さない）。
     fn reset_learning(
         &self,
         dir: &UserDir,
@@ -428,7 +435,7 @@ impl Inner {
             let mut save = lock_mutex(&self.save);
             store.reset(layer);
             match store.save() {
-                Ok(()) => {
+                Ok(_) => {
                     save.dirty = false;
                     save.last_save = Instant::now();
                 }
@@ -438,6 +445,11 @@ impl Inner {
         }
         // リセット前の学習で並べた先行計算は使わない
         self.discard_prefetched();
+        if layer == LayerSel::All {
+            store
+                .remove_quarantined()
+                .map_err(|_| QUARANTINE_NOT_REMOVED)?;
+        }
         let mut status = self.learning_status(dir, backup.as_deref());
         if backup.is_none()
             && let envelope::Body::LearningStatusReply(r) = &mut status

@@ -4,6 +4,7 @@ use ikari_stack::lm_cage::ComputeUnits;
 use ikari_stack::{CancelToken, LmDevice, LmTrace};
 
 use super::*;
+use crate::rss::Usage;
 
 /// Space（Convert）で、計算中の先行計算を待つ最大の時間の既定（NFR-04。Space から数える。ADR 0021 L1）。
 /// `engine.convert_wait_ms` で変えられる
@@ -295,7 +296,8 @@ impl Inner {
             reading: p.reading,
             context_rev: p.context_rev,
         };
-        let cached = lock_mutex(&self.cache).find(&key);
+        // 取り消された計算は作り直す（取り消しの途中のものも。待っても結果にならない）
+        let cached = lock_mutex(&self.cache).find_or_discard_lost(&key);
         if let Some(cached) = cached {
             // 前の読みに戻った。上で止めた（または前に止めた）文節 0 の先読みを出し直す（#753）。
             // 計算中なら、先行計算が終わったときに依頼する。待たない
@@ -315,12 +317,17 @@ impl Inner {
             .as_ref()
             .map_or(p.context.as_ref(), |f| Some(&f.surrounding));
         let ctx = self.context_for(&stack, false, history, surrounding);
-        let entry = CacheEntry::with_context(key, PrefetchContext::new(surrounding, filled_chars));
+        self.submit_prefetch(key, PrefetchContext::new(surrounding, filled_chars), ctx);
+        ack
+    }
+
+    /// 先行計算を 1 件、キャッシュに入れて依頼する。同じセッションの待っていた依頼は捨てる
+    fn submit_prefetch(&self, key: CacheKey, used: PrefetchContext, ctx: Context) {
+        let entry = CacheEntry::with_context(key, used);
         lock_mutex(&self.cache).insert(Arc::clone(&entry));
         if let Some(replaced) = self.queue.submit(entry, ctx) {
             lock_mutex(&self.cache).remove(&replaced);
         }
-        ack
     }
 
     /// 返事と、ログの注記（キャッシュの使われ方と LM の有無。固定の語だけ）を返す
@@ -331,6 +338,7 @@ impl Inner {
     ) -> Result<(envelope::Body, Option<String>), Fail> {
         let session = SessionKey::new(conn, c.session_id);
         let started = Instant::now();
+        let usage = Usage::now();
         // 変換の時点で終わっていない先行計算の数（数だけ。#159）
         let qlen = self.queue.pending();
         check_reading(&c.reading)?;
@@ -399,9 +407,11 @@ impl Inner {
                 }
             }
         };
+        let mut fallback_started = None;
         let (conv, lm_applied, lm_trace) = match cached {
             Some(hit) => hit,
             None => {
+                fallback_started = Some(Instant::now());
                 // 先行計算がない、または間に合わなかった。LM を使わずにその場で変換する
                 let ctx = self.context_for(&stack, secure, history, c.context.as_ref());
                 let conv = stack
@@ -460,6 +470,8 @@ impl Inner {
             )
         };
         drop(entry);
+        // その場の変換だけの所要（先行計算を待った時間を除く。候補と文節 0 の 1 ページ目まで）
+        let fallback_us = fallback_started.map(micros_u64);
         // 2 文節以上なら、返事のあとに文節 1 以降の 1 ページ目を裏で作る（秘密の入力は先読みしない。
         // ADR 0006 §3.4、§5.3）
         if !secure && layout.segments.len() >= 2 {
@@ -533,6 +545,13 @@ impl Inner {
             note.push_str(&format!(" rlen={}", c.reading.chars().count()));
         }
         note.push_str(&format!(" qlen={qlen}"));
+        // 遅い原因の切り分け用（#776）。所要は読みの長さと関わるので、secure では増やさない
+        if !secure {
+            note.push_str(&usage.log_fields());
+            if let Some(us) = fallback_us {
+                note.push_str(&format!(" fallback_us={us}"));
+            }
+        }
         // アプリ別の偏りを行単位で見られるように（ADR 0034 §9-1。2026-10-30）。secure は書かない
         if let Some(app) = self.app_note(session) {
             note.push(' ');
@@ -652,8 +671,39 @@ impl Inner {
     }
 
     pub(crate) fn cancel(&self, conn: ConnectionId, c: pb::Cancel) -> envelope::Body {
-        lock_mutex(&self.conversions).remove(conn, c.conversion_id);
+        let found = {
+            let mut conversions = lock_mutex(&self.conversions);
+            let found = conversions.get(conn, c.conversion_id);
+            conversions.remove(conn, c.conversion_id);
+            found
+        };
+        if let Some((conv, _, session)) = found {
+            self.prefetch_again_if_edited(session, &conv);
+        }
         envelope::Body::Ack(pb::Ack {})
+    }
+
+    /// 区切りを変えたまま取り消した変換を、同じ読みと文脈で先行計算し直す。殻は、読みに戻っただけでは
+    /// `Prefetch` を送らない（読みが変わっていない）ので、ここで作らないと次の Space が LM なしになる
+    fn prefetch_again_if_edited(&self, session: SessionKey, conv: &SharedConversion) {
+        let Some(edited) = lock_mutex(&self.cache).take_edited(conv) else {
+            return;
+        };
+        // ほかの先行計算があれば、止めない（もう別の読みに進んでいる）
+        if self.queue.pending() > 0 {
+            return;
+        }
+        let (Some(used), Ok((false, history))) = (&edited.ctx, self.session_info(session)) else {
+            return;
+        };
+        let surrounding = pb::SurroundingText {
+            left: used.left.clone(),
+            right: used.right.clone(),
+            available: used.available,
+        };
+        self.ensure_warm();
+        let ctx = self.context_for(&self.stack(), false, history, Some(&surrounding));
+        self.submit_prefetch(edited.key.clone(), used.clone(), ctx);
     }
 
     /// 保存して Ack を返す。プロセスを終わらせるのは XPC サービスの役目（返事を送ってから exit する）。

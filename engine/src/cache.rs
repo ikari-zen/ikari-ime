@@ -89,6 +89,10 @@ enum EntryState {
         /// 先行計算のスレッドの LM 計測（ADR 0061）
         trace: LmTrace,
     },
+    /// 計算のあとで、返した変換の区切りが変わった。打った読みの変換としてはもう使わない
+    Edited {
+        conv: SharedConversion,
+    },
     /// 計算に失敗した、または捨てられた
     Abandoned,
 }
@@ -134,6 +138,8 @@ pub struct CacheEntry {
     pub key: CacheKey,
     /// 先行計算に使った周辺テキスト。None はテストなどで作ったもの（中身では当てない）
     pub ctx: Option<PrefetchContext>,
+    /// この計算の取り消しの印（ADR 0074）。待ち行列のジョブと同じもの
+    cancel: CancelToken,
     state: Mutex<EntryState>,
     ready: Condvar,
 }
@@ -152,6 +158,7 @@ impl CacheEntry {
         Arc::new(CacheEntry {
             key,
             ctx,
+            cancel: CancelToken::new(),
             state: Mutex::new(EntryState::Computing),
             ready: Condvar::new(),
         })
@@ -182,6 +189,30 @@ impl CacheEntry {
         matches!(*lock(&self.state), EntryState::Computing)
     }
 
+    /// 待っても使える結果にならないか。捨てられたもの、区切りが変わったもののほか、計算中でも取り消しの印が
+    /// 立っているもの（計算が止まると捨てられる）を含む
+    pub fn is_lost(&self) -> bool {
+        match *lock(&self.state) {
+            EntryState::Computing => self.cancel.is_cancelled(),
+            EntryState::Ready { .. } => false,
+            EntryState::Edited { .. } | EntryState::Abandoned => true,
+        }
+    }
+
+    /// 結果が `conv` なら、区切りが変わったことを記録する
+    fn mark_edited(&self, conv: &SharedConversion) {
+        let mut state = lock(&self.state);
+        if matches!(&*state, EntryState::Ready { conv: c, .. } if Arc::ptr_eq(c, conv)) {
+            *state = EntryState::Edited {
+                conv: Arc::clone(conv),
+            };
+        }
+    }
+
+    fn is_edited(&self, conv: &SharedConversion) -> bool {
+        matches!(&*lock(&self.state), EntryState::Edited { conv: c } if Arc::ptr_eq(c, conv))
+    }
+
     /// `until` まで、計算が終わるのを待つ。間に合わない、または失敗なら None。
     pub fn wait_ready(&self, until: Instant) -> Option<(SharedConversion, bool, LmTrace)> {
         let mut state = lock(&self.state);
@@ -194,7 +225,7 @@ impl CacheEntry {
                 } => {
                     return Some((Arc::clone(conv), *lm_applied, *trace));
                 }
-                EntryState::Abandoned => return None,
+                EntryState::Edited { .. } | EntryState::Abandoned => return None,
                 EntryState::Computing => {}
             }
             let now = Instant::now();
@@ -226,6 +257,30 @@ impl PrefetchCache {
         let item = self.items.iter_mut().find(|i| i.entry.key == *key)?;
         item.last_used = Instant::now();
         Some(Arc::clone(&item.entry))
+    }
+
+    /// `find` と同じ。ただし、もう使える結果にならないもの（`CacheEntry::is_lost`）は外して None を返す
+    /// （呼ぶ側が依頼し直す。取り消されたジョブの側では外さない。入れ直した新しいものを消さないため）
+    pub fn find_or_discard_lost(&mut self, key: &CacheKey) -> Option<Arc<CacheEntry>> {
+        let entry = self.find(key)?;
+        if entry.is_lost() {
+            self.remove(&entry);
+            return None;
+        }
+        Some(entry)
+    }
+
+    /// 返した変換 `conv` の区切りが変わった。同じ変換を持つ項目を、次の `Convert` に使わない
+    pub fn mark_edited(&self, conv: &SharedConversion) {
+        for item in &self.items {
+            item.entry.mark_edited(conv);
+        }
+    }
+
+    /// 区切りが変わった変換 `conv` を持つ項目を外して返す
+    pub fn take_edited(&mut self, conv: &SharedConversion) -> Option<Arc<CacheEntry>> {
+        let index = self.items.iter().position(|i| i.entry.is_edited(conv))?;
+        Some(self.items.remove(index).entry)
     }
 
     /// 同じ session・reading で、先行計算に使った周辺テキストの中身が `ctx` と同じ最新の 1 件（ADR 0038 §2 の 2）。
@@ -445,6 +500,8 @@ pub struct Job {
     pub context: Context,
     /// 取り消しの印（ADR 0074）。このジョブが出す LM の要求すべてが持つ。もう要らなくなったら待ち行列が立てる
     pub cancel: CancelToken,
+    /// 依頼を置いた時刻（ログの `queued_us=`）
+    pub submitted: Instant,
     seq: u64,
 }
 
@@ -491,7 +548,8 @@ impl PrefetchQueue {
         let job = Job {
             entry: Arc::clone(&entry),
             context,
-            cancel: CancelToken::new(),
+            cancel: entry.cancel.clone(),
+            submitted: Instant::now(),
             seq: state.seq,
         };
         let replaced = state.jobs.insert(entry.key.session, job);

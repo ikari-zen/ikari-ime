@@ -862,12 +862,13 @@ impl crate::Inner {
                 crate::lock_mutex(&self.save).dirty = true;
             }
         }
-        let surface: String = commit
-            .events
-            .iter()
-            .map(|e| e.candidate.surface.as_str())
-            .collect();
-        crate::lock_mutex(&self.ctx_trace).note_commit(session, &surface);
+        // 次の先行計算の left に補うのは、確定した文字列そのもの（学習の事象は、読み全体と変えた文節が重なる）。
+        // 再変換は選択を置き換えるので、補う元にしない（空で、前の確定も補わせない）
+        let fill = match origin {
+            SegmentedOrigin::Convert => commit.surface.as_str(),
+            _ => "",
+        };
+        crate::lock_mutex(&self.ctx_trace).note_commit(session, fill);
         if origin == SegmentedOrigin::Convert {
             for item in commit.history {
                 self.push_history(session, item.reading, item.surface);
@@ -972,6 +973,10 @@ impl crate::Inner {
         // 区切りが変わったら、先読みの続きは作らない（`run_lookahead` も版が違えば続けない）
         let same_layout = entry.layout().rev == rev;
         drop(entry);
+        if !same_layout {
+            // 変えた区切りを、同じ読みの次の変換に出さない
+            lock_mutex(&self.cache).mark_edited(conv);
+        }
         let goes_on = after == AfterRequest::GoesOn || result.is_err();
         if preempted && same_layout && goes_on {
             self.resume_lookahead(session, conv, page_size, rev);
