@@ -199,7 +199,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_cancel(fetch: *const IkariSettings
 pub unsafe extern "C" fn ikari_settings_fetch_free(fetch: *mut IkariSettingsFetch) {
     if !fetch.is_null() {
         // SAFETY: `Box::into_raw` で返したもので、1 回だけ渡される（呼び出しの約束）
-        drop(unsafe { Box::from_raw(fetch) });
+        guard((), || drop(unsafe { Box::from_raw(fetch) }));
     }
 }
 
