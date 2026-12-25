@@ -19,4 +19,6 @@ prost.workspace = true
 
 [dev-dependencies]
 ikari-dict-builder.workspace = true
+ikari-runmark.workspace = true
+ikari-testtime.workspace = true
 tempfile.workspace = true

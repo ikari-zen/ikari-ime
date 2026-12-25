@@ -334,6 +334,9 @@ pub fn install_signal_handlers() {
     signal_win::install();
 }
 
+/// 入れる前の panic の hook（既定は文面を標準エラーに出す）も呼ぶビルドか（開発用だけ）
+pub const PRINTS_PANIC_MESSAGE: bool = cfg!(feature = "dev-knobs");
+
 /// panic の記録の送り先。引数は `(thread の語, 絞り込んだ場所)`（メッセージは渡さない）
 pub type PanicSink = Box<dyn Fn(&str, &str) + Send + Sync + 'static>;
 
@@ -348,7 +351,7 @@ pub type PanicSink = Box<dyn Fn(&str, &str) + Send + Sync + 'static>;
 pub fn install_panic_hook(sink: PanicSink) {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if cfg!(feature = "dev-knobs") {
+        if PRINTS_PANIC_MESSAGE {
             prev(info);
         }
         let loc = info
@@ -410,11 +413,12 @@ fn is_workspace_location(loc: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ikari_testtime::TestChild;
 
     use std::path::PathBuf;
     // 子プロセスを使うテストは Unix と Windows だけ（シグナルの処理が `cfg(unix)` と `cfg(windows)` のため）
     #[cfg(any(unix, windows))]
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     /// 前回の印の中身（`body`）を置いて `begin` した判定
     fn judge(body: Option<&str>) -> Option<PrevExit> {
@@ -683,24 +687,39 @@ mod tests {
         }
     }
 
-    /// 子を起動して `ready` まで待つ。戻りは子と、`ready` のあとの標準出力の行
+    /// 子を待つ上限（起動から）
+    const CHILD_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// 子を起動して `ready` まで待つ。戻りは子と、`ready` のあとの標準出力の行。どの待ちも子の期限まで
     #[cfg(any(unix, windows))]
-    fn spawn_child(
-        mode: &str,
-        path: &Path,
-    ) -> (std::process::Child, impl Iterator<Item = String> + use<>) {
+    fn spawn_child(mode: &str, path: &Path) -> (TestChild, impl Iterator<Item = String> + use<>) {
         use std::io::{BufRead, BufReader};
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::child_entry", "--nocapture"])
-            .env(CHILD_MODE, mode)
-            .env(CHILD_PATH, path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap())
-            .lines()
-            .map_while(Result::ok);
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let mut child = TestChild::spawn(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::child_entry", "--nocapture"])
+                .env(CHILD_MODE, mode)
+                .env(CHILD_PATH, path),
+            CHILD_LIMIT,
+        );
+        let stdout = BufReader::new(child.take_stdout());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = std::time::Instant::now() + child.remaining();
+        let mut lines = std::iter::from_fn(move || {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(line) => Some(line),
+                Err(RecvTimeoutError::Disconnected) => None,
+                Err(RecvTimeoutError::Timeout) => panic!("the child output did not end in time"),
+            }
+        });
         for line in lines.by_ref() {
             if line.trim() == READY {
                 break;
@@ -722,7 +741,7 @@ mod tests {
                 .status()
                 .unwrap();
         }
-        let status = child.wait().unwrap();
+        let status = child.wait();
         // 終わり方は処理を入れる前と同じ（シグナルで終わる）
         #[cfg(unix)]
         {
@@ -802,7 +821,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (child, lines) = spawn_child("panic", &dir.path().join("child.run"));
         let out: Vec<String> = lines.collect();
-        let output = child.wait_with_output().unwrap();
+        let output = child.output();
         // macOS の製品のビルドでは、既定の hook の文面も標準エラーに出さない
         #[cfg(not(feature = "dev-knobs"))]
         assert!(
@@ -833,7 +852,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("child.run");
         let (mut child, _lines) = spawn_child("segv", &path);
-        let status = child.wait().unwrap();
+        let status = child.wait();
         assert!(!status.success(), "{status:?}");
         let p = RunMark::begin(&path).1.unwrap();
         assert_eq!((p.exit, p.sig), (Exit::Crash, Some(5)), "{p:?}");
