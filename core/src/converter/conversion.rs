@@ -11,7 +11,7 @@ use super::options::KANA_COST_BASIS_POOL;
 use crate::analysis::AnalyzedContext;
 use crate::candidate::{Candidate, CandidateOrigin, Segment};
 use crate::context::Context;
-use crate::dict::{Dictionary, Grammar, SYSTEM_SLOT, WordId};
+use crate::dict::{Dictionary, Grammar, WordId};
 use crate::lattice::Lattice;
 use crate::nbest::{NBest, Path};
 use crate::pos::pos1;
@@ -58,17 +58,6 @@ fn segment_spans(cand: &Candidate) -> Vec<(u32, u32)> {
 
 fn is_han(c: char) -> bool {
     matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '々' | '〆')
-}
-
-/// システム辞書の語の表記が、読み（lattice の部分文字列。ひらがなに正規化済み）にない小書き母音かなを足しているか。
-/// 「め」に対する「目ぇ」、「ね」に対する「ねェ」。入力していない文字を足す候補は出さない（ADR 0027、#217、#795）。
-/// ユーザー辞書など、システム辞書以外の語はユーザーが登録した表記なので対象にしない（みいこ → ミィコ）。
-pub(super) fn excludes_uninput_small_kana(
-    word: Option<WordId>,
-    surface: &str,
-    reading: &str,
-) -> bool {
-    word.is_some_and(|w| w.dict == SYSTEM_SLOT) && adds_uninput_small_kana(surface, reading)
 }
 
 /// 表記が、読みにない小書き母音かなを足しているか。読みに同じ小書き仮名があれば（「わりぃ」→「悪ぃ」）足していない。
@@ -432,7 +421,7 @@ impl Conversion {
                 Some(word) => self.dict.entry(word)?.surface,
                 None => reading,
             };
-            if excludes_uninput_small_kana(node.word, seg_surface, reading) {
+            if adds_uninput_small_kana(seg_surface, reading) {
                 return None;
             }
             surface.push_str(seg_surface);

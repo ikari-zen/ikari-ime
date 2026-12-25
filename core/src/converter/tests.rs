@@ -1251,25 +1251,6 @@ fn kana_only_surface_with_small_kana_is_shown_only_when_reading_has_it() {
 }
 
 #[test]
-fn user_dictionary_word_with_small_kana_is_not_excluded() {
-    // 目的: ユーザー辞書に登録した語（みこ → ミィコ）は、システム辞書向けの小書きの規則で消さない
-    use crate::dict::{DictionarySet, InMemoryDictionary};
-    let g = grammar();
-    let mut system = TestDict::new(g.grammar_id());
-    system.add("みこ", "美衣子", ID_NOUN, ID_NOUN, 3000, 0);
-    let mut user = InMemoryDictionary::new(g.grammar_id());
-    user.insert("みこ", "ミィコ", ID_NOUN, ID_NOUN, 100, 0);
-    let mut set = DictionarySet::new();
-    set.push(Arc::new(system)).unwrap();
-    set.push(Arc::new(user)).unwrap();
-    let c = Converter::builder(Arc::new(set), Arc::new(g))
-        .build()
-        .unwrap();
-    let mut conv = c.convert("みこ", &Context::new());
-    assert_eq!(conv.page(0).unwrap().candidates[0].surface, "ミィコ");
-}
-
-#[test]
 fn adds_uninput_small_kana_predicate() {
     use super::conversion::adds_uninput_small_kana as f;
     // 追加する（かなだけ。読みに小書きも大きい母音もない）
