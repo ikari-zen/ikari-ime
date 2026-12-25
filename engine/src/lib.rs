@@ -26,6 +26,7 @@ pub mod data_location;
 mod diag;
 mod diag_schema;
 mod dispatch;
+mod fallback;
 mod lm;
 mod lm_cage;
 mod lock;
@@ -41,6 +42,7 @@ mod session;
 #[cfg(test)]
 use crate::convert::DEFAULT_CONVERT_WAIT;
 mod settings;
+mod thread_qos;
 mod workers;
 
 use std::collections::HashMap;

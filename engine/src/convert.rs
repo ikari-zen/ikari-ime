@@ -4,6 +4,7 @@ use ikari_stack::lm_cage::ComputeUnits;
 use ikari_stack::{CancelToken, LmDevice, LmTrace, lm_trace};
 
 use super::*;
+use crate::fallback::FallbackJob;
 use crate::rss::Usage;
 
 /// Space（Convert）で、計算中の先行計算を待つ最大の時間の既定（NFR-04。Space から数える。ADR 0021 L1）。
@@ -338,7 +339,7 @@ impl Inner {
     ) -> Result<(envelope::Body, Option<String>), Fail> {
         let session = SessionKey::new(conn, c.session_id);
         let started = Instant::now();
-        let usage = Usage::now();
+        let mut usage = Usage::now();
         // 変換の時点で終わっていない先行計算の数（数だけ。#159）
         let qlen = self.queue.pending();
         check_reading(&c.reading)?;
@@ -364,8 +365,15 @@ impl Inner {
 
         let mut by_content = false;
         let mut fill_note = None;
-        let (cached, outcome) = if secure {
-            (None, CacheOutcome::Miss(MissReason::None))
+        let fallback_job = || FallbackJob {
+            stack: Arc::clone(&stack),
+            seam: self.seam(&stack),
+            reading: c.reading.clone(),
+            context: self.context_for(&stack, secure, history.clone(), c.context.as_ref()),
+        };
+        // 使う先行計算（`Ok`）か、できているその場の変換（`Err(Some)`）。どちらもなければ `Err(None)`
+        let (made, outcome) = if secure {
+            (Err(None), CacheOutcome::Miss(MissReason::None))
         } else {
             let key = CacheKey {
                 session,
@@ -391,40 +399,34 @@ impl Inner {
                 }
             };
             match entry {
-                None => (None, CacheOutcome::Miss(reason)),
-                Some(e) => {
-                    // 計算中なら、Space から `convert_wait` まで待つ
-                    let computing = e.is_computing();
-                    let hit = e.wait_ready(Instant::now() + self.convert_wait);
-                    let outcome = match (computing, hit.is_some()) {
-                        (false, true) => CacheOutcome::Hit,
-                        (true, true) => CacheOutcome::WaitHit,
-                        (true, false) => CacheOutcome::WaitMiss,
-                        // 計算に失敗した、または捨てられたもの
-                        (false, false) => CacheOutcome::Miss(MissReason::None),
-                    };
-                    (hit, outcome)
+                None => (Err(None), CacheOutcome::Miss(reason)),
+                // 計算中なら、Space から `convert_wait` まで待つ。待つ間に、LM を使わないその場の変換を
+                // 進めておく（間に合わなかったときに、そこから始めない。#808）
+                Some(e) if e.is_computing() => {
+                    match fallback::race(&e, fallback_job(), Instant::now() + self.convert_wait) {
+                        Ok(ready) => (Ok(ready), CacheOutcome::WaitHit),
+                        Err(made) => (Err(Some(made)), CacheOutcome::WaitMiss),
+                    }
                 }
+                Some(e) => match e.wait_ready(Instant::now()) {
+                    Some(ready) => (Ok(ready), CacheOutcome::Hit),
+                    // 計算に失敗した、または捨てられたもの
+                    None => (Err(None), CacheOutcome::Miss(MissReason::None)),
+                },
             }
         };
-        let mut fallback_started = None;
-        let (conv, lm_applied, lm_trace) = match cached {
-            Some(hit) => hit,
-            None => {
-                fallback_started = Some(Instant::now());
-                // 先行計算がない、または間に合わなかった。LM を使わずにその場で変換する
-                let ctx = self.context_for(&stack, secure, history, c.context.as_ref());
-                let conv = stack
-                    .converter
-                    .convert_until(&c.reading, &ctx, Some(Instant::now()));
-                let seg = self.seam(&stack).segment(conv);
-                (
-                    Arc::new(Mutex::new(SegEntry::new(seg))),
-                    false,
-                    LmTrace::default(),
-                )
+        let mut fallback_took = None;
+        let (conv, lm_applied, lm_trace) = match made {
+            Ok(ready) => ready,
+            Err(made) => {
+                // 先行計算がない、または間に合わなかった。LM を使わないその場の変換を使う
+                let made = made.unwrap_or_else(|| fallback_job().run());
+                fallback_took = Some(made.took);
+                usage.add_cpu(made.helper_cpu_us.unwrap_or(0));
+                (Arc::new(Mutex::new(made.entry)), false, LmTrace::default())
             }
         };
+        let pages_started = Instant::now();
 
         // 前の変換の先読みと、先行計算が Ready にしたあとに文節 0 を作っている先読みを止める（#753。
         // 文節 0 はこの下で LM なしで作る。ADR 0006 §3.4）。このあとに来る文節 0 の依頼が割り込んで
@@ -471,7 +473,8 @@ impl Inner {
         };
         drop(entry);
         // その場の変換だけの所要（先行計算を待った時間を除く。候補と文節 0 の 1 ページ目まで）
-        let fallback_us = fallback_started.map(micros_u64);
+        let fallback_us = fallback_took
+            .map(|took| micros_u64(pages_started).saturating_add(u64::from(micros_of(took))));
         // 2 文節以上なら、返事のあとに文節 1 以降の 1 ページ目を裏で作る（秘密の入力は先読みしない。
         // ADR 0006 §3.4、§5.3）
         if !secure && layout.segments.len() >= 2 {

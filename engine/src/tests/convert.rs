@@ -1204,3 +1204,127 @@ fn secure_lines_have_a_fixed_shape() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---- 先行計算を待つ間に、その場の変換を進めておく（#808）----
+
+/// 先行計算の LM が `lm_ms`、その場の変換が `fallback_ms` かかり、Space から `wait_ms` 待つエンジン。
+/// 先行計算は LM の中にいる
+fn racing_engine(
+    tag: &str,
+    lm_ms: u64,
+    fallback_ms: u64,
+    wait_ms: u64,
+) -> (Engine, Arc<MockLm>, PathBuf) {
+    let dir = temp_dir(tag);
+    let mock = MockLm::new(ikari_testtime::ms(lm_ms));
+    let e = Engine::from_parts(EngineParts {
+        stack: mock_stack(&mock, None),
+        rebuild: None,
+        data_dir: Some(dir.clone()),
+        lm_requested: true,
+        lm_budget: ample_budget(),
+        convert_wait: ikari_testtime::ms(wait_ms),
+        lock: None,
+    });
+    begin(&e, 1, false);
+    prefetch_in_flight(&e, &mock, 1, READING, 0);
+    *mock.slow_expired.lock().unwrap() = Some(ikari_testtime::ms(fallback_ms));
+    (e, mock, dir)
+}
+
+fn timed_convert(e: &Engine) -> (pb::ConvertReply, Duration) {
+    let started = Instant::now();
+    let r = convert(e, 1, READING, 0);
+    (r, started.elapsed())
+}
+
+/// 待ちと、その場の変換が重なる（足し算にならない）。LM を待つ長さは縮めない
+#[test]
+fn the_fallback_runs_while_waiting_for_a_slow_prefetch() {
+    let (e, _mock, dir) = racing_engine("race-slow", 900, 150, 150);
+    let (r, took) = timed_convert(&e);
+    let line = last_convert_line(&e, &dir);
+    assert!(line.contains("cache=wait_miss lm_applied=0"), "{line}");
+    assert_eq!(surfaces(&r)[0], BASE_TOP);
+    let (lower, upper) = (ikari_testtime::ms(150), ikari_testtime::ms(270));
+    assert!(
+        took >= lower && took < upper,
+        "{}\n{line}",
+        ikari_testtime::report(took, format_args!("{lower:?}..{upper:?}"))
+    );
+    // その場の変換の所要だけで、LM を待った残りは含まない
+    assert!(line.contains(" fallback_us="), "{line}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 候補、順位、区切りは、先行計算なしのその場の変換と同じ
+#[test]
+fn the_early_fallback_gives_the_same_candidates() {
+    let (e, _mock, dir) = racing_engine("race-same", 600, 0, 30);
+    let (raced, _) = timed_convert(&e);
+    assert!(!raced.lm_applied);
+    let (plain, _mock) = engine(0);
+    begin(&plain, 1, false);
+    let expected = convert(&plain, 1, READING, 0);
+    assert_eq!(raced.candidates, expected.candidates);
+    assert_eq!(
+        (raced.has_next, raced.confident),
+        (expected.has_next, expected.confident)
+    );
+    let pages = |e: &Engine, id| match page(e, id, 1) {
+        envelope::Body::PageReply(p) => p.candidates,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        pages(&e, raced.conversion_id),
+        pages(&plain, expected.conversion_id)
+    );
+    let segments = |r: &pb::ConvertReply| r.layout.as_ref().unwrap().segments.clone();
+    assert_eq!(segments(&raced), segments(&expected));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// LM つきの結果が先に届いたら、その場の変換の終わりを待たずに返す
+#[test]
+fn the_prefetch_wins_when_it_is_ready_first() {
+    let (e, _mock, dir) = racing_engine("race-lm-first", 20, 900, 300);
+    let (r, took) = timed_convert(&e);
+    let line = last_convert_line(&e, &dir);
+    assert!(line.contains("cache=wait_hit lm_applied=1"), "{line}");
+    assert!(r.lm_applied);
+    assert_eq!(surfaces(&r)[0], BOOSTED);
+    let upper = ikari_testtime::ms(600);
+    assert!(
+        took < upper,
+        "{}",
+        ikari_testtime::report(took, format_args!("< {upper:?}"))
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 待ちの上限を過ぎても、その場の変換が終わる前に LM つきの結果が届けば、それを返す
+#[test]
+fn a_late_prefetch_still_beats_a_slower_fallback() {
+    let (e, _mock, dir) = racing_engine("race-late", 150, 900, 30);
+    let (r, took) = timed_convert(&e);
+    assert!(r.lm_applied, "{}", last_convert_line(&e, &dir));
+    let upper = ikari_testtime::ms(600);
+    assert!(
+        took < upper,
+        "{}",
+        ikari_testtime::report(took, format_args!("< {upper:?}"))
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 並んで走ったその場の変換の締め切り切れを、先行計算の LM の時間切れに数えない
+#[test]
+fn a_parallel_fallback_does_not_spoil_the_prefetch_lm_flag() {
+    let (e, _mock, dir) = racing_engine("race-flag", 200, 0, 30);
+    let (first, _) = timed_convert(&e);
+    assert!(!first.lm_applied);
+    assert_hits_with_the_lm(&e, &dir);
+    let done = log_lines(&e, &dir, "prefetch_done").remove(0);
+    assert!(done.contains("lm_applied=1 lm_calls=1 "), "{done}");
+    let _ = std::fs::remove_dir_all(dir);
+}

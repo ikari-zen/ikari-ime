@@ -2,7 +2,7 @@
 //!
 //! 以前は外部コマンド `ps` を起動していたが、App Sandbox のエンジンでは `ps` を起動できず、実機の
 //! `stat` 行に `rss_kb` が一度も出なかった（#238）。Mach の `task_info` は自プロセスの情報なので
-//! Sandbox のなかでも取れる。この crate の unsafe はここだけ（自分のプロセスとスレッドの数を読む FFI）。
+//! Sandbox のなかでも取れる。この crate の unsafe はここと `thread_qos`（スレッドの優先度の宣言）だけ。
 
 /// 自プロセスの RSS（KB）。取れなければ None。見回りのスレッドからだけ呼ぶ
 #[cfg(target_os = "macos")]
@@ -40,6 +40,8 @@ pub(crate) fn rss_kb() -> Option<u64> {
 /// ある時点までに使った量。取れない OS（Windows）では None で、ログの欄を省く
 pub(crate) struct Usage {
     cpu_us: Option<u64>,
+    /// 代わりに動いたほかのスレッドの CPU 時間（`add_cpu`）
+    helper_cpu_us: u64,
     faults: Option<PageFaults>,
 }
 
@@ -57,18 +59,28 @@ impl Usage {
     pub(crate) fn now() -> Usage {
         Usage {
             cpu_us: thread_cpu_us(),
+            helper_cpu_us: 0,
             faults: page_faults(),
         }
     }
 
+    /// `now` から今までに、呼んだスレッドが使った CPU 時間（`now` と同じスレッドで呼ぶ）
+    pub(crate) fn cpu_us(&self) -> Option<u64> {
+        Some(thread_cpu_us()?.saturating_sub(self.cpu_us?))
+    }
+
+    /// この処理のためにほかのスレッドが使った CPU 時間を足す
+    pub(crate) fn add_cpu(&mut self, us: u64) {
+        self.helper_cpu_us = self.helper_cpu_us.saturating_add(us);
+    }
+
     /// `now` からの差分のログの欄（` cpu_us=N minflt=N majflt=N`。先頭に空白。数だけ）
     pub(crate) fn log_fields(&self) -> String {
-        let end = Usage::now();
         let mut out = String::new();
-        if let (Some(from), Some(to)) = (self.cpu_us, end.cpu_us) {
-            out.push_str(&format!(" cpu_us={}", to.saturating_sub(from)));
+        if let Some(us) = self.cpu_us() {
+            out.push_str(&format!(" cpu_us={}", us + self.helper_cpu_us));
         }
-        if let (Some(from), Some(to)) = (self.faults, end.faults) {
+        if let (Some(from), Some(to)) = (self.faults, page_faults()) {
             out.push_str(&format!(
                 " minflt={} majflt={}",
                 to.minor.saturating_sub(from.minor),

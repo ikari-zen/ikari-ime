@@ -27,6 +27,9 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// 変換1つ（読み全体の変換と、文節の区切り）。ページの生成で `&mut` が要るのでロックで包む。
 pub type SharedConversion = Arc<Mutex<SegEntry>>;
 
+/// できている先行計算: 変換、LM が効いたか、LM の計測
+pub type ReadyPrefetch = (SharedConversion, bool, LmTrace);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheKey {
     pub session: SessionKey,
@@ -214,7 +217,17 @@ impl CacheEntry {
     }
 
     /// `until` まで、計算が終わるのを待つ。間に合わない、または失敗なら None。
-    pub fn wait_ready(&self, until: Instant) -> Option<(SharedConversion, bool, LmTrace)> {
+    pub fn wait_ready(&self, until: Instant) -> Option<ReadyPrefetch> {
+        self.wait_ready_unless(until, || true)
+    }
+
+    /// `until` までは `wait_ready` と同じ。過ぎたあとも、代わりの結果ができる（`other_done`）までは待ち続ける。
+    /// `other_done` を真にした側は `wake` を呼ぶ
+    pub fn wait_ready_unless(
+        &self,
+        until: Instant,
+        other_done: impl Fn() -> bool,
+    ) -> Option<ReadyPrefetch> {
         let mut state = lock(&self.state);
         loop {
             match &*state {
@@ -229,15 +242,24 @@ impl CacheEntry {
                 EntryState::Computing => {}
             }
             let now = Instant::now();
-            if now >= until {
+            state = if now < until {
+                self.ready
+                    .wait_timeout(state, until - now)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            } else if other_done() {
                 return None;
-            }
-            state = self
-                .ready
-                .wait_timeout(state, until - now)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+            } else {
+                self.ready.wait(state).unwrap_or_else(|e| e.into_inner())
+            };
         }
+    }
+
+    /// 待っている `wait_ready_unless` に、代わりの結果を見直させる
+    pub fn wake(&self) {
+        // 状態のロックを通す（待つ側が `other_done` を見てから眠るまでの間に、合図を落とさない）
+        drop(lock(&self.state));
+        self.ready.notify_all();
     }
 }
 
