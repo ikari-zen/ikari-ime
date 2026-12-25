@@ -120,7 +120,7 @@ const JANITOR_TICK: Duration = Duration::from_secs(1);
 const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// 読み直しの失敗が続くときの、再試行の間隔の倍率と上限（暫定。`docs/unmeasured-values.md`。#801）
 const RELOAD_RETRY_FACTOR: u32 = 2;
-const RELOAD_RETRY_MAX: Duration = Duration::from_secs(30);
+const RELOAD_RETRY_MAX: Duration = Duration::from_secs(10);
 /// `idle_unload_secs == 0`（解放しない）を LM の設定に渡すときの値（10 年）
 const NEVER_UNLOAD_SECS: u64 = 315_360_000;
 /// どの場所の辞書とモデルを使っているかの行（`data_location dict=<語> model=<語>`。ADR 0080 §3.2）

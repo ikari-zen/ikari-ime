@@ -36,7 +36,7 @@ pub(crate) struct DataWatch {
     postal_path: PathBuf,
     postal_known: Stamp,
     /// 表の変化を見つけたが、組み立て直しに失敗して反映できていない。次の確認で、もう一度変わったものとして扱う
-    postal_pending: bool,
+    pub(crate) postal_pending: bool,
     /// 直近の `postal_changed` が、表のファイルそのものの変化によるか（再試行ではなく）
     postal_fresh: bool,
     /// 読み直しの失敗が続いた回数（成功で 0 に戻る。再試行の間隔を延ばす。#801）
@@ -93,19 +93,30 @@ impl DataWatch {
     }
 
     /// 読み直しの結果を覚える。失敗が続くほど次の再試行までの間隔が延びる（#801）
-    fn note_reload(&mut self, ok: bool) {
+    /// `fresh`（ファイルの新しい変化）での失敗は再試行ではないので、回数を足さず 1 から数え直す
+    fn note_reload(&mut self, ok: bool, fresh: bool) {
         if ok {
             self.reload_failures = 0;
         } else {
-            self.reload_failures = self.reload_failures.saturating_add(1);
+            self.reload_failures = if fresh {
+                1
+            } else {
+                self.reload_failures.saturating_add(1)
+            };
             self.reload_failed_at = Instant::now();
         }
     }
 
-    /// テストだけ: 最後の失敗を `ago` 前のことにする
+    /// 管理の経路（インポート、設定、リセットの開き直し）で組み立て直しに成功した
+    pub(crate) fn reload_succeeded(&mut self) {
+        self.reload_failures = 0;
+    }
+
+    /// テストだけ: 最後の失敗を `ago` 前のことにする（起動直後の `Instant` は引けないことがある）
     #[cfg(test)]
     pub(crate) fn reload_failed_at_for_test(&mut self, ago: Duration) {
-        self.reload_failed_at = Instant::now() - ago;
+        let now = Instant::now();
+        self.reload_failed_at = now.checked_sub(ago).unwrap_or(now);
     }
 
     /// 失敗の再試行（ファイルの新しい変化によらない）を、まだ待つべきか
@@ -235,7 +246,7 @@ impl Inner {
         }
         if stale {
             let ok = self.reopen_stale_learning(rebuild, postal_changed);
-            watch.note_reload(ok);
+            watch.note_reload(ok, fresh);
             if !ok && postal_changed {
                 watch.postal_pending = true;
             }
@@ -247,7 +258,7 @@ impl Inner {
             reuse.postal = None;
         }
         let ok = self.rebuild_stack(rebuild, &reuse);
-        watch.note_reload(ok);
+        watch.note_reload(ok, fresh);
         if !ok && postal_changed {
             watch.postal_pending = true;
         }
