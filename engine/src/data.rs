@@ -218,13 +218,16 @@ impl Inner {
 
     pub(crate) fn save_now(&self) {
         let started = Instant::now();
+        // ファイルの書き込みは `save` を持たずにやる（Commit が dirty を立てるのを待たせない）。
+        // 書き込み同士は `save_io` で 1 つずつにする
+        let _io = lock_mutex(&self.save_io);
+        // `save_io` を取ってから Stack を取る（待っている間に読み直し（インポート）で入れ替わった
+        // 古い学習を握らない）。順は `save_io` → stack の読み取り。stack の書き込み（読み直し）は
+        // 差し替えの一瞬で、その間に別の錠を取らない。`save_io` を持つ側が stack を取るだけなのでデッドロックしない（#783）
         let stack = self.stack();
         let Some(store) = &stack.learning else {
             return;
         };
-        // ファイルの書き込みは `save` を持たずにやる（Commit が dirty を立てるのを待たせない）。
-        // 書き込み同士は `save_io` で 1 つずつにする
-        let _io = lock_mutex(&self.save_io);
         {
             let mut state = lock_mutex(&self.save);
             if !state.dirty {

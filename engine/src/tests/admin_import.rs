@@ -592,7 +592,7 @@ fn an_import_waits_for_a_save_in_progress_and_is_not_overwritten() {
         // バックアップのあとに確定があった（保存が要る）
         lock_mutex(&hook_inner.save).dirty = true;
         let _ = hooked_tx.send(());
-        let _ = proceed.recv();
+        let _ = proceed.recv_timeout(rank_sync_limit());
     }));
     std::thread::scope(|scope| {
         let (done_tx, done) = std::sync::mpsc::channel();
@@ -602,7 +602,7 @@ fn an_import_waits_for_a_save_in_progress_and_is_not_overwritten() {
             let _ = done_tx.send(());
             reply
         });
-        hooked.recv().unwrap();
+        hooked.recv_timeout(rank_sync_limit()).unwrap();
         // 古い学習の保存が書き込みの手前で止まっている
         let saver = scope.spawn(|| inner.save_now());
         wait_until(|| ENTERED.load(Ordering::SeqCst));
