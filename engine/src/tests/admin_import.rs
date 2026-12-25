@@ -670,3 +670,43 @@ fn a_reset_does_not_overwrite_a_stack_swapped_after_its_backup() {
         "the imported row was overwritten by the reset: {records:?}"
     );
 }
+
+#[test]
+fn a_failed_reload_after_an_import_does_not_let_the_old_memory_overwrite_the_file() {
+    let a = Real::new();
+    begin(a.e(), 1, false);
+    commit_first(a.e(), 1, "いかり");
+    a.e().inner.save_now();
+
+    let b = Real::new();
+    add_initial_row(b.e(), 9);
+    save_learning(b.e());
+    let content = export(b.e()).content;
+
+    // インポート後の読み直しだけを失敗させる
+    a.e().inner.fail_next_rebuild.store(true, Ordering::SeqCst);
+    let applied = import(a.e(), &content, false);
+    assert!(applied.applied && applied.issue.is_some(), "{applied:?}");
+    // 古いメモリのまま確定して保存しても、取り込んだ学習は残る
+    commit_first(a.e(), 1, "ひんし");
+    a.e().inner.save_now();
+    let records = LearningStore::open(&a.user().learning_tsv())
+        .unwrap()
+        .records();
+    assert!(
+        records.iter().any(|r| r.source == Some(9)),
+        "the imported row was overwritten: {records:?}"
+    );
+    // 次の確認が、ディスクから開き直す。そのあとの確定は取り込んだ学習の上に載る
+    lock_mutex(a.e().inner.watch.as_ref().unwrap()).last_check =
+        Instant::now() - DATA_CHECK_INTERVAL * 2;
+    a.e().inner.refresh_data();
+    assert!(!lock_mutex(&a.e().inner.save).stale);
+    commit_first(a.e(), 1, "ひんし");
+    a.e().inner.save_now();
+    let records = LearningStore::open(&a.user().learning_tsv())
+        .unwrap()
+        .records();
+    assert!(records.iter().any(|r| r.source == Some(9)), "{records:?}");
+    assert!(records.iter().any(|r| r.reading == "ひんし"), "{records:?}");
+}

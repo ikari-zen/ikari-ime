@@ -507,6 +507,7 @@ impl Engine {
             save: Mutex::new(SaveState {
                 dirty: false,
                 last_save: Instant::now(),
+                stale: false,
             }),
             janitor: (Mutex::new(JanitorSignal::default()), Condvar::new()),
             next_conversion: AtomicU64::new(1),
@@ -524,6 +525,8 @@ impl Engine {
             after_import_backup: Mutex::new(None),
             #[cfg(test)]
             after_reset_backup: Mutex::new(None),
+            #[cfg(test)]
+            fail_next_rebuild: AtomicBool::new(false),
             learning_quarantined,
             seam_override,
             lm_cage,
@@ -780,6 +783,9 @@ struct Inner {
     /// テストだけ: リセットのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。インポートとの重なりを作る（#798）
     #[cfg(test)]
     after_reset_backup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// テストだけ: 次の Stack の組み立て直しを 1 回失敗させる（#799）
+    #[cfg(test)]
+    fail_next_rebuild: AtomicBool,
     /// 起動時に不正な学習ファイルを退避した記録。Hello の返事に入れたら下ろして、1 回だけ伝える（#271）
     learning_quarantined: AtomicBool,
     /// 文節の区切りをコアに頼む口。None なら本番（`RealSeam`）。テストだけがモックを入れる

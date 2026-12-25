@@ -541,6 +541,8 @@ impl Inner {
         let reloaded = self.reload_after_write(watch.as_deref_mut(), &reuse);
         save.dirty = false;
         save.last_save = Instant::now();
+        // 読み直しに失敗したら、メモリの古い学習は保存しない。`refresh_data` が開き直す（#799）
+        save.stale = !reloaded;
         drop(save);
         // 読み直し前に始めた変換の確定は、学習されない（UNKNOWN_CONVERSION）
         *lock_mutex(&self.conversions) = ConversionTable::default();

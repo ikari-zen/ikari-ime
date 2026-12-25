@@ -8,6 +8,10 @@ use ikari_core::{EmojiTable, PostalTable};
 pub(crate) struct SaveState {
     pub(crate) dirty: bool,
     pub(crate) last_save: Instant,
+    /// メモリの学習が、ディスクの学習ファイルと食い違っている（インポートで差し替えたあとの読み直しに失敗した）。
+    /// 立っている間、`save_now` は書かない（古い学習で取り込み済みのファイルを上書きしないため）。
+    /// `refresh_data` がディスクから開き直せたら外す（#799）
+    pub(crate) stale: bool,
 }
 
 /// 見回りのスレッドへの合図（`Inner::janitor`）
@@ -168,7 +172,12 @@ impl Inner {
         // 両方の確認を済ませてから判断する（短絡で片方の「確認済み」が遅れないように）
         let data_changed = watch.changed();
         let postal_changed = watch.postal_changed();
-        if !data_changed && !postal_changed {
+        let stale = lock_mutex(&self.save).stale;
+        if !data_changed && !postal_changed && !stale {
+            return;
+        }
+        if stale {
+            self.reopen_stale_learning(rebuild);
             return;
         }
         let mut reuse = Reuse::from_stack(&self.stack());
@@ -179,11 +188,30 @@ impl Inner {
         let _ = self.rebuild_stack(rebuild, &reuse);
     }
 
+    /// 読み直しに失敗して食い違った学習（`SaveState::stale`）を、ディスクから開き直す。
+    /// 古いストアを使い回すと食い違ったままなので `without_learning`。成功したら印を外し、古い分の dirty は捨てる。
+    /// 錠の順は `save_io` → `save`（`watch` はその前）。`save_io` を持つので、`save_now` が古い Stack を握ったまま
+    /// 印の解除のあとに書くことはない（#799）
+    fn reopen_stale_learning(&self, rebuild: &StackBuilder) {
+        let _io = lock_mutex(&self.save_io);
+        let reuse = Reuse::without_learning(&self.stack());
+        if self.rebuild_stack(rebuild, &reuse) {
+            let mut state = lock_mutex(&self.save);
+            state.stale = false;
+            state.dirty = false;
+            state.last_save = Instant::now();
+        }
+    }
+
     /// `reuse` を使い回して Stack を組み立て直し、差し替える。成功したら古い Stack の先行計算を捨てる。
     /// 管理の要求（`admin.rs`）も使う。
     pub(crate) fn rebuild_stack(&self, rebuild: &StackBuilder, reuse: &Reuse) -> bool {
-        match rebuild(reuse) {
-            Ok(next) => {
+        #[cfg(test)]
+        let injected = self.fail_next_rebuild.swap(false, Ordering::SeqCst);
+        #[cfg(not(test))]
+        let injected = false;
+        match if injected { None } else { Some(rebuild(reuse)) } {
+            Some(Ok(next)) => {
                 let old = self.stack();
                 self.note_stack_swap(&old, &next);
                 *self.stack.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
@@ -192,7 +220,7 @@ impl Inner {
                 self.log.record("reload", 0, self.lm_state_name(), None);
                 true
             }
-            Err(_) => {
+            Some(Err(_)) | None => {
                 self.log
                     .record("reload", 0, self.lm_state_name(), Some("reload_failed"));
                 false
@@ -230,7 +258,7 @@ impl Inner {
         };
         {
             let mut state = lock_mutex(&self.save);
-            if !state.dirty {
+            if !state.dirty || state.stale {
                 return;
             }
             // 書いている間に増えた学習は、次の保存に回る
