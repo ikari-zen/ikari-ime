@@ -511,8 +511,16 @@ impl Inner {
         };
         // 取らなかったとき（空、または直前と同じ）は空の文字列（画面は保存先を出さない）
         let backup_file = backup.map_or_else(String::new, |p| p.to_string_lossy().into_owned());
+        #[cfg(test)]
+        if let Some(hook) = lock_mutex(&self.after_import_backup).take() {
+            hook();
+        }
         // 保存の Mutex を持ったまま、ファイルの差し替えから学習の読み直しまでを行う。
-        // 古いメモリが、差し替えたファイルを保存で上書きしないようにするため
+        // 古いメモリが、差し替えたファイルを保存で上書きしないようにするため。
+        // ロックの順は `save_now`・リセットと同じ `watch` → `save_io` → `save`（逆にするとデッドロックする。
+        // バックアップの `save_now` が `save_io` を取って放すので、その後に取る）。`save_io` を持たないと、
+        // バックアップのあとに始まった保存が古い学習を書き、取り込んだファイルを上書きする（#783）
+        let _io = lock_mutex(&self.save_io);
         let mut save = lock_mutex(&self.save);
         if let Err(e) = import_text(dir, text) {
             return rejected(data_issue(ExportIssue::from_error(None, &e)));

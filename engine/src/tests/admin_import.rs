@@ -555,3 +555,74 @@ fn a_broken_profile_file_is_reported_and_replaced_by_a_set() {
     assert!(matches!(r, envelope::Body::ProfileReply(_)), "{r:?}");
     assert_eq!(weights(&profile_get(t.e()))[1], ("infra", Often as i32));
 }
+
+/// 保存が古い学習を書いている最中に始まったインポートが、保存に上書きされない（#783）。
+/// 保存は刈り込みの順の関数の中（書き込みの前）で止める。順序は合図で作り、時間では決めない
+#[test]
+fn an_import_waits_for_a_save_in_progress_and_is_not_overwritten() {
+    use std::sync::atomic::AtomicBool;
+    static ENTERED: AtomicBool = AtomicBool::new(false);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    fn gate_order(_: &ikari_core::user::PruneRow) -> u64 {
+        ENTERED.store(true, Ordering::SeqCst);
+        wait_until(|| RELEASED.load(Ordering::SeqCst));
+        0
+    }
+
+    let a = Real::new();
+    begin(a.e(), 1, false);
+    commit_first(a.e(), 1, "いかり");
+    commit_first(a.e(), 1, "ひんし");
+    a.e().inner.save_now();
+    let store = a.e().inner.stack().learning.clone().unwrap();
+    assert!(store.len() > 1);
+    store.set_max_rows_for_eval(1);
+    store.set_prune_order_for_eval(gate_order);
+
+    let b = Real::new();
+    add_initial_row(b.e(), 9);
+    save_learning(b.e());
+    let content = export(b.e()).content;
+
+    let inner = Arc::clone(&a.e().inner);
+    let (hooked_tx, hooked) = std::sync::mpsc::channel();
+    let (proceed_tx, proceed) = std::sync::mpsc::channel::<()>();
+    let hook_inner = Arc::clone(&inner);
+    *lock_mutex(&inner.after_import_backup) = Some(Box::new(move || {
+        // バックアップのあとに確定があった（保存が要る）
+        lock_mutex(&hook_inner.save).dirty = true;
+        let _ = hooked_tx.send(());
+        let _ = proceed.recv();
+    }));
+    std::thread::scope(|scope| {
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let (engine, content) = (a.e(), &content);
+        let importer = scope.spawn(move || {
+            let reply = import(engine, content, false);
+            let _ = done_tx.send(());
+            reply
+        });
+        hooked.recv().unwrap();
+        // 古い学習の保存が書き込みの手前で止まっている
+        let saver = scope.spawn(|| inner.save_now());
+        wait_until(|| ENTERED.load(Ordering::SeqCst));
+        let _ = proceed_tx.send(());
+        // 直したあとは、インポートは保存の終わりを待つ（ここで返らない）。待ちの長さは合否に関係しない
+        let _ = done.recv_timeout(ikari_testtime::scaled(Duration::from_secs(1)));
+        RELEASED.store(true, Ordering::SeqCst);
+        saver.join().unwrap();
+        let reply = importer.join().unwrap();
+        assert!(reply.applied, "{reply:?}");
+    });
+    let records = LearningStore::open(&a.user().learning_tsv())
+        .unwrap()
+        .records();
+    assert!(
+        records.iter().any(|r| r.source == Some(9)),
+        "the imported row was overwritten by the old save: {records:?}"
+    );
+    assert!(
+        !records.iter().any(|r| r.source.is_none()),
+        "old rows came back: {records:?}"
+    );
+}
