@@ -88,14 +88,33 @@ final class XPCTransport: EngineTransport, @unchecked Sendable {
     private func attachCageIfNeeded() {
         guard let cage else { return }
         // 渡す処理は 1 つずつ。世代の読み書きは `attachLock` だけ（返事を待つ間は持たない。落ちた通知が止まらないように）
-        attachSerial.lock()
+        // 計測（#752）: 待ちの時間を記録するだけ。待ちの値・順序は変えない
+        XPCWaitProbe.measure(.lockWait) {
+            attachSerial.lock()
+            return ((), false, { _ in .success })
+        }
         defer { attachSerial.unlock() }
-        guard let snapshot = cage.current(), snapshot.generation != attachedGeneration() else { return }
+        let fetched: LMCageBroker.Snapshot? = XPCWaitProbe.measure(.cageFetch) {
+            let snapshot = cage.current()
+            return (
+                snapshot, snapshot != nil,
+                {
+                    XPCWaitProbe.classifyFetch(
+                        gotEndpoint: snapshot != nil, elapsedMillis: $0, limit: LMCageBroker.fetchTimeout)
+                }
+            )
+        }
+        guard let snapshot = fetched, snapshot.generation != attachedGeneration() else { return }
         let result = AttachResult()
         let proxy = connection.remoteObjectProxyWithErrorHandler { _ in result.finish(false) }
         guard let engine = proxy as? IkariEngineXPC else { return }
         engine.attachLMCage(snapshot.endpoint) { accepted in result.finish(accepted) }
-        if result.wait(timeout: Self.attachTimeout), result.accepted {
+        let accepted = XPCWaitProbe.measure(.attachReply) {
+            let replied = result.wait(timeout: Self.attachTimeout)
+            let ok = replied && result.accepted
+            return (ok, true, { _ in replied ? (ok ? .success : .failure) : .timeout })
+        }
+        if accepted {
             setAttachedGeneration(snapshot.generation)
         }
     }
