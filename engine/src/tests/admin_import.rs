@@ -626,3 +626,47 @@ fn an_import_waits_for_a_save_in_progress_and_is_not_overwritten() {
         "old rows came back: {records:?}"
     );
 }
+
+/// リセットがバックアップのあとに差し替わった Stack の学習を、古い学習で上書きしない（#798）。
+/// 管理の要求は直列だが、Stack の差し替えは管理の外（見回りの読み直しなど）でも起きる。
+/// `save_io` を取ってから Stack を取り直さないと、古い Stack の学習を保存して、取り込んだ行が消える
+#[test]
+fn a_reset_does_not_overwrite_a_stack_swapped_after_its_backup() {
+    let a = Real::new();
+    begin(a.e(), 1, false);
+    commit_first(a.e(), 1, "いかり");
+    a.e().inner.save_now();
+
+    let b = Real::new();
+    add_initial_row(b.e(), 9);
+    save_learning(b.e());
+    let content = export(b.e()).content;
+
+    let inner = Arc::clone(&a.e().inner);
+    let hook_inner = Arc::clone(&inner);
+    let dir = a.user();
+    *lock_mutex(&inner.after_reset_backup) = Some(Box::new(move || {
+        // バックアップのあとに、学習ファイルが差し替わり、Stack も入れ替わった
+        ikari_core::user::import_text(&dir, std::str::from_utf8(&content).unwrap()).unwrap();
+        let reuse = ikari_stack::Reuse::without_learning(&hook_inner.stack());
+        let rebuild = hook_inner.rebuild.as_ref().unwrap();
+        assert!(hook_inner.rebuild_stack(rebuild, &reuse));
+    }));
+    let reply = send(
+        a.e(),
+        envelope::Body::ResetLearning(pb::LearningReset {
+            layer: pb::LearningLayer::Usage as i32,
+        }),
+    );
+    assert!(
+        matches!(reply, envelope::Body::LearningStatusReply(_)),
+        "{reply:?}"
+    );
+    let records = LearningStore::open(&a.user().learning_tsv())
+        .unwrap()
+        .records();
+    assert!(
+        records.iter().any(|r| r.source == Some(9)),
+        "the imported row was overwritten by the reset: {records:?}"
+    );
+}

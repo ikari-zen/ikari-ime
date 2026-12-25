@@ -427,6 +427,10 @@ impl Inner {
         let backup = self
             .write_backup(dir, BackupKind::Reset)
             .map_err(|_| BACKUP_FAILED)?;
+        #[cfg(test)]
+        if let Some(hook) = lock_mutex(&self.after_reset_backup).take() {
+            hook();
+        }
         {
             // 保存の Mutex を持ったまま消して書く（タイマーの保存と重ならない）。
             // ロックの順は `save_now` と同じ `save_io` → `save`（逆にするとデッドロックする）。
