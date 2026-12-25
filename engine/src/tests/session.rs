@@ -46,7 +46,8 @@ fn commit_learns_and_end_session_saves() {
         &e,
         envelope::Body::EndSession(pb::EndSession { session_id: 1 }),
     );
-    assert!(path.exists(), "EndSession saves");
+    // 書くのは見回りのスレッド（EndSession の返事は待たない）
+    wait_until(|| path.exists());
     let reopened = LearningStore::open(&path).unwrap();
     assert!(!reopened.is_empty());
     let _ = std::fs::remove_dir_all(dir);
@@ -281,4 +282,115 @@ fn user_data_change_rebuilds_the_stack_and_keeps_the_learning_store() {
     assert_eq!(rebuilds.load(Ordering::Relaxed), 2);
     drop(e);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 学習を 1 件持ち、まだ保存していないエンジン
+fn engine_with_unsaved_learning(tag: &str) -> (Engine, PathBuf, PathBuf) {
+    let dir = temp_dir(tag);
+    let path = dir.join("learning.tsv");
+    let e = engine_with(&MockLm::new(Duration::ZERO), Some(&path));
+    begin(&e, 1, false);
+    commit_first(&e, 1, READING);
+    assert!(!path.exists());
+    (e, dir, path)
+}
+
+fn end_session(e: &Engine) {
+    send(
+        e,
+        envelope::Body::EndSession(pb::EndSession { session_id: 1 }),
+    );
+}
+
+/// 書き込みが終わらない間も、EndSession と次の要求は返る
+#[test]
+fn requests_after_end_session_do_not_wait_for_the_save() {
+    let (e, dir, path) = engine_with_unsaved_learning("end-no-wait");
+    std::thread::scope(|scope| {
+        // 書き込みの最中のまねをする（書き込みはこの錠の中で行う）
+        let writing = lock_mutex(&e.inner.save_io);
+        let (done, answered) = std::sync::mpsc::channel();
+        let e = &e;
+        scope.spawn(move || {
+            end_session(e);
+            begin(e, 2, false);
+            convert(e, 2, READING, 0);
+            let _ = done.send(());
+        });
+        // 上限は、待ってしまう不具合のときに固まらないためだけのもの
+        let answered = answered.recv_timeout(rank_sync_limit());
+        assert!(!path.exists(), "the save is still blocked");
+        drop(writing);
+        assert!(answered.is_ok(), "the requests waited for the save");
+    });
+    wait_until(|| path.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// EndSession の保存が始まる前にエンジンが落ちても、学習を失わない
+#[test]
+fn dropping_the_engine_right_after_end_session_keeps_the_learning() {
+    let (e, dir, path) = engine_with_unsaved_learning("end-drop");
+    end_session(&e);
+    drop(e);
+    assert!(!LearningStore::open(&path).unwrap().is_empty());
+
+    // 見回りのスレッドが依頼を見る前に止まった順
+    let (e, dir2, path) = engine_with_unsaved_learning("end-drop-stopped");
+    e.inner.stop();
+    e.inner.request_save();
+    assert!(lock_mutex(&e.inner.save).dirty);
+    drop(e);
+    assert!(!LearningStore::open(&path).unwrap().is_empty());
+    for dir in [dir, dir2] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn a_save_writes_one_line_with_numbers() {
+    let t = Real::new();
+    begin(t.e(), 1, false);
+    commit_first(t.e(), 1, "いかり");
+    t.e().inner.save_now();
+    let log = t.log();
+    let line = log
+        .lines()
+        .find(|l| l.split_whitespace().nth(1) == Some("save"))
+        .unwrap_or_else(|| panic!("no save line in {log}"));
+    let numbers: Vec<(&str, u64)> = line
+        .split_whitespace()
+        .skip(5)
+        .map(|t| t.split_once('=').unwrap())
+        .map(|(k, v)| (k, v.parse().unwrap()))
+        .collect();
+    let keys: Vec<&str> = numbers.iter().map(|(k, _)| *k).collect();
+    assert_eq!(keys, ["rows", "bytes", "pruned", "us"], "{line}");
+    assert!(numbers[0].1 > 0 && numbers[1].1 > 0, "{line}");
+    // 変わっていなければ書かず、行も増えない
+    t.e().inner.save_now();
+    assert_eq!(count_lines(&t.log(), " save "), 1);
+}
+
+/// 同じ ID で secure が変わったら、前の変換と先行計算を引けない（どちら向きでも）
+#[test]
+fn changing_secure_drops_the_conversions_and_the_cache() {
+    for secure in [false, true] {
+        let (e, _mock) = engine(0);
+        begin(&e, 1, secure);
+        prefetch(&e, 1, READING, 0);
+        let r = convert(&e, 1, READING, 0);
+        // 変わらなければ残る
+        begin(&e, 1, secure);
+        assert!(matches!(
+            page(&e, r.conversion_id, 0),
+            envelope::Body::PageReply(_)
+        ));
+        begin(&e, 1, !secure);
+        assert_eq!(
+            error_code(&page(&e, r.conversion_id, 0)),
+            ErrorCode::UnknownConversion
+        );
+        assert_eq!(lock_mutex(&e.inner.cache).len(), 0);
+    }
 }

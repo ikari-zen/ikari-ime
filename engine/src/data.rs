@@ -10,6 +10,15 @@ pub(crate) struct SaveState {
     pub(crate) last_save: Instant,
 }
 
+/// 見回りのスレッドへの合図（`Inner::janitor`）
+#[derive(Default)]
+pub(crate) struct JanitorSignal {
+    /// `Engine` が落ちた。以後の要求は処理しない
+    pub(crate) stopped: bool,
+    /// 次の見回りを待たずに学習を保存する
+    pub(crate) save_requested: bool,
+}
+
 pub(crate) type Stamp = Option<(SystemTime, u64)>;
 
 /// ユーザー辞書とプロファイルの更新の検出（mtime と大きさ）。
@@ -200,7 +209,15 @@ impl Inner {
         lock_mutex(&self.cache).clear();
     }
 
+    /// 学習の保存を見回りのスレッドに頼み、待たずに戻る。書く前に止まっても、`Shutdown` と `Drop` が書く
+    /// （`dirty` は書き始めるまで立ったまま）
+    pub(crate) fn request_save(&self) {
+        lock_mutex(&self.janitor.0).save_requested = true;
+        self.janitor.1.notify_all();
+    }
+
     pub(crate) fn save_now(&self) {
+        let started = Instant::now();
         let stack = self.stack();
         let Some(store) = &stack.learning else {
             return;
@@ -216,15 +233,32 @@ impl Inner {
             // 書いている間に増えた学習は、次の保存に回る
             state.dirty = false;
         }
+        let writing = Instant::now();
         let result = store.save();
+        let write_us = micros_u64(writing);
         let mut state = lock_mutex(&self.save);
-        match result {
-            Ok(_) => state.last_save = Instant::now(),
+        let (error, note) = match result {
+            Ok(stats) => {
+                state.last_save = Instant::now();
+                let note = format!(
+                    "rows={} bytes={} pruned={} us={write_us}",
+                    stats.rows, stats.bytes, stats.pruned
+                );
+                (None, Some(note))
+            }
             Err(_) => {
                 state.dirty = true;
-                self.log
-                    .record("save", 0, self.lm_state_name(), Some("save_failed"));
+                (Some("save_failed"), None)
             }
-        }
+        };
+        drop(state);
+        // 所要は、前の書き込みの終わりを待った分を含む。`us=` は書き込みだけ
+        self.log.record_note(
+            "save",
+            micros_u64(started),
+            self.lm_state_name(),
+            error,
+            note.as_deref(),
+        );
     }
 }

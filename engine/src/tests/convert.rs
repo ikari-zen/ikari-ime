@@ -460,7 +460,7 @@ fn engine_log_never_contains_the_text() {
         assert!(!text.contains(secret), "{secret} leaked: {text}");
     }
     // 注記は固定の語（key=value）だけ
-    const KEYS: [&str; 39] = [
+    const KEYS: [&str; 44] = [
         "session",
         "conv",
         "app",
@@ -500,6 +500,11 @@ fn engine_log_never_contains_the_text() {
         "fill_eq",
         "fill_tail",
         "fill_dleft",
+        "queued_us",
+        "cpu_us",
+        "minflt",
+        "majflt",
+        "fallback_us",
     ];
     for line in text.lines() {
         for token in line.split_whitespace().skip(4) {
@@ -1055,4 +1060,147 @@ fn page_reply_has_no_lm_report() {
     if let envelope::Body::PageReply(p) = page {
         assert!(p.lm_report.is_none());
     }
+}
+
+// ---- 取り消された先行計算の作り直し（ADR 0074）、切り分け用の数（#776）----
+
+/// 締め切りに当たらない LM の予算（順序だけを確かめるテスト用）
+fn ample_budget() -> LmBudget {
+    LmBudget {
+        max: rank_sync_limit(),
+        ..test_budget()
+    }
+}
+
+fn cached_entry(e: &Engine, reading: &str) -> Arc<CacheEntry> {
+    lock_mutex(&e.inner.cache)
+        .latest(sk(1), reading)
+        .expect("a cached entry")
+}
+
+/// 作り直した結果に、LM つきで当たる
+fn assert_hits_with_the_lm(e: &Engine, dir: &Path) {
+    settle(e);
+    let r = convert(e, 1, READING, 0);
+    let line = last_convert_line(e, dir);
+    assert!(r.lm_applied, "{line}");
+    assert!(line.contains("cache=hit lm_applied=1"), "{line}");
+}
+
+/// 取り消しの印が立ち、まだ計算が止まっていない間に同じ読みに戻る
+#[test]
+fn going_back_while_the_prefetch_is_being_cancelled_computes_it_again() {
+    let (e, mock, dir) = logged_engine_with_mock(0, ample_budget(), "again-cancelling");
+    begin(&e, 1, false);
+    mock.hold_while(|| {
+        prefetch(&e, 1, READING, 0);
+        wait_until(|| mock.calls.load(Ordering::Relaxed) == 1);
+        let old = cached_entry(&e, READING);
+        prefetch(&e, 1, "ひ", 0);
+        assert!(old.is_computing(), "the worker is still inside the LM");
+        assert!(old.is_lost(), "but its result will be thrown away");
+        prefetch(&e, 1, READING, 0);
+        assert!(!Arc::ptr_eq(&old, &cached_entry(&e, READING)));
+        // 作り直しは取り消されていないので、もう一度来ても増えない
+        let new = cached_entry(&e, READING);
+        prefetch(&e, 1, READING, 0);
+        assert!(Arc::ptr_eq(&new, &cached_entry(&e, READING)));
+    });
+    assert_hits_with_the_lm(&e, &dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 計算が止まって捨てられたあとに同じ読みに戻る
+#[test]
+fn going_back_after_the_prefetch_was_cancelled_computes_it_again() {
+    let (e, mock, dir) = logged_engine_with_mock(0, ample_budget(), "again-cancelled");
+    begin(&e, 1, false);
+    mock.hold_while(|| {
+        prefetch(&e, 1, READING, 0);
+        wait_until(|| mock.calls.load(Ordering::Relaxed) == 1);
+        prefetch(&e, 1, "ひ", 0);
+    });
+    settle(&e);
+    let old = cached_entry(&e, READING);
+    assert!(!old.is_computing() && old.is_lost());
+    prefetch(&e, 1, READING, 0);
+    assert!(!Arc::ptr_eq(&old, &cached_entry(&e, READING)));
+    assert_hits_with_the_lm(&e, &dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `line` の注記のキー（出た順）
+fn note_keys(line: &str) -> Vec<&str> {
+    line.split_whitespace()
+        .skip(5)
+        .map(|t| t.split('=').next().unwrap())
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn convert_and_prefetch_lines_have_the_load_numbers() {
+    let (e, dir) = logged_engine(0, test_budget(), "log-load");
+    begin(&e, 1, false);
+    prefetch_and_settle(&e, &dir, READING, 0);
+    let done = log_lines(&e, &dir, "prefetch_done").remove(0);
+    assert!(
+        note_keys(&done).ends_with(&["queued_us", "cpu_us", "minflt", "majflt"]),
+        "{done}"
+    );
+    // 当たったときは、その場の変換の所要がない
+    convert(&e, 1, READING, 0);
+    let hit = last_convert_line(&e, &dir);
+    assert!(note_keys(&hit).contains(&"cpu_us"), "{hit}");
+    assert!(!hit.contains("fallback_us="), "{hit}");
+    convert(&e, 1, READING, 9);
+    let miss = last_convert_line(&e, &dir);
+    assert!(note_keys(&miss).contains(&"fallback_us"), "{miss}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// secure の行の形を固定する。欄を足すときは、読みから決まる数でないことを確かめてここも変える（NFR-18）
+#[test]
+fn secure_lines_have_a_fixed_shape() {
+    let (e, dir) = logged_engine(0, test_budget(), "log-secure-shape");
+    begin(&e, 1, true);
+    prefetch(&e, 1, READING, 0);
+    let r = convert(&e, 1, READING, 0);
+    page(&e, r.conversion_id, 0);
+    send(
+        &e,
+        envelope::Body::Commit(pb::Commit {
+            conversion_id: r.conversion_id,
+            candidate_index: 0,
+        }),
+    );
+    let r = convert(&e, 1, READING, 0);
+    send(
+        &e,
+        envelope::Body::Cancel(pb::Cancel {
+            conversion_id: r.conversion_id,
+        }),
+    );
+    let text = log_text(&e, &dir);
+    let shape = |kind: &str| -> Vec<Vec<&str>> {
+        text.lines()
+            .filter(|l| l.split_whitespace().nth(1) == Some(kind))
+            .map(note_keys)
+            .collect()
+    };
+    let convert_keys = vec!["session", "conv", "cache", "lm_applied", "miss", "qlen"];
+    assert_eq!(shape("convert"), [convert_keys.clone(), convert_keys]);
+    assert_eq!(shape("prefetch"), [Vec::<&str>::new()]);
+    for kind in ["page", "commit", "cancel"] {
+        assert_eq!(shape(kind), [vec!["conv"]], "{kind}");
+    }
+    for kind in [
+        "begin_session",
+        "prefetch_done",
+        "lookahead_done",
+        "ctx_change",
+    ] {
+        assert!(shape(kind).is_empty(), "{kind}: {text}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -6,7 +6,7 @@
 //!   キャッシュに置く。`Convert` はキャッシュに当たればすぐ返し、計算中なら締め切りまで待ち、
 //!   間に合わなければ LM を使わずにその場で変換する。
 //! - 返したページは差し替えない（NFR-05。`Conversion` の性質のまま）。
-//! - 学習はメモリに記録し、5 秒ごとと `EndSession`、`Shutdown`、`Drop` で保存する。
+//! - 学習はメモリに記録し、5 秒ごとと `Shutdown`、`Drop` で保存する。`EndSession` は見回りのスレッドに保存を頼む。
 //! - データのディレクトリは `engine.lock` を OS のファイルロック（Unix は flock、Windows は `LockFileExW`）で持つ（CLI の学習ファイルの書き込みとの排他）。
 //! - 管理の要求（ユーザー辞書、学習、エクスポート／インポート、プロファイル。ADR 0005 §8）は `admin.rs`。
 //!
@@ -70,12 +70,14 @@ use prost::Message;
 
 use crate::cache::{
     CacheEntry, CacheKey, CacheOutcome, ConversionTable, Job, MissReason, PrefetchCache,
-    PrefetchContext, PrefetchQueue, lock as lock_mutex,
+    PrefetchContext, PrefetchQueue, SharedConversion, lock as lock_mutex,
 };
 use crate::connection::{ConnectionIds, SessionKey};
 use crate::context_limits::ContextLimits;
 use crate::convert::candidate_kind;
-use crate::data::{DataWatch, SaveState, emoji_table_valid, load_emoji_reply, postal_table_valid};
+use crate::data::{
+    DataWatch, JanitorSignal, SaveState, emoji_table_valid, load_emoji_reply, postal_table_valid,
+};
 use crate::data_location::{DataLocations, DataStatus, LocationKind, TableChoice};
 use crate::log::{EngineLog, LOG_DIR_NAME, RUN_MARK_FILE_NAME};
 use crate::segments::{
@@ -506,7 +508,7 @@ impl Engine {
                 dirty: false,
                 last_save: Instant::now(),
             }),
-            stop: (Mutex::new(false), Condvar::new()),
+            janitor: (Mutex::new(JanitorSignal::default()), Condvar::new()),
             next_conversion: AtomicU64::new(1),
             connections: ConnectionIds::new(),
             lm_requested,
@@ -628,7 +630,7 @@ impl Inner {
         }
         let started = Instant::now();
         let done = self.process(conn, req);
-        let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let micros = micros_u64(started);
         // 成功した `DiagEvent` は、`diag` が事象そのものの行を書く（要求の行は重ねて書かない）
         if done.kind != diag::KIND_DIAG {
             self.diag.count_request();
@@ -750,7 +752,8 @@ struct Inner {
     /// 文節の先読み（ADR 0006 §3.4）
     lookahead: LookaheadQueue,
     save: Mutex<SaveState>,
-    stop: (Mutex<bool>, Condvar),
+    /// 見回りのスレッドへの合図（停止、保存の依頼）
+    janitor: (Mutex<JanitorSignal>, Condvar),
     next_conversion: AtomicU64,
     /// 接続の番号の払い出し（ADR 0064 §4）
     connections: ConnectionIds,
@@ -878,6 +881,10 @@ impl Inner {
     fn stack(&self) -> Arc<Stack> {
         Arc::clone(&self.stack.read().unwrap_or_else(|e| e.into_inner()))
     }
+}
+
+fn micros_u64(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
 fn micros_u32(since: Instant) -> u32 {

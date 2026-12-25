@@ -72,10 +72,7 @@ fn a_commit_after_an_import_is_saved_on_top_of_the_imported_learning() {
     assert_eq!((status.usage_rows, status.initial_rows), (0, 1));
     // 古いメモリは捨てられている。次の確定と保存は、取り込んだ学習の上に載る
     commit_first(a.e(), 1, "ひんし");
-    send(
-        a.e(),
-        envelope::Body::EndSession(pb::EndSession { session_id: 1 }),
-    );
+    a.e().inner.save_now();
     let records = LearningStore::open(&a.user().learning_tsv())
         .unwrap()
         .records();
