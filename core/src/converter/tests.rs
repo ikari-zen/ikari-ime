@@ -1215,57 +1215,151 @@ fn kanji_with_small_kana_is_shown_only_when_reading_has_it() {
     assert!(surfaces("わりぃ").contains(&"悪ぃ".to_owned()));
 }
 
+/// 全ページを生成して、出た表記を返す
+fn small_kana_surfaces(c: &Converter, reading: &str) -> Vec<String> {
+    let mut conv = c.convert(reading, &Context::new());
+    let mut i = 0;
+    while conv.page(i).is_some() {
+        i += 1;
+    }
+    conv.generated().iter().map(|c| c.surface.clone()).collect()
+}
+
 #[test]
 fn kana_only_surface_with_small_kana_is_shown_only_when_reading_has_it() {
-    // 目的: かなだけの表記でも、読みにない小書き母音かなを足す候補（ねェ・わァ・なァ）は出さない（#795）
+    // 目的: かなだけの表記でも、読みにない小書き母音かなを足す候補（ねェ・わァ・なァ）は出さない（#795）。
+    // 読みに大きい母音がある（ねえ → ねェ）か、ヴの直後なら、字を足していないので出す
     let g = grammar();
     let mut d = TestDict::new(g.grammar_id());
     d.add("ね", "ね", ID_NOUN, ID_NOUN, 1000, 0);
     d.add("ね", "ねェ", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("わ", "わァ", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("な", "なァ", ID_NOUN, ID_NOUN, 500, 0);
     d.add("ねえ", "ねェ", ID_NOUN, ID_NOUN, 500, 0);
     d.add("らんうえい", "ランウェイ", ID_NOUN, ID_NOUN, 500, 0);
-    d.add("らんうえい", "ランウエイ", ID_NOUN, ID_NOUN, 900, 0);
+    d.add("べるっち", "ヴェルっち", ID_NOUN, ID_NOUN, 500, 0);
     let c = builder_for(g, d).build().unwrap();
-    let surfaces = |reading: &str| {
-        let mut conv = c.convert(reading, &Context::new());
-        let mut i = 0;
-        while conv.page(i).is_some() {
-            i += 1;
-        }
-        conv.generated()
-            .iter()
-            .map(|c| c.surface.clone())
-            .collect::<Vec<_>>()
+    let has = |reading: &str, surface: &str| {
+        small_kana_surfaces(&c, reading).contains(&surface.to_owned())
     };
-    assert!(!surfaces("ね").contains(&"ねェ".to_owned()));
-    assert!(!surfaces("ねえ").contains(&"ねェ".to_owned()));
-    // 外来音の組（ウェ）は、読みの表記ゆれ（ウエ）でも出す
-    assert!(surfaces("らんうえい").contains(&"ランウェイ".to_owned()));
+    assert!(!has("ね", "ねェ"));
+    assert!(!has("わ", "わァ"));
+    assert!(!has("な", "なァ"));
+    assert!(has("ねえ", "ねェ"));
+    assert!(has("らんうえい", "ランウェイ"));
+    assert!(has("べるっち", "ヴェルっち"));
+}
+
+#[test]
+fn user_dictionary_word_with_small_kana_is_not_excluded() {
+    // 目的: ユーザー辞書に登録した語（みこ → ミィコ）は、システム辞書向けの小書きの規則で消さない
+    use crate::dict::{DictionarySet, InMemoryDictionary};
+    let g = grammar();
+    let mut system = TestDict::new(g.grammar_id());
+    system.add("みこ", "美衣子", ID_NOUN, ID_NOUN, 3000, 0);
+    let mut user = InMemoryDictionary::new(g.grammar_id());
+    user.insert("みこ", "ミィコ", ID_NOUN, ID_NOUN, 100, 0);
+    let mut set = DictionarySet::new();
+    set.push(Arc::new(system)).unwrap();
+    set.push(Arc::new(user)).unwrap();
+    let c = Converter::builder(Arc::new(set), Arc::new(g))
+        .build()
+        .unwrap();
+    let mut conv = c.convert("みこ", &Context::new());
+    assert_eq!(conv.page(0).unwrap().candidates[0].surface, "ミィコ");
 }
 
 #[test]
 fn adds_uninput_small_kana_predicate() {
     use super::conversion::adds_uninput_small_kana as f;
-    // 追加する（かなだけ）
+    // 追加する（かなだけ。読みに小書きも大きい母音もない）
     assert!(f("ねェ", "ね"));
     assert!(f("わァ", "わ"));
     assert!(f("なァ", "な"));
-    assert!(f("ひでェ", "ひでえ"));
     assert!(f("りりィ", "りりー"));
-    // 追加する（漢字つき。従来どおり）
+    // 追加する（漢字つき。大きい母音があっても緩めない）
     assert!(f("目ぇ", "め"));
-    // 読みにある
+    assert!(f("目ぇ", "めえ"));
+    // 読みに小書きがある
     assert!(!f("ねェ", "ねぇ"));
     assert!(!f("ねェ", "ネェ"));
     assert!(!f("悪ぃ", "わりぃ"));
-    // 外来音の組
+    // 読みに対応する大きい母音がある（字は足していない）
+    assert!(!f("ねェ", "ねえ"));
+    assert!(!f("ひでェ", "ひでえ"));
+    assert!(!f("ひろじぃ", "ひろじい"));
+    assert!(!f("プェルト・リコ", "ぷえるとりこ"));
+    assert!(!f("カバリェロス", "かばりえろす"));
     assert!(!f("ランウェイ", "らんうえい"));
-    assert!(!f("ヴェルっち", "べるっち"));
     assert!(!f("エドワジェラ", "えどわじえら"));
-    assert!(!f("ファイル", "ふあいる"));
+    // 外来音の組（表の各行）。読みが小書きでも大きい母音でも出る
+    for (surface, small, large) in [
+        ("ティー", "てぃー", "てい"),
+        ("トゥ", "とぅ", "とう"),
+        ("ツァ", "つぁ", "つあ"),
+        ("クォ", "くぉ", "くお"),
+        ("ファイル", "ふぁいる", "ふあいる"),
+        ("ウィ", "うぃ", "うい"),
+    ] {
+        assert!(!f(surface, small), "{surface}");
+        assert!(!f(surface, large), "{surface}");
+    }
+    // ヴの直後
+    assert!(!f("ヴェルっち", "べるっち"));
     // 小書きを含まない
     assert!(!f("ね", "ね"));
     assert!(!f("寝", "ね"));
+}
+
+/// Sudachi の lex.csv で、読みに小書き母音かながない小書きつきの表記が、規則で残る・外れるかを数える（#795）。
+/// 実データが要る（`IKARI_SUDACHI_DIR`。補助記号の項目は除く）。`IKARI_SMALL_KANA_REPORT` に一覧を書く。
+/// `IKARI_SUDACHI_DIR=data/raw/sudachi-20261015 IKARI_SMALL_KANA_REPORT=out.tsv cargo test -p ikari-core --lib sudachi_small_kana -- --ignored --nocapture`
+#[test]
+#[ignore = "実データが要る"]
+fn sudachi_small_kana_census() {
+    use super::conversion::adds_uninput_small_kana;
+    const POS1_COLUMN: usize = 5;
+    const READING_COLUMN: usize = 11;
+    const SYMBOL_POS1: &str = "補助記号";
+    const SMALL: [char; 10] = ['ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ'];
+    let dir = std::env::var("IKARI_SUDACHI_DIR").expect("IKARI_SUDACHI_DIR");
+    let mut seen = std::collections::HashSet::new();
+    let (mut kept, mut excluded) = (Vec::new(), Vec::new());
+    for name in ["small_lex.csv", "core_lex.csv", "notcore_lex.csv"] {
+        let text = std::fs::read_to_string(std::path::Path::new(&dir).join(name)).unwrap();
+        for line in text.lines().filter(|l| !l.contains('"')) {
+            let cols: Vec<&str> = line.split(',').collect();
+            let (Some(&surface), Some(&reading), Some(&pos1)) = (
+                cols.first(),
+                cols.get(READING_COLUMN),
+                cols.get(POS1_COLUMN),
+            ) else {
+                continue;
+            };
+            let has_small = surface.contains(SMALL);
+            let reading_has_small = reading.contains(SMALL);
+            if pos1 == SYMBOL_POS1 || !has_small || reading_has_small {
+                continue;
+            }
+            if !seen.insert((surface.to_owned(), reading.to_owned())) {
+                continue;
+            }
+            let row = format!("{surface}\t{reading}\t{pos1}");
+            if adds_uninput_small_kana(surface, reading) {
+                excluded.push(row);
+            } else {
+                kept.push(row);
+            }
+        }
+    }
+    println!("kept={} excluded={}", kept.len(), excluded.len());
+    if let Ok(out) = std::env::var("IKARI_SMALL_KANA_REPORT") {
+        let mut body = String::from("# kept\n");
+        body.push_str(&kept.join("\n"));
+        body.push_str("\n# excluded\n");
+        body.push_str(&excluded.join("\n"));
+        std::fs::write(out, body + "\n").unwrap();
+    }
 }
 
 /// K1（ADR 0037）の統合: 未知語のカタカナだけに上限が掛かる。ひらがなと、辞書に同じ表記の 1 語があるカタカナは動かない。
