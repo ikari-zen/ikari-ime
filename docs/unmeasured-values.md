@@ -28,6 +28,7 @@
 | `resource/src/models.rs` | reranker の行の値（`alpha`、締め切り、左文脈の長さ、sha256 と大きさ） | 暫定（ADR 0089 §11）。値が決まったら `PROVISIONAL_SHA256` から外れる |
 | `lm/src/host/cage.rs` | 檻役への依頼の返事の締め切り（停止、挨拶、起動、事前の起動）、親の見張りの間隔、子の数の上限 | 仮置き。実装のレーンで計測してユーザーに確かめる |
 | `lm/src/host/scorer.rs` | LM の子の起動と採点 1 回の締め切り、失敗で諦める回数、全部読む締め切り | 仮置き（ADR 0060 Q4 の (3)） |
+| `core/src/converter/options.rs` | A* の取り出し回数の上限（`DEFAULT_MAX_ASTAR_POPS` = 20,000） | 測った範囲は、評価の全 48 セットと人工の長い読みで打ち切り 0 回（#794）。値は掃引していない。`ikari-eval` の「A* 打ち切り」で回数を見る |
 | `engine/src/settings.rs` | GPU に載せているときのアイドル解放までの時間 | 計測なしの暫定値。ユーザー了承済み（2026-11-14。ADR 0059） |
 | `core/src/dict/system.rs`、`core/src/postal.rs`、`core/src/user/util.rs` | 索引のキー数の上限、郵便番号の表を読む量の上限、学習・ユーザー辞書などの TSV を読む量の上限 | 仮置き（余裕をもたせた値）。郵便番号の性能も未計測（`core/src/postal.rs` の冒頭） |
 | `core/src/user/learning.rs` | 学習を保存する大きさの上限（バイト）、上限を超えたときに刈る余裕、インポートで受け取る 1 行の長さの上限、残す退避ファイル（`.bad`）の数 | 暫定・未計測。大きさの上限と余裕は [learning-retention-20261225.md](../eval/reports/learning-retention-20261225.md) の続き（長い左文脈の流れ、行の大きさの分布、余裕を並べる）で掃引して決める。1 行の長さは今の版が書ける行を断らない値、`.bad` の数は最大のディスクの量を示してユーザーに確認する（#761） |

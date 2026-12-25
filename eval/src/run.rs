@@ -32,6 +32,8 @@ pub struct CaseResult {
     pub top1: Option<String>,
     pub cold: Duration,
     pub warm: Vec<Duration>,
+    /// A* の取り出し回数の上限で候補が欠けたか（`Conversion::astar_truncated`）
+    pub astar_truncated: bool,
 }
 
 /// profile 列の名前から `Profile` を作る関数（プリセットの実体はユーザーデータ側が持つ）
@@ -162,6 +164,7 @@ pub fn run_with(
                 top1,
                 cold,
                 warm,
+                astar_truncated: conversion.astar_truncated(),
             }
         })
         .collect()

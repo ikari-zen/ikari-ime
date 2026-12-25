@@ -457,6 +457,23 @@ fn max_astar_pops_bounds_one_generation() {
             .all(|c| c.origin != CandidateOrigin::Dictionary)
     );
     assert_eq!(page.candidates.len(), 2);
+    assert!(conv.astar_truncated());
+}
+
+#[test]
+fn astar_truncated_is_false_when_budget_suffices() {
+    let g = grammar();
+    let mut d = InMemoryDictionary::new(g.grammar_id());
+    for r in ["あ", "い", "う"] {
+        d.insert(r, &r.to_uppercase(), ID_NOUN, ID_NOUN, 100, 0);
+    }
+    let c = conv_with(g, d, cost_ranker(), small_opts());
+    let mut conv = c.convert("あいうあいうあいう", &Context::new());
+    let mut i = 0;
+    while conv.page(i).is_some() {
+        i += 1;
+    }
+    assert!(!conv.astar_truncated());
 }
 
 #[test]
