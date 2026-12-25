@@ -32,7 +32,8 @@ pub struct CaseResult {
     pub top1: Option<String>,
     pub cold: Duration,
     pub warm: Vec<Duration>,
-    /// A* の取り出し回数の上限で候補が欠けたか（`Conversion::astar_truncated`）
+    /// A* の取り出し回数の上限で候補が欠けたか（`Conversion::astar_truncated`）。
+    /// 正解が見つかった順位（最大 `max_rank`）までに起きた分だけ。その先のページ・予約枠・再変換の予算切れは数えない
     pub astar_truncated: bool,
 }
 
