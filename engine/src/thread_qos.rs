@@ -9,7 +9,8 @@ pub(crate) struct ThreadQos(#[cfg(target_os = "macos")] libc::c_uint);
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
-    // `<sys/qos.h>` と `<pthread/qos.h>`。libc crate にない
+    // `<sys/qos.h>` と `<pthread/qos.h>`。libc crate にない。
+    // SAFETY（`safe fn` の根拠）: どちらもポインタを渡さず、呼んだスレッドだけに効く。不正な値はエラーが返るだけ
     safe fn qos_class_self() -> libc::c_uint;
     safe fn pthread_set_qos_class_self_np(
         class: libc::c_uint,
