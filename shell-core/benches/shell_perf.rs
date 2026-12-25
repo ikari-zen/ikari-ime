@@ -900,6 +900,7 @@ fn answer(log: &EngineLog, body: &Body) -> Body {
                 })
                 .collect(),
             data_label: "bench".into(),
+            unchanged: false,
         }),
         _ => Body::Ack(v1::Ack {}),
     }

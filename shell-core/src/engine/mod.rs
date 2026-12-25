@@ -477,8 +477,14 @@ impl EngineLink {
     }
 
     /// 絵文字のショートコードの表（ADR 0027 §9.2）。
-    pub fn emoji_table(&self, timeout: Duration) -> Result<v1::EmojiTableReply, EngineError> {
-        let body = Body::EmojiTable(v1::EmojiTableRequest {});
+    pub fn emoji_table(
+        &self,
+        known_data_label: &str,
+        timeout: Duration,
+    ) -> Result<v1::EmojiTableReply, EngineError> {
+        let body = Body::EmojiTable(v1::EmojiTableRequest {
+            known_data_label: known_data_label.to_owned(),
+        });
         codec::emoji_table(self.round_trip(timeout, &body)?)
     }
 
