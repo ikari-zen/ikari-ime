@@ -741,6 +741,61 @@ fn a_silent_child_with_only_cancelled_requests_is_replaced() {
     assert_eq!(h.health.spawns(), 2);
 }
 
+/// 1 回頼み、`after` だけ待ってから取り消す（辞書の順位で戻る）
+fn rank_then_cancel(ranker: &LmRanker, after: Duration) {
+    let token = CancelToken::new();
+    thread::scope(|s| {
+        let t = token.clone();
+        let req = s.spawn(move || {
+            let _scope = cancel::scope(t);
+            rank_once(ranker, "よみ")
+        });
+        thread::sleep(after);
+        token.cancel();
+        assert_eq!(req.join().unwrap(), BAD);
+    });
+}
+
+/// 返事をしない子は、取り消した要求の数が上限に届かなくても、待った時間の合計が要求の締め切りを越えたら回収する
+#[test]
+fn a_silent_child_is_replaced_after_the_total_wait_reaches_the_deadline() {
+    // 数の上限（`MAX_ABANDONED`）より少なく、待ちの合計は `REQUEST_DEADLINE_MS` より十分長い
+    const CANCELLED_REQUESTS: usize = 40;
+    const CANCEL_AFTER_MS: u64 = 30;
+    let h = Harness::new("hang_after=0\n");
+    for _ in 0..CANCELLED_REQUESTS {
+        if h.health.consecutive_failures() > 0 {
+            break;
+        }
+        rank_then_cancel(&h.ranker, ikari_testtime::ms(CANCEL_AFTER_MS));
+    }
+    assert!(wait_until(|| h.health.consecutive_failures() == 1));
+    assert_eq!(h.health.child_id(), None);
+    h.set_script(HEALTHY);
+    assert!(wait_until(|| h.first() == GOOD));
+    assert_eq!(h.health.spawns(), 2);
+}
+
+/// 取り消しに返事をする子は、取り消しの待ちの合計が要求の締め切りを越えても替えない
+#[test]
+fn an_answering_child_survives_many_cancelled_requests() {
+    const CANCELLED_REQUESTS: usize = 20;
+    const CANCEL_AFTER_MS: u64 = 30;
+    // 子の推論（区切りごとに取り消しを見る）。次の要求の待ちが `REQUEST_DEADLINE_MS` に収まる長さ
+    let delay_ms = ikari_testtime::ms(80).as_millis();
+    let h = Harness::new(&format!("{HEALTHY}delay_ms={delay_ms}\ndelay_steps=8\n"));
+    assert_eq!(h.first(), GOOD);
+    let child = h.child();
+    for _ in 0..CANCELLED_REQUESTS {
+        rank_then_cancel(&h.ranker, ikari_testtime::ms(CANCEL_AFTER_MS));
+    }
+    // 要求の無い間は、待ちに数えない
+    thread::sleep(ikari_testtime::ms(REQUEST_DEADLINE_MS));
+    assert_eq!(h.first(), GOOD);
+    assert_eq!(h.child(), child);
+    assert_eq!(h.health.consecutive_failures(), 0);
+}
+
 /// 段 2 だけを求めたとき: 張れる OS（Windows）では段 2 の子が採点し、暖機も同じ子（同じ檻）で済む。張れない OS では
 /// 子を起動せず、辞書だけの順位で返す
 #[test]

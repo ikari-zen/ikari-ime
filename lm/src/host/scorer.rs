@@ -91,7 +91,8 @@ pub struct HostLimits {
     /// 越えたら、L の読み込みの失敗（`Failed { id: 0, kind: Load }`）と同じに扱う（子を起こし直し、成功で戻らない数に
     /// 数える。`HostHealth::record_load_failure`）。締め切りは採点の始めに見る
     pub full_load_deadline: Duration,
-    /// 採点 1 回の上限（要求の書き込みと、返事の読みを含む）
+    /// 採点 1 回の上限（要求の書き込みと、返事の読みを含む）。取り消しが続いて 1 回ごとの待ちが短くても、子が何も
+    /// 返さないまま待った時間の合計がこれを越えたら、同じく子を回収する
     pub request_deadline: Duration,
     /// 連続でこの回数失敗したら、以後は子を起動しない（1 以上）。gguf の子で GPU を使う設定では、先に CPU だけの
     /// 子に切り替えて、もう一度この回数まで試す（表のモデルの子は切り替えない）
@@ -680,6 +681,9 @@ struct HostScorer {
     next_id: u64,
     /// 取り消して、返事をまだ読んでいない id（届いたら読み捨てる）
     abandoned: HashSet<u64>,
+    /// 子が要求に何も返さないまま、取り消した要求を待った時間の合計（要求の無い間は数えない。返事が届いたら 0）。
+    /// 1 回の待ちと同じ締め切り（`request_deadline`）で見る
+    silent: Duration,
 }
 
 impl HostScorer {
@@ -774,6 +778,7 @@ impl HostScorer {
                     raw_left_chars: raw_left_chars(&spec.model),
                     next_id: 0,
                     abandoned: HashSet::new(),
+                    silent: Duration::ZERO,
                 })
             }
             Ok(Reply::Ready { .. }) => Err(failed("protocol version mismatch")),
@@ -804,6 +809,7 @@ impl HostScorer {
 
     fn drop_child(&mut self) {
         self.abandoned.clear();
+        self.silent = Duration::ZERO;
         if self.live.take().is_some() {
             self.health.child_id.store(0, Ordering::Release);
         }
@@ -852,7 +858,7 @@ impl HostScorer {
                     Reply::Scores { id: got, .. }
                     | Reply::Failed { id: got, .. }
                     | Reply::NotReady { id: got, .. },
-                )) if self.abandoned.remove(&got) => {}
+                )) if self.abandoned.remove(&got) => self.silent = Duration::ZERO,
                 Ok(Some(_)) => return Err(self.fail("unexpected reply")),
                 Err(e) => return Err(self.fail(e.word())),
             }
@@ -974,7 +980,9 @@ impl HostScorer {
                 let _ = wake.try_send(Incoming::Cancelled(id));
             })
         };
-        let until = Instant::now() + self.request_deadline;
+        let started = Instant::now();
+        let until = started + self.request_deadline;
+        let mut silent_since = started;
         let mut loaded_meanwhile = false;
         let outcome = loop {
             // 締め切りは毎回の頭で見る（届いている物があると、残り 0 の待ちでも返るので、待ちだけでは抜けない）
@@ -986,7 +994,9 @@ impl HostScorer {
             if cancel.is_cancelled() {
                 break Err(None);
             }
-            match live.recv_any(until - now) {
+            // 前の要求から何も返していない子は、その待ちも合わせて締め切りで見る。残りが 0 でも、届いている返事は読む
+            let silent_until = silent_since + self.request_deadline.saturating_sub(self.silent);
+            match live.recv_any(until.min(silent_until).saturating_duration_since(now)) {
                 Ok(Err(got)) if got == id => break Err(None),
                 // 前の要求の待ちの合図が遅れて届いた
                 Ok(Err(_)) => {}
@@ -999,12 +1009,19 @@ impl HostScorer {
                     Reply::Scores { id: got, .. }
                     | Reply::Failed { id: got, .. }
                     | Reply::NotReady { id: got, .. },
-                )) if self.abandoned.remove(&got) => {}
+                )) if self.abandoned.remove(&got) => {
+                    self.silent = Duration::ZERO;
+                    silent_since = Instant::now();
+                }
                 Ok(Ok(reply)) => break Ok(reply),
                 Err(e) => break Err(Some(e)),
             }
         };
         drop(hook);
+        self.silent = match &outcome {
+            Err(None) => self.silent + silent_since.elapsed(),
+            _ => Duration::ZERO,
+        };
         if loaded_meanwhile {
             self.note_full_load(FullLoadOutcome::Loaded);
         }
@@ -1292,6 +1309,7 @@ mod tests {
             raw_left_chars,
             next_id: 0,
             abandoned: HashSet::new(),
+            silent: Duration::ZERO,
         }
     }
 
