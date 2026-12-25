@@ -856,7 +856,7 @@ impl Shell {
         Vec::new()
     }
 
-    fn menu_model(&self) -> MenuModel {
+    fn menu_model(&self, availability: EngineAvailability) -> MenuModel {
         let settings = self.settings.snapshot();
         let mut state = InputMenuState::new(
             settings.keymap_preset,
@@ -865,7 +865,7 @@ impl Shell {
         );
         state.lm_state = self.lm_state;
         state.profile = self.profile.clone();
-        state.engine_availability = self.engine.availability();
+        state.engine_availability = availability;
         crate::menu::build(&state)
     }
 
@@ -960,7 +960,7 @@ impl Shell {
         );
         if self.menu_inputs != Some(inputs) {
             self.menu_inputs = Some(inputs);
-            let menu = self.menu_model();
+            let menu = self.menu_model(availability);
             if self.last_menu.as_ref() != Some(&menu) {
                 self.last_menu = Some(menu.clone());
                 actions.push(ShellAction::ShowMenu(menu));

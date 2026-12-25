@@ -60,7 +60,7 @@ final class MenuCache {
             // コマンドの無い項目は、押せない案内の 1 行（エンジンが使えないとき。#769）。出すかどうかと文面は Rust が決める
             guard item.hasCommand else {
                 let note = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
-                note.isEnabled = false
+                note.isEnabled = item.enabled
                 menu.addItem(note)
                 continue
             }

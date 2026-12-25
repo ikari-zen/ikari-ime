@@ -87,9 +87,9 @@ mod title {
     pub const KEYMAP_ATOK: &str = "キー割り当て: ATOK 風";
     pub const INPUT_ROMAJI: &str = "入力方式: ローマ字";
     pub const INPUT_KANA: &str = "入力方式: かな";
-    /// 文面は仮（#769。利用者の確認待ち）
-    pub const ENGINE_NOT_READY: &str = "エンジンを開けていないため、変換できません";
-    pub const ENGINE_UNREACHABLE: &str = "エンジンにつながらないため、変換できません";
+    /// 文面は仮（#769。利用者の確認待ち）。エンジンが無くてもひらがな・カタカナは出るので「漢字に」と書く。対処は書かない
+    pub const ENGINE_NOT_READY: &str = "変換エンジンの準備ができていないため、漢字に変換できません";
+    pub const ENGINE_UNREACHABLE: &str = "変換エンジンにつながらないため、漢字に変換できません";
     pub const LM: &str = "LM で並べ替える";
     pub const LM_LOADING: &str = "（読み込み中）";
     pub const LM_UNAVAILABLE: &str = "（使えません）";
@@ -120,7 +120,8 @@ fn note_item(title: &str) -> MenuItem {
     }
 }
 
-/// エンジンが使えないときの案内。使える・まだ分からないときは出さない
+/// エンジンが使えないときの案内。使える・まだ分からないときは出さない。
+/// 復旧しても、次にエンジンへ要求するまで案内は残る（0.1.0 では見送り。#769）
 fn engine_note(availability: EngineAvailability) -> Option<&'static str> {
     match availability {
         EngineAvailability::NotReady => Some(title::ENGINE_NOT_READY),
@@ -310,15 +311,15 @@ mod tests {
             (EngineAvailability::Available, None),
             (
                 EngineAvailability::NotReady,
-                Some("エンジンを開けていないため、変換できません"),
+                Some("変換エンジンの準備ができていないため、漢字に変換できません"),
             ),
             (
                 EngineAvailability::Unreachable,
-                Some("エンジンにつながらないため、変換できません"),
+                Some("変換エンジンにつながらないため、漢字に変換できません"),
             ),
             (
                 EngineAvailability::Suspended,
-                Some("エンジンにつながらないため、変換できません"),
+                Some("変換エンジンにつながらないため、漢字に変換できません"),
             ),
         ] {
             s.engine_availability = availability;
