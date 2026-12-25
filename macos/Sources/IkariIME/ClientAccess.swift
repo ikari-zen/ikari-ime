@@ -88,9 +88,12 @@ struct ClientAccess: @unchecked Sendable {
     func caretRects() -> some Sequence<CGRect> {
         let client = self.client
         return AnySequence<CGRect> {
+            // 終わったら（nil を返したら）以後は何度呼んでも nil
             var step = 0
+            var finished = false
             var marked = NSRange(location: NSNotFound, length: 0)
             return AnyIterator<CGRect> {
+                guard !finished else { return nil }
                 defer { step += 1 }
                 switch step {
                 case 0:
@@ -100,12 +103,13 @@ struct ClientAccess: @unchecked Sendable {
                 case 1, 2:
                     if step == 1 {
                         marked = client.markedRange()
-                        guard marked.location != NSNotFound else { step = Int.max - 1; return nil }
+                        guard marked.location != NSNotFound else { finished = true; return nil }
                     }
                     var actual = NSRange(location: 0, length: 0)
                     return client.firstRect(
                         forCharacterRange: NSRange(location: marked.location, length: step - 1), actualRange: &actual)
                 default:
+                    finished = true
                     return nil
                 }
             }
