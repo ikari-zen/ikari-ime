@@ -101,32 +101,47 @@ mod known_folder {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
 
-    /// `SHGetKnownFolderPath(FOLDERID_LocalAppData)`（環境変数を読まない）
+    /// プロファイルのフォルダの下の既定の場所（`\AppData\Local`）
+    const LOCAL_APP_DATA_SUFFIX: &str = r"AppData\Local";
+    /// 最初に読むパスのバッファ（UTF-16）
+    const INITIAL_PATH_LEN: u32 = 260;
+    /// パスの上限（UTF-16。長いパスを含む）
+    const MAX_PATH_LEN: u32 = 32_768;
+
+    /// このプロセスのトークンのプロファイルのフォルダ（`GetUserProfileDirectoryW`）の下の `AppData\Local`。
+    /// 環境に左右されない方法で決める。`windows/tip/src/com/host.rs` の `local_app_data` と同じ式（エンジンと TIP は同じ場所を指す）。
     pub fn local_app_data() -> Option<PathBuf> {
-        let mut raw: *mut u16 = std::ptr::null_mut();
-        // SAFETY: 出力先は自分のポインタ。成功したら OS が確保した NUL 終端の文字列が返り、読んだあと CoTaskMemFree で解放する。
-        // 失敗でも確保されうるので、どちらでも解放する
-        unsafe {
-            let hr =
-                SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, std::ptr::null_mut(), &mut raw);
-            let result = if hr == 0 && !raw.is_null() {
-                let mut len = 0usize;
-                while *raw.add(len) != 0 {
-                    len += 1;
-                }
-                Some(PathBuf::from(OsString::from_wide(
-                    std::slice::from_raw_parts(raw, len),
-                )))
-            } else {
-                None
-            };
-            if !raw.is_null() {
-                CoTaskMemFree(raw as *const _);
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: 出力先は自分の変数。成功したら下で必ず CloseHandle する
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        let profile = profile_dir(token);
+        // SAFETY: OpenProcessToken が返したハンドルを 1 回だけ閉じる
+        unsafe { CloseHandle(token) };
+        Some(profile?.join(LOCAL_APP_DATA_SUFFIX))
+    }
+
+    fn profile_dir(token: HANDLE) -> Option<PathBuf> {
+        let mut buffer = vec![0u16; INITIAL_PATH_LEN as usize];
+        loop {
+            let mut len = buffer.len() as u32;
+            // SAFETY: `buffer` は `len`（UTF-16 の単位数）だけ書ける。足りないときは必要な長さが `len` に返る
+            let ok = unsafe { GetUserProfileDirectoryW(token, buffer.as_mut_ptr(), &mut len) };
+            if ok != 0 {
+                // 成功のときの `len` は終端の NUL を含む
+                let n = (len as usize).saturating_sub(1).min(buffer.len());
+                return Some(PathBuf::from(OsString::from_wide(&buffer[..n])));
             }
-            result
+            if len as usize <= buffer.len() || len > MAX_PATH_LEN {
+                return None;
+            }
+            buffer.resize(len as usize, 0);
         }
     }
 }
@@ -137,7 +152,7 @@ impl UserDir {
     }
 
     /// 優先順位: 明示の指定、環境変数による指定（feature `dev-knobs` のときだけ）、macOS は `~/Library/Application Support/ikari-ime`、
-    /// Windows は既知のフォルダの LocalAppData の下の `ikari-ime`（環境変数は読まない。ローカルの絶対パスでなければ決めない）、
+    /// Windows はプロファイルのフォルダ（トークンから）の `AppData\Local` の下の `ikari-ime`（環境変数は読まない。ローカルの絶対パスでなければ決めない）、
     /// その他は `$XDG_DATA_HOME/ikari-ime`（なければ `~/.local/share/ikari-ime`）。
     /// 決められなければ None（HOME もない環境）。
     pub fn resolve(explicit: Option<&Path>) -> Option<Self> {
@@ -308,7 +323,10 @@ mod tests {
         let before = UserDirEnv::from_process().local_appdata;
         assert!(before.is_some());
         // SAFETY: このテストだけが読み書きする変数（ほかのテストは LOCALAPPDATA を読まない）
-        unsafe { std::env::set_var("LOCALAPPDATA", r"D:\other") };
+        unsafe {
+            std::env::set_var("LOCALAPPDATA", r"D:\other");
+            std::env::set_var("USERPROFILE", r"D:\other");
+        }
         let after = UserDirEnv::from_process().local_appdata;
         assert_eq!(before, after);
     }
