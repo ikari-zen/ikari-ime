@@ -848,7 +848,7 @@ public nonisolated struct Ikari_Shell_V1_MenuItem: Sendable {
 
   public var title: String = String()
 
-  /// SEPARATOR では省く
+  /// SEPARATOR では省く。ACTION で省くと押せない案内の 1 行（#769）
   public var command: Ikari_Shell_V1_MenuCommand {
     get {_command ?? Ikari_Shell_V1_MenuCommand()}
     set {_command = newValue}
