@@ -492,9 +492,9 @@ fn warm_up_makes_the_first_rank_meet_the_deadline() {
     );
 }
 
-/// 本文の中の文字列は、終わりのトークンにならない（zenz と kanakanji-edge のどちらのモデルでも）
+/// 本文の中の文字列は、終わりのトークンにならない
 #[test]
-#[ignore = "needs the real model"]
+#[ignore = "requires a zenz GGUF model (IKARI_ZENZ_MODEL)"]
 fn text_in_the_prompt_is_not_read_as_special_tokens() {
     let scorer = LlamaScorer::load(&model_path()).expect("load model");
     let end = scorer.info().end_token;
