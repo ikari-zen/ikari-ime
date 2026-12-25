@@ -32,7 +32,10 @@ pub enum BackgroundMode {
 /// 頼む仕事。
 #[derive(Debug)]
 pub(crate) enum Job {
-    EmojiTable,
+    /// 殻が持っている表の版（空は持っていない）。エンジンの版と同じなら表は送られない（#796）
+    EmojiTable {
+        known_data_label: String,
+    },
     /// `Hello` で起動を前倒しし、LM の状態を取る。`attempt == 0` なら分野も取る。`shutdown_first` は設定の変更の起こし直し
     EngineInfo {
         attempt: u32,
@@ -156,7 +159,11 @@ impl Background {
 
 fn run(engine: &EngineLink, shell_version: &str, job: Job) -> JobResult {
     match job {
-        Job::EmojiTable => JobResult::EmojiTable(engine.emoji_table(EMOJI_TABLE_TIMEOUT).ok()),
+        Job::EmojiTable { known_data_label } => JobResult::EmojiTable(
+            engine
+                .emoji_table(&known_data_label, EMOJI_TABLE_TIMEOUT)
+                .ok(),
+        ),
         Job::EngineInfo {
             attempt,
             generation,

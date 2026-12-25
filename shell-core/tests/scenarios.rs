@@ -432,6 +432,7 @@ fn answer(script: &EngineScript, body: &Body) -> Body {
             } else {
                 "scenario".into()
             },
+            unchanged: false,
         }),
         _ => Body::Ack(v1::Ack {}),
     }

@@ -309,8 +309,16 @@ impl Inner {
 
     /// 絵文字の表の要求（ADR 0027 §9.2、§9.3）。読み込み済みの表（`data.rs` が起動時と見回りで読む）を返す。
     /// ファイルがなければ空の表（エラーにしない）。
-    pub(crate) fn emoji_table(&self, _request: pb::EmojiTableRequest) -> envelope::Body {
+    /// 殻の `known_data_label` が今の版と同じ（で空でない）なら、表を送らず `unchanged` を返す（#796）。
+    pub(crate) fn emoji_table(&self, request: pb::EmojiTableRequest) -> envelope::Body {
         let reply = Arc::clone(&self.emoji.read().unwrap_or_else(|e| e.into_inner()));
+        if !request.known_data_label.is_empty() && request.known_data_label == reply.data_label {
+            return envelope::Body::EmojiTableReply(pb::EmojiTableReply {
+                entries: Vec::new(),
+                data_label: reply.data_label.clone(),
+                unchanged: true,
+            });
+        }
         envelope::Body::EmojiTableReply((*reply).clone())
     }
 
