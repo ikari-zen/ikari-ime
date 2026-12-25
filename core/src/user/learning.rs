@@ -595,7 +595,7 @@ impl LearningStore {
     /// 読み取りロック、並べ替えはロックの外、削除は小分けの書き込みロックで行う。
     fn prune(&self, limits: SaveLimits) -> usize {
         self.prune_events.fetch_add(1, Ordering::Relaxed);
-        let victims = select_victims(self.rank_in_chunks(), limits);
+        let victims = select_victims(self.rank_in_chunks(), limits, self.salt);
         self.remove_unchanged(&victims)
     }
 
@@ -839,8 +839,8 @@ fn prune_row(k: &Key, v: &Stat) -> PruneRow {
 
 /// 上限に収めるために消す行を、`rank` の小さい順（同じ値ならキーの順）に選ぶ。上限以内なら空。
 /// 1 行だけで刈る先の大きさを超える行は残しようがないので、ほかの行を巻き込まないよう先に選ぶ。
-fn select_victims(mut ranked: Vec<Ranked>, limits: SaveLimits) -> Vec<Ranked> {
-    let header = serialize_header(0).len();
+fn select_victims(mut ranked: Vec<Ranked>, limits: SaveLimits, salt: u64) -> Vec<Ranked> {
+    let header = serialize_header(salt).len();
     let mut rows = ranked.len();
     let mut bytes = header + ranked.iter().map(|r| r.bytes).sum::<usize>();
     if limits.allows(rows, bytes) {
@@ -2032,7 +2032,7 @@ mod tests {
             bytes: usize::MAX,
             floor_percent: PERCENT_FULL,
         };
-        let victims = select_victims(store.rank_in_chunks(), limits);
+        let victims = select_victims(store.rank_in_chunks(), limits, store.salt());
         assert_eq!(victims.len(), 3);
         // 選んだあと、消す前に、1 行は確定され、1 行は日付だけ新しくなり、1 行は先に消えている
         bump(&mut store.write(), test_key(0), "", 0, 1, false);
