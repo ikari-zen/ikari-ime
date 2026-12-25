@@ -430,12 +430,10 @@ impl Inner {
         let mut watch_guard = self.lockwatch_guard();
         if lock_mutex(&self.save).stale
             && let Some(rebuild) = &self.rebuild
+            && self.reopen_stale_learning(rebuild, false)
+            && let Some(w) = watch_guard.as_mut()
         {
-            if self.reopen_stale_learning(rebuild, false)
-                && let Some(w) = watch_guard.as_mut()
-            {
-                w.reload_succeeded();
-            }
+            w.reload_succeeded();
         }
         if lock_mutex(&self.save).stale {
             return Err(LEARNING_STALE);
