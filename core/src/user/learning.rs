@@ -48,11 +48,17 @@ pub struct PruneRow {
 /// 刈り込みで捨てる順（小さい値から捨てる。同じ値ならキーの順）。製品の既定は [`default_prune_order`]。
 pub type PruneOrderFn = fn(&PruneRow) -> u64;
 
+#[cfg(any(test, feature = "dev-knobs"))]
 const UNCONDITIONAL_SHIFT: u32 = 62;
+#[cfg(any(test, feature = "dev-knobs"))]
 const LAST_DAY_SHIFT: u32 = 30;
+#[cfg(any(test, feature = "dev-knobs"))]
 const HASH30_MASK: u64 = (1 << 30) - 1;
+#[cfg(any(test, feature = "dev-knobs"))]
 const COUNT_SHIFT: u32 = 14;
+#[cfg(any(test, feature = "dev-knobs"))]
 const COUNT16_MAX: u64 = (1 << 16) - 1;
+#[cfg(any(test, feature = "dev-knobs"))]
 const HASH14_MASK: u64 = (1 << 14) - 1;
 
 /// 評価用の案 C: Unconditional 以外を `last_day` の古い順に先に刈り、Unconditional は最後。
