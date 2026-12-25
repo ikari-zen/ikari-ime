@@ -69,6 +69,22 @@ pub fn read_to_string_limited(path: impl AsRef<Path>, max_bytes: u64) -> io::Res
     Ok(text)
 }
 
+/// `read_to_string_limited` と同じだが、シンボリックリンクは辿らず断る（`InvalidInput`）。
+/// 暫定。本実装は #wave1-1S（今は開く前の `symlink_metadata` で種類を見るだけで、確認と開くの間の差し替えは防げない）。
+pub fn read_to_string_limited_no_follow(
+    path: impl AsRef<Path>,
+    max_bytes: u64,
+) -> io::Result<String> {
+    let path = path.as_ref();
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "symbolic link is not followed",
+        ));
+    }
+    read_to_string_limited(path, max_bytes)
+}
+
 /// 文字列に CRLF（`\r\n`）が 1 つでもあるか。書き戻しの改行を元のファイルに合わせる判定に使う。
 pub fn has_crlf(text: &str) -> bool {
     text.contains(CRLF)
@@ -228,6 +244,22 @@ mod tests {
         // フォルダなどは通常のファイルではない
         let not_file = read_to_string_limited(&dir, 7).unwrap_err();
         assert_eq!(not_file.kind(), io::ErrorKind::InvalidInput);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_follow_read_rejects_symlinks_but_reads_regular_files() {
+        let dir = scratch("nofollow");
+        let real = dir.join("real.tsv");
+        std::fs::write(&real, "abcd").unwrap();
+        let link = dir.join("link.tsv");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(read_to_string_limited_no_follow(&real, 16).unwrap(), "abcd");
+        let err = read_to_string_limited_no_follow(&link, 16).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        // リンクを辿る既存の関数の意味は変えない
+        assert_eq!(read_to_string_limited(&link, 16).unwrap(), "abcd");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

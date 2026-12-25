@@ -219,7 +219,7 @@ impl Inner {
         let result = store.save();
         let mut state = lock_mutex(&self.save);
         match result {
-            Ok(()) => state.last_save = Instant::now(),
+            Ok(_) => state.last_save = Instant::now(),
             Err(_) => {
                 state.dirty = true;
                 self.log

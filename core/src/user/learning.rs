@@ -205,6 +205,17 @@ impl Default for RecordPolicy {
     }
 }
 
+/// `LearningStore::save` が書いた量。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SaveStats {
+    /// 書いた行数（ヘッダを除く）
+    pub rows: usize,
+    /// 書いたバイト数
+    pub bytes: usize,
+    /// 刈り込みで消した行数（刈り込みがなければ 0）
+    pub pruned: usize,
+}
+
 /// 学習の記録。メモリに全件を持ち、`save` で TSV に書く（一時ファイル + rename）。
 pub struct LearningStore {
     policy: RwLock<RecordPolicy>,
@@ -452,18 +463,27 @@ impl LearningStore {
     }
 
     /// 行数の上限を守って保存する（一時ファイル + rename）。
-    pub fn save(&self) -> Result<(), UserDataError> {
+    pub fn save(&self) -> Result<SaveStats, UserDataError> {
         // 書き込みロックは刈り込みが要るときだけ。直列化は読み取りロックで行い、順位付けの lookup を待たせない
         let max = self.max_rows.load(Ordering::Relaxed);
+        let mut pruned = 0;
         if self.read().len() > max {
             let order = *self.prune_order.read().unwrap_or_else(|e| e.into_inner());
             self.prune_events.fetch_add(1, Ordering::Relaxed);
             let pct = self.prune_floor_percent.load(Ordering::Relaxed);
             let target = max / PERCENT_FULL * pct + max % PERCENT_FULL * pct / PERCENT_FULL;
-            prune(&mut self.write(), target, order);
+            let mut rows = self.write();
+            let before = rows.len();
+            prune(&mut rows, target, order);
+            pruned = before.saturating_sub(rows.len());
         }
-        let text = self.serialize_in_chunks();
-        write_atomic(&self.path, &text)
+        let (text, rows) = self.serialize_in_chunks();
+        write_atomic(&self.path, &text)?;
+        Ok(SaveStats {
+            rows,
+            bytes: text.len(),
+            pruned,
+        })
     }
 
     /// 評価用: 保存時の行数の上限を替える（製品は `MAX_LEARNING_ROWS` 固定）。
@@ -494,8 +514,9 @@ impl LearningStore {
     /// 読み取りロックを `SAVE_CHUNK_ROWS` 行ごとに放しながら直列化する。20 万行を 1 回のロックで
     /// 直列化すると、書き込み待ちが入って lookup まで約 0.1 秒止まる。行どうしは独立なので、
     /// 途中の更新を拾う・拾わないは問題にならない（次の save で揃う）。
-    fn serialize_in_chunks(&self) -> String {
+    fn serialize_in_chunks(&self) -> (String, usize) {
         let mut out = serialize_header(self.salt);
+        let mut count = 0;
         let mut after: Option<Key> = None;
         loop {
             let rows = self.read();
@@ -506,11 +527,12 @@ impl LearningStore {
             let mut last = None;
             for (k, v) in range.take(SAVE_CHUNK_ROWS) {
                 serialize_row(&mut out, k, v);
+                count += 1;
                 last = Some(k);
             }
             match last.cloned() {
                 Some(k) => after = Some(k),
-                None => return out,
+                None => return (out, count),
             }
         }
     }
@@ -1638,6 +1660,37 @@ mod tests {
         let text = serialize(store.salt(), &store.read());
         assert!(!text.contains("極秘"));
         assert!(store.records().iter().any(|r| r.feature != 0));
+    }
+
+    #[test]
+    fn save_returns_stats_matching_the_file() {
+        let (_d, store) = open_tmp();
+        {
+            let mut rows = store.write();
+            for i in 0..3 {
+                rows.insert(
+                    Key {
+                        reading: format!("よみ{i}"),
+                        unit: Unit::Phrase,
+                        feature: i,
+                        layer: Layer::Usage,
+                        source: 0,
+                        surface: format!("表記{i}"),
+                    },
+                    Stat {
+                        segments: format!("表記{i}/よみ{i}/0"),
+                        count: 1,
+                        last_day: 1,
+                    },
+                );
+            }
+        }
+        let stats = store.save().unwrap();
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        assert_eq!(stats.bytes, text.len());
+        assert_eq!(stats.rows, 3);
+        assert_eq!(stats.pruned, 0);
+        assert_eq!(text.lines().count(), 1 + stats.rows);
     }
 
     /// 計測用（`cargo test -p ikari-core --release save_blocking -- --ignored --nocapture`）。

@@ -428,7 +428,7 @@ impl Inner {
             let mut save = lock_mutex(&self.save);
             store.reset(layer);
             match store.save() {
-                Ok(()) => {
+                Ok(_) => {
                     save.dirty = false;
                     save.last_save = Instant::now();
                 }
