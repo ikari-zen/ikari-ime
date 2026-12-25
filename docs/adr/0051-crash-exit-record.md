@@ -41,7 +41,7 @@
 4. **panic**: `std::panic::set_hook` で、panic のあった場所（ワークスペースの中のソースのパスと行だけ）とスレッドの種類を記録する。panic のメッセージは書かない（§5.3）。
 5. **書き先**: エンジンは自分の起動のときに engine.log に `prev_exit` の行を書く。殻は前回の判定を持っておき、既存の `DiagEvent` で `sh_prev_exit` を送る（`sh_engine` と同じく、secure でないセッションの事象に相乗り）。殻の panic は数えて `sh_panic` で送る。**ログの行はこれまでどおりエンジンだけが書く**。殻が書くファイルは印の 1 つだけ（§3.3 で ADR 0034 §2.1 との関係を書く）。
 6. **DiagnosticReports**: 常駐のプロセス（殻・エンジン）は読まない。集計の `scripts/diag-report.py`（ユーザーが手で動かす）が、ikari のプロセス名で始まる `.ips` の**ファイル名と時刻だけ**を並べ、`prev_exit` の行と時刻で突き合わせる。中身は読まない（§5.4）。
-7. **置き場所の言語**: 印の書式・判定・シグナルの処理・panic の場所の絞り込みは新しい crate `runmark`（Rust）。シグナルの処理を入れるのは、プロセスの入口である `engine-ffi`（`ikari_engine_open`）と `shell-ffi`（`ikari_shell_new`）。CLI とテストには入れない。
+7. **置き場所の言語**: 印の書式・判定・シグナルの処理・panic の場所の絞り込みは新しい crate `runmark`（Rust）。シグナルの処理を入れるのは、プロセスの入口である `engine-ffi`（`ikari_engine_open`）と `shell-ffi`（`ikari_shell_new`）。panic の hook の入口は §5.3 の追記（#763）を見る。CLI とテストには入れない。
 
 ---
 
