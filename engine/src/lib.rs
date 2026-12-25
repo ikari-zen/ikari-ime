@@ -520,6 +520,8 @@ impl Engine {
             data_dir: admin_dir,
             admin: Mutex::new(()),
             save_io: Mutex::new(()),
+            #[cfg(test)]
+            after_import_backup: Mutex::new(None),
             learning_quarantined,
             seam_override,
             lm_cage,
@@ -770,6 +772,9 @@ struct Inner {
     admin: Mutex<()>,
     /// 学習ファイルの書き込みを 1 つずつにする（`save` の状態とは別。書き込みの間、状態を持たない）
     save_io: Mutex<()>,
+    /// テストだけ: インポートのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。保存との重なりを作る（#783）
+    #[cfg(test)]
+    after_import_backup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// 起動時に不正な学習ファイルを退避した記録。Hello の返事に入れたら下ろして、1 回だけ伝える（#271）
     learning_quarantined: AtomicBool,
     /// 文節の区切りをコアに頼む口。None なら本番（`RealSeam`）。テストだけがモックを入れる
