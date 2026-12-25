@@ -1431,7 +1431,7 @@ mod tests {
                 let (k, v) = row(i, n);
                 rows.insert(k, v);
             }
-            let text = serialize(1, &rows);
+            let text = serialize(new_salt(), &rows);
             let max_line = text.lines().map(str::len).max().unwrap_or(0);
             eprintln!(
                 "{label}: rows={} max_line_bytes={max_line} file_bytes={} ({:.1} MiB)",
