@@ -632,6 +632,8 @@ impl LearningStore {
                     removed += 1;
                 }
             }
+            drop(rows);
+            std::thread::yield_now();
         }
         removed
     }
@@ -677,10 +679,14 @@ impl LearningStore {
                 f(k, v);
                 last = Some(k);
             }
-            match last.cloned() {
-                Some(k) => after = Some(k),
-                None => return,
+            let last = last.cloned();
+            drop(rows);
+            if last.is_none() {
+                return;
             }
+            after = last;
+            // 放した直後に取り直すと、待っているスレッドが入れないことがある
+            std::thread::yield_now();
         }
     }
 
