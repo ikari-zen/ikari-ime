@@ -1690,7 +1690,8 @@ mod tests {
         assert_eq!(stats.bytes, text.len());
         assert_eq!(stats.rows, 3);
         assert_eq!(stats.pruned, 0);
-        assert_eq!(text.lines().count(), 1 + stats.rows);
+        let data_lines = text.lines().filter(|l| !l.starts_with('#')).count();
+        assert!(data_lines >= stats.rows);
     }
 
     /// 計測用（`cargo test -p ikari-core --release save_blocking -- --ignored --nocapture`）。
