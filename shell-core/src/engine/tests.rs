@@ -1723,10 +1723,11 @@ fn emoji_table_asks_for_the_table_and_decodes_the_reply() {
                 emoji: "😄".into(),
             }],
             data_label: "emoji".into(),
+            unchanged: false,
         }))),
         _ => None,
     });
-    let table = h.link.emoji_table(SEC).unwrap();
+    let table = h.link.emoji_table("", SEC).unwrap();
     assert_eq!(table.entries[0].name, "smile");
     assert!(matches!(
         h.latest().requests[0].body,
@@ -1738,7 +1739,7 @@ fn emoji_table_asks_for_the_table_and_decodes_the_reply() {
 fn emoji_table_and_postal_lookup_fail_without_blocking_when_the_engine_does_not_answer() {
     let h = Harness::new();
     h.respond(|_| None);
-    assert_eq!(h.link.emoji_table(MS), Err(EngineError::Timeout));
+    assert_eq!(h.link.emoji_table("", MS), Err(EngineError::Timeout));
     assert_eq!(
         h.link.postal_lookup("1000001", MS),
         Err(EngineError::Timeout)

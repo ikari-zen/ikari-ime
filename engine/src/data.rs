@@ -130,6 +130,7 @@ pub(crate) fn load_emoji_reply(path: Option<&Path>) -> pb::EmojiTableReply {
             })
             .collect(),
         data_label: emoji_data_label(&text),
+        unchanged: false,
     }
 }
 
