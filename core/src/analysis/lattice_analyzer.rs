@@ -6,7 +6,7 @@
 //! 末尾の1文だけを解析し直せば済み、しかも結果は全体を解析し直したときと必ず一致する。
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use ikari_dict_format::MAX_READING_CHARS;
 
@@ -105,13 +105,14 @@ struct Cache {
     /// 解析窓の文字列
     window: String,
     result: Arc<AnalyzedContext>,
-    /// 文の文字列 -> その文の解析結果
-    sentences: HashMap<String, SentenceTokens>,
+    /// 文の文字列 -> その文の解析結果（次の解析が錠の外で読むので `Arc`）
+    sentences: Arc<HashMap<String, SentenceTokens>>,
 }
 
 pub struct LatticeContextAnalyzer {
     dict: Arc<dyn Dictionary>,
     grammar: Arc<dyn Grammar>,
+    /// 錠は、取り出すときとしまうときだけ持つ（解析の間は持たない）
     cache: Mutex<Option<Cache>>,
 }
 
@@ -122,6 +123,12 @@ impl LatticeContextAnalyzer {
             grammar,
             cache: Mutex::new(None),
         }
+    }
+
+    fn lock_cache(&self) -> MutexGuard<'_, Option<Cache>> {
+        self.cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// 1つの文を BOS から EOS まで解析し、最良パスのトークンを返す。
@@ -371,19 +378,16 @@ impl ContextAnalyzer for LatticeContextAnalyzer {
 
     /// `history` は `left_text` に含まれている前提なので、ここでは使わない
     /// （確定済みの語としての利用は DocumentCacheRanker が `Context.history` から行う）。
+    ///
+    /// 解析は錠の外で行う。先行計算のスレッドが長い文を解析していても、ほかのスレッドは待たない。
+    /// 同時に解析したときは後からしまった方が残る（同じ文の結果は同じなので、どちらでも結果は変わらない）。
     fn analyze(&self, left_text: &str, _history: &[Commit]) -> Arc<AnalyzedContext> {
         let window = tail_window(left_text);
-        let mut guard = self
-            .cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(cache) = guard.as_ref()
-            && cache.window == window
-        {
-            return Arc::clone(&cache.result);
-        }
-
-        let old = guard.take().map(|c| c.sentences).unwrap_or_default();
+        let old = match self.lock_cache().as_ref() {
+            Some(cache) if cache.window == window => return Arc::clone(&cache.result),
+            Some(cache) => Arc::clone(&cache.sentences),
+            None => Arc::default(),
+        };
         let mut sentences: HashMap<String, SentenceTokens> = HashMap::new();
         let mut parts: Vec<SentenceTokens> = Vec::new();
         let mut sentence_chars: Vec<usize> = Vec::new();
@@ -432,11 +436,14 @@ impl ContextAnalyzer for LatticeContextAnalyzer {
             content_count,
             carried_from: None,
         });
-        *guard = Some(Cache {
+        let next = Cache {
             window: window.to_owned(),
             result: Arc::clone(&result),
-            sentences,
-        });
+            sentences: Arc::new(sentences),
+        };
+        // 前の表は、錠を放してから捨てる
+        let previous = self.lock_cache().replace(next);
+        drop(previous);
         result
     }
 }
@@ -797,6 +804,69 @@ mod tests {
 
         an.analyze(&format!("{base}やっと春"), &[]);
         assert_eq!(searches.load(Ordering::Relaxed), "やっと春".chars().count());
+    }
+
+    /// 語を引くたびに `hook` を呼ぶ辞書（解析の途中に割り込むため）
+    struct Hooked {
+        inner: TestDict,
+        hook: Arc<std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>>,
+    }
+
+    impl Dictionary for Hooked {
+        fn common_prefix_search(&self, key: &str, f: &mut dyn FnMut(usize, WordEntry<'_>)) {
+            self.inner.common_prefix_search(key, f);
+        }
+        fn lookup_exact(&self, reading: &str, f: &mut dyn FnMut(WordEntry<'_>)) {
+            self.inner.lookup_exact(reading, f);
+        }
+        fn entry(&self, id: WordId) -> Option<WordEntry<'_>> {
+            self.inner.entry(id)
+        }
+        fn grammar_id(&self) -> u64 {
+            self.inner.grammar_id()
+        }
+        fn common_prefix_search_surface(
+            &self,
+            text: &str,
+            f: &mut dyn FnMut(usize, WordEntry<'_>),
+        ) {
+            if let Some(hook) = self.hook.get() {
+                hook();
+            }
+            self.inner.common_prefix_search_surface(text, f);
+        }
+        fn lemma(&self, id: WordId) -> Option<crate::dict::Lemma<'_>> {
+            self.inner.lemma(id)
+        }
+    }
+
+    /// 解析の途中でも、別の解析が最後まで進む（錠を持ったまま解析しない）
+    #[test]
+    fn another_analysis_can_finish_while_one_is_running() {
+        let g = grammar();
+        let hook = Arc::new(std::sync::OnceLock::new());
+        let d = Hooked {
+            inner: dict(&g),
+            hook: Arc::clone(&hook),
+        };
+        let an = Arc::new(LatticeContextAnalyzer::new(Arc::new(d), Arc::new(g)));
+        let nested = Arc::new(AtomicUsize::new(0));
+        let (weak, count) = (Arc::downgrade(&an), Arc::clone(&nested));
+        let installed = hook.set(Box::new(move || {
+            // 割り込んだ解析の中では、もう割り込まない
+            if count.fetch_add(1, Ordering::Relaxed) > 0 {
+                return;
+            }
+            let an = weak.upgrade().expect("the analyzer is alive");
+            assert!(an.cache.try_lock().is_ok(), "analyzing without the lock");
+            assert_eq!(surfaces(&an.analyze("春を", &[])), ["春", "を"]);
+        }));
+        assert!(installed.is_ok());
+        let a = an.analyze("やっと春に", &[]);
+        assert!(nested.load(Ordering::Relaxed) > 1, "both were analyzed");
+        assert_eq!(keys(&a), keys(&analyzer().analyze("やっと春に", &[])));
+        // 後からしまった方（外側）が残る
+        assert!(Arc::ptr_eq(&a, &an.analyze("やっと春に", &[])));
     }
 
     #[test]

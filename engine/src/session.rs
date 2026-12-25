@@ -81,6 +81,7 @@ impl Inner {
         }
         let now = Instant::now();
         let app = diag::session_app(&b);
+        let secure_changed = sessions.get(&key).is_some_and(|s| s.secure != b.secure);
         match sessions.get_mut(&key) {
             // 同じ ID で secure が同じなら、履歴を残して再開する（D1）
             Some(s) if s.secure == b.secure => {
@@ -102,6 +103,11 @@ impl Inner {
                 );
             }
         }
+        drop(sessions);
+        // 変換の表と先行計算もつながない（`sessions` を持ったまま表の錠を取らない。`dispatch` と順が逆になる）
+        if secure_changed {
+            self.drop_session_state(key);
+        }
         Ok(envelope::Body::Ack(pb::Ack {}))
     }
 
@@ -114,7 +120,8 @@ impl Inner {
             s.last_used = now;
         }
         self.drop_session_state(key);
-        self.save_now();
+        // 書くのは見回りのスレッド（同じ接続の次の要求を、ファイルの書き込みで待たせない）
+        self.request_save();
         envelope::Body::Ack(pb::Ack {})
     }
 

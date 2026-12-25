@@ -4,18 +4,19 @@ use ikari_stack::{LmDevice, lm_cancel, lm_trace};
 
 use super::*;
 use crate::convert::device_word;
+use crate::rss::Usage;
 
 impl Inner {
     pub(crate) fn stop(&self) {
-        *lock_mutex(&self.stop.0) = true;
-        self.stop.1.notify_all();
+        lock_mutex(&self.janitor.0).stopped = true;
+        self.janitor.1.notify_all();
         self.queue.close();
         self.lookahead.close();
     }
 
     /// `stop` のあとか（`Engine` が落ちた。ADR 0064 §4 の `Connection` との順序）
     pub(crate) fn is_stopped(&self) -> bool {
-        *lock_mutex(&self.stop.0)
+        lock_mutex(&self.janitor.0).stopped
     }
 
     pub(crate) fn prefetch_loop(&self) {
@@ -39,12 +40,16 @@ impl Inner {
             entry,
             context,
             cancel,
+            submitted,
             ..
         } = job;
         if !entry.is_computing() {
             return;
         }
+        // 置いてから始めるまで（前の計算の終わりと、スレッドが動き出すのを待った時間）
+        let queued_us = micros_u64(submitted);
         let started = Instant::now();
+        let usage = Usage::now();
         let stack = self.stack();
         let before = self.lm_stats();
         lm_trace::begin();
@@ -67,11 +72,15 @@ impl Inner {
         let trace = lm_trace::take();
         let applied = self.lm_applied_since(before);
         let calls = self.lm_calls_since(before);
-        let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let micros = micros_u64(started);
+        let load = format!("queued_us={queued_us}{}", usage.log_fields());
         let Some(seg) = built else {
             entry.abandon();
             // 固定の語と数だけ（NFR-19）
-            let note = format!("cancelled=1 lm_calls={calls} lm_cancel={}", trace.cancelled);
+            let note = format!(
+                "cancelled=1 lm_calls={calls} lm_cancel={} {load}",
+                trace.cancelled
+            );
             self.log.record_note(
                 "prefetch_done",
                 micros,
@@ -101,7 +110,7 @@ impl Inner {
             d => d,
         };
         let note = format!(
-            "lm_applied={} lm_calls={calls} lm_us={} lm_infer_us={} lm_deadline_us={} lm_dev={} lm_to={} lm_cancel={} segments={segments}",
+            "lm_applied={} lm_calls={calls} lm_us={} lm_infer_us={} lm_deadline_us={} lm_dev={} lm_to={} lm_cancel={} segments={segments} {load}",
             u8::from(applied),
             trace.wait_micros,
             trace.infer_micros,
@@ -119,22 +128,37 @@ impl Inner {
         );
     }
 
+    /// 見回りのスレッド。`JANITOR_TICK` ごとに `tick`、保存を頼まれたら（`request_save`）すぐ保存する
     pub(crate) fn janitor_loop(&self) {
+        let mut next_tick = Instant::now() + JANITOR_TICK;
+        while let Some(save_requested) = self.wait_for_janitor_work(next_tick) {
+            if save_requested {
+                self.save_now();
+            }
+            // 保存の依頼が続いても、見回りは遅らせない
+            if Instant::now() >= next_tick {
+                self.tick();
+                next_tick = Instant::now() + JANITOR_TICK;
+            }
+        }
+    }
+
+    /// `until` か保存の依頼まで待つ。返すのは保存を頼まれたか。止まるときは None（残りの保存は `Drop` がする）
+    fn wait_for_janitor_work(&self, until: Instant) -> Option<bool> {
+        let (signal, wake) = &self.janitor;
+        let mut signal = lock_mutex(signal);
         loop {
-            let stopped = lock_mutex(&self.stop.0);
-            if *stopped {
-                return;
+            if signal.stopped {
+                return None;
             }
-            let (stopped, _) = self
-                .stop
-                .1
-                .wait_timeout(stopped, JANITOR_TICK)
-                .unwrap_or_else(|e| e.into_inner());
-            if *stopped {
-                return;
+            let left = until.saturating_duration_since(Instant::now());
+            if signal.save_requested || left.is_zero() {
+                return Some(std::mem::take(&mut signal.save_requested));
             }
-            drop(stopped);
-            self.tick();
+            signal = wake
+                .wait_timeout(signal, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 
