@@ -1,6 +1,6 @@
 //! `Shell` を作る（設定と資源の場所、トランスポート、時計）。
 //!
-//! - 設定: `<LocalAppData>\ikari-ime\settings.tsv`（開発用の口の feature があるビルドは、環境変数で指定した場所）。`core::user::UserDir` と同じ決め方を、
+//! - 設定: `<プロファイル>\AppData\Local\ikari-ime\settings.tsv`（開発用の口の feature があるビルドは、環境変数で指定した場所）。`core::user::UserDir` と同じ決め方を、
 //!   DLL に `ikari-core`（辞書など）を入れないために、ここで繰り返す。場所が決められなければ空の設定（既定値）で動く。
 //! - 資源（キー割り当ての表など）: DLL と同じ場所の `resources`（`deploy::resources_dir`）。DLL は版ごとのフォルダ
 //!   `<インストール先>\tip\<版>\` に置くので、資源も版ごとに分かれる（ADR 0063 §3 の 1）。
@@ -11,9 +11,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ikari_shell_core::{SettingsSource, Shell, ShellConfig, SystemClock};
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Security::TOKEN_QUERY;
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
-use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::Shell::GetUserProfileDirectoryW;
+use windows::core::PWSTR;
 
 use super::connector::PipeConnector;
 use super::{dll, log, process_facts};
@@ -26,6 +29,8 @@ use crate::transport::{DownSink, PipeTransport};
 #[cfg(feature = "dev-knobs")]
 const USER_DIR_ENV: &str = "IKARI_USER_DIR";
 const APP_DIR_NAME: &str = "ikari-ime";
+/// プロファイルのフォルダの下の既定の場所
+const LOCAL_APP_DATA_SUFFIX: &str = r"AppData\Local";
 /// `engine::SETTINGS_FILE_NAME` と同じ値
 const SETTINGS_FILE_NAME: &str = "settings.tsv";
 /// パスの上限（UTF-16。長いパスを含む）
@@ -46,20 +51,41 @@ pub fn user_dir() -> Option<PathBuf> {
     if let Some(dir) = env_dir(USER_DIR_ENV) {
         return Some(dir);
     }
-    // 環境変数（`LOCALAPPDATA`）は読まず、OS の既知のフォルダから取る。ローカルの絶対パスでなければ使わない
+    // 環境変数は読まず、トークンのプロファイルのフォルダから取る。ローカルの絶対パスでなければ使わない
     local_app_data()
         .filter(|local| deploy::is_local_absolute_dir(local))
         .map(|local| local.join(APP_DIR_NAME))
 }
 
-/// `SHGetKnownFolderPath(FOLDERID_LocalAppData)`
+/// このプロセスのトークンのプロファイルのフォルダ（`GetUserProfileDirectoryW`）の下の `AppData\Local`。
+/// 環境に左右されない方法で決める。`core/src/user/dir.rs` の `known_folder::local_app_data` と同じ式
+/// （エンジンと TIP は同じ場所を指す。TIP は core を依存に持たないので、ここで繰り返す）。
 fn local_app_data() -> Option<PathBuf> {
-    // SAFETY: 成功すると OS が確保した NUL 終端の文字列が返る。読んでから CoTaskMemFree で解放する
-    unsafe {
-        let raw = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None).ok()?;
-        let path = PathBuf::from(OsString::from_wide(raw.as_wide()));
-        CoTaskMemFree(Some(raw.as_ptr() as *const _));
-        Some(path)
+    let mut token = HANDLE::default();
+    // SAFETY: 出力先は自分の変数。成功したら下で必ず CloseHandle する
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.ok()?;
+    let profile = profile_dir(token);
+    // SAFETY: OpenProcessToken が返したハンドルを 1 回だけ閉じる
+    let _ = unsafe { CloseHandle(token) };
+    Some(profile?.join(LOCAL_APP_DATA_SUFFIX))
+}
+
+fn profile_dir(token: HANDLE) -> Option<PathBuf> {
+    let mut buffer = vec![0u16; INITIAL_PATH_LEN];
+    loop {
+        let mut len = buffer.len() as u32;
+        // SAFETY: `buffer` は `len`（UTF-16 の単位数）だけ書ける。足りないときは必要な長さが `len` に返る
+        let result =
+            unsafe { GetUserProfileDirectoryW(token, Some(PWSTR(buffer.as_mut_ptr())), &mut len) };
+        if result.is_ok() {
+            // 成功のときの `len` は終端の NUL を含む
+            let n = (len as usize).saturating_sub(1).min(buffer.len());
+            return Some(PathBuf::from(OsString::from_wide(&buffer[..n])));
+        }
+        if len as usize <= buffer.len() || len as usize > MAX_LONG_PATH {
+            return None;
+        }
+        buffer.resize(len as usize, 0);
     }
 }
 
