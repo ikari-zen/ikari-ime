@@ -1228,7 +1228,7 @@ fn small_kana_surfaces(c: &Converter, reading: &str) -> Vec<String> {
 #[test]
 fn kana_only_surface_with_small_kana_is_shown_only_when_reading_has_it() {
     // 目的: かなだけの表記でも、読みにない小書き母音かなを足す候補（ねェ・わァ・なァ）は出さない（#795）。
-    // 読みに大きい母音がある（ねえ → ねェ）か、ヴの直後なら、字を足していないので出す
+    // 読みの大きい母音を小書きに置き換えた表記（ねえ → ねェ）も、入力にない文字なので出さない。外来音の組（ウェ、ヴェ）は出す
     let g = grammar();
     let mut d = TestDict::new(g.grammar_id());
     d.add("ね", "ね", ID_NOUN, ID_NOUN, 1000, 0);
@@ -1245,7 +1245,7 @@ fn kana_only_surface_with_small_kana_is_shown_only_when_reading_has_it() {
     assert!(!has("ね", "ねェ"));
     assert!(!has("わ", "わァ"));
     assert!(!has("な", "なァ"));
-    assert!(has("ねえ", "ねェ"));
+    assert!(!has("ねえ", "ねェ"));
     assert!(has("らんうえい", "ランウェイ"));
     assert!(has("べるっち", "ヴェルっち"));
 }
@@ -1265,12 +1265,13 @@ fn adds_uninput_small_kana_predicate() {
     assert!(!f("ねェ", "ねぇ"));
     assert!(!f("ねェ", "ネェ"));
     assert!(!f("悪ぃ", "わりぃ"));
-    // 読みに対応する大きい母音がある（字は足していない）
-    assert!(!f("ねェ", "ねえ"));
-    assert!(!f("ひでェ", "ひでえ"));
-    assert!(!f("ひろじぃ", "ひろじい"));
-    assert!(!f("プェルト・リコ", "ぷえるとりこ"));
-    assert!(!f("カバリェロス", "かばりえろす"));
+    // 読みの大きい母音の置き換えは外す（入力に忠実。外来語の固有名詞も外れる）
+    assert!(f("ねェ", "ねえ"));
+    assert!(f("ひでェ", "ひでえ"));
+    assert!(f("ひろじぃ", "ひろじい"));
+    assert!(f("プェルト・リコ", "ぷえるとりこ"));
+    assert!(f("カバリェロス", "かばりえろす"));
+    // 外来音の組（ウェ、ジェ）は足したものとみなさない
     assert!(!f("ランウェイ", "らんうえい"));
     assert!(!f("エドワジェラ", "えどわじえら"));
     // 外来音の組（表の各行）。読みが小書きでも大きい母音でも出る
