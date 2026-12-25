@@ -41,6 +41,7 @@ const KEPT_BACKUPS: usize = 3;
 const DETAIL_RELOAD_FAILED: &str = "saved, but reloading the dictionary failed";
 
 /// バックアップを取れなかったとき（取れなければ、消す操作もしない）
+const LEARNING_STALE: Fail = Fail::new(ErrorCode::Internal, "learning not reloaded");
 const BACKUP_FAILED: Fail = Fail::new(ErrorCode::Internal, "backup failed");
 /// 学習は消したが、退避したファイル（`.bad`）を消せなかったとき（もう一度リセットすれば、また試す）
 const QUARANTINE_NOT_REMOVED: Fail = Fail::new(
@@ -420,18 +421,39 @@ impl Inner {
             Ok(pb::LearningLayer::All) => LayerSel::All,
             _ => return Err(Fail::bad("learning layer required")),
         };
-        let stack = self.stack();
-        let Some(store) = &stack.learning else {
+        if self.stack().learning.is_none() {
             return Ok(self.learning_status(dir, None));
-        };
+        }
+        // インポートと同じく、先に `watch` を取る（順は watch → save_io → save）。
+        // 読み直しに失敗して食い違ったメモリ（stale）のままリセットして書くと、取り込んだファイルを上書きする。
+        // ディスクから開き直せなければ、消さずに断る（#799）
+        let _watch = self.lock_watch();
+        if lock_mutex(&self.save).stale
+            && let Some(rebuild) = &self.rebuild
+        {
+            let _ = self.reopen_stale_learning(rebuild, false);
+        }
+        if lock_mutex(&self.save).stale {
+            return Err(LEARNING_STALE);
+        }
         let backup = self
             .write_backup(dir, BackupKind::Reset)
             .map_err(|_| BACKUP_FAILED)?;
+        #[cfg(test)]
+        if let Some(hook) = lock_mutex(&self.after_reset_backup).take() {
+            hook();
+        }
         {
             // 保存の Mutex を持ったまま消して書く（タイマーの保存と重ならない）。
             // ロックの順は `save_now` と同じ `save_io` → `save`（逆にするとデッドロックする）。
             // `save_io` を持たないと、保存中の別の `save_now` と `store.save()` が同時に走り、古い書き込みが後から勝つ
             let _io = lock_mutex(&self.save_io);
+            // Stack は `save_io` を取ってから取る（待っている間に差し替わった古い学習を消して書かない。#798）。
+            // 今の製品では、管理の要求が直列なので差し替わらない。将来、別の store への差し替えが増えたときの予防
+            let stack = self.stack();
+            let Some(store) = &stack.learning else {
+                return Ok(self.learning_status(dir, backup.as_deref()));
+            };
             let mut save = lock_mutex(&self.save);
             store.reset(layer);
             match store.save() {
@@ -446,6 +468,10 @@ impl Inner {
         // リセット前の学習で並べた先行計算は使わない
         self.discard_prefetched();
         if layer == LayerSel::All {
+            let stack = self.stack();
+            let Some(store) = &stack.learning else {
+                return Ok(self.learning_status(dir, backup.as_deref()));
+            };
             store
                 .remove_quarantined()
                 .map_err(|_| QUARANTINE_NOT_REMOVED)?;
@@ -529,6 +555,8 @@ impl Inner {
         let reloaded = self.reload_after_write(watch.as_deref_mut(), &reuse);
         save.dirty = false;
         save.last_save = Instant::now();
+        // 読み直しに失敗したら、メモリの古い学習は保存しない。`refresh_data` が開き直す（#799）
+        save.stale = !reloaded;
         drop(save);
         // 読み直し前に始めた変換の確定は、学習されない（UNKNOWN_CONVERSION）
         *lock_mutex(&self.conversions) = ConversionTable::default();

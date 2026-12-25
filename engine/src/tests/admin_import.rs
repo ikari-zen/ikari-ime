@@ -626,3 +626,129 @@ fn an_import_waits_for_a_save_in_progress_and_is_not_overwritten() {
         "old rows came back: {records:?}"
     );
 }
+
+/// リセットがバックアップのあとに差し替わった Stack の学習を、古い学習で上書きしない（#798）。
+/// 今の製品では起きない（管理の要求は直列）。将来、別の store への差し替えが増えたときの予防。
+/// `save_io` を取ってから Stack を取り直さないと、古い Stack の学習を保存して、取り込んだ行が消える
+#[test]
+fn a_reset_does_not_overwrite_a_stack_swapped_after_its_backup() {
+    let a = Real::new();
+    begin(a.e(), 1, false);
+    commit_first(a.e(), 1, "いかり");
+    a.e().inner.save_now();
+
+    let b = Real::new();
+    add_initial_row(b.e(), 9);
+    save_learning(b.e());
+    let content = export(b.e()).content;
+
+    let inner = Arc::clone(&a.e().inner);
+    let hook_inner = Arc::clone(&inner);
+    let dir = a.user();
+    *lock_mutex(&inner.after_reset_backup) = Some(Box::new(move || {
+        // バックアップのあとに、学習ファイルが差し替わり、Stack も入れ替わった
+        ikari_core::user::import_text(&dir, std::str::from_utf8(&content).unwrap()).unwrap();
+        let reuse = ikari_stack::Reuse::without_learning(&hook_inner.stack());
+        let rebuild = hook_inner.rebuild.as_ref().unwrap();
+        assert!(hook_inner.rebuild_stack(rebuild, &reuse));
+    }));
+    let reply = send(
+        a.e(),
+        envelope::Body::ResetLearning(pb::LearningReset {
+            layer: pb::LearningLayer::Usage as i32,
+        }),
+    );
+    assert!(
+        matches!(reply, envelope::Body::LearningStatusReply(_)),
+        "{reply:?}"
+    );
+    let records = LearningStore::open(&a.user().learning_tsv())
+        .unwrap()
+        .records();
+    assert!(
+        records.iter().any(|r| r.source == Some(9)),
+        "the imported row was overwritten by the reset: {records:?}"
+    );
+}
+
+#[test]
+fn a_failed_reload_after_an_import_does_not_let_the_old_memory_overwrite_the_file() {
+    let a = Real::new();
+    begin(a.e(), 1, false);
+    commit_first(a.e(), 1, "いかり");
+    a.e().inner.save_now();
+
+    let b = Real::new();
+    add_initial_row(b.e(), 9);
+    save_learning(b.e());
+    let content = export(b.e()).content;
+
+    // インポート後の読み直しだけを失敗させる
+    a.e().inner.fail_next_rebuild.store(true, Ordering::SeqCst);
+    let applied = import(a.e(), &content, false);
+    assert!(applied.applied && applied.issue.is_some(), "{applied:?}");
+    // 古いメモリのまま確定して保存しても、取り込んだ学習は残る
+    commit_first(a.e(), 1, "ひんし");
+    a.e().inner.save_now();
+    let records = LearningStore::open(&a.user().learning_tsv())
+        .unwrap()
+        .records();
+    assert!(
+        records.iter().any(|r| r.source == Some(9)),
+        "the imported row was overwritten: {records:?}"
+    );
+    // 次の確認が、ディスクから開き直す。そのあとの確定は取り込んだ学習の上に載る
+    lock_mutex(a.e().inner.watch.as_ref().unwrap()).last_check =
+        Instant::now() - DATA_CHECK_INTERVAL * 2;
+    // 見回りのスレッドと重なって確認が飛ぶことがあるので、外れるまで上限つきで待つ
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lock_mutex(&a.e().inner.save).stale && Instant::now() < deadline {
+        lock_mutex(a.e().inner.watch.as_ref().unwrap()).last_check =
+            Instant::now() - DATA_CHECK_INTERVAL * 2;
+        a.e().inner.refresh_data();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!lock_mutex(&a.e().inner.save).stale);
+    commit_first(a.e(), 1, "ひんし");
+    a.e().inner.save_now();
+    let records = LearningStore::open(&a.user().learning_tsv())
+        .unwrap()
+        .records();
+    assert!(records.iter().any(|r| r.source == Some(9)), "{records:?}");
+    assert!(records.iter().any(|r| r.reading == "ひんし"), "{records:?}");
+}
+
+/// インポートの読み直しが失敗したあと、使用の学習だけのリセットが古いメモリでファイルを上書きしない（#799）
+#[test]
+fn a_reset_after_a_failed_import_reload_keeps_the_imported_learning() {
+    let a = Real::new();
+    begin(a.e(), 1, false);
+    commit_first(a.e(), 1, "いかり");
+    a.e().inner.save_now();
+
+    let b = Real::new();
+    add_initial_row(b.e(), 9);
+    save_learning(b.e());
+    let content = export(b.e()).content;
+
+    a.e().inner.fail_next_rebuild.store(true, Ordering::SeqCst);
+    let applied = import(a.e(), &content, false);
+    assert!(applied.applied && applied.issue.is_some(), "{applied:?}");
+    let reply = send(
+        a.e(),
+        envelope::Body::ResetLearning(pb::LearningReset {
+            layer: pb::LearningLayer::Usage as i32,
+        }),
+    );
+    assert!(
+        matches!(reply, envelope::Body::LearningStatusReply(_)),
+        "{reply:?}"
+    );
+    let records = LearningStore::open(&a.user().learning_tsv())
+        .unwrap()
+        .records();
+    assert!(
+        records.iter().any(|r| r.source == Some(9)),
+        "the imported row was overwritten by the reset: {records:?}"
+    );
+}
