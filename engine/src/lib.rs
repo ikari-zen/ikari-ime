@@ -120,6 +120,9 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const JANITOR_TICK: Duration = Duration::from_secs(1);
 /// ユーザー辞書とプロファイルの更新を見る間隔
 const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// 読み直しの失敗が続くときの、再試行の間隔の倍率と上限（暫定。`docs/unmeasured-values.md`。#801）
+const RELOAD_RETRY_FACTOR: u32 = 2;
+const RELOAD_RETRY_MAX: Duration = Duration::from_secs(10);
 /// `idle_unload_secs == 0`（解放しない）を LM の設定に渡すときの値（10 年）
 const NEVER_UNLOAD_SECS: u64 = 315_360_000;
 /// どの場所の辞書とモデルを使っているかの行（`data_location dict=<語> model=<語>`。ADR 0080 §3.2）
@@ -529,6 +532,10 @@ impl Engine {
             after_reset_backup: Mutex::new(None),
             #[cfg(test)]
             fail_next_rebuild: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_all_rebuilds: AtomicBool::new(false),
+            #[cfg(test)]
+            rebuild_attempts: std::sync::atomic::AtomicUsize::new(0),
             learning_quarantined,
             seam_override,
             lm_cage,
@@ -788,6 +795,12 @@ struct Inner {
     /// テストだけ: 次の Stack の組み立て直しを 1 回失敗させる（#799）
     #[cfg(test)]
     fail_next_rebuild: AtomicBool,
+    /// テストだけ: 組み立て直しを、外されるまで失敗させ続ける（#801）
+    #[cfg(test)]
+    fail_all_rebuilds: AtomicBool,
+    /// テストだけ: 組み立て直しの試みの回数
+    #[cfg(test)]
+    rebuild_attempts: std::sync::atomic::AtomicUsize,
     /// 起動時に不正な学習ファイルを退避した記録。Hello の返事に入れたら下ろして、1 回だけ伝える（#271）
     learning_quarantined: AtomicBool,
     /// 文節の区切りをコアに頼む口。None なら本番（`RealSeam`）。テストだけがモックを入れる

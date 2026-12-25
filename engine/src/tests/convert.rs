@@ -377,10 +377,6 @@ fn convert_log_tells_why_the_cache_missed() {
     // 近いものがない
     convert(&e, 1, "ひ", 9);
     assert!(last_convert_line(&e, &dir).contains("cache=miss lm_applied=0 miss=none"));
-    // 秘密の入力は、キャッシュを引かない
-    begin(&e, 2, true);
-    send(&e, convert_req(2, READING, 3, 0));
-    assert!(last_convert_line(&e, &dir).contains("cache=miss lm_applied=0 miss=none"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -401,16 +397,21 @@ fn convert_log_has_gap_and_confident_without_text() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// secure のセッションの変換は、成功しても失敗しても行を書かない（NFR-18）。通常に戻れば書く
 #[test]
-fn secure_convert_log_has_no_reading_derived_numbers() {
-    let (e, dir) = logged_engine(0, test_budget(), "log-secure-nums");
+fn secure_convert_writes_no_line_on_success_or_failure() {
+    let (e, dir) = logged_engine(0, test_budget(), "log-secure-convert");
     begin(&e, 1, true);
-    send(&e, convert_req(1, READING, 1, 0));
-    let line = last_convert_line(&e, &dir);
-    for key in ["gap=", "confident=", "segments=", "rlen="] {
-        assert!(!line.contains(key), "{line}");
-    }
-    assert!(line.contains("qlen="), "{line}");
+    convert(&e, 1, READING, 0);
+    let bad = send(&e, convert_req(1, "", 1, u32::MAX));
+    assert_eq!(error_code(&bad), ErrorCode::BadRequest);
+    // 版の違いで断った要求も同じ
+    let old = send_raw(&e, SCHEMA_VERSION + 1, 1, convert_req(1, READING, 2, 0));
+    assert_eq!(error_code(&old.body.unwrap()), ErrorCode::SchemaMismatch);
+    assert!(log_lines(&e, &dir, "convert").is_empty());
+    begin(&e, 1, false);
+    convert(&e, 1, READING, 0);
+    assert_eq!(log_lines(&e, &dir, "convert").len(), 1);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -428,12 +429,10 @@ fn convert_log_has_rlen_and_qlen_as_numbers_only() {
     assert_eq!(value("rlen="), Some(READING.chars().count()), "{line}");
     assert!(value("qlen=").is_some(), "{line}");
     assert!(!line.contains(READING), "{line}");
-    // 秘密の入力は読みの長さを書かない
+    // 秘密の入力は行を書かない
     begin(&e, 2, true);
     send(&e, convert_req(2, READING, 3, 0));
-    let line = last_convert_line(&e, &dir);
-    assert!(!line.contains("rlen="), "{line}");
-    assert!(line.contains("qlen="), "{line}");
+    assert_eq!(log_lines(&e, &dir, "convert"), [line]);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1159,49 +1158,82 @@ fn convert_and_prefetch_lines_have_the_load_numbers() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// secure の行の形を固定する。欄を足すときは、読みから決まる数でないことを確かめてここも変える（NFR-18）
+/// secure と分かっているセッションの要求は、成功も失敗も行を書かない（NFR-18）
 #[test]
-fn secure_lines_have_a_fixed_shape() {
-    let (e, dir) = logged_engine(0, test_budget(), "log-secure-shape");
+fn secure_requests_write_no_lines() {
+    let (e, dir) = logged_engine(0, test_budget(), "log-secure-none");
     begin(&e, 1, true);
     prefetch(&e, 1, READING, 0);
     let r = convert(&e, 1, READING, 0);
     page(&e, r.conversion_id, 0);
-    send(
-        &e,
+    let bad = page(&e, r.conversion_id, u32::MAX);
+    assert_eq!(error_code(&bad), ErrorCode::BadRequest);
+    let commit = |conversion_id| {
         envelope::Body::Commit(pb::Commit {
-            conversion_id: r.conversion_id,
+            conversion_id,
             candidate_index: 0,
-        }),
-    );
+        })
+    };
+    let cancel = |conversion_id| envelope::Body::Cancel(pb::Cancel { conversion_id });
+    send(&e, commit(r.conversion_id));
     let r = convert(&e, 1, READING, 0);
+    send(&e, cancel(r.conversion_id));
     send(
         &e,
-        envelope::Body::Cancel(pb::Cancel {
-            conversion_id: r.conversion_id,
+        envelope::Body::CommitText(pb::CommitText {
+            session_id: 1,
+            surface: READING.into(),
+            ..Default::default()
         }),
     );
-    let text = log_text(&e, &dir);
-    let shape = |kind: &str| -> Vec<Vec<&str>> {
-        text.lines()
-            .filter(|l| l.split_whitespace().nth(1) == Some(kind))
-            .map(note_keys)
-            .collect()
-    };
-    let convert_keys = vec!["session", "conv", "cache", "lm_applied", "miss", "qlen"];
-    assert_eq!(shape("convert"), [convert_keys.clone(), convert_keys]);
-    assert_eq!(shape("prefetch"), [Vec::<&str>::new()]);
-    for kind in ["page", "commit", "cancel"] {
-        assert_eq!(shape(kind), [vec!["conv"]], "{kind}");
-    }
-    for kind in [
+    let refused = send(
+        &e,
+        envelope::Body::Reconvert(pb::Reconvert {
+            session_id: 1,
+            surface: READING.into(),
+            context: None,
+            page_size: 0,
+        }),
+    );
+    assert_eq!(error_code(&refused), ErrorCode::BadRequest);
+    let kinds = [
         "begin_session",
+        "prefetch",
         "prefetch_done",
         "lookahead_done",
         "ctx_change",
-    ] {
-        assert!(shape(kind).is_empty(), "{kind}: {text}");
+        "convert",
+        "page",
+        "commit",
+        "cancel",
+        "commit_text",
+        "reconvert",
+    ];
+    for kind in kinds {
+        let lines = log_lines(&e, &dir, kind);
+        assert!(lines.is_empty(), "{kind}: {lines:?}");
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 変換の番号やセッションを引けない要求は、secure かどうか分からないので、今までどおり行を書く
+#[test]
+fn requests_with_unknown_ids_are_still_logged() {
+    let (e, dir) = logged_engine(0, test_budget(), "log-unknown-ids");
+    begin(&e, 1, false);
+    let id = convert(&e, 1, READING, 0).conversion_id + 100;
+    assert_eq!(error_code(&page(&e, id, 0)), ErrorCode::UnknownConversion);
+    send(&e, envelope::Body::Cancel(pb::Cancel { conversion_id: id }));
+    let unknown = send(&e, convert_req(99, READING, 0, 0));
+    assert_eq!(error_code(&unknown), ErrorCode::UnknownSession);
+    let pages = log_lines(&e, &dir, "page");
+    assert_eq!(pages.len(), 1, "{pages:?}");
+    assert!(pages[0].contains("err=UNKNOWN_CONVERSION"), "{pages:?}");
+    let cancels = log_lines(&e, &dir, "cancel");
+    assert_eq!(cancels.len(), 1, "{cancels:?}");
+    assert_eq!(note_keys(&cancels[0]), ["conv"]);
+    let line = last_convert_line(&e, &dir);
+    assert!(line.contains("err=UNKNOWN_SESSION session=99"), "{line}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

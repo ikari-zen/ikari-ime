@@ -145,7 +145,7 @@ message MenuItem {
   MenuItemKind kind = 1;
   MenuRadioGroup group = 2;
   string title = 3;
-  MenuCommand command = 4;    // SEPARATOR では省く
+  MenuCommand command = 4;    // SEPARATOR では省く。ACTION で省くと押せない案内の 1 行（#769）
   bool checked = 5;
   bool enabled = 6;
 }

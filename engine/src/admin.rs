@@ -334,7 +334,7 @@ impl Inner {
 
     fn add_user_dict(&self, dir: &UserDir, add: pb::UserDictAdd) -> Result<envelope::Body, Fail> {
         let entry = core_entry(add.entry.ok_or(Fail::bad("entry required"))?);
-        let mut watch = self.lock_watch();
+        let mut watch = self.lockwatch_guard();
         let mut dict = match UserDictionary::open(&dir.user_dict_tsv()) {
             Ok(dict) => dict,
             Err(e) => return Ok(self.user_dict_unreadable(&e)),
@@ -355,7 +355,7 @@ impl Inner {
     }
 
     fn remove_user_dict(&self, dir: &UserDir, remove: &pb::UserDictRemove) -> envelope::Body {
-        let mut watch = self.lock_watch();
+        let mut watch = self.lockwatch_guard();
         let mut dict = match UserDictionary::open(&dir.user_dict_tsv()) {
             Ok(dict) => dict,
             Err(e) => return self.user_dict_unreadable(&e),
@@ -427,11 +427,13 @@ impl Inner {
         // インポートと同じく、先に `watch` を取る（順は watch → save_io → save）。
         // 読み直しに失敗して食い違ったメモリ（stale）のままリセットして書くと、取り込んだファイルを上書きする。
         // ディスクから開き直せなければ、消さずに断る（#799）
-        let _watch = self.lock_watch();
+        let mut watch_guard = self.lockwatch_guard();
         if lock_mutex(&self.save).stale
             && let Some(rebuild) = &self.rebuild
+            && self.reopen_stale_learning(rebuild, false)
+            && let Some(w) = watch_guard.as_mut()
         {
-            let _ = self.reopen_stale_learning(rebuild, false);
+            w.reload_succeeded();
         }
         if lock_mutex(&self.save).stale {
             return Err(LEARNING_STALE);
@@ -529,7 +531,7 @@ impl Inner {
             });
         }
 
-        let mut watch = self.lock_watch();
+        let mut watch = self.lockwatch_guard();
         // 戻せるように、先に今の状態を書く。書けなければ上書きしない
         let backup = match self.write_backup(dir, BackupKind::Import) {
             Ok(path) => path,
@@ -610,7 +612,7 @@ impl Inner {
         }
         // 未知の分野は、ここで断る（書かない）
         let profile = Profile::from_settings(&settings).map_err(|_| Fail::bad("unknown domain"))?;
-        let mut watch = self.lock_watch();
+        let mut watch = self.lockwatch_guard();
         profile.save(dir).map_err(|_| PROFILE_WRITE_FAILED)?;
         let reuse = Reuse::from_stack(&self.stack());
         // 組み立て直しに失敗しても、書いたものは残る（次の `refresh_data` がもう一度試す）
@@ -658,7 +660,7 @@ impl Inner {
 
     /// `DataWatch` を持つ。組み立て直しの確認（`refresh_data`）は待たずに諦めるが、管理の要求は待つ。
     /// 持っている間は、`refresh_data` が同じ変更で二重に組み立て直さない。
-    fn lock_watch(&self) -> Option<MutexGuard<'_, DataWatch>> {
+    fn lockwatch_guard(&self) -> Option<MutexGuard<'_, DataWatch>> {
         self.watch.as_ref().map(lock_mutex)
     }
 
@@ -672,6 +674,7 @@ impl Inner {
         let ok = self.rebuild_stack(rebuild, reuse);
         if ok && let Some(watch) = watch {
             watch.resync();
+            watch.reload_succeeded();
         }
         ok
     }

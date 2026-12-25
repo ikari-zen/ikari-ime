@@ -422,7 +422,7 @@ pub struct MenuItem {
     pub kind: MenuItemKind,
     #[serde(default)]
     pub title: String,
-    /// `Separator` では `None`、それ以外では必ずある
+    /// `Separator` では `None`。`Action` で `None` は押せない案内の 1 行（#769）。それ以外では必ずある
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<MenuCommand>,
     #[serde(default, skip_serializing_if = "is_false")]

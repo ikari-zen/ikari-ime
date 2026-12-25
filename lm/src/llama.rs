@@ -24,6 +24,7 @@ use llama_cpp_2::token::LlamaToken;
 use crate::cancel::CancelToken;
 use crate::error::LmError;
 use crate::placement::{self, GpuState};
+use crate::prompt::{TAG_OUTPUT, split_tags};
 use crate::scorer::{LmDevice, LmLoader, LmScorer};
 
 /// KV キャッシュ全体のトークン数（プロンプトと、同時に評価する候補の合計）
@@ -223,6 +224,8 @@ pub struct LlamaScorer {
     bos: Option<LlamaToken>,
     n_threads: i32,
     pre_tokenizer_fallback: bool,
+    /// 区切りの文字が語彙の 1 トークンか（kanakanji-edge はそう。zenz はバイトの列）
+    tags_are_tokens: bool,
     /// 読み込んだ装置（`LmScorer::device`）
     device: LmDevice,
 }
@@ -291,6 +294,8 @@ impl LlamaScorer {
         let vocab = model.vocab();
         let eos = Self::find_end_token(&vocab);
         let bos = vocab.should_add_bos().then(|| vocab.bos());
+        let tag = TAG_OUTPUT.to_string();
+        let tags_are_tokens = vocab.tokenize(tag.as_bytes(), false, true).len() == 1;
         Ok(Self {
             ctx,
             model,
@@ -298,6 +303,7 @@ impl LlamaScorer {
             bos,
             n_threads,
             pre_tokenizer_fallback,
+            tags_are_tokens,
             device: placement.device(),
         })
     }
@@ -363,7 +369,7 @@ impl LlamaScorer {
     /// 診断用: テキストのトークン列を (id, 表示) で返す
     pub fn debug_tokens(&self, text: &str) -> Vec<(i32, String)> {
         let vocab = self.model.vocab();
-        self.tokenize(text)
+        self.tokenize_prompt(text)
             .into_iter()
             .map(|t| {
                 let piece = vocab
@@ -396,7 +402,7 @@ impl LlamaScorer {
         let err =
             |what: &str, e: &dyn std::fmt::Display| LmError::Inference(format!("{what}: {e}"));
         let mut prompt_tokens: Vec<LlamaToken> = self.bos.into_iter().collect();
-        prompt_tokens.extend(self.tokenize(prompt));
+        prompt_tokens.extend(self.tokenize_prompt(prompt));
         if prompt_tokens.is_empty() || prompt_tokens.len() > MAX_PROMPT_TOKENS {
             return Err(LmError::Inference(format!(
                 "prompt has {} tokens",
@@ -449,9 +455,20 @@ impl LlamaScorer {
         self.n_threads
     }
 
-    fn tokenize(&self, text: &str) -> Vec<LlamaToken> {
-        // 特殊トークン（U+EE00 台のタグ）は語彙の中の1トークンとして扱う
-        self.model.vocab().tokenize(text.as_bytes(), false, true)
+    /// 組み立てたプロンプトを符号化する。特殊トークンとして読むのは、組み立てが足した区切り（U+EE00 台のタグ）だけ
+    fn tokenize_prompt(&self, prompt: &str) -> Vec<LlamaToken> {
+        if !self.tags_are_tokens {
+            return self.tokenize_text(prompt);
+        }
+        let vocab = self.model.vocab();
+        split_tags(prompt)
+            .flat_map(|(is_tag, part)| vocab.tokenize(part.as_bytes(), false, is_tag))
+            .collect()
+    }
+
+    /// 本文（候補の表記など）を符号化する。特殊トークンの表記も、ただの文字として扱う
+    fn tokenize_text(&self, text: &str) -> Vec<LlamaToken> {
+        self.model.vocab().tokenize(text.as_bytes(), false, false)
     }
 
     /// 末尾の位置の logits から、`token` の対数確率を求める
@@ -496,7 +513,7 @@ impl LmScorer for LlamaScorer {
 
         // 1. プロンプトを評価する
         let mut prompt_tokens: Vec<LlamaToken> = self.bos.into_iter().collect();
-        prompt_tokens.extend(self.tokenize(prompt));
+        prompt_tokens.extend(self.tokenize_prompt(prompt));
         if prompt_tokens.is_empty() || prompt_tokens.len() > MAX_PROMPT_TOKENS {
             return Err(LmError::Inference(format!(
                 "prompt has {} tokens",
@@ -521,7 +538,7 @@ impl LmScorer for LlamaScorer {
         let token_lists: Vec<Option<Vec<LlamaToken>>> = candidates
             .iter()
             .map(|c| {
-                let t = self.tokenize(c);
+                let t = self.tokenize_text(c);
                 (!t.is_empty() && t.len() < MAX_CANDIDATE_TOKENS).then_some(t)
             })
             .collect();

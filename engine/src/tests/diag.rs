@@ -278,8 +278,8 @@ fn convert_line_carries_app_except_secure() {
             Some(BUNDLE_ID.to_owned()),
             Some("none".to_owned()),
             Some("invalid".to_owned()),
-            None,
-        ]
+        ],
+        "secure の 4 は行がない"
     );
     let text = log_of(&e, &dir);
     assert!(!text.contains("Bank") && !text.contains("あ b"), "{text}");
@@ -294,7 +294,14 @@ fn convert_app_follows_a_resumed_session() {
     // secure に替わると、Bundle ID を持ち越さない
     begin_app(&e, 1, "com.example.Bank", true);
     convert(&e, 1, READING, 0);
-    assert_eq!(convert_app(&e, &dir), [Some(BUNDLE_ID.to_owned()), None]);
+    assert_eq!(convert_app(&e, &dir), [Some(BUNDLE_ID.to_owned())]);
+    // 通常に戻ると、そのときの語で書く
+    begin_app(&e, 1, "", false);
+    convert(&e, 1, READING, 0);
+    assert_eq!(
+        convert_app(&e, &dir),
+        [Some(BUNDLE_ID.to_owned()), Some("none".to_owned())]
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
