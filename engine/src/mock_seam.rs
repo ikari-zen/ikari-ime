@@ -18,6 +18,8 @@ use ikari_core::{
     SegmentCommit, SegmentError, SegmentLayout, SegmentSpan, SegmentedOrigin,
 };
 
+use ikari_stack::{LmDevice, lm_trace};
+
 use crate::segments::{Chunk, SegConv, SegmentSeam};
 
 /// 複数の文節の候補の総数
@@ -283,6 +285,10 @@ impl SegConv for MockSeg {
             // （`lm_cancel::scope`）が立てば、そこで待ちをやめる（本物の LM の待ちと同じ）
             let delay = *self.seam.delay.lock().unwrap();
             let waits = deadline.is_some_and(|d| d > Instant::now());
+            if waits {
+                // 本物と同じく、採点は呼んだスレッドの記録に残る（文節の `lm_applied` の元）
+                lm_trace::record_call(LmDevice::Cpu);
+            }
             if waits && !delay.is_zero() {
                 let cancel = ikari_stack::lm_cancel::current();
                 let until = Instant::now() + delay;

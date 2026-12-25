@@ -62,8 +62,8 @@ use ikari_proto::v1::{Envelope, ErrorCode, ErrorReply, LmState, envelope};
 use ikari_runmark::RunMark;
 use ikari_stack::lm_cage::{CageSlot, ComputeUnits};
 use ikari_stack::{
-    DictSetReject, LmIsolation, LmOverrides, LmStats, ProfileSel, RankerSet, Reuse, Stack,
-    StackError, StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
+    DictSetReject, LmIsolation, LmOverrides, ProfileSel, RankerSet, Reuse, Stack, StackError,
+    StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
     lm_host_exe_name,
 };
 use prost::Message;

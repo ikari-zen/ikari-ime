@@ -51,7 +51,6 @@ impl Inner {
         let started = Instant::now();
         let usage = Usage::now();
         let stack = self.stack();
-        let before = self.lm_stats();
         lm_trace::begin();
         let _cancel_scope = lm_cancel::scope(cancel.clone());
         let deadline = started + self.lm_budget.max;
@@ -70,8 +69,8 @@ impl Inner {
             Some(SegEntry::new(self.seam(&stack).segment(conv)))
         })();
         let trace = lm_trace::take();
-        let applied = self.lm_applied_since(before);
-        let calls = self.lm_calls_since(before);
+        let applied = trace.applied();
+        let calls = trace.calls;
         let micros = micros_u64(started);
         let load = format!("queued_us={queued_us}{}", usage.log_fields());
         let Some(seg) = built else {

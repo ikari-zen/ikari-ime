@@ -1,7 +1,7 @@
 //! 変換の要求（先行計算、変換、ページ、確定、取り消し、終了）。
 
 use ikari_stack::lm_cage::ComputeUnits;
-use ikari_stack::{CancelToken, LmDevice, LmTrace};
+use ikari_stack::{CancelToken, LmDevice, LmTrace, lm_trace};
 
 use super::*;
 use crate::rss::Usage;
@@ -448,10 +448,10 @@ impl Inner {
             } else {
                 // 文節 0 の列は読み全体とは別に作るので、LM が効いたかも別に見る（先読みが作ったか、
                 // 届いていた LM の結果でここで作ったか。#753）
-                let before = self.lm_stats();
+                lm_trace::begin();
                 let (page, next) =
                     entry.segment_page(0, 0, page_size, &[], Some(Instant::now()))?;
-                let applied = entry.list_lm_applied(0) || self.lm_applied_since(before);
+                let applied = entry.list_lm_applied(0) || lm_trace::take().applied();
                 (page, next, applied)
             };
             layout_reply(
@@ -581,21 +581,21 @@ impl Inner {
             .ok_or(UNKNOWN_CONVERSION)?;
         // 文節の先読みがロックを持っていれば止める（#751）
         let goes_on = AfterRequest::GoesOn;
-        let (layout, before, (candidates, has_next)) =
+        let (layout, lm_applied, (candidates, has_next)) =
             self.with_conversion(session, &conv, page_size, None, goes_on, |entry| {
                 let budget = self.lm_budget.for_reading(entry.whole().reading());
-                let before = self.lm_stats();
+                lm_trace::begin();
                 // 次のページの生成には、そのときまでに届いた LM の結果を使ってよい
                 let deadline = Some(Instant::now() + budget);
                 let page = page_candidates(entry, index, page_size, deadline)?;
-                Ok((entry.layout().clone(), before, page))
+                Ok((entry.layout().clone(), lm_trace::take().applied(), page))
             })?;
         Ok(envelope::Body::PageReply(pb::ConvertReply {
             conversion_id: p.conversion_id,
             page_index: p.index,
             candidates,
             has_next,
-            lm_applied: self.lm_applied_since(before),
+            lm_applied,
             confident: false,
             engine_micros: micros_u32(started),
             lm_report: None, // Page の返事には入れない（ADR 0061 D7）
