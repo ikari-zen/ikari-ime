@@ -173,8 +173,20 @@ impl SettingsStore {
 
 fn read_text(path: &Path) -> Option<String> {
     // BOM つき（Windows のメモ帳）でも、最初のキーを読めるようにする（ADR 0040 §2.9）
-    // 大きすぎる・通常のファイルでないものは読まない（ADR 0073 §5。既定値で続ける）
-    ikari_textfile::read_to_string_limited(path, ikari_textfile::MAX_SETTINGS_FILE_BYTES).ok()
+    // 大きすぎる・通常のファイルでない・リンクのものは読まない（ADR 0073 §5。既定値で続ける）
+    match ikari_textfile::read_to_string_limited_no_follow(
+        path,
+        ikari_textfile::MAX_SETTINGS_FILE_BYTES,
+    ) {
+        Ok(text) => Some(text),
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::InvalidInput {
+                // 固定の文だけ（パスや中身は出さない）
+                eprintln!("ikari: settings file is not a regular file; using defaults");
+            }
+            None
+        }
+    }
 }
 
 fn parse_file(path: &Path) -> super::SettingsValidation {
@@ -353,6 +365,17 @@ mod tests {
         let error = create_temp_file(&dir.file(), || 1).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(&other).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_does_not_read_a_linked_settings_file() {
+        let dir = TempDir::new("linked");
+        let other = dir.0.join("other");
+        fs::write(&other, "paging.size\t5\n").unwrap();
+        std::os::unix::fs::symlink(&other, dir.file()).unwrap();
+        let (store, _) = SettingsStore::open(dir.file());
+        assert_eq!(*store.snapshot(), default_snapshot());
     }
 
     #[cfg(unix)]

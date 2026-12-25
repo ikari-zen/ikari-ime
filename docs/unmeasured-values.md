@@ -19,6 +19,7 @@
 | `shell-core/src/bridge/relay_gate.rs`、`macos/Sources/IkariIME/BridgeServer.swift` | 設定アプリとの中継の同時数と大きさの上限、相手が止まったときに送る側を待たせる上限 | 暫定（Swift で掃引なしで決めた値を写した） |
 | `shell-core/src/timeouts.rs` | 住所の問い合わせの待ちの上限 | 暫定。実測が要る（ADR 0032 §9.1） |
 | `shell-core/src/machine/mod.rs` | 合成の最初の何打鍵目まで左文脈を読み直すか | 暫定（#1） |
+| `textfile/src/lib.rs` | `romaji.tsv` を読む量の上限（`MAX_ROMAJI_FILE_BYTES`） | 暫定・未計測（`settings.tsv` の上限と同じ値を仮置き） |
 | `shell-core/src/settings/lm_notice.rs`、`shell-core/src/settings/values.rs`、`engine/src/settings.rs`（範囲） | LM の読み込み中の案内の秒数、`lm_deadline_ms` と `convert_wait_ms` の範囲 | 暫定（ADR 0089 §1.5 など） |
 | `windows/tip/src/transport.rs` | エンジンにつなぎ直す間隔の初めと上限 | 暫定。W2 の実機で見直す |
 | `macos/Sources/IkariSettings/View/ContentView.swift`、`macos/Sources/IkariEngineService/main.swift` | 設定画面のサイドバーと窓の幅、エンジンの XPC の締め切り | 暫定（実測していない。#61） |

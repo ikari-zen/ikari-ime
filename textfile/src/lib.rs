@@ -5,7 +5,7 @@
 //! - 読むときは LF でも CRLF でも、BOM つきでも読める。BOM は [`strip_bom`] / [`read_to_string`] で外す。
 //!   行に分けるときは `str::lines`（CRLF を扱える）を使う。
 //!
-//! 依存は標準ライブラリだけ。`core`、`shell-core`、`engine`、`dict-builder`、`xtask` のどれからも使える。
+//! 依存は標準ライブラリだけ（Unix では、開き方のフラグのために `libc`）。`core`、`shell-core`、`engine`、`dict-builder`、`xtask` のどれからも使える。
 
 use std::io;
 use std::path::Path;
@@ -32,6 +32,8 @@ pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
 
 /// 設定ファイル（`settings.tsv`）を読む量の上限（バイト）。仮置き（計測なし。ふつうは数百バイト）。
 pub const MAX_SETTINGS_FILE_BYTES: u64 = 1024 * 1024;
+/// ローマ字表（`romaji.tsv`）を読む量の上限（バイト）。仮置き（計測なし）。
+pub const MAX_ROMAJI_FILE_BYTES: u64 = 1024 * 1024;
 /// 絵文字の表（`emoji.tsv`）を読む量の上限（バイト）。仮置き（計測なし）。
 pub const MAX_TABLE_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -69,20 +71,73 @@ pub fn read_to_string_limited(path: impl AsRef<Path>, max_bytes: u64) -> io::Res
     Ok(text)
 }
 
-/// `read_to_string_limited` と同じだが、シンボリックリンクは辿らず断る（`InvalidInput`）。
-/// 暫定。本実装は #wave1-1S（今は開く前の `symlink_metadata` で種類を見るだけで、確認と開くの間の差し替えは防げない）。
+/// `read_to_string_limited` と同じ上限・BOM の扱いだが、リンクは辿らず断る（`InvalidInput`）。
+/// 種類の確認と開くを分けない: Unix では `O_NOFOLLOW | O_NONBLOCK` で開き（FIFO などで待たされない）、
+/// 開いたあとのハンドルで通常のファイルかを見直す。Windows ではリパースポイントを辿らない開き方にし、
+/// 開く前の `symlink_metadata` と、開いたあとのハンドルの両方で見る。
 pub fn read_to_string_limited_no_follow(
     path: impl AsRef<Path>,
     max_bytes: u64,
 ) -> io::Result<String> {
+    use std::io::Read;
+
     let path = path.as_ref();
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    let too_large = || io::Error::new(io::ErrorKind::FileTooLarge, "file exceeds the read limit");
+    // 開く前の確認は早く断るためだけ。決めるのは開いたあとの確認
     if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "symbolic link is not followed",
         ));
     }
-    read_to_string_limited(path, max_bytes)
+    let file = open_no_follow(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(not_regular());
+    }
+    if metadata.len() > max_bytes {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(too_large());
+    }
+    let mut text = String::from_utf8(bytes)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.utf8_error()))?;
+    if text.starts_with(BOM) {
+        text.drain(..BOM.len_utf8());
+    }
+    Ok(text)
+}
+
+#[cfg(unix)]
+fn open_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+/// `FILE_FLAG_OPEN_REPARSE_POINT`（リパースポイントを辿らず、そのものを開く）
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+#[cfg(windows)]
+fn open_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 /// 文字列に CRLF（`\r\n`）が 1 つでもあるか。書き戻しの改行を元のファイルに合わせる判定に使う。
@@ -260,6 +315,25 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         // リンクを辿る既存の関数の意味は変えない
         assert_eq!(read_to_string_limited(&link, 16).unwrap(), "abcd");
+        // 上限と、通常のファイル以外
+        let big = read_to_string_limited_no_follow(&real, 3).unwrap_err();
+        assert_eq!(big.kind(), io::ErrorKind::FileTooLarge);
+        let dir_err = read_to_string_limited_no_follow(&dir, 16).unwrap_err();
+        assert_eq!(dir_err.kind(), io::ErrorKind::InvalidInput);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_follow_read_does_not_block_on_fifo() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = scratch("fifo");
+        let fifo = dir.join("pipe.tsv");
+        let c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let err = read_to_string_limited_no_follow(&fifo, 16).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
