@@ -109,6 +109,16 @@ fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// テストの締め切りと回数（全部の形の読み込みだけは製品の既定値）
+fn test_limits() -> HostLimits {
+    HostLimits {
+        ready_deadline: ikari_testtime::ms(READY_DEADLINE_MS),
+        request_deadline: ikari_testtime::ms(REQUEST_DEADLINE_MS),
+        max_failures: MAX_FAILURES,
+        ..HostLimits::default()
+    }
+}
+
 struct Harness {
     _dir: tempfile::TempDir,
     script: PathBuf,
@@ -141,7 +151,7 @@ impl Harness {
             base,
             cage,
             missing,
-            HostLimits::default().full_load_deadline,
+            test_limits(),
             false,
         )
     }
@@ -154,7 +164,26 @@ impl Harness {
             LmRankerConfig::default(),
             HostCage::Standard,
             false,
-            full_load,
+            HostLimits {
+                full_load_deadline: full_load,
+                ..test_limits()
+            },
+            false,
+        )
+    }
+
+    /// 採点 1 回の締め切りを `request_deadline` にする
+    fn request_deadline(script: &str, request_deadline: Duration) -> Harness {
+        Harness::build(
+            script,
+            ComputeUnits::Gpu,
+            LmRankerConfig::default(),
+            HostCage::Standard,
+            false,
+            HostLimits {
+                request_deadline,
+                ..test_limits()
+            },
             false,
         )
     }
@@ -176,7 +205,7 @@ impl Harness {
             },
             HostCage::Standard,
             false,
-            HostLimits::default().full_load_deadline,
+            test_limits(),
             true,
         )
     }
@@ -187,7 +216,7 @@ impl Harness {
         base: LmRankerConfig,
         cage: HostCage,
         missing: bool,
-        full_load_deadline: Duration,
+        limits: HostLimits,
         preset: bool,
     ) -> Harness {
         warm_up_exe();
@@ -217,12 +246,7 @@ impl Harness {
             program,
             model,
             compute,
-            limits: HostLimits {
-                ready_deadline: ikari_testtime::ms(READY_DEADLINE_MS),
-                full_load_deadline,
-                request_deadline: ikari_testtime::ms(REQUEST_DEADLINE_MS),
-                max_failures: MAX_FAILURES,
-            },
+            limits,
             cage,
             launcher: HostLauncher::Direct,
         });
@@ -709,38 +733,6 @@ fn a_cancelled_request_is_not_a_failure_and_its_late_reply_is_dropped() {
     }
 }
 
-/// 返事をしない子に取り消しばかりが続いても、たまった数で子を回収し、次の要求で新しい子が起動する
-#[test]
-fn a_silent_child_with_only_cancelled_requests_is_replaced() {
-    // 取り消した要求の数の上限（`MAX_ABANDONED`）より多く
-    const CANCELLED_REQUESTS: usize = 70;
-    // 要求を送ってから取り消すまで（ms）。送り終えるのに足りる長さ
-    const CANCEL_AFTER_MS: u64 = 15;
-    let h = Harness::new("hang_after=0\n");
-    for _ in 0..CANCELLED_REQUESTS {
-        if h.health.consecutive_failures() > 0 {
-            break;
-        }
-        let token = CancelToken::new();
-        thread::scope(|s| {
-            let ranker = &h.ranker;
-            let t = token.clone();
-            let req = s.spawn(move || {
-                let _scope = cancel::scope(t);
-                rank_once(ranker, "よみ")
-            });
-            thread::sleep(ikari_testtime::ms(CANCEL_AFTER_MS));
-            token.cancel();
-            assert_eq!(req.join().unwrap(), BAD);
-        });
-    }
-    assert!(wait_until(|| h.health.consecutive_failures() == 1));
-    assert_eq!(h.health.child_id(), None);
-    h.set_script(HEALTHY);
-    assert!(wait_until(|| h.first() == GOOD));
-    assert_eq!(h.health.spawns(), 2);
-}
-
 /// 1 回頼み、`after` だけ待ってから取り消す（辞書の順位で戻る）
 fn rank_then_cancel(ranker: &LmRanker, after: Duration) {
     let token = CancelToken::new();
@@ -754,6 +746,40 @@ fn rank_then_cancel(ranker: &LmRanker, after: Duration) {
         token.cancel();
         assert_eq!(req.join().unwrap(), BAD);
     });
+}
+
+/// 返事をしない子に取り消しばかりが続いたら、待ちの合計が締め切りに届かなくても、たまった数で子を回収し、次の要求で
+/// 新しい子が起動する（数の境目は `scorer.rs` の単体テストが見る）
+#[test]
+fn a_silent_child_with_only_cancelled_requests_is_replaced() {
+    // 数の上限（`MAX_ABANDONED`）より十分多く（送る前に取り消された要求は、たまった数に入らない）
+    const CANCELLED_REQUESTS: usize = 200;
+    // 要求を送ってから取り消すまで（ms）。送り終えるのに足りる長さ
+    const CANCEL_AFTER_MS: u64 = 15;
+    // 上の回数の待ちの合計より桁で長い（待ちの合計では回収されない）
+    const LONG_REQUEST_DEADLINE: Duration = Duration::from_secs(60);
+    let h = Harness::request_deadline(
+        "hang_after=0\n",
+        ikari_testtime::scaled(LONG_REQUEST_DEADLINE),
+    );
+    let started = Instant::now();
+    for _ in 0..CANCELLED_REQUESTS {
+        if h.health.consecutive_failures() > 0 {
+            break;
+        }
+        rank_then_cancel(&h.ranker, ikari_testtime::ms(CANCEL_AFTER_MS));
+    }
+    assert!(wait_until(|| h.health.consecutive_failures() == 1));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < ikari_testtime::scaled(LONG_REQUEST_DEADLINE),
+        "{}",
+        ikari_testtime::report(elapsed, "less than the request deadline")
+    );
+    assert_eq!(h.health.child_id(), None);
+    h.set_script(HEALTHY);
+    assert!(wait_until(|| h.first() == GOOD));
+    assert_eq!(h.health.spawns(), 2);
 }
 
 /// 返事をしない子は、取り消した要求の数が上限に届かなくても、待った時間の合計が要求の締め切りを越えたら回収する
@@ -789,8 +815,6 @@ fn an_answering_child_survives_many_cancelled_requests() {
     for _ in 0..CANCELLED_REQUESTS {
         rank_then_cancel(&h.ranker, ikari_testtime::ms(CANCEL_AFTER_MS));
     }
-    // 要求の無い間は、待ちに数えない
-    thread::sleep(ikari_testtime::ms(REQUEST_DEADLINE_MS));
     assert_eq!(h.first(), GOOD);
     assert_eq!(h.child(), child);
     assert_eq!(h.health.consecutive_failures(), 0);
@@ -1085,7 +1109,10 @@ fn the_full_load_outcome_of_a_preset_child_is_recorded() {
             LmRankerConfig::default(),
             HostCage::Standard,
             false,
-            deadline,
+            HostLimits {
+                full_load_deadline: deadline,
+                ..test_limits()
+            },
             true,
         )
     };

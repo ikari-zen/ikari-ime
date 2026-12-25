@@ -600,7 +600,8 @@ impl Live {
             });
         // 送り口は数の上限を持たない（#296）。上限 1 だと、取り消しの `Cancel` を書き込みのスレッドが取り出す前に
         // 次の `Score` を送ると満杯で失敗し、生きている子を「書けない」として kill していた。要求は 1 件ずつなので、
-        // 詰まった子（返事が来ない）は、取り消されない要求の締め切りで気づき、子を回収する（枠はそこで捨てる）
+        // 詰まった子（返事が来ない）は、要求の締め切り（取り消した要求の待ちも合わせて見る）か、返事のない取り消しの数の
+        // 上限で気づき、子を回収する（枠はそこで捨てる）
         let (to_child, frames) = mpsc::channel::<Vec<u8>>();
         let writer = thread::Builder::new()
             .name(WRITER_THREAD_NAME.to_owned())
@@ -1327,6 +1328,116 @@ mod tests {
         ));
         assert_eq!(s.health.consecutive_failures(), 1);
         assert!(s.abandoned.is_empty());
+    }
+
+    /// 返事をテストが決める採点役。子の代わりに、何もしないプロセスを置く
+    #[cfg(unix)]
+    struct Scripted {
+        scorer: HostScorer,
+        frames: Receiver<Vec<u8>>,
+        replies: SyncSender<Incoming>,
+    }
+
+    #[cfg(unix)]
+    impl Scripted {
+        fn new(request_deadline: Duration) -> Scripted {
+            let args = [OsString::from("600")];
+            let (proc, _, _) =
+                os::spawn(std::path::Path::new("/bin/sleep"), &args, Cage::Standard).unwrap();
+            let (to_child, frames) = mpsc::channel();
+            let (replies, from_child) = mpsc::sync_channel(REPLY_QUEUE_BOUND);
+            let live = Live {
+                proc,
+                to_child,
+                from_child,
+                wake: replies.clone(),
+            };
+            let mut scorer = idle_scorer(None);
+            scorer.live = Some(live);
+            scorer.request_deadline = request_deadline;
+            Scripted {
+                scorer,
+                frames,
+                replies,
+            }
+        }
+
+        /// 1 回頼み、枠が送られてから少し待って取り消す。返すのは、呼び出しにかかった時間（`silent` の増える量の上限）
+        fn request_then_cancel(&mut self) -> Duration {
+            const CANCEL_AFTER_MS: u64 = 20;
+            while self.frames.try_recv().is_ok() {}
+            let token = CancelToken::new();
+            let started = Instant::now();
+            thread::scope(|s| {
+                let (frames, canceller) = (&mut self.frames, token.clone());
+                s.spawn(move || {
+                    let sent = frames.recv_timeout(ikari_testtime::scaled(Duration::from_secs(5)));
+                    thread::sleep(ikari_testtime::ms(CANCEL_AFTER_MS));
+                    canceller.cancel();
+                    sent.expect("the request is sent");
+                });
+                let got = self.scorer.nll("p", &["良".to_owned()], &token);
+                assert_eq!(got, Err(LmError::Cancelled));
+            });
+            started.elapsed()
+        }
+    }
+
+    /// 返事のない待ちは足していき、要求の無い間は数えず、前の要求の返事が届いたら数え直す
+    #[cfg(unix)]
+    #[test]
+    fn silent_time_adds_up_only_while_waiting_and_restarts_on_a_reply() {
+        let mut s = Scripted::new(ikari_testtime::scaled(Duration::from_secs(60)));
+        let first_call = s.request_then_cancel();
+        let first = s.scorer.silent;
+        assert!(first > Duration::ZERO && first <= first_call, "{first:?}");
+
+        // 要求の無い間
+        thread::sleep(ikari_testtime::ms(200));
+        let second_call = s.request_then_cancel();
+        let second = s.scorer.silent;
+        assert!(second > first, "{first:?} {second:?}");
+        assert!(
+            second <= first + second_call,
+            "{first:?} {second:?} {second_call:?}"
+        );
+
+        // 1 つめの要求の返事が遅れて届いた
+        let late = Reply::Scores {
+            id: 1,
+            nll: vec![0.0],
+        };
+        s.replies.send(Incoming::Reply(late)).unwrap();
+        let third_call = s.request_then_cancel();
+        assert!(s.scorer.silent <= third_call, "{:?}", s.scorer.silent);
+        assert_eq!(s.scorer.abandoned, HashSet::from([2, 3]));
+        assert_eq!(s.scorer.health.consecutive_failures(), 0);
+    }
+
+    /// 待ちの合計が締め切りに達していたら、次の要求はすぐ失敗にして子を回収する。返事が届いていれば、それを先に読む
+    #[cfg(unix)]
+    #[test]
+    fn a_used_up_silent_time_fails_the_next_request_unless_a_reply_has_arrived() {
+        let deadline = ikari_testtime::scaled(Duration::from_secs(60));
+        let request = |s: &mut Scripted| {
+            s.scorer.next_id = 1;
+            s.scorer.abandoned.insert(1);
+            s.scorer.silent = deadline;
+            s.scorer.nll("p", &["良".to_owned()], &CancelToken::new())
+        };
+        let mut answered = Scripted::new(deadline);
+        for id in [1, 2] {
+            let reply = Reply::Scores { id, nll: vec![0.0] };
+            answered.replies.send(Incoming::Reply(reply)).unwrap();
+        }
+        assert_eq!(request(&mut answered), Ok(vec![0.0]));
+        assert!(answered.scorer.alive());
+        assert_eq!(answered.scorer.silent, Duration::ZERO);
+
+        let mut quiet = Scripted::new(deadline);
+        assert!(matches!(request(&mut quiet), Err(LmError::Inference(_))));
+        assert!(!quiet.scorer.alive());
+        assert_eq!(quiet.scorer.health.consecutive_failures(), 1);
     }
 
     /// 空の読み・表記は送らず、子の失敗にも数えない
