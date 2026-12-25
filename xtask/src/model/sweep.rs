@@ -716,6 +716,23 @@ struct Conditions<'a> {
     probes: Option<&'a [Probe]>,
 }
 
+/// manifest に書くパスの形。絶対パス（ユーザーのホームを含みうる）は書かない:
+/// ホームの下なら `~/` からの相対、そうでなければ最後の名前だけ（`<dir>/名前`）
+fn manifest_path_text(path: &Path) -> String {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    manifest_path_text_with_home(path, home.as_deref().map(Path::new))
+}
+
+fn manifest_path_text_with_home(path: &Path, home: Option<&Path>) -> String {
+    if let Some(rest) = home.and_then(|h| path.strip_prefix(h).ok()) {
+        return format!("~/{}", rest.display());
+    }
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    format!("<dir>/{name}")
+}
+
 fn build_manifest(c: &Conditions<'_>) -> Result<Manifest, XtaskError> {
     let mut m = Manifest::new();
     let io = |what: &str, path: &Path, e: std::io::Error| {
@@ -723,13 +740,13 @@ fn build_manifest(c: &Conditions<'_>) -> Result<Manifest, XtaskError> {
     };
     m.insert(
         format!("{INFO_PREFIX}model_dir"),
-        c.model_dir.display().to_string(),
+        manifest_path_text(c.model_dir),
     );
     m.insert(
         "model_sha256".into(),
         hash_tree(c.model_dir).map_err(|e| io("モデル", c.model_dir, e))?,
     );
-    m.insert(format!("{INFO_PREFIX}dict"), c.dict.display().to_string());
+    m.insert(format!("{INFO_PREFIX}dict"), manifest_path_text(c.dict));
     let build_info = c.dict.join("BUILD_INFO");
     m.insert(
         "dict_build_info_sha256".into(),
@@ -1655,6 +1672,22 @@ mod tests {
         let conflicts = manifest_conflicts(&old, &changed);
         assert_eq!(conflicts.len(), 2);
         assert!(conflicts[0].contains("model_sha256"));
+    }
+
+    #[test]
+    fn manifest_paths_never_carry_an_absolute_path() {
+        let home = Path::new("/home/someone");
+        assert_eq!(
+            manifest_path_text_with_home(Path::new("/home/someone/m/zenz"), Some(home)),
+            "~/m/zenz"
+        );
+        let outside = manifest_path_text_with_home(Path::new("/data/m/zenz"), Some(home));
+        assert_eq!(outside, "<dir>/zenz");
+        assert!(!outside.contains("/data"));
+        assert_eq!(
+            manifest_path_text_with_home(Path::new("/x/y"), None),
+            "<dir>/y"
+        );
     }
 
     #[test]
