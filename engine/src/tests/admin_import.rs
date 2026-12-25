@@ -628,7 +628,7 @@ fn an_import_waits_for_a_save_in_progress_and_is_not_overwritten() {
 }
 
 /// リセットがバックアップのあとに差し替わった Stack の学習を、古い学習で上書きしない（#798）。
-/// 管理の要求は直列だが、Stack の差し替えは管理の外（見回りの読み直しなど）でも起きる。
+/// 今の製品では起きない（管理の要求は直列）。将来、別の store への差し替えが増えたときの予防。
 /// `save_io` を取ってから Stack を取り直さないと、古い Stack の学習を保存して、取り込んだ行が消える
 #[test]
 fn a_reset_does_not_overwrite_a_stack_swapped_after_its_backup() {
@@ -700,7 +700,14 @@ fn a_failed_reload_after_an_import_does_not_let_the_old_memory_overwrite_the_fil
     // 次の確認が、ディスクから開き直す。そのあとの確定は取り込んだ学習の上に載る
     lock_mutex(a.e().inner.watch.as_ref().unwrap()).last_check =
         Instant::now() - DATA_CHECK_INTERVAL * 2;
-    a.e().inner.refresh_data();
+    // 見回りのスレッドと重なって確認が飛ぶことがあるので、外れるまで上限つきで待つ
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lock_mutex(&a.e().inner.save).stale && Instant::now() < deadline {
+        lock_mutex(a.e().inner.watch.as_ref().unwrap()).last_check =
+            Instant::now() - DATA_CHECK_INTERVAL * 2;
+        a.e().inner.refresh_data();
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(!lock_mutex(&a.e().inner.save).stale);
     commit_first(a.e(), 1, "ひんし");
     a.e().inner.save_now();

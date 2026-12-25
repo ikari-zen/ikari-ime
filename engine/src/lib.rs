@@ -780,7 +780,7 @@ struct Inner {
     /// テストだけ: インポートのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。保存との重なりを作る（#783）
     #[cfg(test)]
     after_import_backup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// テストだけ: リセットのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。インポートとの重なりを作る（#798）
+    /// テストだけ: リセットのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。Stack の差し替えを作る（#798）
     #[cfg(test)]
     after_reset_backup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// テストだけ: 次の Stack の組み立て直しを 1 回失敗させる（#799）

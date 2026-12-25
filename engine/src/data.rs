@@ -35,6 +35,8 @@ pub(crate) struct DataWatch {
     /// `postal.tsv`。変わったら Stack を組み立て直す（表は Rewriter が持つ）
     postal_path: PathBuf,
     postal_known: Stamp,
+    /// 表の変化を見つけたが、組み立て直しに失敗して反映できていない。次の確認で、もう一度変わったものとして扱う
+    postal_pending: bool,
     pub(crate) last_check: Instant,
 }
 
@@ -52,6 +54,7 @@ impl DataWatch {
             emoji_path,
             postal_known: stamp(&postal_path),
             postal_path,
+            postal_pending: false,
             last_check: Instant::now(),
         }
     }
@@ -73,8 +76,9 @@ impl DataWatch {
     /// 郵便番号の表が前回と違えば true（確認した値を覚える）。
     pub(crate) fn postal_changed(&mut self) -> bool {
         let now = stamp(&self.postal_path);
-        let changed = now != self.postal_known;
+        let changed = now != self.postal_known || self.postal_pending;
         self.postal_known = now;
+        self.postal_pending = false;
         changed
     }
 
@@ -177,7 +181,9 @@ impl Inner {
             return;
         }
         if stale {
-            self.reopen_stale_learning(rebuild);
+            if !self.reopen_stale_learning(rebuild, postal_changed) && postal_changed {
+                watch.postal_pending = true;
+            }
             return;
         }
         let mut reuse = Reuse::from_stack(&self.stack());
@@ -185,21 +191,35 @@ impl Inner {
             // 表のファイルが変わったときだけ読み直す（読み込みは数十 ms かかるので、ほかの理由の組み立て直しでは使い回す）
             reuse.postal = None;
         }
-        let _ = self.rebuild_stack(rebuild, &reuse);
+        if !self.rebuild_stack(rebuild, &reuse) && postal_changed {
+            watch.postal_pending = true;
+        }
     }
 
     /// 読み直しに失敗して食い違った学習（`SaveState::stale`）を、ディスクから開き直す。
     /// 古いストアを使い回すと食い違ったままなので `without_learning`。成功したら印を外し、古い分の dirty は捨てる。
     /// 錠の順は `save_io` → `save`（`watch` はその前）。`save_io` を持つので、`save_now` が古い Stack を握ったまま
-    /// 印の解除のあとに書くことはない（#799）
-    fn reopen_stale_learning(&self, rebuild: &StackBuilder) {
+    /// 印の解除のあとに書くことはない（#799）。
+    /// 開き直しで捨てるのは、読み直し失敗から開き直しまでの確定分。バックアップにも残らない（インポートで古いメモリを捨てるのと厳密には同じではない）
+    pub(crate) fn reopen_stale_learning(
+        &self,
+        rebuild: &StackBuilder,
+        postal_changed: bool,
+    ) -> bool {
         let _io = lock_mutex(&self.save_io);
-        let reuse = Reuse::without_learning(&self.stack());
+        let mut reuse = Reuse::without_learning(&self.stack());
+        if postal_changed {
+            // 郵便番号の表のファイルが変わっていたら読み直す（確認済みにした分を、失敗しても落とさない）
+            reuse.postal = None;
+        }
         if self.rebuild_stack(rebuild, &reuse) {
             let mut state = lock_mutex(&self.save);
             state.stale = false;
             state.dirty = false;
             state.last_save = Instant::now();
+            true
+        } else {
+            false
         }
     }
 
