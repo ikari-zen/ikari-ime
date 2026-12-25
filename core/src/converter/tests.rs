@@ -1215,6 +1215,59 @@ fn kanji_with_small_kana_is_shown_only_when_reading_has_it() {
     assert!(surfaces("わりぃ").contains(&"悪ぃ".to_owned()));
 }
 
+#[test]
+fn kana_only_surface_with_small_kana_is_shown_only_when_reading_has_it() {
+    // 目的: かなだけの表記でも、読みにない小書き母音かなを足す候補（ねェ・わァ・なァ）は出さない（#795）
+    let g = grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    d.add("ね", "ね", ID_NOUN, ID_NOUN, 1000, 0);
+    d.add("ね", "ねェ", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("ねえ", "ねェ", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("らんうえい", "ランウェイ", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("らんうえい", "ランウエイ", ID_NOUN, ID_NOUN, 900, 0);
+    let c = builder_for(g, d).build().unwrap();
+    let surfaces = |reading: &str| {
+        let mut conv = c.convert(reading, &Context::new());
+        let mut i = 0;
+        while conv.page(i).is_some() {
+            i += 1;
+        }
+        conv.generated()
+            .iter()
+            .map(|c| c.surface.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(!surfaces("ね").contains(&"ねェ".to_owned()));
+    assert!(!surfaces("ねえ").contains(&"ねェ".to_owned()));
+    // 外来音の組（ウェ）は、読みの表記ゆれ（ウエ）でも出す
+    assert!(surfaces("らんうえい").contains(&"ランウェイ".to_owned()));
+}
+
+#[test]
+fn adds_uninput_small_kana_predicate() {
+    use super::conversion::adds_uninput_small_kana as f;
+    // 追加する（かなだけ）
+    assert!(f("ねェ", "ね"));
+    assert!(f("わァ", "わ"));
+    assert!(f("なァ", "な"));
+    assert!(f("ひでェ", "ひでえ"));
+    assert!(f("りりィ", "りりー"));
+    // 追加する（漢字つき。従来どおり）
+    assert!(f("目ぇ", "め"));
+    // 読みにある
+    assert!(!f("ねェ", "ねぇ"));
+    assert!(!f("ねェ", "ネェ"));
+    assert!(!f("悪ぃ", "わりぃ"));
+    // 外来音の組
+    assert!(!f("ランウェイ", "らんうえい"));
+    assert!(!f("ヴェルっち", "べるっち"));
+    assert!(!f("エドワジェラ", "えどわじえら"));
+    assert!(!f("ファイル", "ふあいる"));
+    // 小書きを含まない
+    assert!(!f("ね", "ね"));
+    assert!(!f("寝", "ね"));
+}
+
 /// K1（ADR 0037）の統合: 未知語のカタカナだけに上限が掛かる。ひらがなと、辞書に同じ表記の 1 語があるカタカナは動かない。
 #[test]
 fn k1_caps_only_unknown_katakana() {

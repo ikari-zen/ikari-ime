@@ -19,14 +19,24 @@ use crate::ranker::english_first;
 use crate::ranker::{RankInput, Ranker};
 use crate::rewriter::{Clock, RewriteInput, RewritePosition, Rewriter};
 
-/// 小書きの母音かな（ぁぃぅぇぉ）と、そのカタカナ。辞書の「目ぇ」（読み メ）のような表記を見分けるのに使う
-const SMALL_VOWEL_KANA: [(char, char); 5] = [
-    ('ぁ', 'ァ'),
-    ('ぃ', 'ィ'),
-    ('ぅ', 'ゥ'),
-    ('ぇ', 'ェ'),
-    ('ぉ', 'ォ'),
+/// 小書きの母音かな（ぁぃぅぇぉ）と、その直前に来てよい外来音の組の頭（ひらがなで持つ。カタカナは正規化して比べる）。
+/// 「ウェ」「ヴェ」「ジェ」「ファ」「ティ」のような外来音の組は、辞書の読みの書き方（ウエ、ベ）がゆれても、表記の小書きは足したものではない。
+/// 組に当たらない小書き（ね**ェ**、わ**ァ**、りり**ィ**）は、読みにあれば入力、なければ足した文字。
+const SMALL_VOWEL_KANA: [(char, &str); 5] = [
+    ('ぁ', "うゔくぐつふ"),
+    ('ぃ', "うゔくぐつふてでずす"),
+    ('ぅ', "ゔとど"),
+    ('ぇ', "いうゔくぐつふしじちぢ"),
+    ('ぉ', "うゔくぐつふ"),
 ];
+
+/// 小書き母音かなのカタカナ形からひらがなへ
+fn to_hiragana(c: char) -> char {
+    match c {
+        'ァ'..='ヶ' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
+        _ => c,
+    }
+}
 
 /// 語の予約枠の「合成」とみなす最小のセグメント数（ADR 0048 §3-1）
 const MIN_COMPOSITE_SEGMENTS: usize = 2;
@@ -50,14 +60,26 @@ fn is_han(c: char) -> bool {
     matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '々' | '〆')
 }
 
-/// 漢字を含む表記が、読み（lattice の部分文字列。ひらがなに正規化済み）にない小書き母音かなを足しているか。
-/// 「め」に対する「目ぇ」。入力していない文字を足す候補は出さない（ADR 0027、#217）。
+/// 表記が、読み（lattice の部分文字列。ひらがなに正規化済み）にない小書き母音かなを足しているか。
+/// 「め」に対する「目ぇ」、「ね」に対する「ねェ」。入力していない文字を足す候補は出さない（ADR 0027、#217、#795）。
 /// 読みに小書き仮名があれば（「わりぃ」→「悪ぃ」）対象外。「めぇ」は「目」+「ぇ」の経路で出る。
+/// 漢字を含まない表記では、外来音の組（ウェ、ヴェ、ジェ、ファ など。`SMALL_VOWEL_KANA`）の小書きは足したものとみなさない。
 pub(super) fn adds_uninput_small_kana(surface: &str, reading: &str) -> bool {
-    surface.chars().any(is_han)
-        && SMALL_VOWEL_KANA.iter().any(|&(hira, kata)| {
-            surface.contains([hira, kata]) && !reading.contains(hira) && !reading.contains(kata)
-        })
+    let has_han = surface.chars().any(is_han);
+    let mut prev: Option<char> = None;
+    for c in surface.chars() {
+        let hira = to_hiragana(c);
+        let entry = SMALL_VOWEL_KANA.iter().find(|&&(small, _)| small == hira);
+        if let Some(&(small, heads)) = entry {
+            let in_reading = reading.chars().any(|r| to_hiragana(r) == small);
+            let forms_loan_sound = !has_han && prev.is_some_and(|p| heads.contains(to_hiragana(p)));
+            if !in_reading && !forms_loan_sound {
+                return true;
+            }
+        }
+        prev = Some(c);
+    }
+    false
 }
 
 /// Arc の複製を持つ所有型（'static かつ Send）。
