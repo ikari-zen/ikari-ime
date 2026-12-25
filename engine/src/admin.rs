@@ -420,10 +420,9 @@ impl Inner {
             Ok(pb::LearningLayer::All) => LayerSel::All,
             _ => return Err(Fail::bad("learning layer required")),
         };
-        let stack = self.stack();
-        let Some(store) = &stack.learning else {
+        if self.stack().learning.is_none() {
             return Ok(self.learning_status(dir, None));
-        };
+        }
         let backup = self
             .write_backup(dir, BackupKind::Reset)
             .map_err(|_| BACKUP_FAILED)?;
@@ -436,6 +435,11 @@ impl Inner {
             // ロックの順は `save_now` と同じ `save_io` → `save`（逆にするとデッドロックする）。
             // `save_io` を持たないと、保存中の別の `save_now` と `store.save()` が同時に走り、古い書き込みが後から勝つ
             let _io = lock_mutex(&self.save_io);
+            // Stack は `save_io` を取ってから取る（待っている間に差し替わった古い学習を消して書かない。#798）
+            let stack = self.stack();
+            let Some(store) = &stack.learning else {
+                return Ok(self.learning_status(dir, backup.as_deref()));
+            };
             let mut save = lock_mutex(&self.save);
             store.reset(layer);
             match store.save() {
@@ -450,6 +454,10 @@ impl Inner {
         // リセット前の学習で並べた先行計算は使わない
         self.discard_prefetched();
         if layer == LayerSel::All {
+            let stack = self.stack();
+            let Some(store) = &stack.learning else {
+                return Ok(self.learning_status(dir, backup.as_deref()));
+            };
             store
                 .remove_quarantined()
                 .map_err(|_| QUARANTINE_NOT_REMOVED)?;
