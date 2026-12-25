@@ -29,6 +29,7 @@
 | `lm/src/host/scorer.rs` | LM の子の起動と採点 1 回の締め切り、失敗で諦める回数、全部読む締め切り | 仮置き（ADR 0060 Q4 の (3)） |
 | `engine/src/settings.rs` | GPU に載せているときのアイドル解放までの時間 | 計測なしの暫定値。ユーザー了承済み（2026-11-14。ADR 0059） |
 | `core/src/dict/system.rs`、`core/src/postal.rs`、`core/src/user/util.rs` | 索引のキー数の上限、郵便番号の表を読む量の上限、学習・ユーザー辞書などの TSV を読む量の上限 | 仮置き（余裕をもたせた値）。郵便番号の性能も未計測（`core/src/postal.rs` の冒頭） |
+| `core/src/user/learning.rs` | 学習を保存する大きさの上限（バイト）、上限を超えたときに刈る余裕、インポートで受け取る 1 行の長さの上限、残す退避ファイル（`.bad`）の数 | 暫定・未計測。大きさの上限と余裕は [learning-retention-20261225.md](../eval/reports/learning-retention-20261225.md) の続き（長い左文脈の流れ、行の大きさの分布、余裕を並べる）で掃引して決める。1 行の長さは今の版が書ける行を断らない値、`.bad` の数は最大のディスクの量を示してユーザーに確認する（#761） |
 | `resource/src/app_version.rs`、`resource/src/manifest.rs`、`resource/src/model_list.rs` | 版の各数字の桁の上限、束の記録を読む量の上限、自由指定のモデルの大きさの上限 | 仮置き。モデルの大きさの上限は ADR 0060 §4 の値が未定 |
 | `textfile/src/lib.rs` | 設定ファイルと絵文字の表を読む量の上限 | 仮置き |
 | `windows/engine-host/src/candidate_window.rs` | 候補窓を起動し直すまでの間隔 | 仮置き |
