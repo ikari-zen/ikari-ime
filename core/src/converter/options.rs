@@ -9,6 +9,7 @@ use crate::ranker::config::ScopedKv;
 
 const DEFAULT_PAGE_SIZE: usize = 9;
 const DEFAULT_POOL_SIZE: usize = 30;
+/// 掃引していない（#794。`docs/unmeasured-values.md`）
 const DEFAULT_MAX_ASTAR_POPS: usize = 20_000;
 /// Rewriter の候補を入れる位置の既定（辞書の候補を昇順に並べたときの番号。1 = 辞書の1位の直後）
 const DEFAULT_REWRITER_ANCHOR: usize = 1;
