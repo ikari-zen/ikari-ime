@@ -875,7 +875,14 @@ impl Shell {
             return;
         }
         self.emoji.fetching = true;
-        self.background.spawn(&self.engine, Job::EmojiTable);
+        // 表を持っているときは版を伝え、同じなら全件を送り直させない
+        let known_data_label = if self.emoji.table.is_empty() {
+            String::new()
+        } else {
+            self.emoji.data_label.clone()
+        };
+        self.background
+            .spawn(&self.engine, Job::EmojiTable { known_data_label });
     }
 
     fn refresh_engine_info(&mut self) {
@@ -967,6 +974,7 @@ impl Shell {
                 self.emoji.fetching = false;
                 // 取れなかったときは今の表のまま（変換を止めない）
                 if let Some(reply) = reply
+                    && !reply.unchanged
                     && (reply.data_label != self.emoji.data_label || self.emoji.table.is_empty())
                 {
                     let entries = reply

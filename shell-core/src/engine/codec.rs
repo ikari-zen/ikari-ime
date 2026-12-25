@@ -331,6 +331,7 @@ mod tests {
                 })
                 .collect(),
             data_label: "emoji-data 16.0".into(),
+            unchanged: false,
         }))
     }
 
