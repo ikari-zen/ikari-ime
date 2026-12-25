@@ -141,6 +141,7 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
     public_clone::run(root)?;
     product::crt_static(root)?;
     product::dev_knobs_wiring(root)?;
+    product::dev_knobs_resolved(root)?;
     product::startup_hook_off(root)?;
     product::dev_strings_gated(root)?;
     product::lm_spawn_single(root)?;
