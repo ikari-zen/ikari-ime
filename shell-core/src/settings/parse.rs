@@ -569,7 +569,7 @@ mod tests {
     fn timeout_keys_default_and_parse() {
         let none = parse("").snapshot;
         assert_eq!(none.engine_lm_deadline_ms, 300);
-        assert_eq!(none.engine_convert_wait_ms, 30);
+        assert_eq!(none.engine_convert_wait_ms, 100);
         let parsed = parse("engine.lm_deadline_ms\t800\nengine.convert_wait_ms\t0\n");
         assert_eq!(parsed.snapshot.engine_lm_deadline_ms, 800);
         assert_eq!(parsed.snapshot.engine_convert_wait_ms, 0);
@@ -680,7 +680,7 @@ mod tests {
             "engine.lm=off".into(),
             "engine.idle_unload_secs=300".into(),
             "engine.lm_deadline_ms=300".into(),
-            "engine.convert_wait_ms=30".into(),
+            "engine.convert_wait_ms=100".into(),
             format!("engine.lm_compute={}", default_lm_compute()),
             "emoji.shortcode=off".into(),
             format!(

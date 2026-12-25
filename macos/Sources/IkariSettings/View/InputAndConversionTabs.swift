@@ -285,7 +285,7 @@ struct ConversionTab: View {
                 )
                 .disabled(!model.values.lmEnabled)
                 Text(
-                    "どちらも変えるとエンジンを起こし直します（既定は \(SettingsValues.defaults.lmDeadlineMs) ミリ秒と \(SettingsValues.defaults.convertWaitMs) ミリ秒）。締め切りは \(SettingsValues.lmDeadlineRange.lowerBound)〜\(SettingsValues.lmDeadlineRange.upperBound)、待つ上限は \(SettingsValues.convertWaitRange.lowerBound)〜\(SettingsValues.convertWaitRange.upperBound)（0 は待たない）。"
+                    "どちらも変えるとエンジンを起こし直します（既定は \(SettingsValues.defaults.lmDeadlineMs) ミリ秒と \(SettingsValues.defaults.convertWaitMs) ミリ秒）。締め切りは \(SettingsValues.lmDeadlineRange.lowerBound)〜\(SettingsValues.lmDeadlineRange.upperBound)、待つ上限は \(SettingsValues.convertWaitRange.lowerBound)〜\(SettingsValues.convertWaitRange.upperBound)（0 は待たない）。待つ上限を過ぎたら、LM つきと辞書だけの、先にできた候補を出します。"
                 )
                 .font(.caption).foregroundStyle(.secondary)
             }

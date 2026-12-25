@@ -72,28 +72,6 @@ impl Inner {
         }
     }
 
-    pub(crate) fn lm_stats(&self) -> Option<LmStats> {
-        self.stack().lm.as_ref().map(|lm| lm.stats())
-    }
-
-    /// 前回の統計から、LM の採点が間に合って使われたか（calls が増え、timeouts と採点なしは増えていない）。
-    pub(crate) fn lm_applied_since(&self, before: Option<LmStats>) -> bool {
-        match (before, self.lm_stats()) {
-            (Some(b), Some(a)) => {
-                a.calls > b.calls && a.timeouts == b.timeouts && a.not_scored == b.not_scored
-            }
-            _ => false,
-        }
-    }
-
-    /// 前回の統計から、LM の採点（`rank()`）が呼ばれた回数。LM がなければ 0。
-    pub(crate) fn lm_calls_since(&self, before: Option<LmStats>) -> u64 {
-        match (before, self.lm_stats()) {
-            (Some(b), Some(a)) => a.calls.saturating_sub(b.calls),
-            _ => 0,
-        }
-    }
-
     /// 再変換の読みの逆引き表を作り、辞書のページを読み込んでおく（別スレッド。ADR 0006 §9.3。
     /// どちらも約 100ms。後者がないと、最初の再変換がページフォールトで 1〜8ms かかる）
     pub(crate) fn warm_dictionary(&self) {

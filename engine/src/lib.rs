@@ -26,6 +26,7 @@ pub mod data_location;
 mod diag;
 mod diag_schema;
 mod dispatch;
+mod fallback;
 mod lm;
 mod lm_cage;
 mod lock;
@@ -41,6 +42,7 @@ mod session;
 #[cfg(test)]
 use crate::convert::DEFAULT_CONVERT_WAIT;
 mod settings;
+mod thread_qos;
 mod workers;
 
 use std::collections::HashMap;
@@ -62,8 +64,8 @@ use ikari_proto::v1::{Envelope, ErrorCode, ErrorReply, LmState, envelope};
 use ikari_runmark::RunMark;
 use ikari_stack::lm_cage::{CageSlot, ComputeUnits};
 use ikari_stack::{
-    DictSetReject, LmIsolation, LmOverrides, LmStats, ProfileSel, RankerSet, Reuse, Stack,
-    StackError, StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
+    DictSetReject, LmIsolation, LmOverrides, ProfileSel, RankerSet, Reuse, Stack, StackError,
+    StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
     lm_host_exe_name,
 };
 use prost::Message;
@@ -180,7 +182,7 @@ pub struct EngineParts {
     /// LM を使うはずか（使えなければ `LM_FAILED`、使わない設定なら `LM_DISABLED`）
     pub lm_requested: bool,
     pub lm_budget: LmBudget,
-    /// Space で計算中の先行計算を待つ上限（`engine.convert_wait_ms`。既定は `DEFAULT_CONVERT_WAIT`）
+    /// Space で計算中の先行計算の結果だけを待つ時間（`engine.convert_wait_ms`。既定は `DEFAULT_CONVERT_WAIT`）
     pub convert_wait: Duration,
     pub lock: Option<EngineLock>,
 }
@@ -773,7 +775,7 @@ struct Inner {
     connections: ConnectionIds,
     lm_requested: bool,
     lm_budget: LmBudget,
-    /// Space で計算中の先行計算を待つ上限
+    /// Space で計算中の先行計算の結果だけを待つ時間
     convert_wait: Duration,
     warming: Arc<AtomicBool>,
     log: Arc<EngineLog>,

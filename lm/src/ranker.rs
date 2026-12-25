@@ -569,6 +569,7 @@ impl Ranker for LmRanker {
             if inflight.as_ref() == Some(&key) {
                 if loading {
                     counters.not_scored.fetch_add(1, Ordering::Relaxed);
+                    trace::record_not_scored();
                 } else {
                     counters.timeouts.fetch_add(1, Ordering::Relaxed);
                     trace::record_timeout(Duration::ZERO);
@@ -603,6 +604,7 @@ impl Ranker for LmRanker {
         counters.requests.fetch_add(1, Ordering::Relaxed);
         if loading {
             counters.not_scored.fetch_add(1, Ordering::Relaxed);
+            trace::record_not_scored();
             return;
         }
 
@@ -612,8 +614,9 @@ impl Ranker for LmRanker {
                 trace::record_reply(waiting_since.elapsed(), infer);
                 clear_inflight(&self.shared, &key);
                 // `None` は「採点なし」（子が読み込み中・長すぎ）。辞書の順のまま
-                if let Some(scored) = scored {
-                    self.apply(&scored, cands);
+                match scored {
+                    Some(scored) => self.apply(&scored, cands),
+                    None => trace::record_not_scored(),
                 }
             }
             // 取り消されて、ワーカーが返事の送り口を落とした（ADR 0074 §3）。時間切れには数えない

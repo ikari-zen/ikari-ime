@@ -97,7 +97,7 @@ func makeSettingsModel(_ harness: Harness) async -> SettingsModel {
         defer { harness.close() }
         let model = await makeSettingsModel(harness)
         #expect(model.values.lmDeadlineMs == 300)
-        #expect(model.values.convertWaitMs == 30)
+        #expect(model.values.convertWaitMs == 100)
         await model.setLMDeadlineMs(800)
         await model.setConvertWaitMs(0)
         #expect(model.values.lmDeadlineMs == 800)
