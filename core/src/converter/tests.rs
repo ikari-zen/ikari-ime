@@ -1228,7 +1228,7 @@ fn small_kana_surfaces(c: &Converter, reading: &str) -> Vec<String> {
 #[test]
 fn kana_only_surface_with_small_kana_is_shown_only_when_reading_has_it() {
     // 目的: かなだけの表記でも、読みにない小書き母音かなを足す候補（ねェ・わァ・なァ）は出さない（#795）。
-    // 読みの大きい母音を小書きに置き換えた表記（ねえ → ねェ）も、入力にない文字なので出さない。外来音の組（ウェ、ヴェ）は出す
+    // 読みの大きい母音を小書きに置き換えた表記（ねえ → ねェ）も、外来語（ウェ、ヴェ）も、読みに小書きがなければ出さない
     let g = grammar();
     let mut d = TestDict::new(g.grammar_id());
     d.add("ね", "ね", ID_NOUN, ID_NOUN, 1000, 0);
@@ -1237,7 +1237,9 @@ fn kana_only_surface_with_small_kana_is_shown_only_when_reading_has_it() {
     d.add("な", "なァ", ID_NOUN, ID_NOUN, 500, 0);
     d.add("ねえ", "ねェ", ID_NOUN, ID_NOUN, 500, 0);
     d.add("らんうえい", "ランウェイ", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("らんうぇい", "ランウェイ", ID_NOUN, ID_NOUN, 500, 0);
     d.add("べるっち", "ヴェルっち", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("ゔぇるっち", "ヴェルっち", ID_NOUN, ID_NOUN, 500, 0);
     let c = builder_for(g, d).build().unwrap();
     let has = |reading: &str, surface: &str| {
         small_kana_surfaces(&c, reading).contains(&surface.to_owned())
@@ -1246,8 +1248,10 @@ fn kana_only_surface_with_small_kana_is_shown_only_when_reading_has_it() {
     assert!(!has("わ", "わァ"));
     assert!(!has("な", "なァ"));
     assert!(!has("ねえ", "ねェ"));
-    assert!(has("らんうえい", "ランウェイ"));
-    assert!(has("べるっち", "ヴェルっち"));
+    assert!(!has("らんうえい", "ランウェイ"));
+    assert!(has("らんうぇい", "ランウェイ"));
+    assert!(!has("べるっち", "ヴェルっち"));
+    assert!(has("ゔぇるっち", "ヴェルっち"));
 }
 
 #[test]
@@ -1265,29 +1269,32 @@ fn adds_uninput_small_kana_predicate() {
     assert!(!f("ねェ", "ねぇ"));
     assert!(!f("ねェ", "ネェ"));
     assert!(!f("悪ぃ", "わりぃ"));
-    // 読みの大きい母音の置き換えは外す（入力に忠実。外来語の固有名詞も外れる）
+    // 読みの大きい母音の置き換えは外す（入力に忠実。外来語も例外なし）
     assert!(f("ねェ", "ねえ"));
     assert!(f("ひでェ", "ひでえ"));
     assert!(f("ひろじぃ", "ひろじい"));
     assert!(f("プェルト・リコ", "ぷえるとりこ"));
     assert!(f("カバリェロス", "かばりえろす"));
-    // 外来音の組（ウェ、ジェ）は足したものとみなさない
-    assert!(!f("ランウェイ", "らんうえい"));
-    assert!(!f("エドワジェラ", "えどわじえら"));
-    // 外来音の組（表の各行）。読みが小書きでも大きい母音でも出る
-    for (surface, small, large) in [
-        ("ティー", "てぃー", "てい"),
-        ("トゥ", "とぅ", "とう"),
-        ("ツァ", "つぁ", "つあ"),
-        ("クォ", "くぉ", "くお"),
-        ("ファイル", "ふぁいる", "ふあいる"),
-        ("ウィ", "うぃ", "うい"),
+    assert!(f("ランウェイ", "らんうえい"));
+    assert!(f("エドワジェラ", "えどわじえら"));
+    assert!(f("ヴェルっち", "べるっち"));
+    assert!(f("ヴェルっち", "ゔえるっち"));
+    // 外来音も、読みに同じ小書きがあれば出す（ひらがなでもカタカナでも）
+    for (surface, reading) in [
+        ("ランウェイ", "らんうぇい"),
+        ("エドワジェラ", "えどわじぇら"),
+        ("ヴェルっち", "ゔぇるっち"),
+        ("ティー", "てぃー"),
+        ("トゥ", "とぅ"),
+        ("ツァ", "つぁ"),
+        ("クォ", "くぉ"),
+        ("ファイル", "ふぁいる"),
+        ("ウィ", "うぃ"),
     ] {
-        assert!(!f(surface, small), "{surface}");
-        assert!(!f(surface, large), "{surface}");
+        assert!(!f(surface, reading), "{surface}");
     }
-    // ヴの直後
-    assert!(!f("ヴェルっち", "べるっち"));
+    assert!(f("ファイル", "ふあいる"));
+    assert!(f("ティー", "てい"));
     // 小書きを含まない
     assert!(!f("ね", "ね"));
     assert!(!f("寝", "ね"));
