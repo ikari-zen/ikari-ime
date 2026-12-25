@@ -710,3 +710,38 @@ fn a_failed_reload_after_an_import_does_not_let_the_old_memory_overwrite_the_fil
     assert!(records.iter().any(|r| r.source == Some(9)), "{records:?}");
     assert!(records.iter().any(|r| r.reading == "ひんし"), "{records:?}");
 }
+
+/// インポートの読み直しが失敗したあと、使用の学習だけのリセットが古いメモリでファイルを上書きしない（#799）
+#[test]
+fn a_reset_after_a_failed_import_reload_keeps_the_imported_learning() {
+    let a = Real::new();
+    begin(a.e(), 1, false);
+    commit_first(a.e(), 1, "いかり");
+    a.e().inner.save_now();
+
+    let b = Real::new();
+    add_initial_row(b.e(), 9);
+    save_learning(b.e());
+    let content = export(b.e()).content;
+
+    a.e().inner.fail_next_rebuild.store(true, Ordering::SeqCst);
+    let applied = import(a.e(), &content, false);
+    assert!(applied.applied && applied.issue.is_some(), "{applied:?}");
+    let reply = send(
+        a.e(),
+        envelope::Body::ResetLearning(pb::LearningReset {
+            layer: pb::LearningLayer::Usage as i32,
+        }),
+    );
+    assert!(
+        matches!(reply, envelope::Body::LearningStatusReply(_)),
+        "{reply:?}"
+    );
+    let records = LearningStore::open(&a.user().learning_tsv())
+        .unwrap()
+        .records();
+    assert!(
+        records.iter().any(|r| r.source == Some(9)),
+        "the imported row was overwritten by the reset: {records:?}"
+    );
+}
