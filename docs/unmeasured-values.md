@@ -18,6 +18,7 @@
 | `shell-core/src/controller/mod.rs` | 結果を見回る間隔 | 暫定。実機で見直す |
 | `shell-core/src/bridge/relay_gate.rs`、`macos/Sources/IkariIME/BridgeServer.swift` | 設定アプリとの中継の同時数と大きさの上限、相手が止まったときに送る側を待たせる上限 | 暫定（Swift で掃引なしで決めた値を写した） |
 | `shell-core/src/timeouts.rs` | 住所の問い合わせの待ちの上限 | 暫定。実測が要る（ADR 0032 §9.1） |
+| `shell-core/src/timeouts.rs` の `DICTIONARY_ALLOWANCE`（`macos/Sources/IkariXPC/EngineClientTypes.swift` に写し） | 殻が変換の返事をあきらめる（かなの候補だけにする）までの余裕 | 仮。計測で決める（#808）。実機で遅かった 5 件が入る値。負荷をかけた再生で、かなだけになる割合と、主スレッドを止める長さを見て決める |
 | `shell-core/src/machine/mod.rs` | 合成の最初の何打鍵目まで左文脈を読み直すか | 暫定（#1） |
 | `textfile/src/lib.rs` | `romaji.tsv` を読む量の上限（`MAX_ROMAJI_FILE_BYTES`） | 暫定・未計測（`settings.tsv` の上限と同じ値を仮置き） |
 | `shell-core/src/settings/lm_notice.rs`、`shell-core/src/settings/values.rs`、`engine/src/settings.rs`（範囲） | LM の読み込み中の案内の秒数、`lm_deadline_ms` と `convert_wait_ms` の範囲 | 暫定（ADR 0089 §1.5 など） |
