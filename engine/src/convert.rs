@@ -7,7 +7,7 @@ use super::*;
 use crate::fallback::FallbackJob;
 use crate::rss::Usage;
 
-/// Space（Convert）で、計算中の先行計算を待つ最大の時間の既定（NFR-04。Space から数える。ADR 0021 L1）。
+/// Space（Convert）で、計算中の先行計算の結果だけを待つ時間の既定（NFR-04。Space から数える。ADR 0021 L1、#808）。
 /// `engine.convert_wait_ms` で変えられる
 #[cfg(test)]
 pub(crate) const DEFAULT_CONVERT_WAIT: Duration =
@@ -400,8 +400,8 @@ impl Inner {
             };
             match entry {
                 None => (Err(None), CacheOutcome::Miss(reason)),
-                // 計算中なら、Space から `convert_wait` まで待つ。待つ間に、LM を使わないその場の変換を
-                // 進めておく（間に合わなかったときに、そこから始めない。#808）
+                // 計算中なら、Space から `convert_wait` まで先行計算だけを待つ。過ぎたら、待つ間に進めて
+                // おいた LM なしの変換と、先行計算の、先にできたほうを使う（#808）
                 Some(e) if e.is_computing() => {
                     match fallback::race(&e, fallback_job(), Instant::now() + self.convert_wait) {
                         Ok(ready) => (Ok(ready), CacheOutcome::WaitHit),

@@ -120,7 +120,7 @@ mod tests {
             wait_micros: 42_000,
             infer_micros: 38_000,
             lm_deadline_micros: 300_000,
-            convert_wait_micros: 30_000,
+            convert_wait_micros: 100_000,
             device: LmDeviceInfo::Gpu,
             ..LmReportInfo::default()
         }
@@ -179,7 +179,7 @@ mod tests {
         );
         assert_eq!(
             line(LmVerdictInfo::PrefetchLate),
-            "LM なし: 先行計算が Space から 30ms に間に合わず"
+            "LM なし: 先行計算が Space から 100ms に間に合わず"
         );
         assert_eq!(line(LmVerdictInfo::NoPrefetch), "LM なし: 先行計算なし");
         assert_eq!(line(LmVerdictInfo::Secure), "LM なし: 秘密の入力");

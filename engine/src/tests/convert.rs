@@ -49,7 +49,7 @@ fn different_context_rev_misses_the_cache() {
 
 #[test]
 fn convert_waits_for_a_running_prefetch_until_the_budget() {
-    // 15ms で終わる計算は、30ms の待ち時間の内に間に合う
+    // 15ms で終わる計算は、待ち時間の内に間に合う
     let (e, mock) = engine(15);
     begin(&e, 1, false);
     prefetch_in_flight(&e, &mock, 1, READING, 0);
@@ -73,7 +73,7 @@ fn convert_waits_for_a_running_prefetch_until_the_budget() {
 
 #[test]
 fn convert_falls_back_without_the_lm_when_the_prefetch_is_too_slow() {
-    // 200ms かかる計算は、30ms の待ち時間に間に合わない
+    // 200ms かかる計算は、待ち時間に間に合わない
     let (e, mock) = engine(200);
     begin(&e, 1, false);
     prefetch_in_flight(&e, &mock, 1, READING, 0);
@@ -82,7 +82,7 @@ fn convert_falls_back_without_the_lm_when_the_prefetch_is_too_slow() {
     let waited = started.elapsed();
     assert_eq!(surfaces(&r)[0], BASE_TOP);
     assert!(!r.lm_applied);
-    let (upper, lower) = (ikari_testtime::ms(150), ikari_testtime::ms(20));
+    let (upper, lower) = (ikari_testtime::ms(190), test_wait());
     assert!(
         waited < upper,
         "{}",
@@ -224,7 +224,7 @@ fn secure_sessions_are_not_prefetched_learned_or_remembered() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-// ---- L0: ログの注記（ADR 0021）、L1: Space から最大 30ms 待つ ----
+// ---- L0: ログの注記（ADR 0021）、L1: Space から `convert_wait` まで先行計算を待つ ----
 
 /// ログを `data_dir/logs/engine.log` に書くエンジン
 fn logged_engine(delay_ms: u64, budget: LmBudget, tag: &str) -> (Engine, PathBuf) {
@@ -622,15 +622,15 @@ fn secure_sessions_leave_no_context_trace() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Space から数えて 30ms 待つ。Prefetch の受付から数える budget（ここでは 1ms）が過ぎていても待つ
+/// Space から数えて `convert_wait` 待つ。Prefetch の受付から数える budget（ここでは 1ms）が過ぎていても待つ
 #[test]
-fn convert_waits_up_to_30ms_from_the_space() {
+fn convert_waits_from_the_space() {
     let budget = LmBudget {
         base: ikari_testtime::ms(1),
         per_char: Duration::ZERO,
         max: ikari_testtime::ms(300),
     };
-    let (e, mock, dir) = logged_engine_with_mock(8, budget, "wait-30-hit");
+    let (e, mock, dir) = logged_engine_with_mock(8, budget, "wait-hit");
     begin(&e, 1, false);
     prefetch_in_flight(&e, &mock, 1, READING, 0);
     let started = Instant::now();
@@ -639,7 +639,7 @@ fn convert_waits_up_to_30ms_from_the_space() {
     let text = log_text(&e, &dir);
     assert!(
         r.lm_applied,
-        "an 8ms computation fits in 30ms from Space: {}\n{text}",
+        "an 8ms computation fits in the wait from Space: {}\n{text}",
         ikari_testtime::report(waited, format_args!("< {:?}", test_wait()))
     );
     assert_eq!(surfaces(&r)[0], BOOSTED);
@@ -647,8 +647,8 @@ fn convert_waits_up_to_30ms_from_the_space() {
 }
 
 #[test]
-fn convert_never_waits_more_than_30ms() {
-    let (e, mock, dir) = logged_engine_with_mock(200, test_budget(), "wait-30-miss");
+fn convert_does_not_wait_longer_when_the_fallback_is_ready() {
+    let (e, mock, dir) = logged_engine_with_mock(200, test_budget(), "wait-miss");
     begin(&e, 1, false);
     prefetch_in_flight(&e, &mock, 1, READING, 0);
     let started = Instant::now();
@@ -661,8 +661,8 @@ fn convert_never_waits_more_than_30ms() {
         "{}",
         ikari_testtime::report(waited, format_args!(">= {:?}", test_wait()))
     );
-    // 30ms の待ちとその場の変換。余裕を見ても、計算の 300ms には届かない
-    let upper = ikari_testtime::ms(150);
+    // 待ちの間にその場の変換ができているので、計算の 200ms まで待たない
+    let upper = ikari_testtime::ms(190);
     assert!(
         waited < upper,
         "{}",
@@ -1302,21 +1302,6 @@ fn the_prefetch_wins_when_it_is_ready_first() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// 待ちの上限を過ぎても、その場の変換が終わる前に LM つきの結果が届けば、それを返す
-#[test]
-fn a_late_prefetch_still_beats_a_slower_fallback() {
-    let (e, _mock, dir) = racing_engine("race-late", 150, 900, 30);
-    let (r, took) = timed_convert(&e);
-    assert!(r.lm_applied, "{}", last_convert_line(&e, &dir));
-    let upper = ikari_testtime::ms(600);
-    assert!(
-        took < upper,
-        "{}",
-        ikari_testtime::report(took, format_args!("< {upper:?}"))
-    );
-    let _ = std::fs::remove_dir_all(dir);
-}
-
 /// 並んで走ったその場の変換の締め切り切れを、先行計算の LM の時間切れに数えない
 #[test]
 fn a_parallel_fallback_does_not_spoil_the_prefetch_lm_flag() {
@@ -1397,6 +1382,89 @@ fn a_panicking_fallback_thread_is_retried_on_the_request_thread() {
         took < upper,
         "{}",
         ikari_testtime::report(took, format_args!("< {upper:?}"))
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 製品の既定の待ち（倍率なし。`racing_engine` が倍率を掛ける）
+const DEFAULT_WAIT_MS: u64 = settings::DEFAULT_CONVERT_WAIT_MS as u64;
+
+/// 確信度の閾値が、返事の `lm_applied` で選ばれているか
+fn assert_confident_follows(r: &pb::ConvertReply, line: &str) {
+    let gap: i32 = line
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix("gap="))
+        .and_then(|g| g.parse().ok())
+        .expect("two candidates or more");
+    assert_eq!(
+        r.confident,
+        crate::convert::is_confident(gap, r.lm_applied),
+        "{line}"
+    );
+}
+
+/// 既定の待ち（100ms）より前: 辞書だけの変換が先にできていても待ち、届いた LM つきを返す
+#[test]
+fn within_the_wait_the_lm_result_is_used_even_if_the_dictionary_is_first() {
+    let (e, _mock, dir) = racing_engine("order-within", 40, 0, DEFAULT_WAIT_MS);
+    let (e, r, took) = convert_without_hanging(e, |_| {});
+    let line = last_convert_line(&e, &dir);
+    assert!(line.contains("cache=wait_hit lm_applied=1"), "{line}");
+    assert!(r.lm_applied);
+    assert_eq!(surfaces(&r)[0], BOOSTED);
+    assert_confident_follows(&r, &line);
+    let lower = ikari_testtime::ms(40);
+    assert!(
+        took >= lower,
+        "{}",
+        ikari_testtime::report(took, format_args!(">= {lower:?}"))
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 待ちを過ぎて、辞書だけの変換が先にできた: それを返す。LM があとから届いても、返したものは変えない
+#[test]
+fn after_the_wait_the_dictionary_is_used_when_it_is_first() {
+    let (e, _mock, dir) = racing_engine("order-dictionary", 900, 250, DEFAULT_WAIT_MS);
+    let (e, r, took) = convert_without_hanging(e, |_| {});
+    let line = last_convert_line(&e, &dir);
+    assert!(line.contains("cache=wait_miss lm_applied=0"), "{line}");
+    assert!(!r.lm_applied);
+    assert_eq!(surfaces(&r)[0], BASE_TOP);
+    assert_eq!(
+        r.lm_report.as_ref().unwrap().verdict,
+        pb::LmVerdict::LmPrefetchLate as i32
+    );
+    assert_confident_follows(&r, &line);
+    let (lower, upper) = (ikari_testtime::ms(250), ikari_testtime::ms(600));
+    assert!(
+        took >= lower && took < upper,
+        "{}",
+        ikari_testtime::report(took, format_args!("{lower:?}..{upper:?}"))
+    );
+    settle(&e);
+    let envelope::Body::PageReply(again) = page(&e, r.conversion_id, 0) else {
+        panic!("a page reply");
+    };
+    assert_eq!(again.candidates, r.candidates);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 待ちを過ぎて、LM つきの結果が先に届いた: 辞書だけの変換の終わりを待たずに、それを返す
+#[test]
+fn after_the_wait_the_lm_result_is_used_when_it_is_first() {
+    let (e, _mock, dir) = racing_engine("order-lm", 250, 900, DEFAULT_WAIT_MS);
+    let (e, r, took) = convert_without_hanging(e, |_| {});
+    let line = last_convert_line(&e, &dir);
+    assert!(line.contains("cache=wait_hit lm_applied=1"), "{line}");
+    assert!(r.lm_applied);
+    assert_eq!(surfaces(&r)[0], BOOSTED);
+    assert_confident_follows(&r, &line);
+    let (lower, upper) = (ikari_testtime::ms(250), ikari_testtime::ms(600));
+    assert!(
+        took >= lower && took < upper,
+        "{}",
+        ikari_testtime::report(took, format_args!("{lower:?}..{upper:?}"))
     );
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -179,7 +179,7 @@ pub struct EngineParts {
     /// LM を使うはずか（使えなければ `LM_FAILED`、使わない設定なら `LM_DISABLED`）
     pub lm_requested: bool,
     pub lm_budget: LmBudget,
-    /// Space で計算中の先行計算を待つ上限（`engine.convert_wait_ms`。既定は `DEFAULT_CONVERT_WAIT`）
+    /// Space で計算中の先行計算の結果だけを待つ時間（`engine.convert_wait_ms`。既定は `DEFAULT_CONVERT_WAIT`）
     pub convert_wait: Duration,
     pub lock: Option<EngineLock>,
 }
@@ -768,7 +768,7 @@ struct Inner {
     connections: ConnectionIds,
     lm_requested: bool,
     lm_budget: LmBudget,
-    /// Space で計算中の先行計算を待つ上限
+    /// Space で計算中の先行計算の結果だけを待つ時間
     convert_wait: Duration,
     warming: Arc<AtomicBool>,
     log: Arc<EngineLog>,

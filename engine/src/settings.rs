@@ -73,8 +73,9 @@ pub const DEFAULT_IDLE_UNLOAD_GPU_SECS: u32 = 1800;
 pub const DEFAULT_LM_DEADLINE_MS: u32 = 300;
 /// `engine.lm_deadline_ms` の範囲（暫定）。範囲外は丸める
 pub const LM_DEADLINE_MS_RANGE: (u32, u32) = (50, 2000);
-/// `engine.convert_wait_ms` の既定（Space で先行計算を待つ上限）
-pub const DEFAULT_CONVERT_WAIT_MS: u32 = 30;
+/// `engine.convert_wait_ms` の既定（Space で、先行計算の結果だけを待つ長さ。過ぎたら、先行計算とその場の変換の
+/// 先にできたほうを返す）。100 はユーザー決定（2026-12-26。#808）
+pub const DEFAULT_CONVERT_WAIT_MS: u32 = 100;
 /// `engine.convert_wait_ms` の範囲（暫定。0 = 待たない）。範囲外は丸める
 pub const CONVERT_WAIT_MS_RANGE: (u32, u32) = (0, 200);
 
@@ -139,7 +140,7 @@ impl Settings {
         Duration::from_millis(u64::from(ms.clamp(lo, hi)))
     }
 
-    /// Space で先行計算を待つ上限。範囲外は範囲に丸める
+    /// Space で先行計算の結果だけを待つ長さ。範囲外は範囲に丸める
     pub fn convert_wait_or_default(&self) -> Duration {
         let (lo, hi) = CONVERT_WAIT_MS_RANGE;
         let ms = self.convert_wait_ms.unwrap_or(DEFAULT_CONVERT_WAIT_MS);
@@ -459,7 +460,7 @@ mod tests {
         let none = parse("");
         assert_eq!(none.lm_deadline_ms, None);
         assert_eq!(none.lm_deadline_or_default(), Duration::from_millis(300));
-        assert_eq!(none.convert_wait_or_default(), Duration::from_millis(30));
+        assert_eq!(none.convert_wait_or_default(), Duration::from_millis(100));
     }
 
     #[test]
@@ -479,7 +480,7 @@ mod tests {
         let s = parse("engine.lm_deadline_ms\t-1\nengine.convert_wait_ms\tabc\n");
         assert_eq!(s, Settings::default());
         assert_eq!(s.lm_deadline_or_default(), Duration::from_millis(300));
-        assert_eq!(s.convert_wait_or_default(), Duration::from_millis(30));
+        assert_eq!(s.convert_wait_or_default(), Duration::from_millis(100));
     }
 
     #[test]
