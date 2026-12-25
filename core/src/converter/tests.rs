@@ -457,6 +457,20 @@ fn max_astar_pops_bounds_one_generation() {
             .all(|c| c.origin != CandidateOrigin::Dictionary)
     );
     assert_eq!(page.candidates.len(), 2);
+    assert!(conv.astar_truncated());
+}
+
+#[test]
+fn astar_truncated_is_false_when_budget_suffices() {
+    // 同音語を最後まで出し切る（extend_chunk が候補なしで exhausted にする）が、上限には達しない
+    let c = many_homophones(cost_ranker(), small_opts());
+    let mut conv = c.convert("あ", &Context::new());
+    let mut i = 0;
+    while conv.page(i).is_some() {
+        i += 1;
+    }
+    assert!(i > 1);
+    assert!(!conv.astar_truncated());
 }
 
 #[test]

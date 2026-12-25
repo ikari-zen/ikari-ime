@@ -80,6 +80,8 @@ pub struct Conversion {
     pub(super) seen: HashSet<String>,
     /// これ以上候補が増えない
     pub(super) exhausted: bool,
+    /// A* の取り出し回数の上限（`max_astar_pops`）に達して、候補が欠けた（評価の統計用。挙動には使わない）
+    pub(super) astar_truncated: bool,
     /// 現在の呼び出し（`convert_until` / `page_until`）の締め切り。`RankInput.deadline` に渡す
     pub(super) deadline: Option<Instant>,
 }
@@ -120,6 +122,12 @@ impl Conversion {
             candidates: &self.generated[start..end],
             has_next,
         })
+    }
+
+    /// A* の取り出し回数の上限に達し、探索が残ったまま候補の生成を打ち切ったか。
+    /// 追加生成で打ち切ったとき、既に出した順位は変わらず、後ろの候補が欠けるだけ。計測用で、変換の結果には影響しない。
+    pub fn astar_truncated(&self) -> bool {
+        self.astar_truncated
     }
 
     pub fn generated(&self) -> &[Candidate] {
@@ -366,6 +374,8 @@ impl Conversion {
     fn extend_chunk(&mut self) {
         let chunk = self.take_dictionary_candidates(self.opts.chunk_size);
         if chunk.is_empty() || self.nbest.is_exhausted() {
+            // 候補が 1 件も取れないのに探索が残っている = 上限（`max_astar_pops`）で打ち切った
+            self.astar_truncated = chunk.is_empty() && !self.nbest.is_exhausted();
             self.exhausted = true;
         }
         self.rank_and_append(chunk);

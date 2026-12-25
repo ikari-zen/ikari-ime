@@ -267,6 +267,7 @@ impl Conversion {
             generated: Vec::new(),
             seen: HashSet::new(),
             exhausted: false,
+            astar_truncated: false,
             deadline,
         };
         if key.is_empty() {
