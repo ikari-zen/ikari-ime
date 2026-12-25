@@ -1328,3 +1328,75 @@ fn a_parallel_fallback_does_not_spoil_the_prefetch_lm_flag() {
     assert!(done.contains("lm_applied=1 lm_calls=1 "), "{done}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 別のスレッドで Convert し、その途中で `during` を行う。Convert が止まったまま戻らなければ、試験を失敗させる
+/// （上限つきで待つ。止まったスレッドはエンジンごと置き去りにする）
+fn convert_without_hanging(
+    e: Engine,
+    during: impl FnOnce(&Engine),
+) -> (Arc<Engine>, pb::ConvertReply, Duration) {
+    let e = Arc::new(e);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let converting = Arc::clone(&e);
+    std::thread::spawn(move || {
+        let made = timed_convert(&converting);
+        drop(converting);
+        let _ = tx.send(made);
+    });
+    during(&e);
+    match rx.recv_timeout(rank_sync_limit()) {
+        Ok((r, took)) => (e, r, took),
+        Err(err) => {
+            // 落とすと、止まっているワーカーの終わりを待ってしまう
+            std::mem::forget(e);
+            panic!("Convert did not return: {err}");
+        }
+    }
+}
+
+/// 競走の途中で先行計算が捨てられたら、待ちの上限まで待たずに、その場の変換を返す
+#[test]
+fn an_abandoned_prefetch_ends_the_race_with_the_fallback() {
+    // その場の変換が、捨てられたあとに終わる場合と、先に終わっている（ことが多い）場合
+    for fallback_ms in [300, 0] {
+        let (e, mock, dir) = racing_engine("race-abandoned", 900, fallback_ms, 4000);
+        let (e, r, took) = convert_without_hanging(e, |e| {
+            // その場の変換が始まってから捨てる
+            wait_until(|| mock.slow_expired.lock().unwrap().is_none());
+            lock_mutex(&e.inner.cache).clear();
+        });
+        let line = last_convert_line(&e, &dir);
+        assert!(line.contains("cache=wait_miss lm_applied=0"), "{line}");
+        assert_eq!(surfaces(&r)[0], BASE_TOP);
+        let upper = ikari_testtime::ms(2000);
+        assert!(
+            took < upper,
+            "{}",
+            ikari_testtime::report(took, format_args!("< {upper:?}"))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// 別のスレッドのその場の変換が panic しても、待っている Convert は起き、自分のスレッドでやり直して返す
+#[test]
+fn a_panicking_fallback_thread_is_retried_on_the_request_thread() {
+    let (e, mock, dir) = racing_engine("race-panic", 900, 0, 30);
+    mock.panic_expired.store(true, Ordering::Release);
+    let (e, r, took) = convert_without_hanging(e, |_| {});
+    assert!(
+        !mock.panic_expired.load(Ordering::Acquire),
+        "the panic happened"
+    );
+    let line = last_convert_line(&e, &dir);
+    assert!(line.contains("cache=wait_miss lm_applied=0"), "{line}");
+    assert_eq!(surfaces(&r)[0], BASE_TOP);
+    // 先行計算の終わり（900ms）で起きたのではない
+    let upper = ikari_testtime::ms(600);
+    assert!(
+        took < upper,
+        "{}",
+        ikari_testtime::report(took, format_args!("< {upper:?}"))
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -76,6 +76,8 @@ struct MockLm {
     timeouts: AtomicU64,
     /// 次に締め切り切れで呼ばれた `rank` を 1 回だけ遅らせる（遅いその場の変換の代わり。#808）
     slow_expired: Mutex<Option<Duration>>,
+    /// 次に締め切り切れで呼ばれた `rank` を 1 回だけ panic させる（#808）
+    panic_expired: AtomicBool,
     warm_ups: AtomicU64,
     warm_thread: Mutex<Option<std::thread::ThreadId>>,
     /// 最後の `rank` が受けた文脈（左文脈、借りたか）
@@ -94,6 +96,7 @@ impl MockLm {
             calls: AtomicU64::new(0),
             timeouts: AtomicU64::new(0),
             slow_expired: Mutex::new(None),
+            panic_expired: AtomicBool::new(false),
             warm_ups: AtomicU64::new(0),
             warm_thread: Mutex::new(None),
             last_context: Mutex::new(None),
@@ -176,6 +179,9 @@ impl Ranker for MockLm {
                 }
             }
             _ => {
+                if self.panic_expired.swap(false, Ordering::AcqRel) {
+                    panic!("the mock LM panics once");
+                }
                 let slow = self.slow_expired.lock().unwrap().take();
                 if let Some(slow) = slow {
                     std::thread::sleep(slow);
