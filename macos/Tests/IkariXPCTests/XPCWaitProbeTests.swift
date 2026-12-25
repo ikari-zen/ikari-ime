@@ -24,6 +24,18 @@ import Testing
         #expect(XPCWaitProbe.classifyFetch(gotEndpoint: false, elapsedMillis: 3000, limit: limit) == .timeout)
     }
 
+    @Test func attachClassification() {
+        #expect(XPCWaitProbe.classifyAttach(replied: false, accepted: false) == .timeout)
+        #expect(XPCWaitProbe.classifyAttach(replied: true, accepted: false) == .failure)
+        #expect(XPCWaitProbe.classifyAttach(replied: true, accepted: true) == .success)
+    }
+
+    @Test func lockLineOmitsEndpoint() {
+        let record = XPCWaitRecord(
+            kind: .lockWait, elapsedMillis: 12, onMainThread: false, outcome: .success, hasEndpoint: nil)
+        #expect(record.line == "xpc-wait kind=lock ms=12 main=0 outcome=ok")
+    }
+
     @Test func lineFormat() {
         let record = XPCWaitRecord(
             kind: .cageFetch, elapsedMillis: 3004, onMainThread: true, outcome: .timeout, hasEndpoint: false)

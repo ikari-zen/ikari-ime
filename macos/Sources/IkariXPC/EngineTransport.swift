@@ -91,7 +91,7 @@ final class XPCTransport: EngineTransport, @unchecked Sendable {
         // 計測（#752）: 待ちの時間を記録するだけ。待ちの値・順序は変えない
         XPCWaitProbe.measure(.lockWait) {
             attachSerial.lock()
-            return ((), false, { _ in .success })
+            return ((), nil, { _ in .success })
         }
         defer { attachSerial.unlock() }
         let fetched: LMCageBroker.Snapshot? = XPCWaitProbe.measure(.cageFetch) {
@@ -112,7 +112,7 @@ final class XPCTransport: EngineTransport, @unchecked Sendable {
         let accepted = XPCWaitProbe.measure(.attachReply) {
             let replied = result.wait(timeout: Self.attachTimeout)
             let ok = replied && result.accepted
-            return (ok, true, { _ in replied ? (ok ? .success : .failure) : .timeout })
+            return (ok, true, { _ in XPCWaitProbe.classifyAttach(replied: replied, accepted: result.accepted) })
         }
         if accepted {
             setAttachedGeneration(snapshot.generation)
