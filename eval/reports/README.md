@@ -11,6 +11,7 @@ ADR が根拠として参照しているレポートは、リンクを壊さな�
 
 | ファイル | 日付 | 区分 | 何の数値か | 今のコードで再現できるか |
 | --- | --- | --- | --- | --- |
+| [learning-retention-20261225.md](learning-retention-20261225.md) | 2026-12-25 | 現行の基準 | 学習の上限（20 万行）での刈り込み（`last_day` の古い順）の保持の曲線（先に学習した 40 項目が K 回の確定のあとも 1 位か。上限 250〜4000 行、K = 50〜1600、LM なし）、save の止まり（20・22・40 万行）、1 行の最大バイト（685 バイト、20 万行で 137 MB）。値は決めていない | 再現できる（`ikari-eval retention`、`core` の ignore の試験。コマンドはレポート冒頭） |
 | [perf-lookahead-2026-12-24.md](perf-lookahead-2026-12-24.md) | 2026-12-24 | 判断の根拠（凍結） | 文節の先読みのロック（#751）と先行計算の Ready（#753）の前後。`ikari-eval replay` の `segments.tsv`（ikari-reranker-130m-r1、同じプロセス、Neural Engine、k = 1、3）。Convert 直後の Shift+← p99 56.4 → 6.3 ms（k = 1）、2 文節以上の Ready p99 52〜54 → 33〜34 ms（k = 1）、2 文節以上の wait_miss 4.7〜31.8% → 0〜1.2%（k = 3。k = 1 は前後とも 0%）。1 ページ目の候補の順は、k = 1 で LM が付いた行は前後で同じ | 再現できる（`--replay-segment-ops-ms`、`--replay-segment-op`。前は main `5a003c5` のエンジンでビルドする） |
 | [lm-cancel-replay-486-2026-11-22.md](lm-cancel-replay-486-2026-11-22.md) | 2026-11-22 | 判断の根拠（凍結） | 取り消し（ADR 0074）の前後の再生の評価（ADR 0065 §3.4）。人工の遅延 k = 1、3、6 で、LM が付く率と 1 位。k = 3 で取り消しにより付く率が約 6〜11 ポイント上がる（72〜78% 対 66〜67%）。X は決めていない | 条件つき（`ikari-eval replay` と、取り消しを無効にした捨てブランチが要る） |
 | [lm-decode-abort-486-2026-11-21.md](lm-decode-abort-486-2026-11-21.md) | 2026-11-21 | 判断の根拠（凍結） | LM の推論 1 回の中の decode の時間（Mac の Metal・CPU、N150 VM の Vulkan・CPU）と、abort callback が呼ばれる回数・止まるか（ADR 0074 §8、#486）。GPU では止まらず、CPU だけ止まる | 条件つき（スパイクのコード `spike/lm-cancel-measure-486` と VM が要る） |

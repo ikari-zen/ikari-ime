@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,6 +31,61 @@ use crate::vectors::WordVectors;
 pub const LEARNING_SCHEMA: u32 = 1;
 /// 保存する行数の上限。超えたら `last_day` の古いものから捨てる。
 pub const MAX_LEARNING_ROWS: usize = 200_000;
+const PERCENT_FULL: usize = 100;
+/// 刈り込みの順を決める材料（1 行ぶん。キーの中身は見せない）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PruneRow {
+    pub layer: Layer,
+    pub unit: Unit,
+    /// 文脈の特徴量を持たない行（`feature == 0`）
+    pub unconditional: bool,
+    pub count: u32,
+    pub last_day: u32,
+    /// キー（読み、表記、特徴量）の FNV-1a 64。同じ値の行の順を偏りなく決めるため
+    pub key_hash: u64,
+}
+
+/// 刈り込みで捨てる順（小さい値から捨てる。同じ値ならキーの順）。製品の既定は [`default_prune_order`]。
+pub type PruneOrderFn = fn(&PruneRow) -> u64;
+
+#[cfg(any(test, feature = "dev-knobs"))]
+const UNCONDITIONAL_SHIFT: u32 = 62;
+#[cfg(any(test, feature = "dev-knobs"))]
+const LAST_DAY_SHIFT: u32 = 30;
+#[cfg(any(test, feature = "dev-knobs"))]
+const HASH30_MASK: u64 = (1 << 30) - 1;
+#[cfg(any(test, feature = "dev-knobs"))]
+const COUNT_SHIFT: u32 = 14;
+#[cfg(any(test, feature = "dev-knobs"))]
+const COUNT16_MAX: u64 = (1 << 16) - 1;
+#[cfg(any(test, feature = "dev-knobs"))]
+const HASH14_MASK: u64 = (1 << 14) - 1;
+
+/// 評価用の案 C: Unconditional 以外を `last_day` の古い順に先に刈り、Unconditional は最後。
+/// 同じ `last_day` の中はキーのハッシュ順（五十音順の偏りを避ける）。
+#[cfg(any(test, feature = "dev-knobs"))]
+#[cfg_attr(not(feature = "dev-knobs"), allow(dead_code))]
+pub fn prune_order_unconditional_last(row: &PruneRow) -> u64 {
+    (u64::from(row.unconditional) << UNCONDITIONAL_SHIFT)
+        | (u64::from(row.last_day) << LAST_DAY_SHIFT)
+        | (row.key_hash & HASH30_MASK)
+}
+
+/// 評価用の案 C2: C に加えて、同じ `last_day` の中では `count` の大きい行を後に刈る。
+#[cfg(any(test, feature = "dev-knobs"))]
+#[cfg_attr(not(feature = "dev-knobs"), allow(dead_code))]
+pub fn prune_order_unconditional_last_by_count(row: &PruneRow) -> u64 {
+    (u64::from(row.unconditional) << UNCONDITIONAL_SHIFT)
+        | (u64::from(row.last_day) << LAST_DAY_SHIFT)
+        | (u64::from(row.count).min(COUNT16_MAX) << COUNT_SHIFT)
+        | (row.key_hash & HASH14_MASK)
+}
+
+/// 既定: `last_day` の古い順（製品の挙動）。
+pub fn default_prune_order(row: &PruneRow) -> u64 {
+    u64::from(row.last_day)
+}
+
 /// Rewriter の候補は表記ではなく書式を学習する（`@rw:<name>:<format>`）。
 pub const REWRITER_KEY_PREFIX: &str = "@rw:";
 
@@ -156,6 +212,14 @@ pub struct LearningStore {
     salt: u64,
     rows: RwLock<Rows>,
     grammar: OnceLock<Arc<dyn Grammar>>,
+    /// 保存時の行数の上限（既定は `MAX_LEARNING_ROWS`。変えられるのは `dev-knobs` だけ）
+    max_rows: AtomicUsize,
+    /// 刈り込みの順（既定は `default_prune_order`。変えられるのは `dev-knobs` だけ）
+    prune_order: RwLock<PruneOrderFn>,
+    /// 上限を超えたとき、上限の何 % まで刈るか（既定 100。変えられるのは `dev-knobs` だけ）
+    prune_floor_percent: AtomicUsize,
+    /// 上限を超えて刈り込みが走った回数（評価用の計数）
+    prune_events: AtomicUsize,
     /// 同じ読みで直前に選んだ表記（保存しない。ADR 0045）
     recent: RecentChoices,
 }
@@ -179,6 +243,10 @@ impl LearningStore {
             salt,
             rows: RwLock::new(rows),
             grammar: OnceLock::new(),
+            max_rows: AtomicUsize::new(MAX_LEARNING_ROWS),
+            prune_order: RwLock::new(default_prune_order),
+            prune_floor_percent: AtomicUsize::new(PERCENT_FULL),
+            prune_events: AtomicUsize::new(0),
             recent: RecentChoices::new(clock),
         })
     }
@@ -386,11 +454,41 @@ impl LearningStore {
     /// 行数の上限を守って保存する（一時ファイル + rename）。
     pub fn save(&self) -> Result<(), UserDataError> {
         // 書き込みロックは刈り込みが要るときだけ。直列化は読み取りロックで行い、順位付けの lookup を待たせない
-        if self.read().len() > MAX_LEARNING_ROWS {
-            prune(&mut self.write(), MAX_LEARNING_ROWS);
+        let max = self.max_rows.load(Ordering::Relaxed);
+        if self.read().len() > max {
+            let order = *self.prune_order.read().unwrap_or_else(|e| e.into_inner());
+            self.prune_events.fetch_add(1, Ordering::Relaxed);
+            let pct = self.prune_floor_percent.load(Ordering::Relaxed);
+            let target = max / PERCENT_FULL * pct + max % PERCENT_FULL * pct / PERCENT_FULL;
+            prune(&mut self.write(), target, order);
         }
         let text = self.serialize_in_chunks();
         write_atomic(&self.path, &text)
+    }
+
+    /// 評価用: 保存時の行数の上限を替える（製品は `MAX_LEARNING_ROWS` 固定）。
+    #[cfg(feature = "dev-knobs")]
+    pub fn set_max_rows_for_eval(&self, max: usize) {
+        self.max_rows.store(max, Ordering::Relaxed);
+    }
+
+    /// 評価用: 上限を超えたとき、上限の何 % まで刈るか（1〜100。製品は 100 固定）。
+    #[cfg(feature = "dev-knobs")]
+    pub fn set_prune_floor_percent_for_eval(&self, percent: usize) {
+        self.prune_floor_percent
+            .store(percent.clamp(1, PERCENT_FULL), Ordering::Relaxed);
+    }
+
+    /// 評価用: 上限を超えて刈り込みが走った回数。
+    #[cfg(feature = "dev-knobs")]
+    pub fn prune_events_for_eval(&self) -> usize {
+        self.prune_events.load(Ordering::Relaxed)
+    }
+
+    /// 評価用: 刈り込みの順を替える（製品は `default_prune_order` 固定）。
+    #[cfg(feature = "dev-knobs")]
+    pub fn set_prune_order_for_eval(&self, order: PruneOrderFn) {
+        *self.prune_order.write().unwrap_or_else(|e| e.into_inner()) = order;
     }
 
     /// 読み取りロックを `SAVE_CHUNK_ROWS` 行ごとに放しながら直列化する。20 万行を 1 回のロックで
@@ -542,20 +640,42 @@ fn bump(rows: &mut Rows, key: Key, segments: &str, today: u32, weight: u32, refr
     stat.last_day = stat.last_day.max(today);
 }
 
-/// `last_day` の古い行から捨てて `max` 行にする（同じ日ならキーの順）。
-fn prune(rows: &mut Rows, max: usize) {
+/// `order` の小さい行から捨てて `max` 行にする（既定は `last_day` の古い順。同じ値ならキーの順）。
+fn prune(rows: &mut Rows, max: usize, order: PruneOrderFn) {
     if rows.len() <= max {
         return;
     }
-    let mut order: Vec<(u32, &Key)> = rows.iter().map(|(k, v)| (v.last_day, k)).collect();
-    order.sort();
-    let drop: Vec<Key> = order[..rows.len() - max]
+    let mut ranked: Vec<(u64, &Key)> = rows
+        .iter()
+        .map(|(k, v)| {
+            let row = PruneRow {
+                layer: k.layer,
+                unit: k.unit,
+                unconditional: k.feature == 0,
+                count: v.count,
+                last_day: v.last_day,
+                key_hash: key_hash(k),
+            };
+            (order(&row), k)
+        })
+        .collect();
+    ranked.sort();
+    let drop: Vec<Key> = ranked[..rows.len() - max]
         .iter()
         .map(|(_, k)| (*k).clone())
         .collect();
     for k in drop {
         rows.remove(&k);
     }
+}
+
+fn key_hash(k: &Key) -> u64 {
+    let mut h = ikari_dict_format::Fnv1a64::new();
+    h.update(k.reading.as_bytes());
+    h.update(&[0]);
+    h.update(k.surface.as_bytes());
+    h.update(&k.feature.to_le_bytes());
+    h.finish()
 }
 
 fn record_of(k: &Key, v: &Stat) -> LearningRecord {
@@ -1034,10 +1154,292 @@ mod tests {
                 },
             );
         }
-        prune(&mut rows, 2);
+        prune(&mut rows, 2, default_prune_order);
         let mut days: Vec<u32> = rows.values().map(|s| s.last_day).collect();
         days.sort();
         assert_eq!(days, vec![5, 9]);
+    }
+
+    #[test]
+    fn prune_order_is_replaceable() {
+        let mut rows = Rows::new();
+        for (i, (count, day)) in [(1u32, 9u32), (7, 1), (3, 5)].into_iter().enumerate() {
+            rows.insert(
+                Key {
+                    reading: format!("r{i}"),
+                    unit: Unit::Word,
+                    feature: 0,
+                    layer: Layer::Usage,
+                    source: 0,
+                    surface: "x".into(),
+                },
+                Stat {
+                    segments: String::new(),
+                    count,
+                    last_day: day,
+                },
+            );
+        }
+        // 回数の少ない順に捨てる案: 古くても回数の多い行が残る
+        prune(&mut rows, 1, |r| u64::from(r.count));
+        assert_eq!(rows.values().next().map(|s| s.count), Some(7));
+    }
+
+    #[test]
+    fn unconditional_last_orders_keep_unconditional_rows_longest() {
+        let row = |unconditional, count, last_day, key_hash| PruneRow {
+            layer: Layer::Usage,
+            unit: Unit::Phrase,
+            unconditional,
+            count,
+            last_day,
+            key_hash,
+        };
+        // 新しい文脈つきの行より、古い Unconditional のほうが後に刈られる
+        assert!(
+            prune_order_unconditional_last(&row(false, 1, 9, 5))
+                < prune_order_unconditional_last(&row(true, 1, 1, 5))
+        );
+        // 同じ last_day: C はハッシュ順、C2 は count の少ない順が先
+        assert!(
+            prune_order_unconditional_last(&row(false, 9, 3, 1))
+                < prune_order_unconditional_last(&row(false, 1, 3, 2))
+        );
+        assert!(
+            prune_order_unconditional_last_by_count(&row(false, 1, 3, 2))
+                < prune_order_unconditional_last_by_count(&row(false, 9, 3, 1))
+        );
+        // last_day が古いほうが先（count より優先）
+        assert!(
+            prune_order_unconditional_last_by_count(&row(false, 99, 2, 1))
+                < prune_order_unconditional_last_by_count(&row(false, 1, 3, 1))
+        );
+    }
+
+    /// 計測用（`cargo test -p ikari-core --release --lib prune_cost -- --ignored --nocapture`）。
+    /// 刈り込みの計算だけの所要（キーの作り、ソート、削除）。現行と案 C・C2、20 万〜22 万行（上限 20 万）。
+    #[test]
+    #[ignore = "measurement"]
+    fn prune_cost_measurement() {
+        use std::time::Instant;
+        const DAY_SPREAD: usize = 3650;
+        const REPEATS: usize = 7;
+        let orders: [(&str, PruneOrderFn); 3] = [
+            ("current", default_prune_order),
+            ("C", prune_order_unconditional_last),
+            ("C2", prune_order_unconditional_last_by_count),
+        ];
+        for total in [210_000usize, 220_000, 400_000] {
+            let mut base = Rows::new();
+            for i in 0..total {
+                base.insert(
+                    Key {
+                        reading: format!("よみ{i:06}"),
+                        unit: Unit::Phrase,
+                        // 約 1 割を Unconditional にする
+                        feature: if i % 10 == 0 { 0 } else { i as u64 },
+                        layer: Layer::Usage,
+                        source: 0,
+                        surface: format!("表記{i:06}"),
+                    },
+                    Stat {
+                        segments: String::new(),
+                        count: 1 + (i % 7) as u32,
+                        last_day: 1 + (i.wrapping_mul(2_654_435_761) % DAY_SPREAD) as u32,
+                    },
+                );
+            }
+            // 負荷の揺れが案の差に乗らないよう、案を交互に回す
+            let mut times: Vec<Vec<std::time::Duration>> = vec![Vec::new(); orders.len()];
+            for _ in 0..REPEATS {
+                for (i, (_, order)) in orders.iter().enumerate() {
+                    let mut rows = base.clone();
+                    let t = Instant::now();
+                    prune(&mut rows, MAX_LEARNING_ROWS, *order);
+                    times[i].push(t.elapsed());
+                    assert_eq!(rows.len(), MAX_LEARNING_ROWS);
+                }
+            }
+            for (i, (name, _)) in orders.iter().enumerate() {
+                times[i].sort();
+                eprintln!(
+                    "prune_cost rows={total} order={name} median={:?} min={:?} max={:?}",
+                    times[i][REPEATS / 2],
+                    times[i][0],
+                    times[i][REPEATS - 1]
+                );
+            }
+        }
+    }
+
+    /// 計測用（`cargo test -p ikari-core --release --lib retention_save_blocking -- --ignored --nocapture`）。
+    /// 20 万・22 万・40 万行（`IKARI_SAVE_ROWS_LIST` でカンマ区切りに替えられる）で、`last_day` を散らした人工データを作り、
+    /// save のたびに新しい行を足して刈り込みを走らせながら、lookup と record 相当の最大の待ちを出す。実機のファイルは使わない。
+    #[test]
+    #[ignore = "measurement"]
+    fn retention_save_blocking_measurement() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        const DAY_SPREAD: u32 = 3650;
+        const NEWEST_DAY: u32 = DAY_SPREAD + 1;
+        const ROWS_ADDED_BEFORE_SAVE: usize = 2000;
+        const SAVES: usize = 5;
+        let sizes: Vec<usize> = std::env::var("IKARI_SAVE_ROWS_LIST")
+            .ok()
+            .map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect())
+            .unwrap_or_else(|| vec![MAX_LEARNING_ROWS, 220_000, 400_000]);
+        for total in sizes {
+            let (_d, store) = open_tmp();
+            let make = |i: usize, day: u32| {
+                (
+                    Key {
+                        reading: format!("よみ{i:06}"),
+                        unit: Unit::Phrase,
+                        feature: i as u64,
+                        layer: Layer::Usage,
+                        source: 0,
+                        surface: format!("表記{i:06}"),
+                    },
+                    Stat {
+                        segments: format!("表記{i:06}/よみ{i:06}/0"),
+                        count: 1,
+                        last_day: day,
+                    },
+                )
+            };
+            {
+                let mut rows = store.write();
+                for i in 0..total {
+                    // 日を散らす（読みの順と日の順を一致させない）
+                    let (k, v) = make(
+                        i,
+                        1 + (i.wrapping_mul(2_654_435_761) % DAY_SPREAD as usize) as u32,
+                    );
+                    rows.insert(k, v);
+                }
+            }
+            let stop = AtomicBool::new(false);
+            let (mut max_lookup, mut max_write) = (Duration::ZERO, Duration::ZERO);
+            let (mut first_save, mut max_save) = (Duration::ZERO, Duration::ZERO);
+            let mut rows_after = 0;
+            std::thread::scope(|sc| {
+                let reader = sc.spawn(|| {
+                    let mut max = Duration::ZERO;
+                    while !stop.load(Ordering::Relaxed) {
+                        let t = Instant::now();
+                        let _ = store.lookup("よみ100000");
+                        max = max.max(t.elapsed());
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    max
+                });
+                let writer = sc.spawn(|| {
+                    let mut max = Duration::ZERO;
+                    let mut n = 0usize;
+                    while !stop.load(Ordering::Relaxed) {
+                        let t = Instant::now();
+                        let (k, _) = make(total + n, 0);
+                        bump(&mut store.write(), k, "", NEWEST_DAY, 1, false);
+                        n += 1;
+                        max = max.max(t.elapsed());
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    max
+                });
+                std::thread::sleep(Duration::from_millis(50));
+                for round in 0..SAVES {
+                    {
+                        let mut rows = store.write();
+                        for j in 0..ROWS_ADDED_BEFORE_SAVE {
+                            let (k, v) = make(
+                                total + 1_000_000 + round * ROWS_ADDED_BEFORE_SAVE + j,
+                                NEWEST_DAY,
+                            );
+                            rows.insert(k, v);
+                        }
+                    }
+                    let t = Instant::now();
+                    store.save().unwrap();
+                    let e = t.elapsed();
+                    if round == 0 {
+                        first_save = e;
+                    }
+                    max_save = max_save.max(e);
+                }
+                stop.store(true, Ordering::Relaxed);
+                max_lookup = reader.join().unwrap();
+                max_write = writer.join().unwrap();
+                rows_after = store.len();
+            });
+            eprintln!(
+                "rows={total} first_save={first_save:?} max_save={max_save:?} max_lookup_wait={max_lookup:?} max_record_wait={max_write:?} rows_after={rows_after}"
+            );
+        }
+    }
+
+    /// 計測用（`cargo test -p ikari-core --release --lib line_bytes -- --ignored --nocapture`）。
+    /// 1 行の最大バイト（読み 32 文字、表記 32 文字、多文節の segments）と、20 万行のときのファイルサイズ。
+    #[test]
+    #[ignore = "measurement"]
+    fn line_bytes_measurement() {
+        use ikari_dict_format::MAX_READING_CHARS;
+        const POS: &str = "名詞-普通名詞-一般";
+        const SEG_CHARS: usize = 4;
+        let hira = |i: usize, n: usize| -> String {
+            (0..n)
+                .map(|j| char::from_u32(0x3042 + ((i + j) % 80) as u32).unwrap())
+                .collect()
+        };
+        let kanji = |i: usize, n: usize| -> String {
+            (0..n)
+                .map(|j| char::from_u32(0x4E00 + ((i * 7 + j * 13) % 4000) as u32).unwrap())
+                .collect()
+        };
+        // 1 行を作る: 文字数 n の読みと表記、SEG_CHARS 文字ずつの文節の segments
+        let row = |i: usize, n: usize| {
+            let segs: Vec<String> = (0..n / SEG_CHARS)
+                .map(|s| {
+                    segment_text(&SegmentKey {
+                        surface: kanji(i + s, SEG_CHARS),
+                        reading: hira(i + s, SEG_CHARS),
+                        pos_name: POS.to_string(),
+                    })
+                })
+                .collect();
+            (
+                Key {
+                    reading: hira(i, n),
+                    unit: Unit::Phrase,
+                    feature: i as u64,
+                    layer: Layer::Usage,
+                    source: 0,
+                    surface: kanji(i, n),
+                },
+                Stat {
+                    segments: segs.join(SEGMENT_JOINER),
+                    count: u32::MAX,
+                    last_day: u32::MAX,
+                },
+            )
+        };
+        for (label, n) in [
+            ("最大（32 文字）", MAX_READING_CHARS),
+            ("典型（8 文字）", 8),
+        ] {
+            let mut rows = Rows::new();
+            for i in 0..MAX_LEARNING_ROWS {
+                let (k, v) = row(i, n);
+                rows.insert(k, v);
+            }
+            let text = serialize(new_salt(), &rows);
+            let max_line = text.lines().map(str::len).max().unwrap_or(0);
+            eprintln!(
+                "{label}: rows={} max_line_bytes={max_line} file_bytes={} ({:.1} MiB)",
+                rows.len(),
+                text.len(),
+                text.len() as f64 / (1024.0 * 1024.0)
+            );
+        }
     }
 
     #[test]
