@@ -3,24 +3,22 @@
 //!
 //! 判断の置き場所: Rust（起動するか、どの exe か、引数、文）。Swift はボタンと描画だけ。
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use ikari_shell_core::settings::fetch::text::{fetch_error, fetch_snapshot};
 use ikari_shell_core::settings::fetch::{FetchRequest, FetchTask, Launcher, Snapshot};
 
 use super::IkariSettingsFetchStatus;
-use crate::IkariShellBuf;
 use crate::fetch_launcher::ProductLauncher;
 use crate::shell::{
     IKARI_SHELL_ERR_ARG, IKARI_SHELL_ERR_FAILED, IKARI_SHELL_ERR_NULL, IKARI_SHELL_ERR_PANIC,
     IKARI_SHELL_OK,
 };
+use crate::{IkariShellBuf, guard};
 
 /// 走っている取得の不透明な値
 pub struct IkariSettingsFetch(FetchTask);
 
 fn guarded(f: impl FnOnce() -> i32) -> i32 {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or(IKARI_SHELL_ERR_PANIC)
+    guard(IKARI_SHELL_ERR_PANIC, f)
 }
 
 /// # Safety
@@ -72,7 +70,7 @@ unsafe fn start_and_write(
 ) -> i32 {
     let out_addr = out as usize;
     let msg_addr = msg as usize;
-    guarded(AssertUnwindSafe(|| {
+    guarded(|| {
         match start_with(launcher, request) {
             Ok(fetch) => {
                 // SAFETY: `out` は null でなく、書き込める（呼び出しの約束）
@@ -85,7 +83,7 @@ unsafe fn start_and_write(
                 IKARI_SHELL_ERR_FAILED
             }
         }
-    }))
+    })
 }
 
 fn start_with(
@@ -130,7 +128,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_poll(
     };
     let status_addr = status as usize;
     let text_addr = text as usize;
-    guarded(AssertUnwindSafe(|| {
+    guarded(|| {
         let snapshot = fetch.0.snapshot();
         if status_addr != 0 {
             // SAFETY: 呼び出しの約束（null でなければ書き込める）
@@ -139,7 +137,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_poll(
         // SAFETY: 呼び出しの約束
         unsafe { write_msg(text_addr as *mut IkariShellBuf, &fetch_snapshot(&snapshot)) };
         IKARI_SHELL_OK
-    }))
+    })
 }
 
 fn to_status(s: &Snapshot) -> IkariSettingsFetchStatus {
@@ -165,7 +163,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_sha256(
         return IKARI_SHELL_ERR_NULL;
     };
     let out_addr = out as usize;
-    guarded(AssertUnwindSafe(|| {
+    guarded(|| {
         match fetch.0.snapshot().sha256.filter(|s| !s.is_empty()) {
             Some(sha256) => {
                 // SAFETY: 呼び出しの約束
@@ -174,7 +172,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_sha256(
             }
             None => IKARI_SHELL_ERR_FAILED,
         }
-    }))
+    })
 }
 
 /// 取り消す（子に `SIGKILL`）。終わっていれば何も変えない。
@@ -187,10 +185,10 @@ pub unsafe extern "C" fn ikari_settings_fetch_cancel(fetch: *const IkariSettings
     let Some(fetch) = (unsafe { fetch.as_ref() }) else {
         return IKARI_SHELL_ERR_NULL;
     };
-    guarded(AssertUnwindSafe(|| {
+    guarded(|| {
         fetch.0.cancel();
         IKARI_SHELL_OK
-    }))
+    })
 }
 
 /// 解放する（走っていれば取り消す）。null は何もしない。
@@ -201,7 +199,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_cancel(fetch: *const IkariSettings
 pub unsafe extern "C" fn ikari_settings_fetch_free(fetch: *mut IkariSettingsFetch) {
     if !fetch.is_null() {
         // SAFETY: `Box::into_raw` で返したもので、1 回だけ渡される（呼び出しの約束）
-        drop(unsafe { Box::from_raw(fetch) });
+        guard((), || drop(unsafe { Box::from_raw(fetch) }));
     }
 }
 
