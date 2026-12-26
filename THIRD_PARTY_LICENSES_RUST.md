@@ -232,7 +232,7 @@ limitations under the License.
 - ikari-stack 0.1.0
 - ikari-textfile 0.1.0
 - itoa 1.0.18（https://github.com/dtolnay/itoa）
-- libc 0.2.191（https://github.com/rust-lang/libc）
+- libc 0.2.192（https://github.com/rust-lang/libc）
 - miniz_oxide 0.9.1（https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide）
 - objc2-core-ml 0.3.2（https://github.com/madsmtm/objc2）
 - proc-macro2 1.0.107（https://github.com/dtolnay/proc-macro2）
@@ -344,7 +344,7 @@ limitations under the License.
 - security-framework 3.7.0（https://github.com/kornelski/rust-security-framework）
 - security-framework-sys 2.17.0（https://github.com/kornelski/rust-security-framework）
 - tempfile 3.27.0（https://github.com/Stebalien/tempfile）
-- unicode-segmentation 1.13.3（https://github.com/unicode-rs/unicode-segmentation）
+- unicode-segmentation 1.14.0（https://github.com/unicode-rs/unicode-segmentation）
 
 ````text
                               Apache License

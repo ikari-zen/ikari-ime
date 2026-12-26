@@ -186,6 +186,18 @@ fn eisu_and_kana_keys_switch_the_mode_and_are_consumed() {
 }
 
 #[test]
+fn hankaku_zenkaku_toggles_both_ways_and_is_consumed() {
+    // `mode.toggle` をほかのキーにしていても効く
+    let mut shell = shell("keymap.mode.toggle\tctrl+e\n");
+    for expected in [InputMode::English, InputMode::Japanese] {
+        let actions = press(&mut shell, key(KeyKind::HankakuZenkaku, false));
+        assert_eq!(shell.input_mode(), expected);
+        let ops = crate::ops::OpsTranslator::new().translate_all(&actions);
+        assert!(crate::ops::key_consumed(&ops), "{actions:?}");
+    }
+}
+
+#[test]
 fn an_os_side_change_reaches_the_shell() {
     let mut shell = shell("");
     shell.dispatch(

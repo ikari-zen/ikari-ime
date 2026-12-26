@@ -692,7 +692,7 @@ impl TextService_Impl {
         let Some(event) = keys::key_event(&press.raw()) else {
             return false;
         };
-        // OS 側の切り替え（半角/全角、IMC_SETOPENSTATUS）で OnChange が届かない／遅れることがある（#371）。
+        // OS 側の切り替え（IMC_SETOPENSTATUS など。半角/全角キーは OS が切り替えず、ここに打鍵として届く）で OnChange が届かない／遅れることがある（#371）。
         // 打鍵を shell-core へ渡す前に compartment の今の値を見て、食い違っていれば先に同期する。
         let observed = if let Ok(indicator) = self.indicator.try_borrow()
             && let Some(indicator) = indicator.as_ref()
