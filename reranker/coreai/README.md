@@ -69,7 +69,7 @@ run /path/to/M.aimodelc /path/to/feeds-noemb
 
 ### 3. 消してから読み直す
 
-製品の子は、毎回は消さず、`LoadFailed` のときだけ消して 1 回読み直す（ADR 0091 §7）。ここは口を単体で確かめる節。
+製品の子は、毎回は消さず、`LoadFailed` のときだけ消して 1 回読み直す（ADR 0091 §7）。ここは口を単体で確かめる節。読めても golden が合わない・温めで失敗したときも、消して失敗を返す（読み直さない。`TooSlow` では消さない）。
 
 `IKARI_COREAI_DELETE=1` を付けて、同じ `run` を流す。`delete=Ok(())` が出て、採点は 1 と同じ。
 `load` が 1 より短ければ、aned 側の項目が残っている。
