@@ -37,6 +37,30 @@ pub struct CaseResult {
     pub astar_truncated: bool,
     /// 1ページ目を出した直後の、1位と2位の score の差（確信ありの判定に使う。#787）
     pub top_gap: TopGap,
+    /// 候補の印の集計（ADR 0090 段 2b。ここまでに生成した候補について）
+    pub marks: MarkStats,
+}
+
+/// 変換が生成した候補（`Conversion::generated`）の印の集計
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MarkStats {
+    /// 生成した候補の数
+    pub generated: usize,
+    /// 印（`CandidateMarks` のどれか）が付いた候補の数
+    pub marked: usize,
+    /// 1位に印が付いているか
+    pub top1_marked: bool,
+}
+
+impl MarkStats {
+    fn of(conversion: &ikari_core::Conversion) -> Self {
+        let cands = conversion.generated();
+        Self {
+            generated: cands.len(),
+            marked: cands.iter().filter(|c| !c.marks.is_empty()).count(),
+            top1_marked: cands.first().is_some_and(|c| !c.marks.is_empty()),
+        }
+    }
 }
 
 /// 1位と2位の score の差の求まり方（エンジンの診断ログの `gap=` と同じ区別）
@@ -200,6 +224,7 @@ pub fn run_with(
                 warm,
                 astar_truncated: conversion.astar_truncated(),
                 top_gap,
+                marks: MarkStats::of(&conversion),
             }
         })
         .collect()

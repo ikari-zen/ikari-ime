@@ -99,6 +99,9 @@ pub enum KeyKind {
     Eisu,
     /// JIS のかなキー（L-E で追加）
     Kana,
+    /// JIS の半角/全角キー（Windows。#371）。日本語 ⇄ 英語を切り替える。英数・かなキーと違い、OS は切り替えないので、
+    /// `shell-core` がモードの切り替えを頼む。macOS にはこのキーがなく、proto にも載せない
+    HankakuZenkaku,
 }
 
 /// 1 回のキーの入力。

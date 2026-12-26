@@ -387,7 +387,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 #### 項目 35: 英語のモードの切り替えと、打鍵の素通し（#339、S8）
 
 - 準備: `<データ>\settings.tsv`（`IKARI_USER_DIR` を使っているときはその下）に、`keymap.mode.toggle<TAB>ctrl+e`（Ctrl+E で日本語と英語を切り替える）の 1 行を足し、アプリを開き直す。キーの割り当ては `shell-core` の設定に従うので、ほかのキーでもよい。
-- やること: ikari を選んだ Notepad で、(a) Ctrl+E を押し、`abc` と打つ。(b) もう一度 Ctrl+E を押し、`kyou` と打つ。(c) JIS 配列のキーボードがあれば、英数キーを押して `abc`、かなキーを押して `kyou`。(d) Edge、Chrome、VS Code でも (a)(b)。(e) ブラウザのパスワード欄で (a)。
+- やること: ikari を選んだ Notepad で、(a) Ctrl+E を押し、`abc` と打つ。(b) もう一度 Ctrl+E を押し、`kyou` と打つ。(c) JIS 配列のキーボードがあれば、英数キーを押して `abc`、かなキーを押して `kyou`。半角/全角キーを押して `kakiku`、もう一度押して `kakiku`（`kakiku`、「かきく」になる。#371）。(d) Edge、Chrome、VS Code でも (a)(b)。(e) ブラウザのパスワード欄で (a)。
 - 期待する結果: (a) `abc` がそのまま入る（打鍵がアプリに渡る。`OnTestKeyDown` が FALSE を返す）。Ctrl+E 自体は文字にならない。(b) 日本語に戻り、「きょう」と下線つきで出る。合成の途中で Ctrl+E を押すと、今の表示のまま確定してから切り替わる。(c) 英数キーで英語、かなキーで日本語（`mode::requested_by_event`）。(d) どのアプリでも同じ。(e) 英語のモードで `OnTestKeyDown` が FALSE を返せば素通しになるか、という S8 の問いの答え（項目 32）。
 - うまくいかないとき: 英語のモードで文字が 2 重に入る、取りこぼす、切り替わらないキーを、キーの名前（VK、配列）とアプリの名前で記録する。英数・かなキーが TIP に届かず OS が別に処理しているなら、そのことを記録する（JIS 配列の、キーの VK は `OEM_ATTN`（英数）と `OEM_COPY`（かな））。DebugView に、`compartment SetValue failed` などの行が出ていないかを見る。
 
