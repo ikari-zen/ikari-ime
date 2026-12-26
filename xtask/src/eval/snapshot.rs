@@ -99,7 +99,7 @@ const FULL_SETS: [(&str, &str); 12] = [
 /// 上の構成のどれにも入っていない評価セット（`eval/sets/*.tsv` の残り）。名前は `<セット名>`。
 /// `<セット名>-full`（既定の ranker）と、参考の `<セット名>-cost`（`--ranker cost`）で流す。
 /// セットを足したらここにも足す（テスト `every_set_file_is_covered` が見張る）
-const OTHER_SETS: [&str; 24] = [
+const OTHER_SETS: [&str; 25] = [
     "abr-towns",
     "address-chain",
     "adverb-verbs",
@@ -115,6 +115,7 @@ const OTHER_SETS: [&str; 24] = [
     "issue89",
     "issue90",
     "issue91",
+    "it-context",
     "kana-rescue",
     "katakana-like",
     "place-names",
