@@ -60,6 +60,13 @@ struct Request {
     cancel: CancelToken,
 }
 
+/// ワーカーへの頼み
+enum Job {
+    Score(Request),
+    /// モデルを降ろし、降ろし終えたら知らせる（[`LmRanker::hold`]）
+    Unload(SyncSender<()>),
+}
+
 /// `warm_up()` が採点させる読みと候補（短い読みで、候補は2つ）
 const WARM_UP_READING: &str = "きょう";
 const WARM_UP_CANDIDATES: [&str; 2] = ["今日", "京"];
@@ -121,6 +128,8 @@ struct Shared {
     loaded: AtomicBool,
     /// 次の要求では、前の読み込みの失敗の塞ぎ（`load_retry`）を待たずに読み込みを試す（口の付け直しなど）
     retry_load: AtomicBool,
+    /// 読み込みを止めている（[`LmRanker::hold`]）。要求は「未読み込み」と同じに扱う
+    held: AtomicBool,
     /// 読み込まれているモデルの装置（`DEVICE_*`。読まれていなければ `DEVICE_UNKNOWN`）
     device: AtomicU8,
     /// 遅れて届いた結果（1件だけ）
@@ -213,7 +222,7 @@ pub struct LmRanker {
     /// scorer に渡す入力の種類（zenz は `Prompt`、表の reranker は `Raw`）
     input: LmInput,
     shared: Arc<Shared>,
-    tx: Mutex<Option<Sender<Request>>>,
+    tx: Mutex<Option<Sender<Job>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -239,6 +248,7 @@ impl LmRanker {
             counters: Counters::default(),
             loaded: AtomicBool::new(false),
             retry_load: AtomicBool::new(false),
+            held: AtomicBool::new(false),
             device: AtomicU8::new(DEVICE_UNKNOWN),
             late: Mutex::new(None),
             inflight: Mutex::new(None),
@@ -246,7 +256,7 @@ impl LmRanker {
             #[cfg(feature = "dev-knobs")]
             last_call_note: Mutex::new(None),
         });
-        let (tx, rx) = mpsc::channel::<Request>();
+        let (tx, rx) = mpsc::channel::<Job>();
         let worker = {
             let shared = Arc::clone(&shared);
             let cfg = cfg.clone();
@@ -290,6 +300,23 @@ impl LmRanker {
     /// 付け直された口で、次の要求からすぐ読み込みを試せる）
     pub fn retry_load_now(&self) {
         self.shared.retry_load.store(true, Ordering::Release);
+    }
+
+    /// モデルを降ろし（別プロセスの子なら止め）、[`Self::resume`] まで読み込ませない。降ろし終えたら真。`wait` のうちに
+    /// 終わらなければ偽（読み込みの途中など。止めた印は残るので、どちらでも `resume` を呼ぶ）
+    pub fn hold(&self, wait: Duration) -> bool {
+        self.shared.held.store(true, Ordering::Release);
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        let sent = lock(&self.tx)
+            .as_ref()
+            .is_some_and(|tx| tx.send(Job::Unload(done_tx)).is_ok());
+        // ワーカーがいなければ、降ろすモデルも無い
+        !sent || done_rx.recv_timeout(wait).is_ok()
+    }
+
+    /// [`Self::hold`] を解く。次の要求で読み込む
+    pub fn resume(&self) {
+        self.shared.held.store(false, Ordering::Release);
     }
 
     pub fn stats(&self) -> LmStats {
@@ -473,7 +500,8 @@ impl LmRanker {
         };
         let sent = {
             let tx = lock(&self.tx);
-            tx.as_ref().is_some_and(|tx| tx.send(request).is_ok())
+            tx.as_ref()
+                .is_some_and(|tx| tx.send(Job::Score(request)).is_ok())
         };
         if !sent {
             return;
@@ -619,7 +647,7 @@ impl Ranker for LmRanker {
             let tx = lock(&self.tx);
             match tx.as_ref() {
                 // キューは無制限。ワーカーは溜まった要求のうち最新だけを処理する（読み込み中に溜まっても軽い）
-                Some(tx) => tx.send(request).is_ok(),
+                Some(tx) => tx.send(Job::Score(request)).is_ok(),
                 None => false,
             }
         };
@@ -680,7 +708,7 @@ fn clear_inflight(shared: &Shared, key: &RequestKey) {
     }
 }
 
-fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg: LmRankerConfig) {
+fn worker_loop(rx: Receiver<Job>, loader: LmLoader, shared: Arc<Shared>, cfg: LmRankerConfig) {
     let counters = &shared.counters;
     let mut scorer: Option<Box<dyn LmScorer>> = None;
     let mut last_load_failure: Option<Instant> = None;
@@ -709,12 +737,34 @@ fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg
         };
 
         // 溜まっている要求は最新のものだけを処理する（古い要求の送り主は、もう待っていない）
-        let mut req = first;
-        while let Ok(newer) = rx.try_recv() {
-            clear_inflight_if_stale(&shared, &req.key, &newer.key);
-            counters.superseded.fetch_add(1, Ordering::Relaxed);
-            req = newer;
+        let mut newest: Option<Request> = None;
+        let mut unloaded: Vec<SyncSender<()>> = Vec::new();
+        for job in std::iter::once(first).chain(rx.try_iter()) {
+            match job {
+                Job::Score(newer) => {
+                    if let Some(old) = newest.replace(newer) {
+                        if let Some(newer) = &newest {
+                            clear_inflight_if_stale(&shared, &old.key, &newer.key);
+                        }
+                        counters.superseded.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                Job::Unload(done) => unloaded.push(done),
+            }
         }
+        if !unloaded.is_empty() {
+            if scorer.take().is_some() {
+                shared.device.store(DEVICE_UNKNOWN, Ordering::Release);
+                shared.loaded.store(false, Ordering::Release);
+                counters.unloads.fetch_add(1, Ordering::Relaxed);
+            }
+            for done in unloaded {
+                let _ = done.send(());
+            }
+        }
+        let Some(req) = newest else {
+            continue;
+        };
 
         // 取り消された要求は推論しない。返事の送り口を落とすので、待っている `rank` はすぐ戻る（ADR 0074 §3）
         if req.cancel.is_cancelled() {
@@ -727,7 +777,8 @@ fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg
             if shared.retry_load.swap(false, Ordering::AcqRel) {
                 last_load_failure = None;
             }
-            let blocked = last_load_failure.is_some_and(|t| t.elapsed() < cfg.load_retry);
+            let blocked = shared.held.load(Ordering::Acquire)
+                || last_load_failure.is_some_and(|t| t.elapsed() < cfg.load_retry);
             if !blocked {
                 let load_began = Instant::now();
                 match loader() {

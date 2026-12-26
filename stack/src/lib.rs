@@ -374,6 +374,13 @@ pub trait LmHandle: Send + Sync {
     }
     /// 子の失敗の数えを作り直す（`HostHealth::reset`。ADR 0089 §8.3）。子を使わない実装は何もしない
     fn reset_health(&self) {}
+    /// モデルを降ろし、`resume` まで読み込ませない（取得した組を置く・消す間。ADR 0091 §5.2）。`wait` のうちに
+    /// 降ろし終えたら真。モデルを持たない実装は真
+    fn hold(&self, _wait: Duration) -> bool {
+        true
+    }
+    /// `hold` を解く
+    fn resume(&self) {}
     /// 表のモデルの子の、最後の全部の読み込みの決着（`HostHealth::full_load`。自己診断のログ）。無ければ None
     fn full_load(&self) -> Option<LmFullLoad> {
         None

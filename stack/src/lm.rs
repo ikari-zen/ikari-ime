@@ -313,6 +313,14 @@ impl LmHandle for LmWorkerHandle {
         }
     }
 
+    fn hold(&self, wait: Duration) -> bool {
+        self.ranker.hold(wait)
+    }
+
+    fn resume(&self) {
+        self.ranker.resume();
+    }
+
     fn full_load(&self) -> Option<crate::LmFullLoad> {
         self.host.as_ref().and_then(|h| h.full_load())
     }

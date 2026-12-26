@@ -33,6 +33,7 @@ use std::fs::File;
 use std::io;
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -106,6 +107,10 @@ pub const LAUNCH_REPLY_DEADLINE: Duration = Duration::from_secs(5);
 /// `Preset` の起動でこの締め切りを使うのは実装のレーン A（今の口は `Preset` を送らない）。親が締め切りで諦めたあとも
 /// 檻役が写しを続けたときに残る一時名の片づけは、ADR 0089 §7.2 の 4（次の写しの前に消す）に任せる
 pub const PRESET_LAUNCH_REPLY_DEADLINE: Duration = Duration::from_secs(30);
+/// **暫定**（ADR 0091 §5.2。約 276 MB の照合と展開の時間は L6 で測る）: `install`・`remove` の返事を待つ上限
+pub const INSTALL_REPLY_DEADLINE: Duration = Duration::from_secs(120);
+/// **暫定**: 檻役が `install` にかけてよい時間。[`INSTALL_REPLY_DEADLINE`] より短くし、エンジンが諦めたあとに置くことを避ける
+pub const INSTALL_WORK_LIMIT: Duration = Duration::from_secs(110);
 /// 契約のレーンの仮置き。実装のレーンで計測して PR に書き、ユーザーに確かめる。
 /// 子（`ikari-lm-host`）が、親（檻役）が終わったかを見る間隔（固まった子が残らないように。ADR 0077 §3.1）
 pub const PARENT_WATCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -116,11 +121,13 @@ pub const PARENT_WATCH_INTERVAL: Duration = Duration::from_secs(1);
 ///   `KEY_VERSION`。口ごとに最初の伝言で、エンジンはこの返事を確かめるまで、ほかの伝言を送らない。
 /// - `launch`: `KEY_OP`、`KEY_VERSION`、`KEY_STDIN`、`KEY_STDOUT` と、モデルの形の 2 つのどちらか:
 ///   gguf（`lm-zenz`）は `KEY_GPU` と `KEY_MODEL`（fd）、表のモデル（版 2。ADR 0089 §8.1）は `KEY_PRESET` と
-///   `KEY_COMPUTE` と `KEY_FORM`（版 3。`core-ai` のときだけ `KEY_ARCH` も。fd を付けない）。返事は `KEY_REPLY` と `KEY_PID`。`hello` の返事が `ok` だった接続でだけ受ける。
-/// - `stop`: `KEY_OP` と `KEY_VERSION`。返事は `KEY_REPLY`。
+///   `KEY_COMPUTE` と `KEY_FORM`（版 3。`core-ai` のときだけ `KEY_ARCH` も。fd を付けない。`KEY_CLEAR_CACHE` を足せる）。
+///   返事は `KEY_REPLY` と `KEY_PID`（と `KEY_STALE_PACKAGE`・`KEY_CACHE_KEPT`）。`hello` の返事が `ok` だった接続でだけ受ける。
+///   機種の語を返すだけの子（版 3）は、`KEY_PROBE`（[`PROBE_ARCH`]）とパイプ 2 つだけ。
+/// - `stop`: `KEY_OP` と `KEY_VERSION`。返事は `KEY_REPLY`（と `KEY_CRASHED`）。
 /// - `install`（版 3。ADR 0091 §5.2）: `KEY_OP`、`KEY_VERSION`、`KEY_PRESET`（表の ID）、`KEY_FORM`（`core-ai` だけ）、
-///   `KEY_ARCH`、`KEY_TAR`（照合済みの tar の fd）。返事は `KEY_REPLY`。檻役はパスと URL を受けない。
-///   **檻役の実装はレーン L3**（それまでは `bad-request`）。
+///   `KEY_ARCH`、`KEY_TAR`（tar の fd）だけ。返事は `KEY_REPLY`（置き終えてから）。檻役はパスと URL を受けない。
+/// - `remove`（版 3。ADR 0091 §6.4）: `install` から `KEY_TAR` を除いたもの。返事は `KEY_REPLY`。
 pub mod wire {
     /// 取り決めの版（u64）
     pub const KEY_VERSION: &str = "v";
@@ -144,6 +151,18 @@ pub mod wire {
     pub const KEY_ARCH: &str = "arch";
     /// 取得した Core AI の tar（版 3。[`OP_INSTALL`] だけ。fd。読み取りで開いたふつうのファイル）
     pub const KEY_TAR: &str = "tar";
+    /// 前の子が異常に終わったので、`coreai-cache` を消してから起こす（版 3。表のモデルの `launch` だけ。u64 の 1）
+    pub const KEY_CLEAR_CACHE: &str = "clear-cache";
+    /// モデルを読まない子の種類（版 3。[`OP_LAUNCH`]。値は [`PROBE_ARCH`] だけ）
+    pub const KEY_PROBE: &str = "probe";
+    /// [`KEY_PROBE`] の値: 機種の語を返して終わる子
+    pub const PROBE_ARCH: &str = "arch";
+    /// 返事: 前のモデルの、取得した Core AI の組を消した（u64 の 1。取り直しが要ることの表示だけに使う）
+    pub const KEY_STALE_PACKAGE: &str = "stale-package";
+    /// 返事: `coreai-cache` を消せなかった（u64 の 1。檻役は次の要求でもう一度消す）
+    pub const KEY_CACHE_KEPT: &str = "cache-kept";
+    /// `stop` の返事: 止める前に、子が異常に終わっていた（u64 の 1）
+    pub const KEY_CRASHED: &str = "crashed";
     /// 返事の語（[`super::CageReply::word`]）
     pub const KEY_REPLY: &str = "reply";
     /// 起動した子の pid（u64。ログと様子の表示にだけ使う。エンジンからは signal を送れない）
@@ -155,6 +174,8 @@ pub mod wire {
     pub const OP_STOP: &str = "stop";
     /// 取得した Core AI の tar を照らして置く（版 3。ADR 0091 §5.2）
     pub const OP_INSTALL: &str = "install";
+    /// 置いた Core AI の組と `coreai-cache` を消す（版 3。ADR 0091 §6.4）
+    pub const OP_REMOVE: &str = "remove";
 
     /// 名前の口（殻 → 檻役）: 匿名の口をもらう。`KEY_OP` と `KEY_VERSION` だけ。返事は `KEY_REPLY`、
     /// `KEY_VERSION`、`ok` のときだけ `KEY_ENDPOINT`（`xpc_endpoint`）
@@ -424,7 +445,6 @@ pub enum CageModel {
         form: ModelForm,
     },
     /// 機種の語を返すだけの子（版 3。ADR 0091 §3。モデルを読まない。引数は [`arch_probe_child_args`]）。
-    /// 起動はレーン L3（それまでは [`XpcCageClient`] が `Unsupported` を返す）
     ArchProbe,
 }
 
@@ -436,6 +456,45 @@ pub struct CageLaunch {
     /// 子の標準出力になる書き口（読み口はエンジンが持つ）
     pub stdout: io::PipeWriter,
     pub model: CageModel,
+    /// 子と檻役の様子の覚え（[`CageSlot::notes`]）。口は、頼む前に読み、返事と子の終わり方で書き換える
+    pub notes: Arc<CageNotes>,
+}
+
+/// 檻役とのやり取りから分かったことの覚え（エンジンのメモリだけ。再起動で忘れる。ADR 0091 §7）
+#[derive(Debug, Default)]
+pub struct CageNotes {
+    crashed: AtomicBool,
+    stale_package: AtomicBool,
+    cache_kept: AtomicBool,
+}
+
+impl CageNotes {
+    /// 前の表のモデルの子が、エンジンの頼んだ停止のほかで異常に終わったか（次の起動で `coreai-cache` を消す）
+    pub fn crashed(&self) -> bool {
+        self.crashed.load(Ordering::Acquire)
+    }
+
+    pub fn set_crashed(&self, value: bool) {
+        self.crashed.store(value, Ordering::Release);
+    }
+
+    /// 前のモデルの、取得した Core AI の組が消えたか（取り直しが要る。置くか消すまで残る）
+    pub fn stale_package(&self) -> bool {
+        self.stale_package.load(Ordering::Acquire)
+    }
+
+    pub fn set_stale_package(&self, value: bool) {
+        self.stale_package.store(value, Ordering::Release);
+    }
+
+    /// 檻役が、最後の要求で `coreai-cache` を消せなかったか
+    pub fn cache_kept(&self) -> bool {
+        self.cache_kept.load(Ordering::Acquire)
+    }
+
+    pub fn set_cache_kept(&self, value: bool) {
+        self.cache_kept.store(value, Ordering::Release);
+    }
 }
 
 /// 檻役が起動した子（エンジンの側の持ち手）。捨てる前に `stop` を呼ぶ（呼ばずに捨てたら、接続を捨てて檻役に止めさせる）
@@ -455,8 +514,8 @@ pub trait CageClient: Send + Sync + fmt::Debug {
     /// 子を 1 つ起動してもらう。呼ぶのは [`VerifiedCage::launch`] だけ（確かめる前の口に fd を送らない）。
     /// 檻役が断った（`ok` でない返事）ときは、`io::Error` の中身を [`CageRefused`] にする
     fn launch(&self, launch: CageLaunch) -> io::Result<Box<dyn CageChild>>;
-    /// 取得した Core AI の tar（表の sha256 と照合済みのもの。fd で渡す）を、檻役に照らし直させて置かせる（版 3。
-    /// ADR 0091 §5.2）。呼ぶのは [`VerifiedCage::install`] だけ。檻役が断ったら、`io::Error` の中身を [`CageRefused`] に
+    /// 取得した Core AI の tar（fd で渡す）を、檻役に照らさせて置かせる（版 3。ADR 0091 §5.2）。置き終えるまで戻らない
+    /// （[`INSTALL_REPLY_DEADLINE`] まで）。呼ぶのは [`VerifiedCage::install`] だけ。檻役が断ったら、`io::Error` の中身を [`CageRefused`] に
     /// する（表と合わなければ [`CageReply::InstallRejected`]、子が動いていれば [`CageReply::Busy`]）
     fn install(
         &self,
@@ -464,6 +523,15 @@ pub trait CageClient: Send + Sync + fmt::Debug {
         package: &'static CoreAiPackage,
         tar: File,
     ) -> io::Result<()>;
+    /// 置いた Core AI の組（どの機種のものも）と `coreai-cache` を消させる（版 3。ADR 0091 §6.4）。呼ぶのは
+    /// [`VerifiedCage::remove`] だけ。断りは `install` と同じ
+    fn remove(
+        &self,
+        _model: &'static ModelSpec,
+        _package: &'static CoreAiPackage,
+    ) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
 }
 
 /// 返事の送り手の確かめの結果
@@ -545,6 +613,15 @@ impl VerifiedCage {
         tar: File,
     ) -> io::Result<()> {
         self.client.install(model, package, tar)
+    }
+
+    /// 置いた Core AI の組を消してもらう（[`CageClient::remove`]）
+    pub fn remove(
+        &self,
+        model: &'static ModelSpec,
+        package: &'static CoreAiPackage,
+    ) -> io::Result<()> {
+        self.client.remove(model, package)
     }
 }
 
@@ -674,6 +751,7 @@ pub fn probe_fd(fd: BorrowedFd<'_>) -> io::Result<FdFacts> {
 #[derive(Default)]
 pub struct CageSlot {
     client: Mutex<Option<VerifiedCage>>,
+    notes: Arc<CageNotes>,
 }
 
 impl fmt::Debug for CageSlot {
@@ -705,6 +783,11 @@ impl CageSlot {
     /// 口を捨てる（接続が切れた）
     pub fn detach(&self) {
         *self.guard() = None;
+    }
+
+    /// 口をまたいで残る覚え（口を付け直しても忘れない）
+    pub fn notes(&self) -> &Arc<CageNotes> {
+        &self.notes
     }
 
     /// 今の口（無ければ「檻なし」）
@@ -800,7 +883,10 @@ mod tests {
             sha256: ikari_resource::models::PROVISIONAL_SHA256,
             size: 1,
         },
-        files: &[],
+        manifest: ikari_resource::ManifestPin {
+            sha256: ikari_resource::models::PROVISIONAL_SHA256,
+            size: 1,
+        },
         table: ikari_resource::EmbeddingTable {
             path: "table.bin",
             rows: 1,

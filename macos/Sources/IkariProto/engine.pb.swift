@@ -125,7 +125,7 @@ public nonisolated enum Ikari_Engine_V1_LmFormFallback: SwiftProtobuf.Enum, Swif
 }
 
 /// NO_PACKAGE: 表に、この機種の組が無い。NOT_FETCHED: あるが、まだ取っていない。FETCHED: 取って置いてある。
-/// REFETCH_NEEDED: 前のモデルの物しか無い（取り直しが要る。ADR 0091 §5.1）
+/// REFETCH_NEEDED: 前のモデルの物しか無い（取り直しが要る。ADR 0091 §5.1）。INSTALLING・REMOVING: 檻役が置いている・消している
 public nonisolated enum Ikari_Engine_V1_CoreAiState: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
@@ -133,6 +133,8 @@ public nonisolated enum Ikari_Engine_V1_CoreAiState: SwiftProtobuf.Enum, Swift.C
   case notFetched // = 2
   case fetched // = 3
   case refetchNeeded // = 4
+  case installing // = 5
+  case removing // = 6
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -146,6 +148,8 @@ public nonisolated enum Ikari_Engine_V1_CoreAiState: SwiftProtobuf.Enum, Swift.C
     case 2: self = .notFetched
     case 3: self = .fetched
     case 4: self = .refetchNeeded
+    case 5: self = .installing
+    case 6: self = .removing
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -157,6 +161,8 @@ public nonisolated enum Ikari_Engine_V1_CoreAiState: SwiftProtobuf.Enum, Swift.C
     case .notFetched: return 2
     case .fetched: return 3
     case .refetchNeeded: return 4
+    case .installing: return 5
+    case .removing: return 6
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -168,6 +174,65 @@ public nonisolated enum Ikari_Engine_V1_CoreAiState: SwiftProtobuf.Enum, Swift.C
     .notFetched,
     .fetched,
     .refetchNeeded,
+    .installing,
+    .removing,
+  ]
+
+}
+
+/// NO_TAR: inbox に、大きさの合うふつうのファイルの tar が無い。REJECTED: 檻役が、表と合わないと断った。
+/// NOT_STORED: 檻役が書けなかった（ディスクが足りない、時間が足りないなど）。BUSY: モデルの子がいて始められなかった。
+/// CAGE: 檻役の口が無い・切れた・版が違う。TIMED_OUT: 檻役の返事が来なかった
+public nonisolated enum Ikari_Engine_V1_CoreAiFailure: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case noTar // = 1
+  case rejected // = 2
+  case notStored // = 3
+  case busy // = 4
+  case cage // = 5
+  case timedOut // = 6
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .noTar
+    case 2: self = .rejected
+    case 3: self = .notStored
+    case 4: self = .busy
+    case 5: self = .cage
+    case 6: self = .timedOut
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .noTar: return 1
+    case .rejected: return 2
+    case .notStored: return 3
+    case .busy: return 4
+    case .cage: return 5
+    case .timedOut: return 6
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Ikari_Engine_V1_CoreAiFailure] = [
+    .unspecified,
+    .noTar,
+    .rejected,
+    .notStored,
+    .busy,
+    .cage,
+    .timedOut,
   ]
 
 }
@@ -726,381 +791,391 @@ public nonisolated enum Ikari_Engine_V1_ProfileWeightKind: SwiftProtobuf.Enum, S
 
 }
 
-public nonisolated struct Ikari_Engine_V1_Envelope: Sendable {
+public nonisolated struct Ikari_Engine_V1_Envelope: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   /// = 1。不一致なら ErrorReply{code: SCHEMA_MISMATCH}。追加だけなら 1 のまま、互換を壊すときだけ上げる（古い殻と新しいエンジンが共存するため。ADR 0063 §3 の 6）
-  public var schemaVersion: UInt32 = 0
+  public var schemaVersion: UInt32 {
+    get {_storage._schemaVersion}
+    set {_uniqueStorage()._schemaVersion = newValue}
+  }
 
   /// 殻が付ける。返事にそのまま入れる
-  public var requestID: UInt64 = 0
+  public var requestID: UInt64 {
+    get {_storage._requestID}
+    set {_uniqueStorage()._requestID = newValue}
+  }
 
-  public var body: Ikari_Engine_V1_Envelope.OneOf_Body? = nil
+  public var body: OneOf_Body? {
+    get {return _storage._body}
+    set {_uniqueStorage()._body = newValue}
+  }
 
   public var hello: Ikari_Engine_V1_Hello {
     get {
-      if case .hello(let v)? = body {return v}
+      if case .hello(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_Hello()
     }
-    set {body = .hello(newValue)}
+    set {_uniqueStorage()._body = .hello(newValue)}
   }
 
   public var helloReply: Ikari_Engine_V1_HelloReply {
     get {
-      if case .helloReply(let v)? = body {return v}
+      if case .helloReply(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_HelloReply()
     }
-    set {body = .helloReply(newValue)}
+    set {_uniqueStorage()._body = .helloReply(newValue)}
   }
 
   public var beginSession: Ikari_Engine_V1_BeginSession {
     get {
-      if case .beginSession(let v)? = body {return v}
+      if case .beginSession(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_BeginSession()
     }
-    set {body = .beginSession(newValue)}
+    set {_uniqueStorage()._body = .beginSession(newValue)}
   }
 
   public var ack: Ikari_Engine_V1_Ack {
     get {
-      if case .ack(let v)? = body {return v}
+      if case .ack(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_Ack()
     }
-    set {body = .ack(newValue)}
+    set {_uniqueStorage()._body = .ack(newValue)}
   }
 
   public var endSession: Ikari_Engine_V1_EndSession {
     get {
-      if case .endSession(let v)? = body {return v}
+      if case .endSession(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_EndSession()
     }
-    set {body = .endSession(newValue)}
+    set {_uniqueStorage()._body = .endSession(newValue)}
   }
 
   /// 返事は Ack（すぐ返す）
   public var prefetch: Ikari_Engine_V1_Prefetch {
     get {
-      if case .prefetch(let v)? = body {return v}
+      if case .prefetch(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_Prefetch()
     }
-    set {body = .prefetch(newValue)}
+    set {_uniqueStorage()._body = .prefetch(newValue)}
   }
 
   public var convert: Ikari_Engine_V1_Convert {
     get {
-      if case .convert(let v)? = body {return v}
+      if case .convert(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_Convert()
     }
-    set {body = .convert(newValue)}
+    set {_uniqueStorage()._body = .convert(newValue)}
   }
 
   public var convertReply: Ikari_Engine_V1_ConvertReply {
     get {
-      if case .convertReply(let v)? = body {return v}
+      if case .convertReply(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_ConvertReply()
     }
-    set {body = .convertReply(newValue)}
+    set {_uniqueStorage()._body = .convertReply(newValue)}
   }
 
   public var page: Ikari_Engine_V1_PageRequest {
     get {
-      if case .page(let v)? = body {return v}
+      if case .page(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_PageRequest()
     }
-    set {body = .page(newValue)}
+    set {_uniqueStorage()._body = .page(newValue)}
   }
 
   public var pageReply: Ikari_Engine_V1_ConvertReply {
     get {
-      if case .pageReply(let v)? = body {return v}
+      if case .pageReply(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_ConvertReply()
     }
-    set {body = .pageReply(newValue)}
+    set {_uniqueStorage()._body = .pageReply(newValue)}
   }
 
   /// 返事は Ack
   public var commit: Ikari_Engine_V1_Commit {
     get {
-      if case .commit(let v)? = body {return v}
+      if case .commit(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_Commit()
     }
-    set {body = .commit(newValue)}
+    set {_uniqueStorage()._body = .commit(newValue)}
   }
 
   /// 変換せずに確定した文字列（確定履歴のため）。返事は Ack
   public var commitText: Ikari_Engine_V1_CommitText {
     get {
-      if case .commitText(let v)? = body {return v}
+      if case .commitText(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_CommitText()
     }
-    set {body = .commitText(newValue)}
+    set {_uniqueStorage()._body = .commitText(newValue)}
   }
 
   public var cancel: Ikari_Engine_V1_Cancel {
     get {
-      if case .cancel(let v)? = body {return v}
+      if case .cancel(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_Cancel()
     }
-    set {body = .cancel(newValue)}
+    set {_uniqueStorage()._body = .cancel(newValue)}
   }
 
   /// 版の不一致、設定の変更のときに殻が送る。エンジンは保存して exit
   public var shutdown: Ikari_Engine_V1_Shutdown {
     get {
-      if case .shutdown(let v)? = body {return v}
+      if case .shutdown(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_Shutdown()
     }
-    set {body = .shutdown(newValue)}
+    set {_uniqueStorage()._body = .shutdown(newValue)}
   }
 
   /// ---- 文節の編集と再変換（ADR 0006 §5.2。追加だけなので schema_version は 1 のまま）----
   public var segmentPage: Ikari_Engine_V1_SegmentPageRequest {
     get {
-      if case .segmentPage(let v)? = body {return v}
+      if case .segmentPage(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_SegmentPageRequest()
     }
-    set {body = .segmentPage(newValue)}
+    set {_uniqueStorage()._body = .segmentPage(newValue)}
   }
 
   public var segmentPageReply: Ikari_Engine_V1_SegmentPageReply {
     get {
-      if case .segmentPageReply(let v)? = body {return v}
+      if case .segmentPageReply(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_SegmentPageReply()
     }
-    set {body = .segmentPageReply(newValue)}
+    set {_uniqueStorage()._body = .segmentPageReply(newValue)}
   }
 
   public var resizeSegment: Ikari_Engine_V1_ResizeSegment {
     get {
-      if case .resizeSegment(let v)? = body {return v}
+      if case .resizeSegment(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_ResizeSegment()
     }
-    set {body = .resizeSegment(newValue)}
+    set {_uniqueStorage()._body = .resizeSegment(newValue)}
   }
 
   /// ResizeSegment と Reconvert の返事
   public var segmentLayout: Ikari_Engine_V1_SegmentLayout {
     get {
-      if case .segmentLayout(let v)? = body {return v}
+      if case .segmentLayout(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_SegmentLayout()
     }
-    set {body = .segmentLayout(newValue)}
+    set {_uniqueStorage()._body = .segmentLayout(newValue)}
   }
 
   /// 返事は Ack
   public var commitSegments: Ikari_Engine_V1_CommitSegments {
     get {
-      if case .commitSegments(let v)? = body {return v}
+      if case .commitSegments(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_CommitSegments()
     }
-    set {body = .commitSegments(newValue)}
+    set {_uniqueStorage()._body = .commitSegments(newValue)}
   }
 
   /// 返事は SegmentLayout
   public var reconvert: Ikari_Engine_V1_Reconvert {
     get {
-      if case .reconvert(let v)? = body {return v}
+      if case .reconvert(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_Reconvert()
     }
-    set {body = .reconvert(newValue)}
+    set {_uniqueStorage()._body = .reconvert(newValue)}
   }
 
   public var error: Ikari_Engine_V1_ErrorReply {
     get {
-      if case .error(let v)? = body {return v}
+      if case .error(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_ErrorReply()
     }
-    set {body = .error(newValue)}
+    set {_uniqueStorage()._body = .error(newValue)}
   }
 
   /// ---- 絵文字のショートコード（ADR 0027 §9.2。追加だけなので schema_version は 1 のまま）----
   public var emojiTable: Ikari_Engine_V1_EmojiTableRequest {
     get {
-      if case .emojiTable(let v)? = body {return v}
+      if case .emojiTable(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_EmojiTableRequest()
     }
-    set {body = .emojiTable(newValue)}
+    set {_uniqueStorage()._body = .emojiTable(newValue)}
   }
 
   public var emojiTableReply: Ikari_Engine_V1_EmojiTableReply {
     get {
-      if case .emojiTableReply(let v)? = body {return v}
+      if case .emojiTableReply(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_EmojiTableReply()
     }
-    set {body = .emojiTableReply(newValue)}
+    set {_uniqueStorage()._body = .emojiTableReply(newValue)}
   }
 
   /// ---- 診断ログ（ADR 0034 §2.2。追加だけなので schema_version は 1 のまま）----
   public var diag: Ikari_Engine_V1_DiagEvent {
     get {
-      if case .diag(let v)? = body {return v}
+      if case .diag(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_DiagEvent()
     }
-    set {body = .diag(newValue)}
+    set {_uniqueStorage()._body = .diag(newValue)}
   }
 
   /// ---- 英語のモードの郵便番号（ADR 0032 §9.1。追加だけなので schema_version は 1 のまま）----
   public var postalLookup: Ikari_Engine_V1_PostalLookupRequest {
     get {
-      if case .postalLookup(let v)? = body {return v}
+      if case .postalLookup(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_PostalLookupRequest()
     }
-    set {body = .postalLookup(newValue)}
+    set {_uniqueStorage()._body = .postalLookup(newValue)}
   }
 
   public var postalLookupReply: Ikari_Engine_V1_PostalLookupReply {
     get {
-      if case .postalLookupReply(let v)? = body {return v}
+      if case .postalLookupReply(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_PostalLookupReply()
     }
-    set {body = .postalLookupReply(newValue)}
+    set {_uniqueStorage()._body = .postalLookupReply(newValue)}
   }
 
   /// ---- 管理（ADR 0005 §8）。殻（メニュー）と、殻が中継する設定アプリだけが送る ----
   public var listUserDict: Ikari_Engine_V1_UserDictList {
     get {
-      if case .listUserDict(let v)? = body {return v}
+      if case .listUserDict(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_UserDictList()
     }
-    set {body = .listUserDict(newValue)}
+    set {_uniqueStorage()._body = .listUserDict(newValue)}
   }
 
   public var userDictListReply: Ikari_Engine_V1_UserDictListReply {
     get {
-      if case .userDictListReply(let v)? = body {return v}
+      if case .userDictListReply(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_UserDictListReply()
     }
-    set {body = .userDictListReply(newValue)}
+    set {_uniqueStorage()._body = .userDictListReply(newValue)}
   }
 
   /// 返事は UserDictListReply（変更後の一覧）
   public var addUserDict: Ikari_Engine_V1_UserDictAdd {
     get {
-      if case .addUserDict(let v)? = body {return v}
+      if case .addUserDict(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_UserDictAdd()
     }
-    set {body = .addUserDict(newValue)}
+    set {_uniqueStorage()._body = .addUserDict(newValue)}
   }
 
   /// 同上
   public var removeUserDict: Ikari_Engine_V1_UserDictRemove {
     get {
-      if case .removeUserDict(let v)? = body {return v}
+      if case .removeUserDict(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_UserDictRemove()
     }
-    set {body = .removeUserDict(newValue)}
+    set {_uniqueStorage()._body = .removeUserDict(newValue)}
   }
 
   public var learningStatus: Ikari_Engine_V1_LearningStatus {
     get {
-      if case .learningStatus(let v)? = body {return v}
+      if case .learningStatus(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_LearningStatus()
     }
-    set {body = .learningStatus(newValue)}
+    set {_uniqueStorage()._body = .learningStatus(newValue)}
   }
 
   public var learningStatusReply: Ikari_Engine_V1_LearningStatusReply {
     get {
-      if case .learningStatusReply(let v)? = body {return v}
+      if case .learningStatusReply(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_LearningStatusReply()
     }
-    set {body = .learningStatusReply(newValue)}
+    set {_uniqueStorage()._body = .learningStatusReply(newValue)}
   }
 
   /// 返事は LearningStatusReply（リセット後）
   public var resetLearning: Ikari_Engine_V1_LearningReset {
     get {
-      if case .resetLearning(let v)? = body {return v}
+      if case .resetLearning(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_LearningReset()
     }
-    set {body = .resetLearning(newValue)}
+    set {_uniqueStorage()._body = .resetLearning(newValue)}
   }
 
   public var exportData: Ikari_Engine_V1_ExportData {
     get {
-      if case .exportData(let v)? = body {return v}
+      if case .exportData(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_ExportData()
     }
-    set {body = .exportData(newValue)}
+    set {_uniqueStorage()._body = .exportData(newValue)}
   }
 
   public var exportReply: Ikari_Engine_V1_ExportReply {
     get {
-      if case .exportReply(let v)? = body {return v}
+      if case .exportReply(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_ExportReply()
     }
-    set {body = .exportReply(newValue)}
+    set {_uniqueStorage()._body = .exportReply(newValue)}
   }
 
   public var importData: Ikari_Engine_V1_ImportData {
     get {
-      if case .importData(let v)? = body {return v}
+      if case .importData(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_ImportData()
     }
-    set {body = .importData(newValue)}
+    set {_uniqueStorage()._body = .importData(newValue)}
   }
 
   public var importReply: Ikari_Engine_V1_ImportReply {
     get {
-      if case .importReply(let v)? = body {return v}
+      if case .importReply(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_ImportReply()
     }
-    set {body = .importReply(newValue)}
+    set {_uniqueStorage()._body = .importReply(newValue)}
   }
 
   public var getProfile: Ikari_Engine_V1_ProfileGet {
     get {
-      if case .getProfile(let v)? = body {return v}
+      if case .getProfile(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_ProfileGet()
     }
-    set {body = .getProfile(newValue)}
+    set {_uniqueStorage()._body = .getProfile(newValue)}
   }
 
   public var profileReply: Ikari_Engine_V1_ProfileReply {
     get {
-      if case .profileReply(let v)? = body {return v}
+      if case .profileReply(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_ProfileReply()
     }
-    set {body = .profileReply(newValue)}
+    set {_uniqueStorage()._body = .profileReply(newValue)}
   }
 
   /// 返事は ProfileReply（変更後）
   public var setProfile: Ikari_Engine_V1_ProfileSet {
     get {
-      if case .setProfile(let v)? = body {return v}
+      if case .setProfile(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_ProfileSet()
     }
-    set {body = .setProfile(newValue)}
+    set {_uniqueStorage()._body = .setProfile(newValue)}
   }
 
   /// ---- 文節ごとの削除（ADR 0050 §5.3。追加だけなので schema_version は 1 のまま）----
   public var removeSegments: Ikari_Engine_V1_RemoveSegments {
     get {
-      if case .removeSegments(let v)? = body {return v}
+      if case .removeSegments(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_RemoveSegments()
     }
-    set {body = .removeSegments(newValue)}
+    set {_uniqueStorage()._body = .removeSegments(newValue)}
   }
 
   /// ---- 取得した Core AI の組（ADR 0091 §5.2、§10.2。追加だけなので schema_version は 1 のまま）----
-  /// 設定画面が送る。契約の時点では受け口だけ（BAD_REQUEST）。成功の返事の種類と、終わりを待つかは未決定（レーン L3 の前に決める）
+  /// 設定画面が送る。受けたら、終わりを待たずに Ack を返す。進み具合と結果は HelloReply の core_ai と core_ai_failure で見る。
+  /// 表に無い ID・機種の語は BAD_REQUEST。前の頼みが終わっていなければ ENGINE_NOT_READY
   public var installCoreAi: Ikari_Engine_V1_CoreAiInstall {
     get {
-      if case .installCoreAi(let v)? = body {return v}
+      if case .installCoreAi(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_CoreAiInstall()
     }
-    set {body = .installCoreAi(newValue)}
+    set {_uniqueStorage()._body = .installCoreAi(newValue)}
   }
 
   /// 置いた物を消す
   public var removeCoreAi: Ikari_Engine_V1_CoreAiRemove {
     get {
-      if case .removeCoreAi(let v)? = body {return v}
+      if case .removeCoreAi(let v)? = _storage._body {return v}
       return Ikari_Engine_V1_CoreAiRemove()
     }
-    set {body = .removeCoreAi(newValue)}
+    set {_uniqueStorage()._body = .removeCoreAi(newValue)}
   }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -1165,7 +1240,8 @@ public nonisolated struct Ikari_Engine_V1_Envelope: Sendable {
     /// ---- 文節ごとの削除（ADR 0050 §5.3。追加だけなので schema_version は 1 のまま）----
     case removeSegments(Ikari_Engine_V1_RemoveSegments)
     /// ---- 取得した Core AI の組（ADR 0091 §5.2、§10.2。追加だけなので schema_version は 1 のまま）----
-    /// 設定画面が送る。契約の時点では受け口だけ（BAD_REQUEST）。成功の返事の種類と、終わりを待つかは未決定（レーン L3 の前に決める）
+    /// 設定画面が送る。受けたら、終わりを待たずに Ack を返す。進み具合と結果は HelloReply の core_ai と core_ai_failure で見る。
+    /// 表に無い ID・機種の語は BAD_REQUEST。前の頼みが終わっていなければ ENGINE_NOT_READY
     case installCoreAi(Ikari_Engine_V1_CoreAiInstall)
     /// 置いた物を消す
     case removeCoreAi(Ikari_Engine_V1_CoreAiRemove)
@@ -1173,6 +1249,8 @@ public nonisolated struct Ikari_Engine_V1_Envelope: Sendable {
   }
 
   public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 public nonisolated struct Ikari_Engine_V1_EngineConfig: Sendable {
@@ -1249,6 +1327,13 @@ public nonisolated struct Ikari_Engine_V1_HelloReply: Sendable {
   public var coreAi: Ikari_Engine_V1_CoreAiState = .unspecified
 
   public var lmArch: String = String()
+
+  /// 最後の install_core_ai・remove_core_ai が失敗した理由（次の頼みを受けるか、成功したら UNSPECIFIED。
+  /// エンジンのメモリだけで、再起動で忘れる）
+  public var coreAiFailure: Ikari_Engine_V1_CoreAiFailure = .unspecified
+
+  /// 檻役が、Core AI の実行用のキャッシュを消せなかった（置く・消すのは済んでいる。次の要求でもう一度消す）
+  public var coreAiCacheKept: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2241,7 +2326,11 @@ nonisolated extension Ikari_Engine_V1_LmFormFallback: SwiftProtobuf._ProtoNamePr
 }
 
 nonisolated extension Ikari_Engine_V1_CoreAiState: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CORE_AI_STATE_UNSPECIFIED\0\u{1}CORE_AI_STATE_NO_PACKAGE\0\u{1}CORE_AI_STATE_NOT_FETCHED\0\u{1}CORE_AI_STATE_FETCHED\0\u{1}CORE_AI_STATE_REFETCH_NEEDED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CORE_AI_STATE_UNSPECIFIED\0\u{1}CORE_AI_STATE_NO_PACKAGE\0\u{1}CORE_AI_STATE_NOT_FETCHED\0\u{1}CORE_AI_STATE_FETCHED\0\u{1}CORE_AI_STATE_REFETCH_NEEDED\0\u{1}CORE_AI_STATE_INSTALLING\0\u{1}CORE_AI_STATE_REMOVING\0")
+}
+
+nonisolated extension Ikari_Engine_V1_CoreAiFailure: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CORE_AI_FAILURE_UNSPECIFIED\0\u{1}CORE_AI_FAILURE_NO_TAR\0\u{1}CORE_AI_FAILURE_REJECTED\0\u{1}CORE_AI_FAILURE_NOT_STORED\0\u{1}CORE_AI_FAILURE_BUSY\0\u{1}CORE_AI_FAILURE_CAGE\0\u{1}CORE_AI_FAILURE_TIMED_OUT\0")
 }
 
 nonisolated extension Ikari_Engine_V1_LmFailure: SwiftProtobuf._ProtoNameProviding {
@@ -2296,771 +2385,811 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
   public static let protoMessageName: String = _protobuf_package + ".Envelope"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}schema_version\0\u{3}request_id\0\u{2}\u{8}hello\0\u{3}hello_reply\0\u{3}begin_session\0\u{1}ack\0\u{3}end_session\0\u{1}prefetch\0\u{1}convert\0\u{3}convert_reply\0\u{1}page\0\u{3}page_reply\0\u{1}commit\0\u{3}commit_text\0\u{1}cancel\0\u{1}shutdown\0\u{3}segment_page\0\u{3}segment_page_reply\0\u{3}resize_segment\0\u{3}segment_layout\0\u{3}commit_segments\0\u{1}reconvert\0\u{1}error\0\u{3}emoji_table\0\u{3}emoji_table_reply\0\u{1}diag\0\u{3}postal_lookup\0\u{3}postal_lookup_reply\0\u{4}\u{5}list_user_dict\0\u{3}user_dict_list_reply\0\u{3}add_user_dict\0\u{3}remove_user_dict\0\u{3}learning_status\0\u{3}learning_status_reply\0\u{3}reset_learning\0\u{3}export_data\0\u{3}export_reply\0\u{3}import_data\0\u{3}import_reply\0\u{3}get_profile\0\u{3}profile_reply\0\u{3}set_profile\0\u{3}remove_segments\0\u{3}install_core_ai\0\u{3}remove_core_ai\0")
 
+  fileprivate class _StorageClass {
+    var _schemaVersion: UInt32 = 0
+    var _requestID: UInt64 = 0
+    var _body: Ikari_Engine_V1_Envelope.OneOf_Body?
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _schemaVersion = source._schemaVersion
+      _requestID = source._requestID
+      _body = source._body
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.schemaVersion) }()
-      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.requestID) }()
-      case 10: try {
-        var v: Ikari_Engine_V1_Hello?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .hello(let m) = current {v = m; self.body = nil}
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularUInt32Field(value: &_storage._schemaVersion) }()
+        case 2: try { try decoder.decodeSingularUInt64Field(value: &_storage._requestID) }()
+        case 10: try {
+          var v: Ikari_Engine_V1_Hello?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .hello(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .hello(v)
+          }
+        }()
+        case 11: try {
+          var v: Ikari_Engine_V1_HelloReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .helloReply(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .helloReply(v)
+          }
+        }()
+        case 12: try {
+          var v: Ikari_Engine_V1_BeginSession?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .beginSession(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .beginSession(v)
+          }
+        }()
+        case 13: try {
+          var v: Ikari_Engine_V1_Ack?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .ack(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .ack(v)
+          }
+        }()
+        case 14: try {
+          var v: Ikari_Engine_V1_EndSession?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .endSession(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .endSession(v)
+          }
+        }()
+        case 15: try {
+          var v: Ikari_Engine_V1_Prefetch?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .prefetch(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .prefetch(v)
+          }
+        }()
+        case 16: try {
+          var v: Ikari_Engine_V1_Convert?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .convert(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .convert(v)
+          }
+        }()
+        case 17: try {
+          var v: Ikari_Engine_V1_ConvertReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .convertReply(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .convertReply(v)
+          }
+        }()
+        case 18: try {
+          var v: Ikari_Engine_V1_PageRequest?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .page(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .page(v)
+          }
+        }()
+        case 19: try {
+          var v: Ikari_Engine_V1_ConvertReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .pageReply(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .pageReply(v)
+          }
+        }()
+        case 20: try {
+          var v: Ikari_Engine_V1_Commit?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .commit(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .commit(v)
+          }
+        }()
+        case 21: try {
+          var v: Ikari_Engine_V1_CommitText?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .commitText(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .commitText(v)
+          }
+        }()
+        case 22: try {
+          var v: Ikari_Engine_V1_Cancel?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .cancel(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .cancel(v)
+          }
+        }()
+        case 23: try {
+          var v: Ikari_Engine_V1_Shutdown?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .shutdown(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .shutdown(v)
+          }
+        }()
+        case 24: try {
+          var v: Ikari_Engine_V1_SegmentPageRequest?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .segmentPage(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .segmentPage(v)
+          }
+        }()
+        case 25: try {
+          var v: Ikari_Engine_V1_SegmentPageReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .segmentPageReply(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .segmentPageReply(v)
+          }
+        }()
+        case 26: try {
+          var v: Ikari_Engine_V1_ResizeSegment?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .resizeSegment(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .resizeSegment(v)
+          }
+        }()
+        case 27: try {
+          var v: Ikari_Engine_V1_SegmentLayout?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .segmentLayout(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .segmentLayout(v)
+          }
+        }()
+        case 28: try {
+          var v: Ikari_Engine_V1_CommitSegments?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .commitSegments(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .commitSegments(v)
+          }
+        }()
+        case 29: try {
+          var v: Ikari_Engine_V1_Reconvert?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .reconvert(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .reconvert(v)
+          }
+        }()
+        case 30: try {
+          var v: Ikari_Engine_V1_ErrorReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .error(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .error(v)
+          }
+        }()
+        case 31: try {
+          var v: Ikari_Engine_V1_EmojiTableRequest?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .emojiTable(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .emojiTable(v)
+          }
+        }()
+        case 32: try {
+          var v: Ikari_Engine_V1_EmojiTableReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .emojiTableReply(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .emojiTableReply(v)
+          }
+        }()
+        case 33: try {
+          var v: Ikari_Engine_V1_DiagEvent?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .diag(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .diag(v)
+          }
+        }()
+        case 34: try {
+          var v: Ikari_Engine_V1_PostalLookupRequest?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .postalLookup(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .postalLookup(v)
+          }
+        }()
+        case 35: try {
+          var v: Ikari_Engine_V1_PostalLookupReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .postalLookupReply(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .postalLookupReply(v)
+          }
+        }()
+        case 40: try {
+          var v: Ikari_Engine_V1_UserDictList?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .listUserDict(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .listUserDict(v)
+          }
+        }()
+        case 41: try {
+          var v: Ikari_Engine_V1_UserDictListReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .userDictListReply(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .userDictListReply(v)
+          }
+        }()
+        case 42: try {
+          var v: Ikari_Engine_V1_UserDictAdd?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .addUserDict(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .addUserDict(v)
+          }
+        }()
+        case 43: try {
+          var v: Ikari_Engine_V1_UserDictRemove?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .removeUserDict(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .removeUserDict(v)
+          }
+        }()
+        case 44: try {
+          var v: Ikari_Engine_V1_LearningStatus?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .learningStatus(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .learningStatus(v)
+          }
+        }()
+        case 45: try {
+          var v: Ikari_Engine_V1_LearningStatusReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .learningStatusReply(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .learningStatusReply(v)
+          }
+        }()
+        case 46: try {
+          var v: Ikari_Engine_V1_LearningReset?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .resetLearning(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .resetLearning(v)
+          }
+        }()
+        case 47: try {
+          var v: Ikari_Engine_V1_ExportData?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .exportData(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .exportData(v)
+          }
+        }()
+        case 48: try {
+          var v: Ikari_Engine_V1_ExportReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .exportReply(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .exportReply(v)
+          }
+        }()
+        case 49: try {
+          var v: Ikari_Engine_V1_ImportData?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .importData(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .importData(v)
+          }
+        }()
+        case 50: try {
+          var v: Ikari_Engine_V1_ImportReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .importReply(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .importReply(v)
+          }
+        }()
+        case 51: try {
+          var v: Ikari_Engine_V1_ProfileGet?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .getProfile(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .getProfile(v)
+          }
+        }()
+        case 52: try {
+          var v: Ikari_Engine_V1_ProfileReply?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .profileReply(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .profileReply(v)
+          }
+        }()
+        case 53: try {
+          var v: Ikari_Engine_V1_ProfileSet?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .setProfile(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .setProfile(v)
+          }
+        }()
+        case 54: try {
+          var v: Ikari_Engine_V1_RemoveSegments?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .removeSegments(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .removeSegments(v)
+          }
+        }()
+        case 55: try {
+          var v: Ikari_Engine_V1_CoreAiInstall?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .installCoreAi(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .installCoreAi(v)
+          }
+        }()
+        case 56: try {
+          var v: Ikari_Engine_V1_CoreAiRemove?
+          var hadOneofValue = false
+          if let current = _storage._body {
+            hadOneofValue = true
+            if case .removeCoreAi(let m) = current {v = m; _storage._body = nil}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._body = .removeCoreAi(v)
+          }
+        }()
+        default: break
         }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .hello(v)
-        }
-      }()
-      case 11: try {
-        var v: Ikari_Engine_V1_HelloReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .helloReply(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .helloReply(v)
-        }
-      }()
-      case 12: try {
-        var v: Ikari_Engine_V1_BeginSession?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .beginSession(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .beginSession(v)
-        }
-      }()
-      case 13: try {
-        var v: Ikari_Engine_V1_Ack?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .ack(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .ack(v)
-        }
-      }()
-      case 14: try {
-        var v: Ikari_Engine_V1_EndSession?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .endSession(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .endSession(v)
-        }
-      }()
-      case 15: try {
-        var v: Ikari_Engine_V1_Prefetch?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .prefetch(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .prefetch(v)
-        }
-      }()
-      case 16: try {
-        var v: Ikari_Engine_V1_Convert?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .convert(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .convert(v)
-        }
-      }()
-      case 17: try {
-        var v: Ikari_Engine_V1_ConvertReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .convertReply(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .convertReply(v)
-        }
-      }()
-      case 18: try {
-        var v: Ikari_Engine_V1_PageRequest?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .page(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .page(v)
-        }
-      }()
-      case 19: try {
-        var v: Ikari_Engine_V1_ConvertReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .pageReply(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .pageReply(v)
-        }
-      }()
-      case 20: try {
-        var v: Ikari_Engine_V1_Commit?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .commit(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .commit(v)
-        }
-      }()
-      case 21: try {
-        var v: Ikari_Engine_V1_CommitText?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .commitText(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .commitText(v)
-        }
-      }()
-      case 22: try {
-        var v: Ikari_Engine_V1_Cancel?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .cancel(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .cancel(v)
-        }
-      }()
-      case 23: try {
-        var v: Ikari_Engine_V1_Shutdown?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .shutdown(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .shutdown(v)
-        }
-      }()
-      case 24: try {
-        var v: Ikari_Engine_V1_SegmentPageRequest?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .segmentPage(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .segmentPage(v)
-        }
-      }()
-      case 25: try {
-        var v: Ikari_Engine_V1_SegmentPageReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .segmentPageReply(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .segmentPageReply(v)
-        }
-      }()
-      case 26: try {
-        var v: Ikari_Engine_V1_ResizeSegment?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .resizeSegment(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .resizeSegment(v)
-        }
-      }()
-      case 27: try {
-        var v: Ikari_Engine_V1_SegmentLayout?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .segmentLayout(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .segmentLayout(v)
-        }
-      }()
-      case 28: try {
-        var v: Ikari_Engine_V1_CommitSegments?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .commitSegments(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .commitSegments(v)
-        }
-      }()
-      case 29: try {
-        var v: Ikari_Engine_V1_Reconvert?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .reconvert(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .reconvert(v)
-        }
-      }()
-      case 30: try {
-        var v: Ikari_Engine_V1_ErrorReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .error(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .error(v)
-        }
-      }()
-      case 31: try {
-        var v: Ikari_Engine_V1_EmojiTableRequest?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .emojiTable(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .emojiTable(v)
-        }
-      }()
-      case 32: try {
-        var v: Ikari_Engine_V1_EmojiTableReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .emojiTableReply(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .emojiTableReply(v)
-        }
-      }()
-      case 33: try {
-        var v: Ikari_Engine_V1_DiagEvent?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .diag(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .diag(v)
-        }
-      }()
-      case 34: try {
-        var v: Ikari_Engine_V1_PostalLookupRequest?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .postalLookup(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .postalLookup(v)
-        }
-      }()
-      case 35: try {
-        var v: Ikari_Engine_V1_PostalLookupReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .postalLookupReply(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .postalLookupReply(v)
-        }
-      }()
-      case 40: try {
-        var v: Ikari_Engine_V1_UserDictList?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .listUserDict(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .listUserDict(v)
-        }
-      }()
-      case 41: try {
-        var v: Ikari_Engine_V1_UserDictListReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .userDictListReply(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .userDictListReply(v)
-        }
-      }()
-      case 42: try {
-        var v: Ikari_Engine_V1_UserDictAdd?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .addUserDict(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .addUserDict(v)
-        }
-      }()
-      case 43: try {
-        var v: Ikari_Engine_V1_UserDictRemove?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .removeUserDict(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .removeUserDict(v)
-        }
-      }()
-      case 44: try {
-        var v: Ikari_Engine_V1_LearningStatus?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .learningStatus(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .learningStatus(v)
-        }
-      }()
-      case 45: try {
-        var v: Ikari_Engine_V1_LearningStatusReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .learningStatusReply(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .learningStatusReply(v)
-        }
-      }()
-      case 46: try {
-        var v: Ikari_Engine_V1_LearningReset?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .resetLearning(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .resetLearning(v)
-        }
-      }()
-      case 47: try {
-        var v: Ikari_Engine_V1_ExportData?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .exportData(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .exportData(v)
-        }
-      }()
-      case 48: try {
-        var v: Ikari_Engine_V1_ExportReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .exportReply(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .exportReply(v)
-        }
-      }()
-      case 49: try {
-        var v: Ikari_Engine_V1_ImportData?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .importData(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .importData(v)
-        }
-      }()
-      case 50: try {
-        var v: Ikari_Engine_V1_ImportReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .importReply(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .importReply(v)
-        }
-      }()
-      case 51: try {
-        var v: Ikari_Engine_V1_ProfileGet?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .getProfile(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .getProfile(v)
-        }
-      }()
-      case 52: try {
-        var v: Ikari_Engine_V1_ProfileReply?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .profileReply(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .profileReply(v)
-        }
-      }()
-      case 53: try {
-        var v: Ikari_Engine_V1_ProfileSet?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .setProfile(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .setProfile(v)
-        }
-      }()
-      case 54: try {
-        var v: Ikari_Engine_V1_RemoveSegments?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .removeSegments(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .removeSegments(v)
-        }
-      }()
-      case 55: try {
-        var v: Ikari_Engine_V1_CoreAiInstall?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .installCoreAi(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .installCoreAi(v)
-        }
-      }()
-      case 56: try {
-        var v: Ikari_Engine_V1_CoreAiRemove?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .removeCoreAi(let m) = current {v = m; self.body = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .removeCoreAi(v)
-        }
-      }()
-      default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    if self.schemaVersion != 0 {
-      try visitor.visitSingularUInt32Field(value: self.schemaVersion, fieldNumber: 1)
-    }
-    if self.requestID != 0 {
-      try visitor.visitSingularUInt64Field(value: self.requestID, fieldNumber: 2)
-    }
-    switch self.body {
-    case .hello?: try {
-      guard case .hello(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
-    }()
-    case .helloReply?: try {
-      guard case .helloReply(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
-    }()
-    case .beginSession?: try {
-      guard case .beginSession(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
-    }()
-    case .ack?: try {
-      guard case .ack(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
-    }()
-    case .endSession?: try {
-      guard case .endSession(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 14)
-    }()
-    case .prefetch?: try {
-      guard case .prefetch(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 15)
-    }()
-    case .convert?: try {
-      guard case .convert(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 16)
-    }()
-    case .convertReply?: try {
-      guard case .convertReply(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
-    }()
-    case .page?: try {
-      guard case .page(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
-    }()
-    case .pageReply?: try {
-      guard case .pageReply(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 19)
-    }()
-    case .commit?: try {
-      guard case .commit(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
-    }()
-    case .commitText?: try {
-      guard case .commitText(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
-    }()
-    case .cancel?: try {
-      guard case .cancel(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 22)
-    }()
-    case .shutdown?: try {
-      guard case .shutdown(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 23)
-    }()
-    case .segmentPage?: try {
-      guard case .segmentPage(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 24)
-    }()
-    case .segmentPageReply?: try {
-      guard case .segmentPageReply(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 25)
-    }()
-    case .resizeSegment?: try {
-      guard case .resizeSegment(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 26)
-    }()
-    case .segmentLayout?: try {
-      guard case .segmentLayout(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 27)
-    }()
-    case .commitSegments?: try {
-      guard case .commitSegments(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 28)
-    }()
-    case .reconvert?: try {
-      guard case .reconvert(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 29)
-    }()
-    case .error?: try {
-      guard case .error(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 30)
-    }()
-    case .emojiTable?: try {
-      guard case .emojiTable(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 31)
-    }()
-    case .emojiTableReply?: try {
-      guard case .emojiTableReply(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 32)
-    }()
-    case .diag?: try {
-      guard case .diag(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 33)
-    }()
-    case .postalLookup?: try {
-      guard case .postalLookup(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 34)
-    }()
-    case .postalLookupReply?: try {
-      guard case .postalLookupReply(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 35)
-    }()
-    case .listUserDict?: try {
-      guard case .listUserDict(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 40)
-    }()
-    case .userDictListReply?: try {
-      guard case .userDictListReply(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 41)
-    }()
-    case .addUserDict?: try {
-      guard case .addUserDict(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 42)
-    }()
-    case .removeUserDict?: try {
-      guard case .removeUserDict(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 43)
-    }()
-    case .learningStatus?: try {
-      guard case .learningStatus(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 44)
-    }()
-    case .learningStatusReply?: try {
-      guard case .learningStatusReply(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 45)
-    }()
-    case .resetLearning?: try {
-      guard case .resetLearning(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 46)
-    }()
-    case .exportData?: try {
-      guard case .exportData(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 47)
-    }()
-    case .exportReply?: try {
-      guard case .exportReply(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 48)
-    }()
-    case .importData?: try {
-      guard case .importData(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 49)
-    }()
-    case .importReply?: try {
-      guard case .importReply(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 50)
-    }()
-    case .getProfile?: try {
-      guard case .getProfile(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 51)
-    }()
-    case .profileReply?: try {
-      guard case .profileReply(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 52)
-    }()
-    case .setProfile?: try {
-      guard case .setProfile(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 53)
-    }()
-    case .removeSegments?: try {
-      guard case .removeSegments(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 54)
-    }()
-    case .installCoreAi?: try {
-      guard case .installCoreAi(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 55)
-    }()
-    case .removeCoreAi?: try {
-      guard case .removeCoreAi(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 56)
-    }()
-    case nil: break
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if _storage._schemaVersion != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._schemaVersion, fieldNumber: 1)
+      }
+      if _storage._requestID != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._requestID, fieldNumber: 2)
+      }
+      switch _storage._body {
+      case .hello?: try {
+        guard case .hello(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+      }()
+      case .helloReply?: try {
+        guard case .helloReply(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+      }()
+      case .beginSession?: try {
+        guard case .beginSession(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
+      }()
+      case .ack?: try {
+        guard case .ack(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
+      }()
+      case .endSession?: try {
+        guard case .endSession(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 14)
+      }()
+      case .prefetch?: try {
+        guard case .prefetch(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 15)
+      }()
+      case .convert?: try {
+        guard case .convert(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 16)
+      }()
+      case .convertReply?: try {
+        guard case .convertReply(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+      }()
+      case .page?: try {
+        guard case .page(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
+      }()
+      case .pageReply?: try {
+        guard case .pageReply(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 19)
+      }()
+      case .commit?: try {
+        guard case .commit(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
+      }()
+      case .commitText?: try {
+        guard case .commitText(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
+      }()
+      case .cancel?: try {
+        guard case .cancel(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 22)
+      }()
+      case .shutdown?: try {
+        guard case .shutdown(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 23)
+      }()
+      case .segmentPage?: try {
+        guard case .segmentPage(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 24)
+      }()
+      case .segmentPageReply?: try {
+        guard case .segmentPageReply(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 25)
+      }()
+      case .resizeSegment?: try {
+        guard case .resizeSegment(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 26)
+      }()
+      case .segmentLayout?: try {
+        guard case .segmentLayout(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 27)
+      }()
+      case .commitSegments?: try {
+        guard case .commitSegments(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 28)
+      }()
+      case .reconvert?: try {
+        guard case .reconvert(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 29)
+      }()
+      case .error?: try {
+        guard case .error(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 30)
+      }()
+      case .emojiTable?: try {
+        guard case .emojiTable(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 31)
+      }()
+      case .emojiTableReply?: try {
+        guard case .emojiTableReply(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 32)
+      }()
+      case .diag?: try {
+        guard case .diag(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 33)
+      }()
+      case .postalLookup?: try {
+        guard case .postalLookup(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 34)
+      }()
+      case .postalLookupReply?: try {
+        guard case .postalLookupReply(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 35)
+      }()
+      case .listUserDict?: try {
+        guard case .listUserDict(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 40)
+      }()
+      case .userDictListReply?: try {
+        guard case .userDictListReply(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 41)
+      }()
+      case .addUserDict?: try {
+        guard case .addUserDict(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 42)
+      }()
+      case .removeUserDict?: try {
+        guard case .removeUserDict(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 43)
+      }()
+      case .learningStatus?: try {
+        guard case .learningStatus(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 44)
+      }()
+      case .learningStatusReply?: try {
+        guard case .learningStatusReply(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 45)
+      }()
+      case .resetLearning?: try {
+        guard case .resetLearning(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 46)
+      }()
+      case .exportData?: try {
+        guard case .exportData(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 47)
+      }()
+      case .exportReply?: try {
+        guard case .exportReply(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 48)
+      }()
+      case .importData?: try {
+        guard case .importData(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 49)
+      }()
+      case .importReply?: try {
+        guard case .importReply(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 50)
+      }()
+      case .getProfile?: try {
+        guard case .getProfile(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 51)
+      }()
+      case .profileReply?: try {
+        guard case .profileReply(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 52)
+      }()
+      case .setProfile?: try {
+        guard case .setProfile(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 53)
+      }()
+      case .removeSegments?: try {
+        guard case .removeSegments(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 54)
+      }()
+      case .installCoreAi?: try {
+        guard case .installCoreAi(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 55)
+      }()
+      case .removeCoreAi?: try {
+        guard case .removeCoreAi(let v)? = _storage._body else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 56)
+      }()
+      case nil: break
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Ikari_Engine_V1_Envelope, rhs: Ikari_Engine_V1_Envelope) -> Bool {
-    if lhs.schemaVersion != rhs.schemaVersion {return false}
-    if lhs.requestID != rhs.requestID {return false}
-    if lhs.body != rhs.body {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._schemaVersion != rhs_storage._schemaVersion {return false}
+        if _storage._requestID != rhs_storage._requestID {return false}
+        if _storage._body != rhs_storage._body {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -3138,7 +3267,7 @@ nonisolated extension Ikari_Engine_V1_Hello: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HelloReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}engine_version\0\u{3}dict_label\0\u{1}lm\0\u{3}learning_quarantined\0\u{3}lm_device\0\u{3}lm_cage\0\u{3}dict_source\0\u{3}dict_date\0\u{3}lm_requested_device\0\u{3}lm_failure\0\u{3}lm_form\0\u{3}lm_form_fallback\0\u{3}core_ai\0\u{3}lm_arch\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}engine_version\0\u{3}dict_label\0\u{1}lm\0\u{3}learning_quarantined\0\u{3}lm_device\0\u{3}lm_cage\0\u{3}dict_source\0\u{3}dict_date\0\u{3}lm_requested_device\0\u{3}lm_failure\0\u{3}lm_form\0\u{3}lm_form_fallback\0\u{3}core_ai\0\u{3}lm_arch\0\u{3}core_ai_failure\0\u{3}core_ai_cache_kept\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3160,6 +3289,8 @@ nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftPr
       case 12: try { try decoder.decodeSingularEnumField(value: &self.lmFormFallback) }()
       case 13: try { try decoder.decodeSingularEnumField(value: &self.coreAi) }()
       case 14: try { try decoder.decodeSingularStringField(value: &self.lmArch) }()
+      case 15: try { try decoder.decodeSingularEnumField(value: &self.coreAiFailure) }()
+      case 16: try { try decoder.decodeSingularBoolField(value: &self.coreAiCacheKept) }()
       default: break
       }
     }
@@ -3208,6 +3339,12 @@ nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftPr
     if !self.lmArch.isEmpty {
       try visitor.visitSingularStringField(value: self.lmArch, fieldNumber: 14)
     }
+    if self.coreAiFailure != .unspecified {
+      try visitor.visitSingularEnumField(value: self.coreAiFailure, fieldNumber: 15)
+    }
+    if self.coreAiCacheKept != false {
+      try visitor.visitSingularBoolField(value: self.coreAiCacheKept, fieldNumber: 16)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3226,6 +3363,8 @@ nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftPr
     if lhs.lmFormFallback != rhs.lmFormFallback {return false}
     if lhs.coreAi != rhs.coreAi {return false}
     if lhs.lmArch != rhs.lmArch {return false}
+    if lhs.coreAiFailure != rhs.coreAiFailure {return false}
+    if lhs.coreAiCacheKept != rhs.coreAiCacheKept {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

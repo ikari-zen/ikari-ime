@@ -268,6 +268,9 @@ pub(super) enum CageTarget<'a> {
         crate::host::cage::ComputeUnits,
         crate::host::cage::ModelForm,
     ),
+    /// 機種の語を返すだけの子（ADR 0091 §3。モデルを読まない）
+    #[allow(dead_code)] // 使うのは `scorer` の機種の語の調べ（レーン L2）
+    ArchProbe,
 }
 
 /// 檻役に頼む起動（macOS）
@@ -311,6 +314,7 @@ mod apple_cage {
                 compute,
                 form,
             },
+            CageTarget::ArchProbe => CageModel::ArchProbe,
         };
         // 子が読む側（標準入力）と、子が書く側（標準出力）
         let (child_in, parent_in) = io::pipe()?;
@@ -319,6 +323,7 @@ mod apple_cage {
             stdin: child_in,
             stdout: child_out,
             model,
+            notes: std::sync::Arc::clone(slot.notes()),
         };
         // 子の側の端は `launch` の中で閉じる
         let child = cage.launch(launch)?;

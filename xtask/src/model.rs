@@ -18,6 +18,7 @@ pub(crate) mod pack;
 pub(crate) mod stage;
 pub(crate) mod sweep;
 pub(crate) mod ustar;
+pub(crate) mod verify_coreai;
 
 /// ikari-reranker のアーカイブと束への配置
 #[derive(Debug, clap::Args)]
@@ -59,6 +60,9 @@ enum Command {
         #[arg(long)]
         id: Option<String>,
     },
+    /// Core AI の tar を、檻役と同じ読み手と検査で一時の場所に展開し、表に貼る値を出す（ADR 0091 §6.3 の「表に入れる前の
+    /// 確認」の 1。公開した asset を取り直した物に流す。通信しない）
+    VerifyCoreai(verify_coreai::Args),
     /// 新しいモデルの測定（M6 の掃引、回帰の目印の語、比較の表。ADR 0089 §11。docs/model-sweep.md）
     Sweep(sweep::Args),
 }
@@ -84,6 +88,7 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             }
             Ok(())
         }
+        Command::VerifyCoreai(args) => verify_coreai::run(&args),
         Command::Sweep(args) => sweep::run(args),
     }
 }
