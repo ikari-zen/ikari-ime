@@ -119,6 +119,7 @@ M と L は別の束で、重みを共有しない。Core AI の 1 機種分は�
 - 口は 4 つほど: 読む（パス、関数名）、採点する（入力の配列、出力の配列）、キャッシュの項目を消す、捨てる。
 - **Swift を足す理由**: Core AI の公開の口が Swift にしか無い（§2.3）。Swift に置くのは、非同期の呼び出しを待つこと、`NDArray` への写し、誤りの固定の番号への変換だけ。入力の組み立て、表引き、ID の検査、どの形を読むか、失敗のあとどうするかは Rust。
 - macOS 26 でも同じ実行ファイルが起動するよう、macOS 26.0 向けに作り、`#available` で囲む。CI で `minos` が 26.0、Core AI が弱リンクで、**ほかの `LC_LOAD_DYLIB` も全部 macOS 26 にある**ことを見る。
+- 実装の置き場所: `reranker/coreai/IkariCoreAI.swift`（OS の API でしか取れないものだけ。判断は `reranker/src/coreai.rs` と呼ぶ側の Rust）。ビルドと実機の手順は [`reranker/coreai/README.md`](../../reranker/coreai/README.md)。
 - 呼び出しは同期で、呼んだスレッドで完了を待つ。採点が途中で止まらない点は Core ML と同じ（ADR 0089 §8.3）。
 
 | 案 | 採らない理由 |
