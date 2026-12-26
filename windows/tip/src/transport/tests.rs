@@ -543,3 +543,47 @@ fn a_hung_engine_that_never_replies_ends_in_suspension() {
     );
     assert_eq!(scripted.opens(), opens);
 }
+
+#[test]
+fn stalled_server_that_stops_reading_unblocks_write_and_notifies_down() {
+    // 容量 16 バイト・書きの締め切り short() の上限付きパイプ。サーバー側は一切読まない
+    struct BoundedOpen {
+        server_side: Mutex<Vec<MemDuplex>>,
+    }
+    impl Connector for BoundedOpen {
+        type Conn = MemDuplex;
+        fn open(&self) -> Option<(MemDuplex, Option<u32>)> {
+            let (client, server) = mem::duplex_pair_bounded(16, short());
+            self.server_side.lock().unwrap().push(server);
+            Some((client, None))
+        }
+    }
+
+    let recorder = Arc::new(Recorder::default());
+    let (tx, down) = mpsc::channel();
+    *recorder.1.lock().unwrap() = Some(tx);
+    let sink = DownSink::new();
+    sink.bind(&recorder);
+    let transport = PipeTransport::new(
+        BoundedOpen {
+            server_side: Mutex::new(Vec::new()),
+        },
+        sink,
+    );
+
+    let handle = transport.connect().unwrap();
+    let started = Instant::now();
+    // バッファ上限（16 バイト）を超える要求は、書きの締め切りで打ち切られ、long() まで待たない
+    let result = transport.request(handle, &[b'a'; 64], long());
+    assert_eq!(result, Err(TransportError::Unavailable));
+    assert!(
+        started.elapsed() < long(),
+        "stalled write should fail at write_deadline, not wait for request timeout"
+    );
+    // 接続は切れて落ちた通知が出る
+    down.recv_timeout(long()).unwrap();
+    assert_eq!(
+        *recorder.0.lock().unwrap(),
+        vec![(handle, DownKind::Invalidated)]
+    );
+}
