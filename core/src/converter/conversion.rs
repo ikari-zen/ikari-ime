@@ -11,7 +11,7 @@ use super::options::KANA_COST_BASIS_POOL;
 use crate::analysis::AnalyzedContext;
 use crate::candidate::{Candidate, CandidateOrigin, Segment};
 use crate::context::Context;
-use crate::dict::{Dictionary, Grammar, WordId};
+use crate::dict::{Dictionary, Grammar, SYSTEM_SLOT, WordId};
 use crate::lattice::Lattice;
 use crate::nbest::{NBest, Path};
 use crate::pos::pos1;
@@ -19,14 +19,16 @@ use crate::ranker::english_first;
 use crate::ranker::{RankInput, Ranker};
 use crate::rewriter::{Clock, RewriteInput, RewritePosition, Rewriter};
 
-/// 小書きの母音かな（ぁぃぅぇぉ）と、そのカタカナ。辞書の「目ぇ」（読み メ）のような表記を見分けるのに使う
-const SMALL_VOWEL_KANA: [(char, char); 5] = [
-    ('ぁ', 'ァ'),
-    ('ぃ', 'ィ'),
-    ('ぅ', 'ゥ'),
-    ('ぇ', 'ェ'),
-    ('ぉ', 'ォ'),
-];
+/// 小書きの母音かな（ぁぃぅぇぉ。ひらがな）
+const SMALL_VOWEL_KANA: [char; 5] = ['ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ'];
+
+/// カタカナ（ァ〜ヶ。全部）をひらがなにする。半角カタカナは対象外（読みは正規化済み、辞書の表記は全角）
+fn to_hiragana(c: char) -> char {
+    match c {
+        'ァ'..='ヶ' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
+        _ => c,
+    }
+}
 
 /// 語の予約枠の「合成」とみなす最小のセグメント数（ADR 0048 §3-1）
 const MIN_COMPOSITE_SEGMENTS: usize = 2;
@@ -46,18 +48,26 @@ fn segment_spans(cand: &Candidate) -> Vec<(u32, u32)> {
         .collect()
 }
 
-fn is_han(c: char) -> bool {
-    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '々' | '〆')
+/// システム辞書の語の表記が、読みにない小書き母音かなを足しているか（`adds_uninput_small_kana`）。
+/// ユーザー辞書など、システム辞書以外の語はユーザーが登録した表記なので対象にしない（ユーザー決定 2026-12-26。
+/// ユーザー辞書は一級市民。らんうえい → ランウェイ、みこ → ミィコ を登録すれば、そのとおり出る）。
+pub(super) fn excludes_uninput_small_kana(
+    word: Option<WordId>,
+    surface: &str,
+    reading: &str,
+) -> bool {
+    word.is_some_and(|w| w.dict == SYSTEM_SLOT) && adds_uninput_small_kana(surface, reading)
 }
 
-/// 漢字を含む表記が、読み（lattice の部分文字列。ひらがなに正規化済み）にない小書き母音かなを足しているか。
-/// 「め」に対する「目ぇ」。入力していない文字を足す候補は出さない（ADR 0027、#217）。
-/// 読みに小書き仮名があれば（「わりぃ」→「悪ぃ」）対象外。「めぇ」は「目」+「ぇ」の経路で出る。
-fn adds_uninput_small_kana(surface: &str, reading: &str) -> bool {
-    surface.chars().any(is_han)
-        && SMALL_VOWEL_KANA.iter().any(|&(hira, kata)| {
-            surface.contains([hira, kata]) && !reading.contains(hira) && !reading.contains(kata)
-        })
+/// 表記が、読み（lattice の部分文字列。ひらがなに正規化済み）にない小書き母音かなを足しているか。
+/// 「め」に対する「目ぇ」、「ね」「ねえ」に対する「ねェ」、「らんうえい」に対する「ランウェイ」。
+/// 入力していない文字を足す候補は出さない。例外はない（外来語も、読みの大きい母音の置き換えも）。ADR 0027、#217、#795（ユーザー決定）。
+/// 読みに同じ小書き仮名があるときだけ（「わりぃ」→「悪ぃ」、「らんうぇい」→「ランウェイ」）出す。
+pub(super) fn adds_uninput_small_kana(surface: &str, reading: &str) -> bool {
+    surface.chars().any(|c| {
+        let small = to_hiragana(c);
+        SMALL_VOWEL_KANA.contains(&small) && !reading.chars().any(|r| to_hiragana(r) == small)
+    })
 }
 
 /// Arc の複製を持つ所有型（'static かつ Send）。
@@ -80,6 +90,8 @@ pub struct Conversion {
     pub(super) seen: HashSet<String>,
     /// これ以上候補が増えない
     pub(super) exhausted: bool,
+    /// A* の取り出し回数の上限（`max_astar_pops`）に達して、候補が欠けた（評価の統計用。挙動には使わない）
+    pub(super) astar_truncated: bool,
     /// 現在の呼び出し（`convert_until` / `page_until`）の締め切り。`RankInput.deadline` に渡す
     pub(super) deadline: Option<Instant>,
 }
@@ -120,6 +132,12 @@ impl Conversion {
             candidates: &self.generated[start..end],
             has_next,
         })
+    }
+
+    /// A* の取り出し回数の上限に達し、探索が残ったまま候補の生成を打ち切ったか。
+    /// 追加生成で打ち切ったとき、既に出した順位は変わらず、後ろの候補が欠けるだけ。計測用で、変換の結果には影響しない。
+    pub fn astar_truncated(&self) -> bool {
+        self.astar_truncated
     }
 
     pub fn generated(&self) -> &[Candidate] {
@@ -366,6 +384,8 @@ impl Conversion {
     fn extend_chunk(&mut self) {
         let chunk = self.take_dictionary_candidates(self.opts.chunk_size);
         if chunk.is_empty() || self.nbest.is_exhausted() {
+            // 候補が 1 件も取れないのに探索が残っている = 上限（`max_astar_pops`）で打ち切った
+            self.astar_truncated = chunk.is_empty() && !self.nbest.is_exhausted();
             self.exhausted = true;
         }
         self.rank_and_append(chunk);
@@ -401,7 +421,7 @@ impl Conversion {
                 Some(word) => self.dict.entry(word)?.surface,
                 None => reading,
             };
-            if adds_uninput_small_kana(seg_surface, reading) {
+            if excludes_uninput_small_kana(node.word, seg_surface, reading) {
                 return None;
             }
             surface.push_str(seg_surface);

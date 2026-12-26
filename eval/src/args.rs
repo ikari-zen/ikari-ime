@@ -32,8 +32,81 @@ pub(crate) enum Command {
     Ops(OpsArgs),
     /// 再変換で推定した読みの一致率（既存のセットの表記と読みの組。ADR 0006 §7.1-5）
     Reading(ReadingArgs),
+    /// 強制アラインメント: 読みと正解の表記から、正解に一致するラティスの最良の経路と 1 位の内訳を JSON Lines で出す
+    Align(AlignArgs),
+    /// 書き戻しのキー（reading, surface, left_id, right_id, pos_id）をシステム辞書の行に解決し、JSON Lines で出す
+    ResolveKeys(ResolveKeysArgs),
     /// 打鍵の間隔と Space までの間を再生して、LM が付く率を測る（ADR 0065 §3.4。実時間で流れる）
     Replay(ReplayArgs),
+    /// 学習の上限での刈り込みが、先に学習した項目をどれだけ残すかを測る（評価専用。LM なし。実機の学習は使わない）
+    Retention(RetentionArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct RetentionArgs {
+    /// 構成（`--ranker` は無視して full にする。学習が要るため）
+    #[command(flatten)]
+    pub(crate) engine: EngineArgs,
+    /// 確定の流れに使う評価セット（複数可。順に並べて使う）
+    #[arg(long = "set", default_values = ["eval/sets/homophones-ext.tsv", "eval/sets/hiragana.tsv"])]
+    pub(crate) sets: Vec<PathBuf>,
+    /// ターゲット（最初に学習する項目）の数
+    #[arg(long, default_value_t = 40)]
+    pub(crate) targets: usize,
+    /// 行数の上限（カンマ区切り。`max` は刈らない基準）
+    #[arg(long, value_delimiter = ',', default_values = ["max", "20000", "10000", "5000", "2000", "1000", "500"])]
+    pub(crate) caps: Vec<String>,
+    /// ターゲットのあとの確定の回数 K（カンマ区切り）
+    #[arg(long, value_delimiter = ',', default_values_t = [50usize, 100, 200, 400, 800])]
+    pub(crate) ks: Vec<usize>,
+    /// 1 日あたりの確定の回数
+    #[arg(long, default_value_t = 50)]
+    pub(crate) commits_per_day: usize,
+    /// 何回の確定ごとに保存するか
+    #[arg(long, default_value_t = 10)]
+    pub(crate) save_every: usize,
+    #[arg(long, default_value_t = 50)]
+    pub(crate) max_rank: usize,
+    /// 刈る順の案（カンマ区切り。current = 現行、c = Unconditional を最後、c2 = c + count の大きい行を後）。先頭を比較の基準にする
+    #[arg(long, value_delimiter = ',', default_values = ["current", "c", "c2"])]
+    pub(crate) orders: Vec<String>,
+    /// 文脈つきの組（同じ読みで文脈によって正解が違う 2 項目）の数
+    #[arg(long, default_value_t = 20)]
+    pub(crate) pairs: usize,
+    /// 上限を超えたとき、上限の何 % まで刈るか（100 なら今まで通り）
+    #[arg(long, default_value_t = 100)]
+    pub(crate) floor_percent: usize,
+    /// 崩れた組の一覧を、上限・K ごとに何件まで出すか
+    #[arg(long, default_value_t = 5)]
+    pub(crate) list_limit: usize,
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct AlignArgs {
+    #[command(flatten)]
+    pub(crate) engine: EngineArgs,
+    /// 入力の TSV（ヘッダ行あり。`#` 始まりはコメント）。列: id, left, reading, right, gold。
+    /// right は 1 段目のコストに効かないので読むだけで使わない
+    #[arg(long)]
+    pub(crate) tsv: PathBuf,
+    /// 辞書を作り直さずに、行ごとの総額（cost + penalty）を上書きして align する TSV（ヘッダ行あり）。
+    /// 列: reading, surface, left_id, right_id, pos_id, target_total。解決できない・曖昧・範囲外・除外済みは行番号つきで止める
+    #[arg(long)]
+    pub(crate) overrides: Option<PathBuf>,
+    /// 各行に `elapsed_ns`（`Converter::align` 1 回の壁時計。ナノ秒）、メタ行に `"timing": true` を足す。
+    /// elapsed は align 全体（ラティス構築・analyze・top1 の A*・gold と competitor の DP。gold がラティスにないときは通常変換がもう 1 回入る）の合計なので、status 別に集計する。
+    /// 壁時計なので最初の数件（mmap のページフォルト）は捨てる。並列は TSV を分けた複数プロセスで測る
+    #[arg(long)]
+    pub(crate) timing: bool,
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct ResolveKeysArgs {
+    #[command(flatten)]
+    pub(crate) engine: EngineArgs,
+    /// 入力の TSV（ヘッダ行あり。`#` 始まりはコメント）。列: reading, surface, left_id, right_id, pos_id
+    #[arg(long)]
+    pub(crate) tsv: PathBuf,
 }
 
 #[derive(clap::Args, Debug)]
@@ -53,7 +126,7 @@ pub(crate) struct ReplayArgs {
     /// LM を別プロセスで動かす（`ikari-lm-host` の実行ファイル）。省略時は同じプロセス（feature lm が要る）
     #[arg(long)]
     pub(crate) lm_host: Option<PathBuf>,
-    /// 人工の遅延は、ここに `zenz.debug_infer_scale`（倍率 k）と `zenz.debug_infer_extra_ms`（固定 d ms）を書く
+    /// 人工の遅延は、ここに `lm.debug_infer_scale`（倍率 k）と `lm.debug_infer_extra_ms`（固定 d ms）を書く
     /// （ikari-lm の feature dev-knobs。製品には入らない）
     #[arg(long)]
     pub(crate) ranker_config: Option<PathBuf>,
@@ -75,6 +148,19 @@ pub(crate) struct ReplayArgs {
     /// 行ごとの結果を TSV で書き出すパス
     #[arg(long)]
     pub(crate) out_cases: Option<PathBuf>,
+    /// 2 文節以上の変換で、Convert の返事からこの時間（ms）のあとに → と Shift+← を送り、所要を測る。
+    /// engine.log を一時ディレクトリに書き、先行計算と文節の先読みの所要も表に足す（#751、#753）
+    #[arg(long)]
+    pub(crate) replay_segment_ops_ms: Option<u64>,
+    /// 送る文節の操作: nav（→ のあと Shift+←）、resize（Shift+← だけ）、commit（Enter だけ。学習は一時ディレクトリの中）、
+    /// pages（文節 1 以降の 1 ページ目を順に開く。`--out-cases` の候補の順の比較用）
+    #[arg(long, default_value = "nav", value_parser = parse_seg_op)]
+    pub(crate) replay_segment_op: ikari_eval::replay::SegOpKind,
+}
+
+fn parse_seg_op(value: &str) -> Result<ikari_eval::replay::SegOpKind, String> {
+    ikari_eval::replay::SegOpKind::parse(value)
+        .ok_or_else(|| "expected nav, resize, commit or pages".to_owned())
 }
 
 #[derive(clap::Args, Debug)]
@@ -135,13 +221,17 @@ pub(crate) struct EngineArgs {
     /// Ranker の重みの上書き（key=value の行）
     #[arg(long)]
     pub(crate) ranker_config: Option<PathBuf>,
-    /// zenz の GGUF（feature lm が要る）。付けると LM つきの数値になる（参考）
+    /// LM のモデル: ikari-reranker のモデルのディレクトリ（feature lm-reranker、macOS）か、zenz の GGUF（feature
+    /// lm-zenz だけ）。付けると LM つきの数値になる（参考）
     #[arg(long)]
     pub(crate) lm: Option<PathBuf>,
     /// LM を別プロセスで動かす（`ikari-lm-host` の実行ファイル。製品のエンジンと同じ経路。ADR 0060 Q4）。
     /// 付けなければ同じプロセス（feature lm が要る）
     #[arg(long, requires = "lm")]
     pub(crate) lm_host: Option<PathBuf>,
+    /// LM の計算の装置（neural-engine / gpu / cpu）。省略時は ikari-reranker は neural-engine、zenz は gpu
+    #[arg(long, requires = "lm", value_parser = parse_compute)]
+    pub(crate) compute: Option<ikari_stack::lm_cage::ComputeUnits>,
     /// LM の待ち時間の上限（ms）
     #[arg(long)]
     pub(crate) lm_budget_ms: Option<u64>,
@@ -282,6 +372,9 @@ pub(crate) struct RunArgs {
     /// 学習のシナリオ（TSV: step, context, reading, surface）。一時的なユーザーディレクトリで実行する
     #[arg(long)]
     pub(crate) scenario: Option<PathBuf>,
+    /// 学習の行数の上限を替える（評価専用。製品は 20 万行固定）。`save` の step で刈り込みが走る。シナリオだけに効く
+    #[arg(long)]
+    pub(crate) learning_max_rows: Option<usize>,
     /// 取り込んだ文章の評価用 2 割から作ったケースを評価する（ユーザーディレクトリ）。--set の代わりになる
     #[arg(long)]
     pub(crate) ingest_holdout: Option<PathBuf>,
@@ -301,7 +394,7 @@ pub(crate) struct RunArgs {
     /// プロファイル: none = 使わない、名前 = 全ケースにそのプリセットを使う。省略時はケースの profile 列（full のとき）
     #[arg(long)]
     pub(crate) profile: Option<String>,
-    /// Ranker の重みの上書き（key=value の行。zenz.alpha など）
+    /// Ranker の重みの上書き（key=value の行。lm.alpha など）
     #[arg(long)]
     pub(crate) ranker_config: Option<PathBuf>,
     /// zenz の GGUF（feature lm が要る）
@@ -311,7 +404,10 @@ pub(crate) struct RunArgs {
     /// 付けなければ同じプロセス（feature lm が要る）
     #[arg(long, requires = "lm")]
     pub(crate) lm_host: Option<PathBuf>,
-    /// LM の待ち時間の上限（ms）。省略時は ZenzConfig の既定（300ms）。実際の待ちは変換1回の締め切りで決まる
+    /// LM の計算の装置（neural-engine / gpu / cpu）。省略時は ikari-reranker は neural-engine、zenz は gpu
+    #[arg(long, requires = "lm", value_parser = parse_compute)]
+    pub(crate) compute: Option<ikari_stack::lm_cage::ComputeUnits>,
+    /// LM の待ち時間の上限（ms）。省略時は LmRankerConfig の既定（300ms）。実際の待ちは変換1回の締め切りで決まる
     #[arg(long)]
     pub(crate) lm_budget_ms: Option<u64>,
     /// 変換1回の締め切り（ms）。先行計算が済んでいる状況（エンジンの Prefetch は最大 300ms）の再現用。
@@ -337,6 +433,12 @@ pub(crate) struct RunArgs {
     /// 住所 ↔ 郵便番号の表（postal.tsv）。既定は `<dict>/postal.tsv`（なければ郵便番号の候補は出ない。ADR 0032）
     #[arg(long)]
     pub(crate) postal: Option<PathBuf>,
+}
+
+/// `--compute` の値（`neural-engine` / `gpu` / `cpu`）
+fn parse_compute(value: &str) -> Result<ikari_stack::lm_cage::ComputeUnits, String> {
+    ikari_stack::lm_cage::ComputeUnits::from_word(value)
+        .ok_or_else(|| "expected neural-engine, gpu or cpu".to_owned())
 }
 
 #[cfg(test)]

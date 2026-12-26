@@ -6,7 +6,9 @@
 
 use std::panic::AssertUnwindSafe;
 
-use ikari_shell_core::edition::{Capabilities, Edition, EditionInputs, capabilities_for};
+use ikari_shell_core::edition::{
+    Capabilities, Edition, EditionInputs, capabilities_for, url_model_fetch_for,
+};
 
 use crate::abi::{IKARI_SETTINGS_CORE_ERR_NULL, IKARI_SETTINGS_CORE_OK, guarded};
 
@@ -29,14 +31,16 @@ pub struct IkariEditionCapabilities {
     pub file_import: u8,
 }
 
-impl From<Capabilities> for IkariEditionCapabilities {
-    fn from(c: Capabilities) -> Self {
+impl IkariEditionCapabilities {
+    /// 版と機能（`Capabilities`）に、「URL から取る」（Windows の画面だけが読む。`url_model_fetch_for`）を足す。
+    /// ABI の形は変えない（ADR 0089 §0 の 2・14。macOS の口からは外した）
+    fn new(c: Capabilities, url_model_fetch: bool) -> Self {
         IkariEditionCapabilities {
             edition: match c.edition {
                 Edition::Normal => IKARI_EDITION_NORMAL,
                 Edition::Offline => IKARI_EDITION_OFFLINE,
             },
-            url_model_fetch: u8::from(c.url_model_fetch),
+            url_model_fetch: u8::from(url_model_fetch),
             version_check: u8::from(c.version_check),
             file_import: u8::from(c.file_import),
         }
@@ -54,12 +58,17 @@ fn data_tool_present() -> bool {
     false
 }
 
-/// このビルドと、この置き場所での値
-pub(crate) fn current() -> Capabilities {
-    capabilities_for(EditionInputs {
+/// このビルドと、この置き場所での入力
+fn current_inputs() -> EditionInputs {
+    EditionInputs {
         data_tool_present: data_tool_present(),
         ..EditionInputs::this_build()
-    })
+    }
+}
+
+/// このビルドと、この置き場所での値
+pub(crate) fn current() -> Capabilities {
+    capabilities_for(current_inputs())
 }
 
 /// 版と、画面に出してよい機能を `*out` に書く。`out` が null なら `ERR_NULL`。
@@ -75,7 +84,9 @@ pub unsafe extern "C" fn ikari_settings_edition_capabilities(
     }
     let out_addr = out as usize;
     guarded(AssertUnwindSafe(move || {
-        let value = IkariEditionCapabilities::from(current());
+        let inputs = current_inputs();
+        let value =
+            IkariEditionCapabilities::new(capabilities_for(inputs), url_model_fetch_for(inputs));
         // SAFETY: `out` は null でなく書き込める（呼び出しの約束）
         unsafe { (out_addr as *mut IkariEditionCapabilities).write(value) };
         IKARI_SETTINGS_CORE_OK

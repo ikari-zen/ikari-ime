@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use ikari_resource::{ZENZ_SMALL_FILE_NAME, ZENZ_SMALL_SHA256};
 
-use super::{find_dev_strings, find_llama, find_probe};
+use super::{find_dev_lm, find_dev_strings, find_llama, find_probe};
 use crate::data::sha256::sha256_file;
 
 /// 版（ADR 0080 §7.3。`build.sh --edition` と同じ名前）
@@ -91,7 +91,7 @@ pub const DICT_REQUIRED: &[&str] = &["grammar.bin", "system.dict", "vectors.bin"
 pub const DICT_OPTIONAL: &[&str] = &["emoji.tsv", "postal.tsv", "BUILD_INFO"];
 const DICT_DIR: &str = "dict";
 const MODELS_DIR: &str = "models";
-/// データの場所の直下に置いてよいもの（`NOTICE.txt` と `licenses/` は `docs/dist-notices/` にあれば）
+/// データの場所の直下に置いてよいもの（`NOTICE.txt` と `licenses/` は配布の条件なので必須。下の `bundled_data_problems`）
 const DATA_TOP_DIRS: &[&str] = &[DICT_DIR, MODELS_DIR, "licenses"];
 const DATA_TOP_FILES: &[&str] = &["NOTICE.txt"];
 
@@ -107,11 +107,14 @@ const MACHO_MAGICS: &[[u8; 4]] = &[
 struct Pinned<'a> {
     model_file: &'a str,
     model_sha256: &'a str,
+    /// 檻役の束に ikari-reranker の同梱が必須か。配る束（この検査の用途）は真。試験の偽の束は偽にできる
+    require_cage_models: bool,
 }
 
 const PINNED: Pinned<'static> = Pinned {
     model_file: ZENZ_SMALL_FILE_NAME,
     model_sha256: ZENZ_SMALL_SHA256,
+    require_cage_models: true,
 };
 
 /// 束の問題の文を返す（空なら合格）。束として読めなければ Err
@@ -132,6 +135,14 @@ fn check_with(app: &Path, edition: Edition, pinned: &Pinned) -> Result<Vec<Strin
     problems.extend(data_helper_problems(app, edition, &entries)?);
     problems.extend(executable_problems(app, edition, &entries)?);
     problems.extend(bundled_data_problems(app, pinned)?);
+    // 檻役の束の ikari-reranker は、表と完全に合うこと。この検査は配る束（dmg の中）に使うので、同梱が無ければ誤り
+    // （ADR 0089 §9・§17。開発の束は `--no-lm` や `--lm-zenz` で作るが、`scan-product --macos-app` には渡さない）
+    let reranker_rows = crate::model::stage::models_for(None).map_err(|e| e.to_string())?;
+    problems.extend(super::models::cage_models_problems(
+        &super::models::cage_models_path(app),
+        &reranker_rows,
+        pinned.require_cage_models,
+    )?);
     Ok(problems)
 }
 
@@ -274,6 +285,11 @@ fn executable_problems(
                 "{file}: 測定ツールの印 `{word}` が入っています（tools/npu-probe は製品に入れない。ADR 0075 §4）"
             ));
         }
+        for word in find_dev_lm(&bytes) {
+            problems.push(format!(
+                "{file}: LM の開発用の口の印 `{word}` が入っています（ADR 0088 §5）"
+            ));
+        }
         if entry.name() != LM_HOST_NAME {
             for word in find_llama(&bytes) {
                 problems.push(format!(
@@ -338,6 +354,11 @@ pub fn find_fetch_marks(bytes: &[u8]) -> Vec<&'static str> {
         .collect()
 }
 
+/// 0 バイトでないファイルか（空の表示は表示にならない）
+fn non_empty(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
+}
+
 /// 同梱のデータ（ADR 0080 §3.1、§3.4）
 fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, String> {
     let data = at(app, DATA_REL);
@@ -359,6 +380,27 @@ fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, Str
         if !entries.iter().any(|e| e.rel == rel && e.kind == Kind::File) {
             problems.push(format!("{}: 辞書がありません", at(&data, &rel).display()));
         }
+    }
+    // 表示と許諾文は配布の条件。無いまま配る物が検査を通らないようにする
+    for name in DATA_TOP_FILES {
+        if !entries
+            .iter()
+            .any(|e| e.rel == *name && e.kind == Kind::File && non_empty(&e.path))
+        {
+            problems.push(format!(
+                "{}: 表示（{name}）がない、または空です",
+                at(&data, name).display()
+            ));
+        }
+    }
+    if !entries
+        .iter()
+        .any(|e| e.rel.starts_with("licenses/") && e.kind == Kind::File && non_empty(&e.path))
+    {
+        problems.push(format!(
+            "{}: 許諾文（licenses/ の中身のあるファイル）がありません",
+            at(&data, "licenses").display()
+        ));
     }
     let model = at(&data, &format!("{MODELS_DIR}/{}", pinned.model_file));
     match model.is_file() {

@@ -9,6 +9,7 @@ use crate::ranker::config::ScopedKv;
 
 const DEFAULT_PAGE_SIZE: usize = 9;
 const DEFAULT_POOL_SIZE: usize = 30;
+/// 掃引していない（#794。`docs/unmeasured-values.md`）
 const DEFAULT_MAX_ASTAR_POPS: usize = 20_000;
 /// Rewriter の候補を入れる位置の既定（辞書の候補を昇順に並べたときの番号。1 = 辞書の1位の直後）
 const DEFAULT_REWRITER_ANCHOR: usize = 1;
@@ -152,7 +153,8 @@ impl AdverbNounRule {
 ///
 /// 辞書のノード N（品詞1 = 名詞）→ 辞書のノード S（品詞1 = 接尾辞）の辺に、N の開始位置から S の終了位置までを
 /// ちょうど1語で覆う、品詞1 = 名詞で変換用のコストが `cover_max_cost` 以下の辞書のノードがあるときだけ `penalty` を足す
-/// （低数＋名 に対する 定数名）。BOS と EOS の辺には足さない。
+/// （低数＋名 に対する 定数名）。BOS と EOS の辺には足さない。N が 名詞,数詞 のときは足さない
+/// （二＋本＋目 に対する 日本＋目。ADR 0008 §13.4。#705）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NounSuffixRule {
     /// 辺に足す値。0 で規則を止める。既定 6000
@@ -523,7 +525,7 @@ impl ConvertOptions {
     }
 
     /// LM が採点すべき最初のプールの件数（`pool_size + word_reserve + 2`。ADR 0048 §7）。
-    /// stack が `zenz.max_candidates` の既定に使う
+    /// stack が `lm.max_candidates` の既定に使う
     pub fn first_pool_capacity(&self) -> usize {
         self.pool_size.max(1) + self.word_reserve + POOL_FIXED_KANA_CANDIDATES
     }
@@ -585,7 +587,7 @@ mod tests {
             .with_pool_kv(&kv(&[
                 ("convert.pool_size", "40"),
                 ("convert.word_reserve", "5"),
-                ("zenz.weight", "x"),
+                ("lm.weight", "x"),
             ]))
             .unwrap();
         assert_eq!((o.pool_size, o.word_reserve), (40, 5));
@@ -626,7 +628,7 @@ mod tests {
                 ("lattice.adverb_noun.penalty", "0"),
                 ("lattice.adverb_noun.cover_max_cost", "12000"),
                 ("left_context.max_bonus", "1"),
-                ("zenz.weight", "x"),
+                ("lm.weight", "x"),
             ]))
             .unwrap();
         assert_eq!(

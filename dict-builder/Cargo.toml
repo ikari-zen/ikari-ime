@@ -11,6 +11,11 @@ path = "src/lib.rs"
 name = "ikari-dict-builder"
 path = "src/main.rs"
 
+[features]
+# 開発用の口（既定オフ）。総額を指定して penalty を書き戻す `--total-overrides`（ADR 0087）。
+# 製品の辞書を作るバイナリ（リリースの workflow、`cargo xtask dict` の既定）はこの feature なしでビルドするので、口そのものが無い
+dev-knobs = []
+
 [dependencies]
 ikari-dict-format.workspace = true
 ikari-textfile.workspace = true

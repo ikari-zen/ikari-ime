@@ -267,6 +267,7 @@ impl Conversion {
             generated: Vec::new(),
             seen: HashSet::new(),
             exhausted: false,
+            astar_truncated: false,
             deadline,
         };
         if key.is_empty() {
@@ -372,6 +373,14 @@ impl Segmented {
         }
         let list = self.lists[seg].as_mut().ok_or(SegmentError::OutOfRange)?;
         Ok(list.page_until(index, deadline))
+    }
+
+    /// 文節 `seg` の候補の列を捨てる（次に開くときに作り直す）。LM を取り消された先読みが作った、まだ
+    /// 誰にも返していない列のためのもの。**一度返した列には使わない**（返したページは変えない。NFR-05）
+    pub fn discard_list(&mut self, seg: usize) {
+        if let Some(list) = self.lists.get_mut(seg) {
+            *list = None;
+        }
     }
 
     /// 文節 `seg` の候補の列を新しく作る（0 番は `heads[seg]`）

@@ -2,7 +2,8 @@
 //! （docs/refactor-plan-2026-10.md §6.1、§7.1）。`eval/scripts/snapshot.sh` の移し先。出力ディレクトリの形、画面の出力、終了コードは
 //! シェルと同じにしてある。
 //!
-//! 取る: `snapshot <出力ディレクトリ> [--lm <gguf>] [--ajimee] [--smoke] [--no-ref]`。
+//! 取る: `snapshot <出力ディレクトリ> [--lm <ディレクトリ|gguf>] [--compute <装置>] [--ajimee] [--smoke] [--no-ref]`。
+//! `--lm` が ikari-reranker のモデルのディレクトリなら `lm-reranker`、gguf なら `lm-metal`（zenz）のバイナリで流す（ADR 0089 §8.7）。
 //! 取って基準と比べる: `snapshot --compare <基準のディレクトリ> [<出力ディレクトリ>]`
 //! （`--lm` / `--ajimee` / `--smoke` は基準の meta.env と同じものが既定）。`<出力ディレクトリ>` が取得済み（COMPLETE がある）なら、
 //! 取り直さずに比べるだけ。
@@ -62,7 +63,7 @@ const SCENARIOS: [&str; 7] = [
     "it-pack",
 ];
 const CHIVE_TXT: &str = "data/raw/chive/chive-1.3-mc90/chive-1.3-mc90.txt";
-const SUDACHI_DIR: &str = "data/raw/sudachi-20260723";
+const SUDACHI_DIR: &str = "data/raw/sudachi-20261015";
 const CHIVE_POLICY: &str = "dict-builder/policy/chive.tsv";
 /// `cut -f` の指定（id kind context reading expected top1 rank）
 const CASE_COLUMNS: usize = 7;
@@ -95,6 +96,36 @@ const FULL_SETS: [(&str, &str); 12] = [
     ("issue185-full", "eval/sets/issue185.tsv"),
 ];
 
+/// 上の構成のどれにも入っていない評価セット（`eval/sets/*.tsv` の残り）。名前は `<セット名>`。
+/// `<セット名>-full`（既定の ranker）と、参考の `<セット名>-cost`（`--ranker cost`）で流す。
+/// セットを足したらここにも足す（テスト `every_set_file_is_covered` が見張る）
+const OTHER_SETS: [&str; 25] = [
+    "abr-towns",
+    "address-chain",
+    "adverb-verbs",
+    "animal-kanji",
+    "brand-katakana",
+    "english-first",
+    "era",
+    "funhen",
+    "issue119",
+    "issue135-watch",
+    "issue135",
+    "issue210",
+    "issue89",
+    "issue90",
+    "issue91",
+    "it-context",
+    "kana-rescue",
+    "katakana-like",
+    "place-names",
+    "postal",
+    "rightctx",
+    "small-kana",
+    "unicode",
+    "webwords",
+    "weekday",
+];
 /// 左文脈の持ち越し（ADR 0046）の派生セット（C1〜C5 と手書きの carry-chat）。`ranker` は full。
 /// `--carry-fill 0`（既定）と、足す設定（`CARRY_ON_ARGS`）の両方で流す
 const CARRY_SETS: [(&str, &str); 6] = [
@@ -118,9 +149,12 @@ const CARRY_SCENARIO: &str = "c182-carryover";
 pub struct Args {
     /// 出力ディレクトリ（--compare のときの既定: target/refactor-snapshot/<コミット>-<日時>）
     out: Option<PathBuf>,
-    /// LM のモデル（gguf）。LM ありの構成も取る
+    /// LM のモデル（ikari-reranker のモデルのディレクトリ、または zenz の gguf）。LM ありの構成も取る
     #[arg(long)]
     lm: Option<String>,
+    /// LM の計算の装置（neural-engine / gpu / cpu）。ikari-eval の `--compute` に渡す。省略時は ikari-eval の既定
+    #[arg(long, requires = "lm")]
+    compute: Option<String>,
     /// AJIMEE の評価も取る（eval/scripts/fetch_ajimee.sh で取得しておく）
     #[arg(long)]
     ajimee: bool,
@@ -172,10 +206,22 @@ struct Snapshot {
     eval: PathBuf,
     cli: PathBuf,
     lm: String,
+    /// LM の計算の装置の語（空なら渡さない）
+    compute: String,
     ajimee: bool,
     smoke: bool,
     reference: bool,
     fail_count: u32,
+}
+
+/// ikari-reranker のモデルのディレクトリの印: 子が読む 7 ファイル（表の並び）の `<sha256>  <名前>` の行を並べた文の sha256
+fn reranker_dir_sha256(dir: &Path) -> Result<String, Failure> {
+    let mut lines = String::new();
+    for name in ikari_resource::models::RERANKER_MODEL_FILES {
+        let sha = sha256_file(&dir.join(name)).map_err(|e| die(format!("{name}: {e}")))?;
+        lines.push_str(&format!("{sha}  {name}\n"));
+    }
+    Ok(crate::data::sha256::sha256_hex(lines.as_bytes()))
 }
 
 fn exe(name: &str) -> String {
@@ -213,12 +259,13 @@ fn head_commit(root: &Path) -> Result<String, Failure> {
 }
 
 fn now(format: &str) -> String {
-    jiff::Zoned::now().strftime(format).to_string()
+    jiff::ZonedDateTime::now().strftime(format).to_string()
 }
 
 impl Snapshot {
     fn new(root: &Path, args: Args) -> Result<Self, Failure> {
         let mut lm = args.lm.clone().unwrap_or_default();
+        let mut compute = args.compute.clone().unwrap_or_default();
         let mut ajimee = args.ajimee;
         let mut smoke = args.smoke;
         let out = if let Some(base) = &args.compare {
@@ -232,6 +279,9 @@ impl Snapshot {
             let meta = read_text(&base.join("meta.env"));
             if args.lm.is_none() {
                 lm = meta_value(&meta, "LM");
+            }
+            if args.compute.is_none() {
+                compute = meta_value(&meta, "LM_COMPUTE");
             }
             if !args.ajimee {
                 ajimee = meta_value(&meta, "AJIMEE") == "1";
@@ -268,6 +318,7 @@ impl Snapshot {
             eval: PathBuf::new(),
             cli: PathBuf::new(),
             lm,
+            compute,
             ajimee,
             smoke,
             reference: !args.no_ref,
@@ -320,14 +371,20 @@ impl Snapshot {
             let tdir = std::env::var_os("IKARI_SNAPSHOT_TARGET_DIR")
                 .filter(|v| !v.is_empty())
                 .map_or_else(|| self.root.join(DEFAULT_LM_TARGET_DIR), PathBuf::from);
-            log(&format!("build (release, lm-metal) -> {}", tdir.display()));
+            // ikari-reranker のモデルはディレクトリ、zenz は gguf のファイル
+            let feature = if self.lm_is_reranker() {
+                "lm-reranker"
+            } else {
+                "lm-metal"
+            };
+            log(&format!("build (release, {feature}) -> {}", tdir.display()));
             build.env("CARGO_TARGET_DIR", &tdir).args([
                 "-p",
                 "ikari-eval",
                 "-p",
                 "ikari-cli",
                 "--features",
-                "lm-metal",
+                feature,
             ]);
             tdir
         };
@@ -343,6 +400,20 @@ impl Snapshot {
         self.eval = bin_dir.join("release").join(exe("ikari-eval"));
         self.cli = bin_dir.join("release").join(exe("ikari"));
         Ok(())
+    }
+
+    /// `--lm` が ikari-reranker のモデルのディレクトリか
+    fn lm_is_reranker(&self) -> bool {
+        Path::new(&self.lm).is_dir()
+    }
+
+    /// ikari-eval に渡す `--lm <モデル>`（と `--compute <装置>`）
+    fn lm_args(&self) -> Vec<String> {
+        let mut args = vec!["--lm".to_owned(), self.lm.clone()];
+        if !self.compute.is_empty() {
+            args.extend(["--compute".to_owned(), self.compute.clone()]);
+        }
+        args
     }
 
     fn eval_dir(&self) -> PathBuf {
@@ -405,10 +476,9 @@ impl Snapshot {
         let err = self.eval_dir().join(format!("{name}.err"));
         let mut base = self.base_args(ranker);
         if use_lm {
+            base.extend(self.lm_args());
             base.extend(
                 [
-                    "--lm",
-                    &self.lm,
                     "--lm-budget-ms",
                     &LM_BUDGET_MS.to_string(),
                     "--lm-deadline-ms",
@@ -501,7 +571,8 @@ impl Snapshot {
     fn run_ref(&self, name: &str, ranker: &str, extra: &[&str]) -> Result<(), Failure> {
         let md = self.out.join("ref").join(format!("{name}.md"));
         let mut args = self.base_args(ranker);
-        args.extend(["--lm", &self.lm, "--repeat", &LM_REPEAT.to_string()].map(str::to_owned));
+        args.extend(self.lm_args());
+        args.extend(["--repeat".to_owned(), LM_REPEAT.to_string()]);
         args.extend(extra.iter().map(|s| (*s).to_owned()));
         args.extend([
             "--out-cases".to_owned(),
@@ -533,10 +604,9 @@ impl Snapshot {
         args.extend(["--scenario".to_owned(), file.to_owned()]);
         args.extend(extra.iter().map(|s| (*s).to_owned()));
         if use_lm {
+            args.extend(self.lm_args());
             args.extend(
                 [
-                    "--lm",
-                    &self.lm,
                     "--lm-budget-ms",
                     &LM_BUDGET_MS.to_string(),
                     "--lm-deadline-ms",
@@ -718,8 +788,12 @@ impl Snapshot {
             self.cli.display(),
         );
         if !self.lm.is_empty() {
-            let sha =
-                sha256_file(Path::new(&self.lm)).map_err(|e| die(format!("{}: {e}", self.lm)))?;
+            meta.push_str(&format!("LM_COMPUTE={}\n", self.compute));
+            let sha = if self.lm_is_reranker() {
+                reranker_dir_sha256(Path::new(&self.lm))?
+            } else {
+                sha256_file(Path::new(&self.lm)).map_err(|e| die(format!("{}: {e}", self.lm)))?
+            };
             meta.push_str(&format!("LM_SHA256={sha}\n"));
         }
         write(&self.out.join("meta.env"), &meta)?;
@@ -766,6 +840,12 @@ impl Snapshot {
             let mut on = vec!["--set", set];
             on.extend(CARRY_ON_ARGS);
             self.run_eval(&format!("{name}-fill"), "full", false, &on)?;
+        }
+        // 3o. 上のどれにも入っていない残りのセット（セットの追加で見落とさないため。全 `eval/sets/*.tsv`）
+        for set in OTHER_SETS {
+            let path = format!("eval/sets/{set}.tsv");
+            self.run_eval(&format!("{set}-full"), "full", false, &["--set", &path])?;
+            self.run_eval(&format!("{set}-cost"), "cost", false, &["--set", &path])?;
         }
         // 3c. segments（文節の区切り。ケース別の --out-cases がないので、レポートを比べる）
         let mut seg = vec!["segments".to_owned()];
@@ -979,14 +1059,13 @@ impl Snapshot {
         for name in &names {
             self.compare_cases(name, base, &other);
         }
-        // 基準にない構成が今回にだけあるのは、構成が違うということ
+        // 基準にない構成（基準を取ったあとに足した構成）は比べようがないので、失敗にしない
         for name in other_summary.lines().filter_map(|l| l.split('\t').next()) {
             if !base_summary
                 .lines()
                 .any(|l| l.split('\t').next() == Some(name))
             {
-                println!("  {name:<28} 基準にない構成");
-                self.note_fail();
+                println!("  {name:<28} 基準になし（比較しない）");
             }
         }
 
@@ -1362,5 +1441,37 @@ mod tests {
         let names: Vec<&str> = FULL_SETS.iter().map(|(name, _)| *name).collect();
         assert_eq!(names.first(), Some(&"context-compound-full"));
         assert_eq!(names.last(), Some(&"issue185-full"));
+    }
+
+    /// `eval/sets/*.tsv` のすべてが、構成のどれかに入っている（セットを足して構成を足し忘れたら落ちる）
+    #[test]
+    fn every_set_file_is_covered() {
+        let mut covered: Vec<String> = [
+            SET_HOMOPHONES,
+            SET_EXT,
+            SET_HIRAGANA,
+            SET_KATAKANA,
+            SET_VERBS,
+        ]
+        .iter()
+        .chain(FULL_SETS.iter().map(|(_, path)| path))
+        .chain(CARRY_SETS.iter().map(|(_, path)| path))
+        .map(|path| path.to_string())
+        .collect();
+        covered.extend(OTHER_SETS.iter().map(|set| format!("eval/sets/{set}.tsv")));
+        // segments は別の形式（区切りのレポート）で流す
+        covered.push(SET_SEGMENTS.to_owned());
+        covered.sort();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval/sets");
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .expect("eval/sets を読めない")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tsv"))
+            .map(|name| format!("eval/sets/{name}"))
+            .collect();
+        files.sort();
+        covered.dedup();
+        assert_eq!(files, covered);
     }
 }

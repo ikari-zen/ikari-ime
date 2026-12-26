@@ -61,7 +61,11 @@ final class SettingsModel {
     private(set) var profile: [ProfileDomainRow] = []
     private(set) var profileMessage: String?
     /// エンジンの `Hello` の LM の状態と実行装置（案内の元。取れなければ nil）。#425
-    private var lmRuntime: (state: Ikari_Engine_V1_LmState, device: Ikari_Engine_V1_LmDevice)?
+    private var lmRuntime:
+        (
+            state: Ikari_Engine_V1_LmState, device: Ikari_Engine_V1_LmDevice,
+            requestedDevice: Ikari_Engine_V1_LmDevice
+        )?
     let presets: KeymapPresetTable
     private let bridge: any SettingsBridge
     /// 殻が返した設定の行（shell-core に渡す今の値）
@@ -86,7 +90,9 @@ final class SettingsModel {
     /// LM が CPU で動いているときの案内。出す条件と文は shell-core（`SettingsCore.lmNotice`）。ここは出すだけ
     var lmNotice: String? {
         guard let lmRuntime else { return nil }
-        return SettingsCore.lmNotice(enabled: values.lmEnabled, state: lmRuntime.state, device: lmRuntime.device)
+        return SettingsCore.lmNotice(
+            enabled: values.lmEnabled, state: lmRuntime.state, device: lmRuntime.device,
+            requestedDevice: lmRuntime.requestedDevice)
     }
 
     /// エンジンの `Hello` から LM の状態と装置を取る。取れなければ案内は出さない（設定の画面の邪魔をしない）
@@ -98,7 +104,7 @@ final class SettingsModel {
                 lmRuntime = nil
                 return
             }
-            lmRuntime = (reply.lm, reply.lmDevice)
+            lmRuntime = (reply.lm, reply.lmDevice, reply.lmRequestedDevice)
         } catch {
             lmRuntime = nil
         }
@@ -155,6 +161,8 @@ final class SettingsModel {
     func setIdleUnloadSecs(_ secs: Int) async { await apply(.idleUnloadSecs(Int64(secs))) }
     func setLMDeadlineMs(_ ms: Int) async { await apply(.lmDeadlineMs(Int64(ms))) }
     func setConvertWaitMs(_ ms: Int) async { await apply(.convertWaitMs(Int64(ms))) }
+    /// 計算の装置。切り替えるとエンジンを起こし直す（殻が `engine.*` の変更を見る）。使えない語は shell-core が送らない
+    func setLMCompute(_ word: String) async { await apply(.lmCompute(word)) }
     func setClauseMinChars(_ count: Int) async { await apply(.clauseMinChars(Int64(count))) }
 
     // MARK: 郵便番号（ADR 0032）など、オン・オフの設定

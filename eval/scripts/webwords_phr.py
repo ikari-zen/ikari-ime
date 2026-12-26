@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ADR 0055 §4.2 の守る群 phr: Sudachi の普通名詞（コスト -5000〜7500、読み 2〜5 文字のカタカナ）から乱数で作る連なり（ADR 0030 §4 の phr と同じ型）。
 
-  python3 -I webwords_phr.py <data/raw/sudachi-20260723> <出力ディレクトリ>
+  python3 -I webwords_phr.py <data/raw/sudachi-20261015> <出力ディレクトリ>
 
 phr.tsv（11,000 件、seed 7）と phrk.tsv（表記がカタカナで読み 3 文字以上の名詞だけ、6,000 件、seed 11。外来語の追加で動きやすい）を作る。
 期待は連なりの表記で、意味のない並びが多い。見るのは「足す前から 1 位が変わった件数」だけ（webwords_compare.py の 1 位の表記が変わった列）。

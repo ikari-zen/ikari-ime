@@ -47,7 +47,8 @@ struct AppKitDialogs: DialogPresenting {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
+    /// Finder で選んで見せるだけにする（開かない）
     func reveal(_ url: URL) {
-        NSWorkspace.shared.open(url)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 }

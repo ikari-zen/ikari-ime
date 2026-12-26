@@ -10,7 +10,7 @@ use ikari_core::{
     RankInput, Ranker, UnknownParams,
 };
 
-use ikari_stack::{LmDevice, LmHandle, StackMeta, lm_trace};
+use ikari_stack::{LmDevice, LmHandle, LmStats, StackMeta, lm_trace};
 
 use super::*;
 
@@ -67,13 +67,17 @@ impl Drop for HoldGuard<'_> {
     }
 }
 
-/// 「瀕死」を最上位にするモックの LM。ZenzRanker と同じく、締め切りまでしか待たない。
+/// 「瀕死」を最上位にするモックの LM。LmRanker と同じく、締め切りまでしか待たない。
 struct MockLm {
     delay: Duration,
     boost: AtomicBool,
     loaded: AtomicBool,
     calls: AtomicU64,
     timeouts: AtomicU64,
+    /// 次に締め切り切れで呼ばれた `rank` を 1 回だけ遅らせる（遅いその場の変換の代わり。#808）
+    slow_expired: Mutex<Option<Duration>>,
+    /// 次に締め切り切れで呼ばれた `rank` を 1 回だけ panic させる（#808）
+    panic_expired: AtomicBool,
     warm_ups: AtomicU64,
     warm_thread: Mutex<Option<std::thread::ThreadId>>,
     /// 最後の `rank` が受けた文脈（左文脈、借りたか）
@@ -91,6 +95,8 @@ impl MockLm {
             loaded: AtomicBool::new(false),
             calls: AtomicU64::new(0),
             timeouts: AtomicU64::new(0),
+            slow_expired: Mutex::new(None),
+            panic_expired: AtomicBool::new(false),
             warm_ups: AtomicU64::new(0),
             warm_thread: Mutex::new(None),
             last_context: Mutex::new(None),
@@ -173,6 +179,13 @@ impl Ranker for MockLm {
                 }
             }
             _ => {
+                if self.panic_expired.swap(false, Ordering::AcqRel) {
+                    panic!("the mock LM panics once");
+                }
+                let slow = self.slow_expired.lock().unwrap().take();
+                if let Some(slow) = slow {
+                    std::thread::sleep(slow);
+                }
                 if input.deadline.is_some() {
                     lm_trace::record_call(LmDevice::Cpu);
                     lm_trace::record_timeout(Duration::ZERO);
@@ -556,7 +569,7 @@ fn percentile(sorted: &[u64], p: f64) -> u64 {
 fn open_real(tag: &str) -> (Engine, PathBuf, bool) {
     let dir = real_data_dir(tag);
     let model = std::env::var_os(MODEL_ENV).filter(|v| !v.is_empty());
-    let use_lm = cfg!(feature = "lm") && model.is_some();
+    let use_lm = cfg!(feature = "lm-zenz") && model.is_some();
     if let Some(model) = model.filter(|_| use_lm) {
         std::fs::create_dir_all(dir.join(MODELS_DIR_NAME)).unwrap();
         symlink_path(

@@ -59,7 +59,7 @@ Swift の定数は `macos/Sources/IkariXPC/Identifiers.swift`（`IkariIdentifier
 | `paging.size` | `1`〜`9` | `3` | 殻 | 最初に見せる候補数。3 件目の次へ進むと 9 件に広がり、以後は 9 件ずつ（ADR 0014）。エンジンへの `Convert.page_size` はいつも 9（`Settings.enginePageSize`） |
 | `engine.lm` | `on` / `off` | `on` | エンジン | LM（zenz）を使う（`EngineConfig.enable_lm`） |
 | `engine.idle_unload_secs` | 秒（`0` = 解放しない） | `300` | エンジン | アイドル時に LM を解放するまでの秒数（`EngineConfig.idle_unload_secs`） |
-| `engine.lm_gpu` | `on` / `off` | `on` | エンジン | LM を GPU で動かす。Vulkan のビルド（Windows。ADR 0059）だけで効く。GPU があれば使い、GPU も `vulkan-1.dll` も無い機械・初期化に失敗した機械では自動で CPU。`Engine::open` のときだけ読む（変えたらエンジンを起こし直す）。設定画面にはまだ項目がない。開発用に環境変数 `IKARI_LM_GPU`（`1` / `0`）で上書きできる |
+| `engine.lm_compute` | `neural-engine` / `gpu` / `cpu` | macOS の製品は `neural-engine`、Windows と `lm-zenz` のビルドは `gpu` | エンジン | LM の計算の装置（ADR 0089 §8.6。`engine.lm_gpu` を置き換えた。**古いキー `engine.lm_gpu` は読まない**）。`neural-engine` は macOS の ikari-reranker だけ。zenz（Windows の Vulkan、`lm-zenz` の Metal）は `gpu` が今までの `on`、`cpu` が `off`。GPU があれば使い、GPU も `vulkan-1.dll` も無い機械・初期化に失敗した機械では自動で CPU。そのビルドで使えない値は既定に倒し、エンジンのログに 1 行書く（殻は警告しない）。`Engine::open` のときだけ読む（変えたらエンジンを起こし直す）。設定画面にはまだ項目がない。開発用に環境変数 `IKARI_LM_GPU`（`1` / `0`）で上書きできる |
 | `engine.lm_deadline_ms` | ミリ秒（50〜2000。範囲外は丸める。暫定） | `300` | エンジン | 先行計算で LM に待てる締め切り（`LmBudget.max`）。`Engine::open` のときだけ読む（変えたらエンジンを起こし直す）。不正な値は既定 |
 | `engine.convert_wait_ms` | ミリ秒（0〜200。`0` = 待たない。範囲外は丸める。暫定） | `30` | エンジン | Space で先行計算の完了を待つ上限。`Engine::open` のときだけ読む（変えたらエンジンを起こし直す）。不正な値は既定 |
 | `lm.model` | モデルの ID（プリセットの `zenz-small`、または取り込んだ自由指定の `user-<16 進 12 桁>`）。パスは受けない | `zenz-small` | エンジン | 使う LM のモデル（ADR 0060 §7、D-4）。`Engine::open` のときだけ読む。形の合わない値・一覧に無い ID は既定。自由指定は段 2 のある構成でだけ読み、無ければ LM なし（ADR 0072 §4）。設定画面にはまだ項目がない |
@@ -130,7 +130,7 @@ ADR 0004 §6.3 の表のとおり。ページ送りは、Space が次の候補�
 ## 5. ブリッジと管理のメッセージ（フェーズ3a。ADR 0005）
 
 ### 5.1 ブリッジ（設定アプリ ⇄ 殻）
-- 輸送: 殻が `~/Library/Application Support/ikari-ime/run/bridge.sock`（`BridgeProtocol.socketRelativePath`）の Unix ドメインソケットで待つ。`run/` は 0700、ソケットは 0600。起動時に古いファイルを消してから作る。同時に受ける接続は1つだけ。
+- 輸送: 殻が `~/Library/Application Support/ikari-ime/run/bridge.sock`（`BridgeProtocol.socketRelativePath`）の Unix ドメインソケットで待つ。`run/` は 0700、ソケットは 0600。起動時に古いファイルを消してから作る。消して作り直すのは、`run/bridge.lock` の鍵（`flock`）を取れた殻だけ（ほかの殻が動いていれば、その終わりを待って引き継ぐ。#768）。同時に受ける接続は1つだけ。
 - 相手の確認: `getsockopt(LOCAL_PEERTOKEN)` の audit token からコードを得て、§2 の `SigningRequirements.settingsApp(mode:)` で確かめる。
 - 枠: 4バイト（ビッグエンディアン）の長さ + `Frame`（`proto/ikari/bridge/v1/bridge.proto`）。1つの枠の上限は 64 MiB（`BridgeLimits.maxFrameBytes`）。長さ0と上限超えは壊れた枠として接続を閉じる。輸送の実装は `macos/Sources/IkariBridge`、照合と中継の判断は `shell-core/src/bridge`。
 - 最初の枠は `BridgeHello`（`bridge_version = 1`、`BridgeProtocol.version`）。合わなければ `VERSION_MISMATCH`。
