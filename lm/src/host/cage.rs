@@ -800,7 +800,10 @@ mod tests {
             sha256: ikari_resource::models::PROVISIONAL_SHA256,
             size: 1,
         },
-        files: &[],
+        manifest: ikari_resource::ManifestPin {
+            sha256: ikari_resource::models::PROVISIONAL_SHA256,
+            size: 1,
+        },
         table: ikari_resource::EmbeddingTable {
             path: "table.bin",
             rows: 1,
