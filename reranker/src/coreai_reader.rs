@@ -228,14 +228,14 @@ impl<F: Runner> StageRunner<F> {
     }
 }
 
-/// 端末のキャッシュの項目を消してから読む。読めなければ、もう一度消して 1 回だけ読み直す（ADR 0091 §7）。
-/// 消せなくても読む（golden は第二の守りなので、キャッシュが残っても読み込みは止めない）。使えない OS・ビルドと
+/// 端末のキャッシュは消さずに読む（温かければ 0.3〜0.55 秒、毎回消すと 13〜21 秒。2026-12-27 ユーザー決定）。
+/// 読めなければ（`LoadFailed`）、そのときだけ項目を消して 1 回だけ読み直す（ADR 0091 §7）。
+/// 消せなくても読み直す（golden は第二の守りなので、キャッシュが残っても読み込みは止めない）。使えない OS・ビルドと
 /// 引数の誤りは、読み直しても同じなのでそのまま返す
 fn load_cold<F>(
     load: impl Fn() -> Result<F, CoreAiError>,
     delete: impl Fn() -> Result<(), CoreAiError>,
 ) -> Result<F, CoreAiError> {
-    let _ = delete();
     match load() {
         Err(CoreAiError::LoadFailed) => {
             let _ = delete();
@@ -726,9 +726,9 @@ mod tests {
         }
     }
 
-    /// 読む前にキャッシュを消し、読めなければ、もう一度消して 1 回だけ読み直す。消せなくても読む
+    /// 消さずに読み、`LoadFailed` のときだけ 1 回消して読み直す。消せなくても読み直す
     #[test]
-    fn every_load_deletes_the_cache_first_and_is_retried_once() {
+    fn load_keeps_the_cache_and_deletes_only_after_a_load_failure() {
         let run = |results: &[Result<u8, CoreAiError>], deleted: Result<(), CoreAiError>| {
             let calls = RefCell::new(String::new());
             let loads = Cell::new(0);
@@ -747,12 +747,12 @@ mod tests {
         };
         let failed = Err(CoreAiError::LoadFailed);
         for deleted in [Ok(()), Err(CoreAiError::CacheFailed)] {
-            assert_eq!(run(&[Ok(1)], deleted), (Ok(1), "DL".to_owned()));
-            assert_eq!(run(&[failed, Ok(2)], deleted), (Ok(2), "DLDL".to_owned()));
-            assert_eq!(run(&[failed, failed], deleted), (failed, "DLDL".to_owned()));
+            assert_eq!(run(&[Ok(1)], deleted), (Ok(1), "L".to_owned()));
+            assert_eq!(run(&[failed, Ok(2)], deleted), (Ok(2), "LDL".to_owned()));
+            assert_eq!(run(&[failed, failed], deleted), (failed, "LDL".to_owned()));
         }
         for e in [CoreAiError::Unavailable, CoreAiError::BadArgument] {
-            assert_eq!(run(&[Err(e)], Ok(())), (Err(e), "DL".to_owned()));
+            assert_eq!(run(&[Err(e)], Ok(())), (Err(e), "L".to_owned()));
         }
     }
 }
