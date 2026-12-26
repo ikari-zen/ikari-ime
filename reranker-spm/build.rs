@@ -4,8 +4,9 @@
 //! ソースの場所: 環境変数 [`SRC_ENV`] があればそこ、無ければ `$HOME/` の下の [`DEFAULT_SRC_UNDER_HOME`]
 //! （`fetch.sh` の既定と同じ。リポジトリの外に置き、worktree の間で共有する）。
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// ソースの場所を変える環境変数
 const SRC_ENV: &str = "IKARI_SPM_SRC";
@@ -24,12 +25,25 @@ const KEY_ENVS: &[&str] = &[
     "HOST",
     "CFLAGS",
     "CXXFLAGS",
+    "CMAKE",
     "CMAKE_TOOLCHAIN_FILE",
     "CMAKE_PREFIX_PATH",
     "MACOSX_DEPLOYMENT_TARGET",
     "SDKROOT",
     "CC",
     "CXX",
+    "CMAKE_GENERATOR",
+];
+
+/// [`KEY_ENVS`] のうち、cc と cmake のクレートがターゲットごとの名前でも読むもの
+const TARGETED_ENVS: &[&str] = &[
+    "CFLAGS",
+    "CXXFLAGS",
+    "CC",
+    "CXX",
+    "CMAKE",
+    "CMAKE_TOOLCHAIN_FILE",
+    "CMAKE_PREFIX_PATH",
     "CMAKE_GENERATOR",
 ];
 
@@ -106,6 +120,22 @@ const TOOL_VERSIONS: &[(&str, &str, &[&str])] = &[
 const LAST_USED_FILE: &str = ".last-used";
 /// 置き場の中の、cmake が作る `build/`（消されたら流し直すため `rerun-if-changed` に出す）
 const BUILD_SUBDIR: &str = "build";
+/// `build/` の中の完成の印。cmake が成功したあと、ロックを持ったまま最後に書く。
+/// 印のある `build/` は二度と書き換えない（別の cargo がロックなしでリンクしているため）。印が無ければ途中の残りなので作り直す
+const COMPLETE_FILE: &str = ".complete";
+/// cmake に渡すソース（`cpp/`）の、置き場の中の写し。cmake クレートは、前回と違う場所のソースを渡されると `build/` を
+/// 丸ごと消す。作業コピーの `cpp/` を直接渡すと、同じ鍵でも作業コピーごとに場所が違い、互いの成果物を消し合う（#811）
+const SOURCE_SUBDIR: &str = "cpp";
+/// 写すファイル（鍵にも中身を混ぜる）
+const CPP_FILES: &[&str] = &["CMakeLists.txt", "bridge.cc"];
+/// `cpp/CMakeLists.txt` のターゲットと、その成果物
+const BRIDGE_TARGET: &str = "spm_bridge";
+const BRIDGE_LIB: &str = "libspm_bridge.a";
+
+/// 別の cargo のビルドを待つ上限（空の置き場からのビルドは約 80 秒。混んだ機械を見込んで約 10 倍）。
+/// 過ぎたら `OUT_DIR` でビルドする
+const LOCK_WAIT_LIMIT: Duration = Duration::from_secs(15 * 60);
+const LOCK_POLL: Duration = Duration::from_millis(500);
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -142,7 +172,7 @@ fn shared_key(src: &Path) -> String {
         &std::fs::read(src.join(PIN_FILE)).expect("印を読めない"),
     );
     feed("build.rs", include_bytes!("build.rs"));
-    for file in ["CMakeLists.txt", "bridge.cc", "sources.tsv"] {
+    for file in CPP_FILES.iter().chain(&["sources.tsv"]) {
         let bytes = std::fs::read(Path::new("cpp").join(file)).expect("cpp/ を読めない");
         feed(file, &bytes);
     }
@@ -151,11 +181,17 @@ fn shared_key(src: &Path) -> String {
         let v = std::env::var(name).unwrap_or_default();
         feed(name, v.as_bytes());
     }
-    // cc クレートが読む、ターゲットごとの旗（`CFLAGS_aarch64_apple_darwin` など）
+    // cc と cmake のクレートが読む、ターゲットごとの変数（`CFLAGS_aarch64_apple_darwin`、`HOST_CC` など）。
+    // 完成した置き場では cmake を流さないので、成果物を変えうるものは鍵で見分ける
     let target = std::env::var("TARGET").unwrap_or_default();
-    for base in ["CFLAGS", "CXXFLAGS"] {
-        for suffix in [target.clone(), target.replace('-', "_")] {
-            let name = format!("{base}_{suffix}");
+    let target_u = target.replace('-', "_");
+    for base in TARGETED_ENVS {
+        for name in [
+            format!("{base}_{target}"),
+            format!("{base}_{target_u}"),
+            format!("HOST_{base}"),
+            format!("TARGET_{base}"),
+        ] {
             println!("cargo:rerun-if-env-changed={name}");
             feed(&name, std::env::var(&name).unwrap_or_default().as_bytes());
         }
@@ -167,32 +203,107 @@ fn shared_key(src: &Path) -> String {
     format!("{h:016x}")
 }
 
-/// 共有のビルドの置き場と、同時に 2 つの cargo が同じ置き場で cmake を流さないための排他（返す `File` を持つ間、ロック）。
-/// 使わない設定なら `None`（`OUT_DIR` でビルドする）
-fn shared_build(src: &Path) -> Option<(PathBuf, File)> {
+/// ロックを取る。別の cargo が持っていれば、完成まで（または止まるまで）待つ。プロセスが落ちたロックは OS が放す。
+/// 上限を過ぎた、またはロックできないときは `None`
+fn lock_shared(path: &Path) -> Option<File> {
+    let lock = File::options().create(true).append(true).open(path).ok()?;
+    let start = Instant::now();
+    let mut waited = false;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::Error(_)) => return None,
+            Err(TryLockError::WouldBlock) if start.elapsed() >= LOCK_WAIT_LIMIT => {
+                println!(
+                    "cargo:warning=SentencePiece の共有のビルドを {} 秒待っても終わらないので、OUT_DIR でビルドする（{}）",
+                    LOCK_WAIT_LIMIT.as_secs(),
+                    path.display()
+                );
+                return None;
+            }
+            Err(TryLockError::WouldBlock) => {
+                // cargo が warning を画面に出すのは build script が終わったあと。待っている間に見えるのは `cargo build -vv` だけ
+                if !waited {
+                    println!(
+                        "cargo:warning=別の cargo が SentencePiece をビルド中なので待つ（{}）",
+                        path.display()
+                    );
+                }
+                waited = true;
+                std::thread::sleep(LOCK_POLL);
+            }
+        }
+    }
+    if waited {
+        println!(
+            "cargo:warning=SentencePiece の共有のビルドを {} 秒待った",
+            start.elapsed().as_secs()
+        );
+    }
+    Some(lock)
+}
+
+/// 共有のビルドの置き場
+struct SharedBuild {
+    dir: PathBuf,
+    /// 持っている間、ほかの cargo は同じ置き場をビルドしない
+    _lock: File,
+}
+
+impl SharedBuild {
+    fn build_dir(&self) -> PathBuf {
+        self.dir.join(BUILD_SUBDIR)
+    }
+
+    fn is_complete(&self) -> bool {
+        let build = self.build_dir();
+        build.join(COMPLETE_FILE).is_file() && build.join(BRIDGE_LIB).is_file()
+    }
+
+    /// 途中で止まった `build/` を消し、`cpp/` を写す。cmake に渡すソースの場所を返す
+    fn prepare(&self) -> std::io::Result<PathBuf> {
+        let build = self.build_dir();
+        if build.exists() {
+            std::fs::remove_dir_all(&build)?;
+        }
+        let source = self.dir.join(SOURCE_SUBDIR);
+        std::fs::create_dir_all(&source)?;
+        for file in CPP_FILES {
+            std::fs::copy(Path::new("cpp").join(file), source.join(file))?;
+        }
+        Ok(source)
+    }
+
+    fn mark_complete(&self) -> std::io::Result<()> {
+        std::fs::write(self.build_dir().join(COMPLETE_FILE), b"")
+    }
+}
+
+/// 共有のビルドの置き場を、ロックを取って返す。使わない設定、または使えないときは `None`（`OUT_DIR` でビルドする）。
+///
+/// 並行の確かめ方（C++ のビルドに数分かかるので CI には入れない。実機の置き場に触らないよう `HOME` を変える）:
+/// 2 つの作業コピーで、`HOME=<同じ空のディレクトリ>`、`CARGO_HOME`・`RUSTUP_HOME`・`IKARI_SPM_SRC`（実際の場所）、
+/// 別々の `CARGO_TARGET_DIR` を設定し、`cargo build -p ikari-reranker-spm --features cpp` を同時に流す。
+/// どちらも成功し、片方の `output` に「待った」が出て、置き場が 1 つだけできればよい。
+/// 途中の残りは、`build/.complete` と `build/libspm_bridge.a` を消し、新しい `CARGO_TARGET_DIR` で流して作り直されることを見る
+fn shared_build(src: &Path) -> Option<SharedBuild> {
     println!("cargo:rerun-if-env-changed={SHARED_ENV}");
     if std::env::var(SHARED_ENV).as_deref() == Ok("0") {
         return None;
     }
     let home = std::env::var_os("HOME")?;
     let root = PathBuf::from(home).join(SHARED_BUILD_UNDER_HOME);
-    let dir = root.join(shared_key(src));
+    let key = shared_key(src);
+    let dir = root.join(&key);
     create_private_dir(&dir)?;
+    let lock = lock_shared(&root.join(format!("{key}.lock")))?;
+    let _ = std::fs::write(dir.join(LAST_USED_FILE), b"");
     // 置き場を消されたら、次のビルドで流し直す
     println!(
         "cargo:rerun-if-changed={}",
         dir.join(BUILD_SUBDIR).display()
     );
-    let lock = File::options()
-        .create(true)
-        .append(true)
-        .open(root.join(format!("{}.lock", dir.file_name()?.to_string_lossy())))
-        .ok()?;
-    lock.lock().ok()?;
-    let _ = std::fs::write(dir.join(LAST_USED_FILE), b"");
-    // ロックは cmake が終わるまで。リンクの間に別の cargo が同じ置き場を流し直すのは、鍵が同じ（入力が同一）なので
-    // 同じ内容の成果物を作るだけで、リンクの結果は変わらない（鍵の強化で足りるとして、リンクまでは持たない）
-    Some((dir, lock))
+    Some(SharedBuild { dir, _lock: lock })
 }
 
 /// 自分だけが読み書きできる（0700）ディレクトリを作る（共有の置き場を他のユーザーに差し替えさせない）
@@ -245,11 +356,44 @@ fn main() {
 
     // 共有の置き場が使えなければ、従来どおり cargo の OUT_DIR の中でビルドする
     let shared = shared_build(&src);
-    let mut config = cmake::Config::new("cpp");
-    if let Some((dir, _)) = &shared {
-        config.out_dir(dir);
+    let build_dir = match &shared {
+        Some(s) if s.is_complete() => s.build_dir(),
+        Some(s) => {
+            let source = s.prepare().expect("共有のビルドの置き場を用意できない");
+            let built = run_cmake(&source, Some(&s.dir), &dir);
+            s.mark_complete().expect("完成の印を書けない");
+            built
+        }
+        None => run_cmake(Path::new("cpp"), None, &dir),
+    };
+    // 完成した置き場はもう書き換わらないので、リンクまでロックを持つ必要はない
+    drop(shared);
+
+    let mut libs = Vec::new();
+    static_libs(&build_dir, &mut libs);
+    libs.sort();
+    for want in ["sentencepiece", BRIDGE_TARGET] {
+        assert!(
+            libs.iter().any(|(_, n)| n == want),
+            "lib{want}.a が {} に無い",
+            build_dir.display()
+        );
     }
-    let dst = config
+    for (path, name) in libs {
+        println!("cargo:rustc-link-search=native={}", path.display());
+        println!("cargo:rustc-link-lib=static={name}");
+    }
+    println!("cargo:rustc-link-lib=dylib=c++");
+    println!("cargo:rustc-link-lib=framework=CoreFoundation");
+}
+
+/// cmake を流し、成果物のある `build/` を返す。`out` が無ければ `OUT_DIR` の中でビルドする
+fn run_cmake(source: &Path, out: Option<&Path>, dir: &dyn Fn(&str) -> PathBuf) -> PathBuf {
+    let mut config = cmake::Config::new(source);
+    if let Some(out) = out {
+        config.out_dir(out);
+    }
+    config
         .profile("Release")
         .define("SPM_SOURCE_DIR", dir("sentencepiece"))
         .define("FETCHCONTENT_FULLY_DISCONNECTED", "ON")
@@ -262,19 +406,7 @@ fn main() {
         .define("SPM_ENABLE_TCMALLOC", "OFF")
         .define("SPM_ENABLE_NFKC_COMPILE", "OFF")
         .define("CMAKE_DISABLE_FIND_PACKAGE_OpenMP", "ON")
-        .build_target("spm_bridge")
-        .build();
-    // ロックはここまで持つ（cmake が終わったら放す）
-    drop(shared);
-
-    let mut libs = Vec::new();
-    static_libs(&dst.join("build"), &mut libs);
-    libs.sort();
-    assert!(libs.iter().any(|(_, n)| n == "sentencepiece"));
-    for (path, name) in libs {
-        println!("cargo:rustc-link-search=native={}", path.display());
-        println!("cargo:rustc-link-lib=static={name}");
-    }
-    println!("cargo:rustc-link-lib=dylib=c++");
-    println!("cargo:rustc-link-lib=framework=CoreFoundation");
+        .build_target(BRIDGE_TARGET)
+        .build()
+        .join(BUILD_SUBDIR)
 }
