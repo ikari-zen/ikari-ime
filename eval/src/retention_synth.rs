@@ -58,9 +58,9 @@ fn mix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// `i` 番目の確定の `tag` 用の乱数（`salt` で同じ確定の中の別の値を分ける）
-fn rng(seed: u64, i: usize, tag: u64, salt: u64) -> u64 {
-    mix(mix(mix(seed ^ tag) ^ i as u64) ^ salt)
+/// `i` 番目の確定の `tag` 用の乱数（`nth` で同じ確定の中の別の値を分ける）
+fn rng(seed: u64, i: usize, tag: u64, nth: u64) -> u64 {
+    mix(mix(mix(seed ^ tag) ^ i as u64) ^ nth)
 }
 
 /// ハッシュの代わりの数。0 は `Unconditional` に使うので避ける
@@ -87,10 +87,10 @@ impl SynthSpec {
                 features.push((FeatureKind::Topic, hash(TAG_TOPIC, topic)));
             }
             let mut bag: Vec<u64> = Vec::with_capacity(self.content_words);
-            let mut salt = 0;
+            let mut nth = 0;
             while bag.len() < self.content_words.min(vocab as usize) {
-                salt += 1;
-                let lemma = rng(self.seed, i, TAG_BAG, salt) % vocab;
+                nth += 1;
+                let lemma = rng(self.seed, i, TAG_BAG, nth) % vocab;
                 if !bag.contains(&lemma) {
                     bag.push(lemma);
                 }
