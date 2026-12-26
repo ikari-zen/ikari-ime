@@ -58,6 +58,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_start(
     out: *mut *mut SettingsFetch,
     msg: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     if out.is_null() {
         return IKARI_SETTINGS_CORE_ERR_NULL;
     }
@@ -120,6 +121,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_poll(
     status: *mut IkariSettingsFetchStatus,
     text: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     // SAFETY: 呼び出しの約束（null か、開いたもの）
     let Some(fetch) = (unsafe { fetch.as_ref() }) else {
         return IKARI_SETTINGS_CORE_ERR_NULL;
@@ -162,6 +164,7 @@ pub unsafe extern "C" fn ikari_settings_version_check_start(
     out: *mut *mut SettingsFetch,
     msg: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     if out.is_null() {
         return IKARI_SETTINGS_CORE_ERR_NULL;
     }
@@ -195,6 +198,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_sha256(
     fetch: *const SettingsFetch,
     out: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     // SAFETY: 呼び出しの約束
     let Some(_fetch) = (unsafe { fetch.as_ref() }) else {
         return IKARI_SETTINGS_CORE_ERR_NULL;
@@ -209,6 +213,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_sha256(
 /// `fetch` は開いたもの（null なら `ERR_NULL`）。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ikari_settings_fetch_cancel(fetch: *const SettingsFetch) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     // SAFETY: 呼び出しの約束
     let Some(fetch) = (unsafe { fetch.as_ref() }) else {
         return IKARI_SETTINGS_CORE_ERR_NULL;
@@ -225,6 +230,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_cancel(fetch: *const SettingsFetch
 /// `fetch` は null か、`ikari_settings_fetch_start` が返してまだ解放していないもの。同じ値を 2 回渡さない。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ikari_settings_fetch_free(fetch: *mut SettingsFetch) {
+    ikari_runmark::install_panic_hook_once();
     if !fetch.is_null() {
         // SAFETY: `Box::into_raw` で返したもので、1 回だけ渡される（呼び出しの約束）
         drop(unsafe { Box::from_raw(fetch) });

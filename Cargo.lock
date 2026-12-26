@@ -558,6 +558,7 @@ version = "0.1.0"
 dependencies = [
  "ikari-pipe",
  "ikari-proto",
+ "ikari-runmark",
  "ikari-shell-core",
  "prost",
 ]
@@ -731,6 +732,7 @@ dependencies = [
  "ikari-core",
  "ikari-reranker",
  "ikari-resource",
+ "ikari-runmark",
  "ikari-sandbox",
  "ikari-testtime",
  "libc",
@@ -832,6 +834,7 @@ dependencies = [
  "ikari-pipe",
  "ikari-proto",
  "ikari-resource",
+ "ikari-runmark",
  "ikari-sandbox",
  "ikari-shell-core",
  "prost",
@@ -903,6 +906,7 @@ version = "0.1.0"
 dependencies = [
  "ikari-candidate",
  "ikari-pipe",
+ "ikari-runmark",
  "ikari-shell-core",
  "ikari-testtime",
  "prost",

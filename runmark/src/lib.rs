@@ -366,6 +366,18 @@ pub fn install_panic_hook(sink: PanicSink) {
     }));
 }
 
+/// 記録の送り先のない入口（C の ABI の DLL、検査や子のプロセス）用の `install_panic_hook` の包み。
+/// 標準エラーの 1 行（固定の 2 つの語）だけを残し、メッセージは出さない。この crate のコピーごとに 1 回だけ入れる
+/// （2 回目からは何もしない。どの入口からでも、最初の 1 回として呼んでよい）。
+///
+/// Windows の DLL（TIP、設定、候補窓）は、自分の標準ライブラリを持つ。ここで入れる hook は、その DLL の中の
+/// panic にだけ効き、入った先のアプリの Rust の hook を変えない。例外やシグナルの処理は入れない（`install_signal_handlers`
+/// は呼ばない）。
+pub fn install_panic_hook_once() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| install_panic_hook(Box::new(|_, _| {})));
+}
+
 /// スレッドの名前を固定の語に絞る（形の外れたもの、名前のないものは `other`）
 fn thread_word(name: Option<&str>) -> &str {
     match name {
@@ -681,6 +693,17 @@ mod tests {
                     .ok();
                 std::process::exit(0);
             }
+            "panic-once" => {
+                install_panic_hook_once();
+                install_panic_hook_once();
+                std::thread::Builder::new()
+                    .name("ikari-test".to_owned())
+                    .spawn(|| panic!("secret message"))
+                    .unwrap()
+                    .join()
+                    .ok();
+                std::process::exit(0);
+            }
             _ => loop {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             },
@@ -843,6 +866,37 @@ mod tests {
             .unwrap_or_else(|| panic!("{out:?}"));
         assert!(rest.parse::<u32>().is_ok(), "{out:?}");
         assert!(!out.iter().any(|l| l.contains("secret")), "{out:?}");
+    }
+
+    /// 記録の送り先のない入口の包み: 入れたあとの panic は、メッセージを標準エラーに出さず、場所と thread の語だけ出す
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn once_hook_keeps_the_message_out_of_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let (child, lines) = spawn_child("panic-once", &dir.path().join("child.run"));
+        let _: Vec<String> = lines.collect();
+        let output = child.output();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        #[cfg(not(feature = "dev-knobs"))]
+        assert!(
+            !stderr.contains("secret"),
+            "stderr に文面が出ている: {stderr}"
+        );
+        assert!(
+            stderr
+                .lines()
+                .any(|l| l.starts_with("ikari: panic thread=ikari-test loc=runmark/src/lib.rs:")),
+            "stderr に場所が出ていない: {stderr}"
+        );
+        // 2 回目の呼び出しは hook を重ねない（行は 1 つ）
+        assert_eq!(
+            stderr
+                .lines()
+                .filter(|l| l.starts_with("ikari: panic "))
+                .count(),
+            1,
+            "{stderr}"
+        );
     }
 
     /// 例外コードのアクセス違反（`0xC0000005`）が、`exit=crash sig=5` として次の起動で読める
