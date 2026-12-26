@@ -28,13 +28,13 @@ pub const CORE_AI_MIN_MACOS: (u32, u32, u32) = (27, 3, 0);
 /// manifest の大きさの上限（檻役がメモリに読む量）
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// 行の数の上限。**以下の 4 つは暫定**（実物の最大は、`.aimodelc` 1 つで 10 ファイル、185 字、深さ 7、成分 52 字）
-const MAX_FILES: usize = 256;
+const MAX_FILES: usize = 64;
 /// 相対パスの長さの上限（バイト）
-const MAX_PATH_BYTES: usize = 255;
+const MAX_PATH_BYTES: usize = 256;
 /// 相対パスの成分の数の上限
-const MAX_PATH_DEPTH: usize = 12;
+const MAX_PATH_DEPTH: usize = 16;
 /// 成分 1 つの長さの上限（バイト）
-const MAX_COMPONENT_BYTES: usize = 100;
+const MAX_COMPONENT_BYTES: usize = 96;
 
 /// `format` は [`FORMAT_NAME`] + [`FORMAT_VERSION`] と完全一致。識別子の全体の文字列はこの crate に書かない（`models` の説明）
 const FORMAT_NAME: &str = "ikari-reranker-coreai";
