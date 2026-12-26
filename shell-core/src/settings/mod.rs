@@ -17,6 +17,7 @@
 
 mod admin;
 mod chord;
+mod core_ai_panel;
 mod defaults;
 #[cfg(feature = "online")]
 pub mod fetch;
@@ -36,6 +37,10 @@ pub use admin::{
     sort_dictionary_entries,
 };
 pub use chord::KeyChord;
+pub use core_ai_panel::{
+    CORE_AI_FETCH_NOTICE, CoreAiButton, CoreAiInfo, CoreAiOperation, CoreAiPanel, CoreAiPanelInput,
+    core_ai_panel, core_ai_target,
+};
 pub use defaults::*;
 pub use lm_notice::{
     LM_CPU_NOTICE, LM_FAILED_NOTICE, LM_LOADING_NOTICE, LM_MODEL_UNAVAILABLE_NOTICE,
