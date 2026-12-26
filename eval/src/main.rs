@@ -129,7 +129,10 @@ fn open_setup(
         .map_err(|e| format!("cannot open dictionary {}: {e}", dict_dir.display()))?;
     let source = source_of(loaded.dict.meta());
     let grammar_id = loaded.grammar.grammar_id();
+    let (mark_list, mark_mode) = load_mark_list(args)?;
     let opts = SetupOptions {
+        mark_list,
+        mark_mode,
         ranker: Some(args.ranker),
         no_analyzer: args.no_analyzer,
         vectors: args.vectors.clone(),
@@ -151,6 +154,20 @@ fn open_setup(
     let setup = build(loaded.dict, loaded.grammar, &opts)?;
     description_suffix.push_str(&setup.description);
     Ok((setup, source, grammar_id))
+}
+
+/// `--mark-list` を読む（ADR 0090 段 2b）。付けなければ (None, 既定)
+fn load_mark_list(
+    args: &RunArgs,
+) -> Result<(Option<ikari_core::MarkList>, ikari_core::MarkMode), Box<dyn Error>> {
+    let mode = ikari_core::MarkMode::from_name(&args.mark_mode)
+        .ok_or_else(|| format!("--mark-mode: unknown mode {}", args.mark_mode))?;
+    let Some(path) = &args.mark_list else {
+        return Ok((None, mode));
+    };
+    let list = ikari_core::MarkList::parse(&read_file(path)?)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((Some(list), mode))
 }
 
 fn load_case_set(
@@ -287,6 +304,13 @@ fn run_eval(args: RunArgs) -> Result<ExitCode, Box<dyn Error>> {
         max_rss_bytes: rss::max_rss_bytes(),
         lm: setup.lm_report.as_ref().map(|f| f()),
         confident_gap: Some(confident_gap),
+        mark_list: args.mark_list.as_ref().map(|p| {
+            let name = p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            format!("{name} mode={}", args.mark_mode)
+        }),
     };
     print!("{}", render_markdown(&summary, &results, &meta));
     if let Some(f) = &setup.lm_timings {
@@ -506,6 +530,8 @@ fn open_engine_setup(args: &EngineArgs) -> Result<Setup, Box<dyn Error>> {
     let loaded =
         open_dir(&dir).map_err(|e| format!("cannot open dictionary {}: {e}", dir.display()))?;
     let opts = SetupOptions {
+        mark_list: None,
+        mark_mode: Default::default(),
         ranker: Some(args.ranker),
         no_analyzer: args.no_analyzer,
         vectors: args.vectors.clone(),

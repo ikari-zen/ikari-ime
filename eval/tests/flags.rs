@@ -638,3 +638,46 @@ fn user_dictionary_in_the_user_dir_is_layered() {
     );
     assert_ne!(top1_of(&["--ranker", "full"]), "品死");
 }
+
+#[test]
+fn mark_list_adds_the_mark_section_and_is_validated() {
+    let env = Env::new();
+    let set = env.homophones();
+    let set = path_str(&set);
+
+    let plain = env.eval(&["--set", set]);
+    assert_eq!(code(&plain), EXIT_OK, "{}", stderr(&plain));
+    assert!(!stdout(&plain).contains("## 候補の印"));
+
+    // どの語にも当たらない一覧（形式は dict-builder の `--mark-list-out` と同じ）。順位は変わらず、節だけが付く
+    let list = env.write(
+        "marks.tsv",
+        "# reading\tsurface\tleft_id\tright_id\tpos_id\torigin\nzzz\tzzz\t1\t1\t1\tnew_word\n",
+    );
+    let marked = env.eval(&[
+        "--set",
+        set,
+        "--mark-list",
+        path_str(&list),
+        "--mark-mode",
+        "any",
+    ]);
+    assert_eq!(code(&marked), EXIT_OK, "{}", stderr(&marked));
+    let out = stdout(&marked);
+    assert!(out.contains("## 候補の印（marks.tsv mode=any）"), "{out}");
+    let top1_lines = |s: &str| {
+        s.lines()
+            .filter(|l| l.starts_with("| 全体 |"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(top1_lines(&out), top1_lines(&stdout(&plain)));
+
+    // 形式の誤りは行番号つきで止まる。--mark-mode は --mark-list なしでは受けない
+    let bad = env.write("bad.tsv", "a\tb\n");
+    let o = env.eval(&["--set", set, "--mark-list", path_str(&bad)]);
+    assert_eq!(code(&o), EXIT_ERROR);
+    assert!(stderr(&o).contains("line 1"), "{}", stderr(&o));
+    let o = env.eval(&["--set", set, "--mark-mode", "any"]);
+    assert_eq!(code(&o), EXIT_ERROR, "{}", stderr(&o));
+}

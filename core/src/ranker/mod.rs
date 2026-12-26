@@ -18,6 +18,8 @@ mod guard;
 mod kana_style;
 mod learning;
 mod left_context;
+#[cfg(feature = "dev-knobs")]
+mod mark_list;
 pub mod names;
 mod profile;
 #[cfg(test)]
@@ -30,6 +32,8 @@ pub use doc_cache::{DocumentCacheConfig, DocumentCacheRanker};
 pub use kana_style::{KanaStyleConfig, KanaStyleParseError, KanaStyleRanker, KanaStyleTable};
 pub use learning::{LearningConfig, LearningRanker};
 pub use left_context::{LeftContextConfig, LeftContextRanker};
+#[cfg(feature = "dev-knobs")]
+pub use mark_list::{MarkList, MarkListError, MarkListRanker, MarkMode};
 pub use profile::{ProfileConfig, ProfileRanker};
 pub use topic::{TopicConfig, TopicRanker};
 
