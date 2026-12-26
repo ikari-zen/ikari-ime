@@ -76,6 +76,10 @@ pub struct RawRow {
     /// 優先の行が置き換えた Core の行のコスト。品詞の統計（`user_cost`、代表の左右ID）は、置き換えられた Core の行を数える
     /// （Core だけのときと同じ grammar.bin にするため。ADR 0012 §13 の U1）
     pub replaced_core_cost: Option<i16>,
+    /// 追加の入力のどれから来た行か（`notcore_lex` の並び、続いて `chain_lex` の並びでの番号。Core の行は `None`）。
+    /// 辞書の出力には影響しない（開発用の「当たった語の一覧」の由来にだけ使う）
+    #[cfg_attr(not(feature = "dev-knobs"), allow(dead_code))]
+    pub source: Option<u16>,
 }
 
 /// 活用する行（活用型が `*` でない行）。活用規則の導出に使う。除外した行も含む。
@@ -132,6 +136,8 @@ pub struct LexAccumulator {
     adding_notcore: bool,
     /// いま読んでいるファイルの行が、重複除去で Core にも勝つか（notcore でもある）
     adding_priority: bool,
+    /// いま読んでいるファイルの番号（`RawRow::source`）
+    adding_source: Option<u16>,
 }
 
 fn input_error(path: &Path, line: usize, message: impl Into<String>) -> BuildError {
@@ -155,6 +161,7 @@ impl LexAccumulator {
             rows: Vec::new(),
             inflect: Vec::new(),
             adding_notcore: false,
+            adding_source: None,
             adding_priority: false,
         }
     }
@@ -180,6 +187,11 @@ impl LexAccumulator {
         self.pos_names.push(name);
         self.pos_pairs.push(HashMap::new());
         id
+    }
+
+    /// 次に読むファイルの番号（`RawRow::source`）を決める。`add_*_file` の前に呼ぶ（呼ばなければ `None`）
+    pub fn set_source(&mut self, source: Option<u16>) {
+        self.adding_source = source;
     }
 
     /// Core（small、core）の lex.csv を読む。
@@ -359,6 +371,7 @@ impl LexAccumulator {
             notcore: self.adding_notcore,
             priority: self.adding_priority,
             replaced_core_cost: None,
+            source: self.adding_source,
         });
         Ok(())
     }

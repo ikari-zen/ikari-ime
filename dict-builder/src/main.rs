@@ -13,7 +13,7 @@ use ikari_dict_builder::{
     webwords::{self, MIN_DF_FLOOR as WEBWORDS_MIN_DF_FLOOR, WebClass},
 };
 #[cfg(feature = "dev-knobs")]
-use ikari_dict_builder::{TotalOverrideTable, build_with_total_overrides};
+use ikari_dict_builder::{TotalOverrideTable, build_with_mark_list, build_with_total_overrides};
 use ikari_dict_format::VECTORS_FILE_NAME;
 
 const DEFAULT_UNK_POS: &str = "名詞,普通名詞,一般,*,*,*";
@@ -99,6 +99,12 @@ struct Args {
     #[cfg(feature = "dev-knobs")]
     #[arg(long, value_name = "TSV", conflicts_with = "verify")]
     total_overrides: Option<PathBuf>,
+
+    /// 当たった語の一覧（`NEW_WORD`・`TOWN`・`FREQUENT_COMPOUND` の候補。TSV）の書き出し先（ADR 0090 段 2b）。
+    /// 開発用（feature `dev-knobs` でビルドしたときだけ）。辞書の出力は変わらない
+    #[cfg(feature = "dev-knobs")]
+    #[arg(long, value_name = "TSV", conflicts_with_all = ["verify", "total_overrides"])]
+    mark_list_out: Option<PathBuf>,
 
     /// ビルドせず、辞書ディレクトリの全エントリを検証する（vectors.bin があればそれも）
     #[arg(long, value_name = "DIR")]
@@ -480,7 +486,10 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             let built = build_with_total_overrides(&cfg, &opts, &table)?;
             (built.report, Some(built.overrides))
         }
-        None => (build_with(&cfg, &opts)?, None),
+        None => match &args.mark_list_out {
+            Some(path) => (build_with_mark_list(&cfg, &opts, path)?, None),
+            None => (build_with(&cfg, &opts)?, None),
+        },
     };
     #[cfg(not(feature = "dev-knobs"))]
     let report = build_with(&cfg, &opts)?;
