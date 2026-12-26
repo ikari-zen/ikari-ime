@@ -88,6 +88,7 @@ use crate::segments::{
 use crate::session::Session;
 
 pub use crate::connection::{Connection, ConnectionId};
+pub use crate::convert::{CONFIDENT_GAP_WITH_LM, CONFIDENT_GAP_WITHOUT_LM};
 pub use crate::diag::install_crash_handlers;
 pub use crate::lock::{EngineLock, LockError};
 pub use crate::settings::{SETTINGS_FILE_NAME, Settings};

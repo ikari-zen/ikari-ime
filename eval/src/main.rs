@@ -14,6 +14,7 @@ use std::time::Duration;
 use clap::Parser;
 use ikari_core::user::{RecentClock, today_unix_day};
 use ikari_core::{Grammar, Profile, open_dir};
+use ikari_engine::{CONFIDENT_GAP_WITH_LM, CONFIDENT_GAP_WITHOUT_LM};
 use ikari_eval::ab::{render_profile_ab, run_profile_ab};
 use ikari_eval::ajimee::load_ajimee;
 use ikari_eval::align::{build_overrides, load_align_cases, write_align};
@@ -266,6 +267,12 @@ fn run_eval(args: RunArgs) -> Result<ExitCode, Box<dyn Error>> {
     };
     let results = run_with(&setup.converter, &filtered.cases, &cfg, &opts);
     let summary = summarize(&results);
+    // LM を付けた評価はエンジンの LM ありのしきい値、なしは LM なしの値（既定。--confident-gap で上書き）
+    let confident_gap = args.confident_gap.unwrap_or(if setup.lm_report.is_some() {
+        CONFIDENT_GAP_WITH_LM
+    } else {
+        CONFIDENT_GAP_WITHOUT_LM
+    });
     let meta = ReportMeta {
         set_path: set_label,
         dict_source: source,
@@ -279,6 +286,7 @@ fn run_eval(args: RunArgs) -> Result<ExitCode, Box<dyn Error>> {
         excluded_unreachable: filtered.excluded_unreachable,
         max_rss_bytes: rss::max_rss_bytes(),
         lm: setup.lm_report.as_ref().map(|f| f()),
+        confident_gap: Some(confident_gap),
     };
     print!("{}", render_markdown(&summary, &results, &meta));
     if let Some(f) = &setup.lm_timings {
@@ -322,7 +330,7 @@ fn run_eval(args: RunArgs) -> Result<ExitCode, Box<dyn Error>> {
     }
 
     if let Some(path) = &args.out_cases {
-        std::fs::write(path, render_cases_tsv(&results))
+        std::fs::write(path, render_cases_tsv(&results, confident_gap))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
 

@@ -414,6 +414,10 @@ pub(crate) struct RunArgs {
     /// 省略時は `ConvertOptions.lm_budget`（max(30ms, 6ms×読みの文字数)、上限 300ms）
     #[arg(long)]
     pub(crate) lm_deadline_ms: Option<u64>,
+    /// 確信ありとする、1位と2位の score の差のしきい値（#787）。省略時はエンジンと同じ値
+    /// （`--lm` なしは `CONFIDENT_GAP_WITHOUT_LM`、あり（`--lm` 付き）は `CONFIDENT_GAP_WITH_LM`）
+    #[arg(long)]
+    pub(crate) confident_gap: Option<i32>,
     /// 左文脈の目標の長さ（文字数。ADR 0046 の `carry_fill_chars`）。0 なら履歴を足さない。
     /// 既定は `CarryParams::DEFAULT`（engine と同じ。ADR 0049）。
     /// `field` 列のあるセットとシナリオにだけ効く
