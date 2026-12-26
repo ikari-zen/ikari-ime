@@ -1642,7 +1642,16 @@ fn diag_a_timeout_and_the_shell_fallback_are_sent_once_with_the_next_event() {
     let sent = diags(&h.latest());
     let kinds: Vec<_> = sent.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(kinds, ["sh_engine", "sh_episode", "sh_episode"]); // 2 回目は相乗りしない
-    assert_eq!(nums(&sent[0]), [("fallback_convs", 1), ("timeout", 1)]);
+    // 既存の列はそのまま先に、#808 の列は末尾に並ぶ
+    assert_eq!(
+        nums(&sent[0]),
+        [
+            ("fallback_convs", 1),
+            ("timeout", 1),
+            ("fallback_timeout", 1),
+            ("fallback_wait_ms", 1)
+        ]
+    );
     assert_eq!(sent[0].session_id, 1);
     assert!(sent[0].tags.is_empty());
 }
@@ -1861,4 +1870,119 @@ fn sh_panic_count_is_reduced_by_what_was_sent() {
     let sent = diags(&h.latest());
     let last = sent.iter().rfind(|e| e.kind == "sh_panic").unwrap();
     assert_eq!(nums(last), [("n", 1)]);
+}
+
+/// #808: `sh_engine` から、かな候補だけになった理由と待った上限（ms）が分かる
+fn engine_nums(h: &Harness) -> Vec<(String, i64)> {
+    let sent = diags(&h.latest());
+    let engine = sent.iter().find(|e| e.kind == "sh_engine").unwrap();
+    assert!(engine.tags.is_empty());
+    nums(engine)
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect()
+}
+
+fn has(n: &[(String, i64)], key: &str, value: i64) -> bool {
+    n.iter().any(|(k, v)| k == key && *v == value)
+}
+
+#[test]
+fn fallback_reason_timeout_records_the_wait_limit_the_shell_used() {
+    let h = Harness::new();
+    h.respond(|_| None);
+    let limit = Duration::from_millis(512);
+    assert_eq!(
+        h.link.convert(sample_request(), limit),
+        Err(EngineError::Timeout)
+    );
+    h.link.diag(episode());
+    let n = engine_nums(&h);
+    assert!(has(&n, "fallback_timeout", 1));
+    assert!(has(&n, "fallback_wait_ms", 512));
+    assert!(!n.iter().any(|(k, _)| k == "fallback_suspended"));
+}
+
+#[test]
+fn fallback_reason_distinguishes_suspended_from_unavailable() {
+    let h = Harness::new();
+    h.link.convert(sample_request(), SEC).unwrap();
+    for _ in 0..3 {
+        h.down(DownKind::Interrupted);
+        h.advance(Duration::from_secs(10));
+    }
+    // 3 回目の落ちで休止に入った。休止中に呼ぶ変換は suspended
+    assert!(h.link.is_suspended());
+    assert_eq!(
+        h.link.convert(sample_request(), Duration::from_millis(770)),
+        Err(EngineError::Unavailable)
+    );
+    h.advance(SUSPENSION + SEC);
+    h.link.diag(episode());
+    let n = engine_nums(&h);
+    assert!(has(&n, "fallback_suspended", 1));
+    assert!(has(&n, "fallback_wait_ms", 770));
+    assert!(!n.iter().any(|(k, _)| k == "fallback_unavailable"));
+}
+
+#[test]
+fn fallback_reason_unavailable_is_not_suspension() {
+    let mut counts = EngineCounts::default();
+    counts.note_fallback(EngineError::Unavailable, false, SEC);
+    assert_eq!(counts.fallback_unavailable, 1);
+    assert_eq!(counts.fallback_suspended, 0);
+    counts.note_fallback(EngineError::Unavailable, true, SEC);
+    assert_eq!(counts.fallback_suspended, 1);
+    assert_eq!(counts.fallback_convs, 2);
+}
+
+#[test]
+fn fallback_reason_invalid_and_error_are_counted_apart() {
+    let h = Harness::new();
+    h.respond(|_| Some(envelope(Body::PageReply(v1::ConvertReply::default()))));
+    assert_eq!(
+        h.link.convert(sample_request(), SEC),
+        Err(EngineError::InvalidReply)
+    );
+    h.respond(|_| Some(error_reply(v1::ErrorCode::BadRequest)));
+    assert_eq!(
+        h.link.convert(sample_request(), SEC),
+        Err(EngineError::Engine(EngineErrorCode::BadRequest))
+    );
+    h.link.diag(episode());
+    let n = engine_nums(&h);
+    assert!(has(&n, "fallback_convs", 2));
+    assert!(has(&n, "fallback_invalid", 1));
+    assert!(has(&n, "fallback_error", 1));
+    assert!(has(&n, "fallback_wait_ms", 1000));
+}
+
+#[test]
+fn suspension_enter_and_exit_are_sent_with_how_long_ago_they_happened() {
+    let h = Harness::new();
+    h.link.convert(sample_request(), SEC).unwrap();
+    for _ in 0..3 {
+        h.down(DownKind::Interrupted);
+        h.advance(Duration::from_secs(10));
+    }
+    // 休んでいる間は送れない（持ち越す）
+    h.link.diag(episode());
+    assert!(diags(&h.latest()).iter().all(|e| e.kind != "sh_suspend"));
+
+    h.advance(SUSPENSION + SEC);
+    h.link.diag(episode());
+    let sent = diags(&h.latest());
+    let lines: Vec<_> = sent.iter().filter(|e| e.kind == "sh_suspend").collect();
+    assert_eq!(lines.len(), 2);
+    let phase = |e: &v1::DiagEvent| e.tags[0].value.clone();
+    assert_eq!(phase(lines[0]), "enter");
+    assert_eq!(phase(lines[1]), "exit");
+    assert!(lines.iter().all(|e| e.tags.len() == 1 && e.nums.len() == 1));
+    // 出たのは気づいた時刻ではなく期限。入ってから SUSPENSION 後
+    let ago = |e: &v1::DiagEvent| e.nums[0].value;
+    assert_eq!(ago(lines[0]) - ago(lines[1]), SUSPENSION.as_millis() as i64);
+    // 送ったあとは繰り返さない
+    h.link.diag(episode());
+    let again = diags(&h.latest());
+    assert_eq!(again.iter().filter(|e| e.kind == "sh_suspend").count(), 2);
 }
