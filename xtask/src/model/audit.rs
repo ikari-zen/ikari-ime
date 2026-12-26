@@ -42,6 +42,9 @@ pub struct AuditArgs {
     /// 非公開の語の一覧（1 行 1 語。人名など。リポジトリの外に置く）
     #[arg(long)]
     deny_words: Option<PathBuf>,
+    /// 非公開の語を 1 つ直接渡す（ユーザー名など。何度でも指定できる。履歴に残るので、実際の名前はシェルの変数から渡す）
+    #[arg(long = "name")]
+    names: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -134,6 +137,32 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), XtaskError> {
     Ok(())
 }
 
+/// JSON の文字列（キーと値。エスケープを戻したもの）を改行でつなぐ。JSON として読めなければ空
+fn json_strings(bytes: &[u8]) -> Vec<u8> {
+    fn walk(v: &serde_json::Value, out: &mut Vec<u8>) {
+        match v {
+            serde_json::Value::String(s) => {
+                out.extend_from_slice(s.as_bytes());
+                out.push(b'\n');
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            serde_json::Value::Object(m) => {
+                for (k, x) in m {
+                    out.extend_from_slice(k.as_bytes());
+                    out.push(b'\n');
+                    walk(x, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) {
+        walk(&v, &mut out);
+    }
+    out
+}
+
 pub(crate) fn run_audit(args: AuditArgs) -> Result<(), XtaskError> {
     let deny: Vec<String> = match &args.deny_words {
         Some(p) => std::fs::read_to_string(p)
@@ -145,6 +174,7 @@ pub(crate) fn run_audit(args: AuditArgs) -> Result<(), XtaskError> {
             .collect(),
         None => Vec::new(),
     };
+    let deny: Vec<String> = deny.into_iter().chain(args.names.iter().cloned()).collect();
     // (ファイル, 名前の検査に使う、渡されたパスからの相対の名前)
     let mut files: Vec<(PathBuf, String)> = Vec::new();
     for p in &args.paths {
@@ -175,6 +205,16 @@ pub(crate) fn run_audit(args: AuditArgs) -> Result<(), XtaskError> {
                         hit.offset,
                         hit.what
                     ));
+                }
+                // JSON（manifest の相対パスなど）は、`\/` や `\uXXXX` のエスケープで走査をすり抜けないよう、戻した文字列も調べる
+                if name.ends_with(".json") {
+                    for hit in audit_bytes(&json_strings(&bytes), &deny) {
+                        problems.push(format!(
+                            "{}: JSON の文字列の中（位置は戻した文字列の中）: {}",
+                            file.display(),
+                            hit.what
+                        ));
+                    }
                 }
             }
             Err(e) => problems.push(format!("{}: 読めません: {e}", file.display())),
@@ -230,6 +270,14 @@ mod tests {
     }
 
     #[test]
+    fn var_folders_and_escaped_json_paths_are_found() {
+        assert_eq!(whats(b"/var/folders/ab/cd", &[]).len(), 1);
+        let j = br#"{"path":"\u002fvar\u002ffolders\u002fx"}"#;
+        assert!(audit_bytes(j, &[]).is_empty()); // 生のバイト列では見えない
+        assert_eq!(audit_bytes(&json_strings(j), &[]).len(), 1);
+    }
+
+    #[test]
     fn compressed_input_is_a_problem() {
         assert_eq!(whats(&[0x1f, 0x8b, 8, 0], &[]).len(), 1);
     }
@@ -241,6 +289,7 @@ mod tests {
         let args = |p: &Path| AuditArgs {
             paths: vec![p.to_owned()],
             deny_words: None,
+            names: vec![],
         };
         assert!(run_audit(args(dir.path())).is_ok());
         std::fs::write(dir.path().join("susanoo-x.bin"), b"fine").unwrap();
