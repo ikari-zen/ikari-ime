@@ -9,6 +9,7 @@ mod dict;
 mod grammar;
 pub mod postal;
 pub mod reading;
+mod target_total;
 mod util;
 mod vectors;
 
@@ -101,6 +102,7 @@ pub use grammar::{
     ConjRecord, GrammarLayout, GrammarSpec, PosRecord, compute_grammar_id, encode_grammar,
     matrix_cost, parse_grammar_layout, read_conj_rules, read_pos_record, verify_grammar_id,
 };
+pub use target_total::{TargetError, penalty_for_target_total};
 pub use util::Fnv1a64;
 pub use vectors::{
     NO_VECTOR_ROW, VectorsLayout, VectorsSpec, encode_vectors, parse_vectors_layout, read_lemma_row,

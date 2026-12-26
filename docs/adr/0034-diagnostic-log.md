@@ -181,14 +181,14 @@ message DiagTag { string key = 1; string value = 2; }
 **実装での決め方（D3、#299・#302。2026-10-25）**:
 - `DiagEvent` の行には、エンジンが `session=<id>` を先頭に足す（`begin_session` の行の `session=` `app=` と結ぶため。殻は送らない）。許可リストを 1 つでも外れたら行ごと捨てる。
 - `diag_reject` は事象ごとに `n=1 reason=<語> [kind=<許可リストの kind>]` を 1 行（1 分ごとのまとめはしない。集計は `n` の合計で足りる）。理由の語は `kind` `too_many` `too_long` `num_key` `tag_key` `tag_value` `dup_key` `no_session`。送られた文字列は書かない。secure のセッションは何も書かずに捨てる。休止中（`EndSession` のあと）のセッションの事象は書く。
-- `begin_session` の行は `session=N app=<Bundle ID>`（`[A-Za-z0-9.-]` で 128 バイトまで。外れたら `invalid`、空なら `none`）。secure は `session=N` だけ（Bundle ID を書かない。NFR-18）。
+- `begin_session` の行は `session=N app=<Bundle ID>`（`[A-Za-z0-9.-]` で 128 バイトまで。外れたら `invalid`、空なら `none`）。secure のセッションは行を書かない（NFR-18。2026-12-26 改め、#763: `begin_session` に限らず、secure と分かっているセッションの要求の行は、成功も失敗も書かない）。
 - **`convert` の行の `app=`（#109。2026-10-30 のユーザー決定。§9-1 を改める）**: `convert` の行にも `app=<語>` を足す。語は `begin_session` と同じ規則（`[A-Za-z0-9.-]` で 128 バイトまで。外れたら `invalid`、空なら `none`）で、エンジンがセッションに確かめ済みの語だけを持つ（Bundle ID そのものは持たない）。secure のセッションは `begin_session` と同じく `app=` を書かない（NFR-18。パスワード欄などのアプリを残さない）。入力した文字・変換結果は書かない。`prefetch` などほかの行には足さない。`diag-report.py` は行の `app=` を優先し、ない行（古い版）は `(epoch, session=)` で `begin_session` の `app=` に結ぶ。どちらでも分からない行（ログの先頭が欠けた、secure、`session=` のない古い行）は `(不明)`。
 - `end_session` の行には `session=N` を足す。`err=UNKNOWN_SESSION` の行にも、要求が持つ `session=N` を足す（`prefetch` `convert` `commit_text` `reconvert`。番号だけ。#313）。集計が、セッションの区切りと、知らないと言われた番号の状態（begin なし / end のあと）を調べるため。
 - `rw=` は `commit` `commit_segments` の確定した候補の Rewriter の名前（複数の文節なら `,` でつなぐ）。`ctx=0` は `convert` `prefetch` で周辺テキストがない（`available = false` または送られなかった）とき。
 - `lm_load` は暖機のスレッドが読み込みを終えたとき（失敗は `err=lm_load_failed`）。`lm_unload` の `idle` は見回りが「読み込み済み → 未読み込み」を見つけたとき（最大 1 秒の遅れ）、`settings` は Stack の差し替えで読み込み済みの LM が替わったとき、`shutdown` は `Engine` を閉じるとき。
 - `stat` は見回りが 10 分ごと（前回から要求があったときだけ）に書く。RSS は Mach の `task_info(MACH_TASK_BASIC_INFO)` の `resident_size` を見回りのスレッドで取る（`engine/src/rss.rs`。unsafe はここの FFI 1 つだけ。依存は `libc`）。取れなければ `rss_kb` を省く。**変更（#238）**: 当初は `ps` を起動していたが、App Sandbox のエンジンでは動かず、実機の `stat` 行に `rss_kb` が出なかった（`stat` 全行に `rss_kb` なしで `sessions=` だけ）。`task_info` は自プロセスの情報で、Sandbox でも取れる。
 - #69 で `convert` の行に `gap=<読み全体の 1 位と 2 位の score の差。整数。候補が 1 件以下なら na>` と `confident=1|0` を足した。閾値（LM なし 5000、LM あり 10000）は暫定で、この `gap` を見て見直す。
-- #159 で `convert` の行に `rlen=<変換した読みの文字数>` と `qlen=<変換の時点でまだ終わっていない先行計算の数（待ち + 処理中）>` を足した（LM が時間切れで LM なしになる割合を、読みの長さと待ち行列の長さで調べるため）。どちらも数だけで、読みは書かない（許可リストの原則どおり）。secure のセッションは `rlen=` を書かない（`app=` と同じく NFR-18。`qlen=` はセッションに依らない数なので書く）。`diag-report.py` は rlen 別・qlen 別の `lm_applied=0` の割合を出す（`rlen` が `RLEN_CAP` 以上、`qlen` が 3 以上はまとめる）。
+- #159 で `convert` の行に `rlen=<変換した読みの文字数>` と `qlen=<変換の時点でまだ終わっていない先行計算の数（待ち + 処理中）>` を足した（LM が時間切れで LM なしになる割合を、読みの長さと待ち行列の長さで調べるため）。どちらも数だけで、読みは書かない（許可リストの原則どおり）。secure のセッションは `convert` の行そのものを書かないので、どちらも残らない（NFR-18。2026-12-26 改め、#763）。`diag-report.py` は rlen 別・qlen 別の `lm_applied=0` の割合を出す（`rlen` が `RLEN_CAP` 以上、`qlen` が 3 以上はまとめる）。
 
 **性能の p50 / p99（範囲 5）は新しい行を足さない。** 既存の `convert` `segment_page` `page` `prefetch_done` の所要（us）と `cache` `lm_applied` から集計スクリプトで出す。殻から見た待ち時間は `sh_episode` の `wait_us`。
 

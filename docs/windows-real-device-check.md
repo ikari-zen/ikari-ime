@@ -86,7 +86,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 
 | 何 | 既定 | 変えるとき |
 | --- | --- | --- |
-| データのディレクトリ | `%LOCALAPPDATA%\ikari-ime`（`IKARI_USER_DIR` があればそちら。2026-11-12 決定、#333） | エンジンの決め方（`core/src/user/dir.rs`）と同じにする。以前に `%APPDATA%\ikari-ime` に置いた開発用のデータは、手で `%LOCALAPPDATA%\ikari-ime` に移すか、消す |
+| データのディレクトリ | プロファイルのフォルダ（このプロセスのトークンから取る）の `AppData\Local\ikari-ime`。環境変数は読まない（`IKARI_USER_DIR` があればそちら。2026-11-12 決定、#333。#779） | エンジンの決め方（`core/src/user/dir.rs`）と同じにする。以前に `%APPDATA%\ikari-ime` に置いた開発用のデータは、手で `%LOCALAPPDATA%\ikari-ime` に移すか、消す |
 | 導入先 | `%LOCALAPPDATA%\ikari-ime-dev\install`。インストーラの `<インストール先>\ikari-engine-host.exe` と `<インストール先>\tip\<版>\ikari_tip.dll` と同じ形にする（ADR 0063 §3。TIP はこの形のエンジンだけを相手にする。#409） | |
 | エンジンの exe | ビルドの結果 `target\release\ikari-engine-host.exe`（窓なしは `-hidden`）。動かすのは、`start-engine.ps1` が起動の前に写す `<導入先>\ikari-engine-host.exe`（名前は常にこれ） | パッケージ名は `ikari-engine-host` で、ADR などが呼ぶ `ikari-engine.exe` ではありません |
 | TIP の DLL | ビルドの結果 `target\release\ikari_tip.dll`。登録するのは、`register.ps1` が毎回作る `<導入先>\tip\<日時>\ikari_tip.dll`（と隣の `resources\keymap\`）の**コピー**（アプリが読み込んだ DLL を上書きしないため） | |
@@ -113,6 +113,11 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 - **画面（`virsh screenshot`）の注意**: 2026-11-14 の時点で、デスクトップとタスクバーは映りましたが、Run（Win+R）や Notepad の窓は映りませんでした（原因は未確認）。目視の項目（13、14）は、上の道具で代えて確かめました。
 - **読み取りでフォーカスが動くと**: TIP のセッションが切れ、組み立て中の文字が消えることがあります。
 - **TIP の初期モード**: TIP は起動時に日本語のモードで始まります（#349）。直す前は、新しく開いた Notepad で打鍵が英語のモードのまま素通しになりました。
+- **SSH のトークンの権限**: SSH のトークンが管理者の高い権限だと、エンジンは `refused to start (self-elevated)` で起動を断ります。エンジンは標準ユーザーで流してください。
+- **ログオン画面のまま**: ログオン画面のままだと、セッション 1 が使えません。先にログオンしておきます。
+- **`Start-Process -ArgumentList`**: PowerShell の `Start-Process -ArgumentList` に空の配列を渡すと、エラーになります。引数がないときは、指定そのものを外します。
+- **データの場所の確認（#779）**: 環境変数 `USERPROFILE` を別の値にしてエンジンを起こしても、データの場所は動かない（成功）。動いたら失敗。通常の環境では、場所は `C:\Users\<名前>\AppData\Local\ikari-ime` のまま。
+- **候補窓の確認はセッション 1 で**: スケジュールタスク（セッション 0）から動かすと、候補窓の子プロセスが `0xC000027B` で終わります。セッション 0 では WinUI の窓を出せないためで、旧版でも出ます（データの場所（#779）とは無関係）。窓の確認は、ログインしたセッションの実機で行ってください。
 
 ## 2. 導入
 
@@ -483,13 +488,13 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 #### 項目 37: LM つきのエンジンのビルドと起動
 
 - 前提: cmake が PATH にある（`cmake --version`）。`<データ>\models\zenz-v3.2-small-Q5_K_M.gguf` がある（`install-data.ps1` は、持ち込み先の `raw\zenz\` にあれば置く）。
-- やること: (a) `.\build.ps1 -Lm`（cmake がなければここで止まる）。(b) LM をオンにしないまま `.\start-engine.ps1`、変換する。(c) エンジンを止め、`<データ>\settings.tsv` に `engine.lm` を `true` にする行を足して（書式は既存の行にそろえる）、起動し直す。変換する。(d) モデルを一時的に別の名前に替えて、起動し直す。
-- 期待する結果（**見込み**）: (a) ビルドが通る（CI の `windows` job の最後の step が同じビルド）。(b) LM なしで今までどおり動く。(c) 起動のログに LM を使う旨が出て、同音異義語の並びが LM なしと変わりうる（`cargo run --release -p ikari-cli --features lm` で同じ文を試せる）。(d) 照合に通らず LM なしで動き、理由がログに出る（落ちない）。
+- やること: (a) `.\build.ps1 -Lm`（cmake がなければここで止まる）。(b) LM をオンにしないまま `.\start-engine.ps1`、変換する。(c) エンジンを止め、`<データ>\settings.tsv` に `engine.lm` を `on` にする行を足して（`true` では無効のまま）（書式は既存の行にそろえる）、起動し直す。変換する。(d) モデルを一時的に別の名前に替えて、起動し直す。
+- 期待する結果（**見込み**）: (a) ビルドが通る（CI の `windows` job の最後の step が同じビルド）。(b) LM なしで今までどおり動く。(c) 起動のログに LM を使う旨が出て、同音異義語の並びが LM なしと変わりうる（`cargo run --release -p ikari-cli --features lm-zenz` で同じ文を試せる）。(d) 照合に通らず LM なしで動き、理由がログに出る（落ちない）。
 - うまくいかないとき: (a) の失敗は、cmake の版、Build Tools の C++ と Windows SDK、`libclang`（`bindgen`）の有無、エラーの先頭 30 行を記録する。(c) で変換が遅くなる・固まるなら、項目 38 を先に。
 
 #### 項目 38: LM の 1 回の時間と、先行計算の 300ms の中で効く割合（S4）
 
-- やること: リポジトリの根で `cargo run --release -p ikari-eval --features lm -- --ranker full --set eval\sets\homophones-ext.tsv --lm <データ>\models\zenz-v3.2-small-Q5_K_M.gguf --dict <データ>\dict`。続けて、`--lm-budget-ms 300`（既定）と、`--lm` なしの結果を比べる。出力の LM の時間（1 回の平均と p99）、時間切れの割合、1 位の変化を記録する。
+- やること: リポジトリの根で `cargo run --release -p ikari-eval --features lm-zenz -- --ranker full --set eval\sets\homophones-ext.tsv --lm <データ>\models\zenz-v3.2-small-Q5_K_M.gguf --dict <データ>\dict`。続けて、`--lm-budget-ms 300`（既定）と、`--lm` なしの結果を比べる。出力の LM の時間（1 回の平均と p99）、時間切れの割合、1 位の変化を記録する。
 - 期待する結果: 数字を得ることが目的で、期待値は置かない（[ADR 0040](adr/0040-windows-feasibility.md) §2.6。この数字で、LM の既定をオフのままにするかを決める）。Mac の同じセットの数字（`eval/reports/README.md`）と並べる。
 - うまくいかないとき: CPU の機種（VM の割り当てコア数、AVX2 の有無）を記録する。VM の CPU が実機と大きく違うと、数字が使えない。可能なら実機でも 1 回測る。
 

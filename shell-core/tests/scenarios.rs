@@ -432,6 +432,7 @@ fn answer(script: &EngineScript, body: &Body) -> Body {
             } else {
                 "scenario".into()
             },
+            unchanged: false,
         }),
         _ => Body::Ack(v1::Ack {}),
     }
@@ -471,7 +472,9 @@ fn lm_report_reply(report: &LmReportInfo) -> v1::LmReport {
             LmDeviceInfo::Unspecified => v1::LmDevice::Unspecified,
             LmDeviceInfo::Cpu => v1::LmDevice::Cpu,
             LmDeviceInfo::Gpu => v1::LmDevice::Gpu,
+            LmDeviceInfo::NeuralEngine => v1::LmDevice::NeuralEngine,
         } as i32,
+        requested_device: v1::LmDevice::Unspecified as i32,
         calls: report.calls,
         timeouts: report.timeouts,
         late_hits: report.late_hits,

@@ -169,12 +169,11 @@ pub fn parse_build_date(text: &str) -> Option<String> {
 
 /// 辞書の置き場所（`dict/`）の `BUILD_INFO` から、辞書を作った日を読む。無い・大きすぎる・読めない・形が違うときは None（不明）
 pub fn build_date_in(dict_dir: &Path) -> Option<String> {
-    use std::io::Read;
-    let file = std::fs::File::open(dict_dir.join(BUILD_INFO_FILE_NAME)).ok()?;
-    let mut text = String::new();
-    file.take(BUILD_INFO_MAX_BYTES)
-        .read_to_string(&mut text)
-        .ok()?;
+    let text = ikari_textfile::read_to_string_limited(
+        dict_dir.join(BUILD_INFO_FILE_NAME),
+        BUILD_INFO_MAX_BYTES,
+    )
+    .ok()?;
     parse_build_date(&text)
 }
 
@@ -256,6 +255,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(build_date_in(&dir), Some("2026-11-23".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 通常のファイルでないもの（FIFO）と大きすぎるものは、開かずに不明にする
+    #[cfg(unix)]
+    #[test]
+    fn build_date_ignores_non_regular_and_oversized_files() {
+        let dir = std::env::temp_dir().join(format!("ikari-bd-nonreg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join(BUILD_INFO_FILE_NAME);
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let d = dir.clone();
+        std::thread::spawn(move || tx.send(build_date_in(&d)));
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(None));
+        std::fs::remove_file(&fifo).unwrap();
+        let big = format!(
+            "date=2026-11-23\n{}",
+            "x".repeat(BUILD_INFO_MAX_BYTES as usize)
+        );
+        std::fs::write(&fifo, big).unwrap();
+        assert_eq!(build_date_in(&dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

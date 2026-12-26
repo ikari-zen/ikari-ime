@@ -36,7 +36,12 @@ use std::os::fd::BorrowedFd;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::host::{ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL};
+use ikari_resource::ModelSpec;
+
+use crate::host::{
+    ARG_COMPUTE, ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL, ARG_PRESET, COMPUTE_CPU,
+    COMPUTE_GPU, COMPUTE_NEURAL_ENGINE,
+};
 
 // 実装（D-3-mac）: libxpc の呼び出し、檻役の側、エンジンの側。macOS だけ
 #[cfg(target_vendor = "apple")]
@@ -64,8 +69,10 @@ pub const INFO_KEY_ENGINE_PEER_REQUIREMENT: &str = "IkariCageEnginePeerRequireme
 /// エンジンの束の Info.plist のキー: もらった口の先（檻役）の署名要件（FC-1）
 pub const INFO_KEY_CAGE_PEER_REQUIREMENT: &str = "IkariCagePeerRequirement";
 
-/// エンジンと檻役の取り決めの版。辞書のキーや語を変えたら上げる
-pub const CAGE_PROTOCOL_VERSION: u32 = 1;
+/// エンジンと檻役の取り決めの版。辞書のキーや語を変えたら上げる。
+/// 版 2（ADR 0089 §8.1）: `launch` に表のモデルの ID（[`wire::KEY_PRESET`]）と計算の装置（[`wire::KEY_COMPUTE`]）の形を足した。
+/// 殻（`macos/Sources/IkariXPC/LMCageBroker.swift` の `protocolVersion`）も同じ値を送る
+pub const CAGE_PROTOCOL_VERSION: u32 = 2;
 
 /// 檻役の XPC サービスの束の名前（`ikari.app/Contents/XPCServices/` の下。ADR 0077 §3.4）
 pub const CAGE_SERVICE_BUNDLE: &str = "IkariLMCage.xpc";
@@ -91,6 +98,11 @@ pub const HELLO_REPLY_DEADLINE: Duration = Duration::from_secs(5);
 /// 実装のレーン（D-3-mac）の仮置き。計測して PR に書き、ユーザーに確かめる。
 /// `launch` の返事を待つ上限（§13.5 の実測では、頼みから起動まで 1ms 未満）。過ぎたら、その接続を捨てる
 pub const LAUNCH_REPLY_DEADLINE: Duration = Duration::from_secs(5);
+/// 暫定（ADR 0089 §8.1。S5 で測って決める）: `Preset` の `launch` の返事を待つ上限。檻役は子を起こす前に、
+/// 束からコンテナへの写し（初回は約 130 MB）と 7 ファイルの sha256 の照合をするので、[`LAUNCH_REPLY_DEADLINE`]（5 秒）とは別に持つ。
+/// `Preset` の起動でこの締め切りを使うのは実装のレーン A（今の口は `Preset` を送らない）。親が締め切りで諦めたあとも
+/// 檻役が写しを続けたときに残る一時名の片づけは、ADR 0089 §7.2 の 4（次の写しの前に消す）に任せる
+pub const PRESET_LAUNCH_REPLY_DEADLINE: Duration = Duration::from_secs(30);
 /// 契約のレーンの仮置き。実装のレーンで計測して PR に書き、ユーザーに確かめる。
 /// 子（`ikari-lm-host`）が、親（檻役）が終わったかを見る間隔（固まった子が残らないように。ADR 0077 §3.1）
 pub const PARENT_WATCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -99,8 +111,9 @@ pub const PARENT_WATCH_INTERVAL: Duration = Duration::from_secs(1);
 ///
 /// - `hello`: `KEY_OP` と `KEY_VERSION` だけ（fd を付けない）。返事は `KEY_REPLY`（`ok` / `version`）と
 ///   `KEY_VERSION`。口ごとに最初の伝言で、エンジンはこの返事を確かめるまで、ほかの伝言を送らない。
-/// - `launch`: `KEY_OP`、`KEY_VERSION`、`KEY_GPU`、`KEY_STDIN`、`KEY_STDOUT`、`KEY_MODEL`。返事は `KEY_REPLY` と
-///   `KEY_PID`。`hello` の返事が `ok` だった接続でだけ受ける。
+/// - `launch`: `KEY_OP`、`KEY_VERSION`、`KEY_STDIN`、`KEY_STDOUT` と、モデルの形の 2 つのどちらか:
+///   gguf（`lm-zenz`）は `KEY_GPU` と `KEY_MODEL`（fd）、表のモデル（版 2。ADR 0089 §8.1）は `KEY_PRESET` と
+///   `KEY_COMPUTE`（fd を付けない）。返事は `KEY_REPLY` と `KEY_PID`。`hello` の返事が `ok` だった接続でだけ受ける。
 /// - `stop`: `KEY_OP` と `KEY_VERSION`。返事は `KEY_REPLY`。
 pub mod wire {
     /// 取り決めの版（u64）
@@ -115,6 +128,10 @@ pub mod wire {
     pub const KEY_STDOUT: &str = "stdout";
     /// モデルのファイル（fd。読み取りで開いたもの）
     pub const KEY_MODEL: &str = "model";
+    /// 表のモデルの ID（版 2。`ikari_resource::MODELS` の ID。檻役は表で検査し、パスは受けない。ADR 0089 §8.1）
+    pub const KEY_PRESET: &str = "preset";
+    /// 計算の装置の語（版 2。[`super::ComputeUnits::word`]）
+    pub const KEY_COMPUTE: &str = "compute";
     /// 返事の語（[`super::CageReply::word`]）
     pub const KEY_REPLY: &str = "reply";
     /// 起動した子の pid（u64。ログと様子の表示にだけ使う。エンジンからは signal を送れない）
@@ -159,13 +176,61 @@ impl CageGpu {
     }
 }
 
-/// 檻役が子に渡す引数（モデルは常に fd 3）。檻役はこれ以外の引数を付けない
+/// 計算の装置の要求（Core ML の計算の装置の指定。ADR 0089 §8.1）。子の `--compute`、設定 `engine.lm_compute`、
+/// ranker の `lm.compute` の語と 1 対 1。子 1 つに装置 1 つ（子の中では切り替えない。ADR 0089 §8.6）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ComputeUnits {
+    /// CPU と Neural Engine（既定。ADR 0089 §8.6）
+    #[default]
+    NeuralEngine,
+    /// CPU と GPU（Neural Engine の使用率が高いときの逃げ道。人手のスイッチだけ）
+    Gpu,
+    /// CPU だけ（ほかの装置の子が失敗し続けたあとの試し直し。開発者向けの設定）
+    Cpu,
+}
+
+impl ComputeUnits {
+    pub const ALL: [ComputeUnits; 3] = [
+        ComputeUnits::NeuralEngine,
+        ComputeUnits::Gpu,
+        ComputeUnits::Cpu,
+    ];
+
+    /// 取り決めの語（= `--compute` の値）
+    pub fn word(self) -> &'static str {
+        match self {
+            ComputeUnits::NeuralEngine => COMPUTE_NEURAL_ENGINE,
+            ComputeUnits::Gpu => COMPUTE_GPU,
+            ComputeUnits::Cpu => COMPUTE_CPU,
+        }
+    }
+
+    /// 知らない語は None（檻役は起動しない、設定は既定に戻す）
+    pub fn from_word(word: &str) -> Option<ComputeUnits> {
+        ComputeUnits::ALL.into_iter().find(|c| c.word() == word)
+    }
+}
+
+/// 檻役が子に渡す引数（gguf。モデルは常に fd 3）。檻役はこれ以外の引数を付けない
 pub fn child_args(gpu: CageGpu) -> Vec<OsString> {
     vec![
         ARG_MODEL.into(),
         CHILD_MODEL_PATH.into(),
         ARG_GPU.into(),
         gpu.word().into(),
+    ]
+}
+
+/// 檻役が子に渡す引数（表のモデル。版 2。ADR 0089 §8.1）。ID は表の行から取る（受けた文字列を渡さない）。
+/// 子は ID から、檻役のコンテナの写し（[`crate::host::container::preset_copy_dir`]。檻役が子を起こす前に束から写して
+/// 照らした物）を読む。自分の束の `../Resources/models/<ID>/` を直に読むのは、Sandbox の外の開発の起動
+/// （[`crate::host::container::container_data_dir`] が `Ok(None)`）のときだけ（ADR 0089 §7.2）
+pub fn preset_child_args(model: &'static ModelSpec, compute: ComputeUnits) -> Vec<OsString> {
+    vec![
+        ARG_PRESET.into(),
+        model.id.into(),
+        ARG_COMPUTE.into(),
+        compute.word().into(),
     ]
 }
 
@@ -182,15 +247,21 @@ pub enum CageReply {
     BadRequest,
     /// 子を起動できなかった
     SpawnFailed,
+    /// 版 2（ADR 0089 §7.2 の 5）: `Preset` のモデルの写しを用意できなかった（ディスクが足りない、束の元が表と合わない、
+    /// 書けない）。子は起こさない。エンジンは LM なし（辞書の順）で動く。
+    /// 装置を替えても写しは直らないので、装置の試し直し（neural-engine・gpu → cpu）に流さず、その場で諦める
+    /// （`HostHealth::gave_up`。§8.3 の作り直しの時まで。エンジンは [`CageRefused`] で見分ける）
+    ModelUnavailable,
 }
 
 impl CageReply {
-    pub const ALL: [CageReply; 5] = [
+    pub const ALL: [CageReply; 6] = [
         CageReply::Ok,
         CageReply::Busy,
         CageReply::VersionMismatch,
         CageReply::BadRequest,
         CageReply::SpawnFailed,
+        CageReply::ModelUnavailable,
     ];
 
     pub fn word(self) -> &'static str {
@@ -200,6 +271,7 @@ impl CageReply {
             CageReply::VersionMismatch => "version",
             CageReply::BadRequest => "bad-request",
             CageReply::SpawnFailed => "spawn-failed",
+            CageReply::ModelUnavailable => "model-unavailable",
         }
     }
 
@@ -208,16 +280,59 @@ impl CageReply {
     }
 }
 
-/// 檻役に頼む起動 1 回分（エンジンの側で作る。パイプとモデルはエンジンが開く。ADR 0072 §6）
+/// 檻役が `launch` を断った（返事の語つき）。[`CageClient::launch`] の `io::Error` の中身に入れて返す
+/// （[`CageRefused::into_io`]）。エンジンは [`CageRefused::of`] で取り出し、文字列を読まずに型で見分ける
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CageRefused {
+    /// 返事の語（知らない語・無いときは None）
+    pub reply: Option<CageReply>,
+}
+
+impl CageRefused {
+    pub fn into_io(self) -> io::Error {
+        io::Error::other(self)
+    }
+
+    /// `launch` の誤りが、檻役の断りならその中身
+    pub fn of(e: &io::Error) -> Option<CageRefused> {
+        e.get_ref()
+            .and_then(|inner| inner.downcast_ref::<CageRefused>())
+            .copied()
+    }
+}
+
+impl fmt::Display for CageRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "cage launch: {}",
+            self.reply.map_or("bad-reply", CageReply::word)
+        )
+    }
+}
+
+impl std::error::Error for CageRefused {}
+
+/// 起動の要求のモデル（ADR 0089 §8.1）
+#[derive(Debug)]
+pub enum CageModel {
+    /// gguf（`lm-zenz` のビルドだけ）。エンジンが開いたファイル（読み取り。子の fd 3 になる）と GPU の扱い
+    Gguf { file: File, gpu: CageGpu },
+    /// 檻役の束の中の表のモデル（fd を付けない）。檻役は ID を表で検査し、子の引数を [`preset_child_args`] で組む
+    Preset {
+        model: &'static ModelSpec,
+        compute: ComputeUnits,
+    },
+}
+
+/// 檻役に頼む起動 1 回分（エンジンの側で作る。パイプと gguf のモデルはエンジンが開く。ADR 0072 §6）
 #[derive(Debug)]
 pub struct CageLaunch {
     /// 子の標準入力になる読み口（書き口はエンジンが持つ）
     pub stdin: io::PipeReader,
     /// 子の標準出力になる書き口（読み口はエンジンが持つ）
     pub stdout: io::PipeWriter,
-    /// モデル（読み取りで開いたもの。子の fd 3 になる）
-    pub model: File,
-    pub gpu: CageGpu,
+    pub model: CageModel,
 }
 
 /// 檻役が起動した子（エンジンの側の持ち手）。捨てる前に `stop` を呼ぶ（呼ばずに捨てたら、接続を捨てて檻役に止めさせる）
@@ -234,7 +349,8 @@ pub trait CageClient: Send + Sync + fmt::Debug {
     /// `hello`（fd なし）を送り、返事を [`HELLO_REPLY_DEADLINE`] まで待つ。返事の送り手を署名要件で確かめた
     /// 結果も返す（libxpc の相手の確認で返事が落とされたとき、締め切りを過ぎたときは `Err`）
     fn hello(&self) -> io::Result<HelloAnswer>;
-    /// 子を 1 つ起動してもらう。呼ぶのは [`VerifiedCage::launch`] だけ（確かめる前の口に fd を送らない）
+    /// 子を 1 つ起動してもらう。呼ぶのは [`VerifiedCage::launch`] だけ（確かめる前の口に fd を送らない）。
+    /// 檻役が断った（`ok` でない返事）ときは、`io::Error` の中身を [`CageRefused`] にする
     fn launch(&self, launch: CageLaunch) -> io::Result<Box<dyn CageChild>>;
 }
 
@@ -489,6 +605,51 @@ mod tests {
         }
         assert_eq!(CageGpu::from_word("ON"), None);
         assert_eq!(CageReply::from_word(""), None);
+    }
+
+    /// 檻役の断りは、`io::Error` に包んでも型で取り出せる（文字列を読まない）
+    #[test]
+    fn a_refusal_keeps_its_reply_word_through_io_error() {
+        for reply in CageReply::ALL.map(Some).into_iter().chain([None]) {
+            let e = CageRefused { reply }.into_io();
+            assert_eq!(CageRefused::of(&e), Some(CageRefused { reply }));
+        }
+        assert_eq!(
+            CageRefused::of(&io::Error::from(io::ErrorKind::TimedOut)),
+            None
+        );
+        assert_eq!(CageRefused::of(&io::Error::other("cage reply")), None);
+    }
+
+    /// 殻（Swift）が名前の口に送る版は、この版と同じ（違うと檻役が口を返さず、LM が黙って止まる）
+    #[test]
+    fn the_shell_sends_the_same_cage_protocol_version() {
+        let swift = include_str!("../../../macos/Sources/IkariXPC/LMCageBroker.swift");
+        let want = format!("public static let protocolVersion: UInt64 = {CAGE_PROTOCOL_VERSION}");
+        assert!(
+            swift.contains(&want),
+            "LMCageBroker.swift の protocolVersion と CAGE_PROTOCOL_VERSION が食い違っています"
+        );
+    }
+
+    #[test]
+    fn compute_words_are_fixed_and_round_trip() {
+        for c in ComputeUnits::ALL {
+            assert_eq!(ComputeUnits::from_word(c.word()), Some(c));
+        }
+        assert_eq!(
+            ComputeUnits::ALL.map(ComputeUnits::word),
+            ["neural-engine", "gpu", "cpu"]
+        );
+        assert_eq!(ComputeUnits::default(), ComputeUnits::NeuralEngine);
+        assert_eq!(ComputeUnits::from_word("ane"), None);
+    }
+
+    #[test]
+    fn preset_child_args_carry_only_the_table_id_and_the_compute_word() {
+        let model = &ikari_resource::MODELS[0];
+        let args = preset_child_args(model, ComputeUnits::Gpu);
+        assert_eq!(args, ["--preset", model.id, "--compute", "gpu"]);
     }
 
     #[test]

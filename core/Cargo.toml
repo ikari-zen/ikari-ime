@@ -29,6 +29,8 @@ windows-sys = { workspace = true, features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Threading",
+    # GetUserProfileDirectoryW（データの場所を環境変数ではなく、トークンのプロファイルのフォルダから取る）
+    "Win32_UI_Shell",
 ] }
 
 [dev-dependencies]

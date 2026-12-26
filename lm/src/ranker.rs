@@ -1,4 +1,4 @@
-//! `ZenzRanker`: zenz による話題スコアの Ranker（ADR 0002 §13.2）。
+//! `LmRanker`: zenz による話題スコアの Ranker（ADR 0002 §13.2）。
 //!
 //! - モデルは専用のワーカースレッドが持つ（llama の context は Sync ではないため）。
 //! - `rank()` は要求を送り、`min(budget, 締め切りまでの残り)` だけ待つ。間に合わなければ何もしない（NFR-04）。
@@ -21,16 +21,16 @@ use std::time::{Duration, Instant};
 use ikari_core::{Candidate, CandidateOrigin, RankInput, Ranker};
 
 use crate::cancel::{self, CancelToken};
-use crate::config::{COST_PER_NAT, ZenzConfig};
+use crate::config::{COST_PER_NAT, LmRankerConfig};
 use crate::error::LmError;
 use crate::prompt::{
     PromptInput, build_prompt_for, head_chars, join_topic, tail_chars, topic_words,
 };
-use crate::scorer::{LmDevice, LmLoader, LmScorer};
+use crate::scorer::{LmDevice, LmInput, LmLoader, LmScorer};
 use crate::trace;
 
-const RANKER_NAME: &str = "zenz";
-const WORKER_THREAD_NAME: &str = "ikari-zenz";
+const RANKER_NAME: &str = "lm";
+const WORKER_THREAD_NAME: &str = "ikari-lm";
 const PROFILE_NAME_SEPARATOR: &str = "、";
 
 /// 要求の同一性（読みと、文脈の末尾）
@@ -40,9 +40,20 @@ struct RequestKey {
     context_tail: String,
 }
 
+/// ワーカーへ送る採点の入力。製品のビルドは `Prompt` だけ
+enum Query {
+    /// ikari が作ったプロンプト
+    Prompt(String),
+    /// 生の左文脈と読み。プロンプトは作らず、scorer が整える（ADR 0088 §3、ADR 0089 §8.2）
+    Raw {
+        left_context: String,
+        reading: String,
+    },
+}
+
 struct Request {
     key: RequestKey,
-    prompt: String,
+    query: Query,
     candidates: Vec<String>,
     reply: SyncSender<Replied>,
     /// 取り消しの印（範囲の外の要求は、立たない印）
@@ -59,17 +70,20 @@ const WARM_UP_TIMEOUT: Duration = Duration::from_secs(60);
 type Scored = Arc<HashMap<String, f32>>;
 
 /// ワーカーの返事: 採点と、ワーカーでの推論（`nll`）の時間（ADR 0061 §4.1）
-type Replied = (Scored, Duration);
+/// ワーカーの返事。結果が `None` なら「採点なし」（子が読み込み中・長すぎ。辞書の順で返し、LM が使われたとは数えない）
+type Replied = (Option<Scored>, Duration);
 
 const DEVICE_UNKNOWN: u8 = 0;
 const DEVICE_CPU: u8 = 1;
 const DEVICE_GPU: u8 = 2;
+const DEVICE_NEURAL_ENGINE: u8 = 3;
 
 fn device_to_u8(d: LmDevice) -> u8 {
     match d {
         LmDevice::Unknown => DEVICE_UNKNOWN,
         LmDevice::Cpu => DEVICE_CPU,
         LmDevice::Gpu => DEVICE_GPU,
+        LmDevice::NeuralEngine => DEVICE_NEURAL_ENGINE,
     }
 }
 
@@ -77,6 +91,7 @@ fn device_from_u8(v: u8) -> LmDevice {
     match v {
         DEVICE_CPU => LmDevice::Cpu,
         DEVICE_GPU => LmDevice::Gpu,
+        DEVICE_NEURAL_ENGINE => LmDevice::NeuralEngine,
         _ => LmDevice::Unknown,
     }
 }
@@ -98,11 +113,14 @@ struct Counters {
     unloads: AtomicU64,
     inference_errors: AtomicU64,
     cancelled: AtomicU64,
+    not_scored: AtomicU64,
 }
 
 struct Shared {
     counters: Counters,
     loaded: AtomicBool,
+    /// 次の要求では、前の読み込みの失敗の塞ぎ（`load_retry`）を待たずに読み込みを試す（口の付け直しなど）
+    retry_load: AtomicBool,
     /// 読み込まれているモデルの装置（`DEVICE_*`。読まれていなければ `DEVICE_UNKNOWN`）
     device: AtomicU8,
     /// 遅れて届いた結果（1件だけ）
@@ -111,6 +129,9 @@ struct Shared {
     inflight: Mutex<Option<RequestKey>>,
     /// 推論と読み込みの所要（ADR 0059 §2.1 の NF-1・NF-3。eval が読む）
     timings: Mutex<LmTimings>,
+    /// 直近の生の入力の採点のあとに `LmScorer::call_note` が返した欄（`dev-knobs` だけ。計測の枠組みが読む）
+    #[cfg(feature = "dev-knobs")]
+    last_call_note: Mutex<Option<String>>,
 }
 
 /// 推論 1 回（`LmScorer::nll`）と読み込み 1 回（`loader`）の所要。ワーカーの中で測る（待ちの時間を含まない）。
@@ -168,6 +189,8 @@ pub struct LmStats {
     /// 取り消しの印が立っていて、要求を出さずに、またはワーカーが推論をやめて戻った数（ADR 0074。
     /// `timeouts` と `inference_errors` に含まない）
     pub cancelled: u64,
+    /// 読み込み中・長すぎで、採点せずに辞書の順で戻った数（`timeouts` と `inference_errors` に含まない。`calls` には含む）
+    pub not_scored: u64,
     /// いまモデルが読み込まれているか
     pub loaded: bool,
     /// いま読み込まれているモデルの装置（読まれていなければ `Unknown`。ADR 0061 §4.1）
@@ -185,8 +208,10 @@ impl LmStats {
     }
 }
 
-pub struct ZenzRanker {
-    cfg: ZenzConfig,
+pub struct LmRanker {
+    cfg: LmRankerConfig,
+    /// scorer に渡す入力の種類（zenz は `Prompt`、表の reranker は `Raw`）
+    input: LmInput,
     shared: Arc<Shared>,
     tx: Mutex<Option<Sender<Request>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -197,16 +222,29 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-impl ZenzRanker {
+impl LmRanker {
+    /// `new` と同じで、scorer に渡す入力の種類を選ぶ（ADR 0088 §3、ADR 0089 §8.2）。
+    /// `Raw` のときは、プロンプトを作らず、生の左文脈と読みを scorer の `normalize_raw` → `nll_raw` へ渡す
+    pub fn with_input(loader: LmLoader, cfg: LmRankerConfig, input: LmInput) -> Self {
+        Self::start(loader, cfg, input)
+    }
+
     /// ワーカースレッドを起動する。モデルは最初の要求で（`loader` により）読み込む。
-    pub fn new(loader: LmLoader, cfg: ZenzConfig) -> Self {
+    pub fn new(loader: LmLoader, cfg: LmRankerConfig) -> Self {
+        Self::start(loader, cfg, LmInput::Prompt)
+    }
+
+    fn start(loader: LmLoader, cfg: LmRankerConfig, input: LmInput) -> Self {
         let shared = Arc::new(Shared {
             counters: Counters::default(),
             loaded: AtomicBool::new(false),
+            retry_load: AtomicBool::new(false),
             device: AtomicU8::new(DEVICE_UNKNOWN),
             late: Mutex::new(None),
             inflight: Mutex::new(None),
             timings: Mutex::new(LmTimings::default()),
+            #[cfg(feature = "dev-knobs")]
+            last_call_note: Mutex::new(None),
         });
         let (tx, rx) = mpsc::channel::<Request>();
         let worker = {
@@ -221,6 +259,7 @@ impl ZenzRanker {
         let tx = worker.as_ref().map(|_| tx);
         Self {
             cfg,
+            input,
             shared,
             tx: Mutex::new(tx),
             worker: Mutex::new(worker),
@@ -237,8 +276,20 @@ impl ZenzRanker {
         lock(&self.shared.timings).clone()
     }
 
-    pub fn config(&self) -> &ZenzConfig {
+    /// 直近の生の入力の採点のあとに scorer が返した記録の欄（なければ `None`。`dev-knobs` だけ）
+    #[cfg(feature = "dev-knobs")]
+    pub fn last_call_note(&self) -> Option<String> {
+        lock(&self.shared.last_call_note).clone()
+    }
+
+    pub fn config(&self) -> &LmRankerConfig {
         &self.cfg
+    }
+
+    /// 前の読み込みの失敗の塞ぎを解く（子の失敗の数えを作り直すとき。直前の失敗が「檻の口がない」でも、
+    /// 付け直された口で、次の要求からすぐ読み込みを試せる）
+    pub fn retry_load_now(&self) {
+        self.shared.retry_load.store(true, Ordering::Release);
     }
 
     pub fn stats(&self) -> LmStats {
@@ -258,6 +309,7 @@ impl ZenzRanker {
             unloads: c.unloads.load(Ordering::Relaxed),
             inference_errors: c.inference_errors.load(Ordering::Relaxed),
             cancelled: c.cancelled.load(Ordering::Relaxed),
+            not_scored: c.not_scored.load(Ordering::Relaxed),
             loaded: self.shared.loaded.load(Ordering::Acquire),
             device: self.device(),
         }
@@ -275,7 +327,23 @@ impl ZenzRanker {
             .collect()
     }
 
-    fn build_request_parts(&self, input: &RankInput<'_>) -> (RequestKey, String) {
+    fn build_request_parts(&self, input: &RankInput<'_>) -> (RequestKey, Query) {
+        // 生の入力は、プロンプトを作らず、左文脈と読みをそのまま運ぶ
+        if self.input == LmInput::Raw {
+            // 鍵は、子へ送る末尾（`context_chars`。reranker は表の `left_send_chars`）だけで作る。
+            // それより前だけが違う要求は、同じ鍵（同じ採点）にする（ADR 0089 §8.2）
+            let left = tail_chars(&input.context.left_text, self.cfg.context_chars).to_owned();
+            return (
+                RequestKey {
+                    reading: input.reading.to_owned(),
+                    context_tail: left.clone(),
+                },
+                Query::Raw {
+                    left_context: left,
+                    reading: input.reading.to_owned(),
+                },
+            );
+        }
         let tail = tail_chars(&input.context.left_text, self.cfg.context_chars);
         // edge は話題とプロフィールを学習していないので、作らない
         let uses_conditions = self.cfg.format.uses_conditions();
@@ -313,7 +381,7 @@ impl ZenzRanker {
                 reading: input.reading.to_owned(),
                 context_tail: prompt.clone(),
             },
-            prompt,
+            Query::Prompt(prompt),
         )
     }
 
@@ -359,30 +427,18 @@ impl ZenzRanker {
     }
 }
 
-impl ZenzRanker {
+impl LmRanker {
     /// ダミーの短い採点（「きょう」）を1回実行し、モデルの読み込みと Metal の初期化を済ませる。
     /// 終わるまで呼び出しのスレッドを止める（`WARM_UP_TIMEOUT` が上限）ので、別スレッドで呼ぶ。
     /// アイドル解放（NFR-11）のあとも、読み直しを早めたいときに呼べる。
     /// 時間切れの統計と、遅れて届いた結果の保持には影響しない。
     /// 読み込みに失敗した、またはワーカーがいないときは何もしない。
     pub fn warm_up(&self) {
-        let prompt = build_prompt_for(
-            self.cfg.format,
-            &PromptInput {
-                profile: None,
-                topic: Some(""),
-                left_context: "",
-                right_context: "",
-                reading: WARM_UP_READING,
-            },
-        );
+        let (key, query) = self.warm_up_parts();
         let (reply_tx, reply_rx) = mpsc::sync_channel::<Replied>(1);
         let request = Request {
-            key: RequestKey {
-                reading: WARM_UP_READING.to_owned(),
-                context_tail: prompt.clone(),
-            },
-            prompt,
+            key,
+            query,
             candidates: WARM_UP_CANDIDATES.iter().map(|s| (*s).to_owned()).collect(),
             reply: reply_tx,
             cancel: CancelToken::new(),
@@ -394,16 +450,61 @@ impl ZenzRanker {
         if !sent {
             return;
         }
-        if reply_rx.recv_timeout(WARM_UP_TIMEOUT).is_ok() {
+        if matches!(
+            reply_rx.recv_timeout(self.warm_up_timeout()),
+            Ok((Some(_), _))
+        ) {
             self.shared
                 .counters
                 .warm_ups
                 .fetch_add(1, Ordering::Relaxed);
         }
     }
+
+    /// warm_up の待ちの上限。表のモデル（生の入力）は、檻役の写し + `Ready` までの締め切りの合計
+    /// （zenz の値は変えない。短いと、読み込み中に `lm_load` の失敗の行が出る）
+    fn warm_up_timeout(&self) -> Duration {
+        if self.input == LmInput::Raw {
+            self.cfg.host.ready_deadline + crate::host::cage::PRESET_LAUNCH_REPLY_DEADLINE
+        } else {
+            WARM_UP_TIMEOUT
+        }
+    }
+
+    fn warm_up_parts(&self) -> (RequestKey, Query) {
+        if self.input == LmInput::Raw {
+            return (
+                RequestKey {
+                    reading: WARM_UP_READING.to_owned(),
+                    context_tail: String::new(),
+                },
+                Query::Raw {
+                    left_context: String::new(),
+                    reading: WARM_UP_READING.to_owned(),
+                },
+            );
+        }
+        let prompt = build_prompt_for(
+            self.cfg.format,
+            &PromptInput {
+                profile: None,
+                topic: Some(""),
+                left_context: "",
+                right_context: "",
+                reading: WARM_UP_READING,
+            },
+        );
+        (
+            RequestKey {
+                reading: WARM_UP_READING.to_owned(),
+                context_tail: prompt.clone(),
+            },
+            Query::Prompt(prompt),
+        )
+    }
 }
 
-impl Ranker for ZenzRanker {
+impl Ranker for LmRanker {
     fn rank(&self, input: &RankInput<'_>, cands: &mut [Candidate]) {
         if input.context.secure || cands.is_empty() {
             return;
@@ -427,7 +528,7 @@ impl Ranker for ZenzRanker {
         }
         counters.calls.fetch_add(1, Ordering::Relaxed);
         trace::record_call(self.device());
-        let (key, prompt) = self.build_request_parts(input);
+        let (key, query) = self.build_request_parts(input);
 
         // 遅れて届いた結果が、同じ変換のものならそのまま使う
         {
@@ -459,12 +560,20 @@ impl Ranker for ZenzRanker {
             trace::record_timeout(Duration::ZERO);
             return;
         }
+        // 読み込みが済んでいない間（ワーカーが loader の中、または未読み込み）は、要求だけ送って待たずに辞書の順で戻る
+        // （表のモデルの読み込みは冷えると十数秒〜。待つと、変換のたびに締め切りいっぱい待つことになる）
+        let loading = self.cfg.no_wait_while_loading && !self.shared.loaded.load(Ordering::Acquire);
         // 同じ要求の処理がまだ続いているなら、重ねて送らずに時間切れとして戻る
         {
             let mut inflight = lock(&self.shared.inflight);
             if inflight.as_ref() == Some(&key) {
-                counters.timeouts.fetch_add(1, Ordering::Relaxed);
-                trace::record_timeout(Duration::ZERO);
+                if loading {
+                    counters.not_scored.fetch_add(1, Ordering::Relaxed);
+                    trace::record_not_scored();
+                } else {
+                    counters.timeouts.fetch_add(1, Ordering::Relaxed);
+                    trace::record_timeout(Duration::ZERO);
+                }
                 return;
             }
             *inflight = Some(key.clone());
@@ -473,7 +582,7 @@ impl Ranker for ZenzRanker {
         let (reply_tx, reply_rx) = mpsc::sync_channel::<Replied>(1);
         let request = Request {
             key: key.clone(),
-            prompt,
+            query,
             candidates: surfaces.iter().map(|s| (*s).to_owned()).collect(),
             reply: reply_tx,
             cancel: cancel.clone(),
@@ -493,13 +602,22 @@ impl Ranker for ZenzRanker {
             return;
         }
         counters.requests.fetch_add(1, Ordering::Relaxed);
+        if loading {
+            counters.not_scored.fetch_add(1, Ordering::Relaxed);
+            trace::record_not_scored();
+            return;
+        }
 
         let waiting_since = Instant::now();
         match reply_rx.recv_timeout(wait) {
             Ok((scored, infer)) => {
                 trace::record_reply(waiting_since.elapsed(), infer);
                 clear_inflight(&self.shared, &key);
-                self.apply(&scored, cands);
+                // `None` は「採点なし」（子が読み込み中・長すぎ）。辞書の順のまま
+                match scored {
+                    Some(scored) => self.apply(&scored, cands),
+                    None => trace::record_not_scored(),
+                }
             }
             // 取り消されて、ワーカーが返事の送り口を落とした（ADR 0074 §3）。時間切れには数えない
             Err(RecvTimeoutError::Disconnected) if cancel.is_cancelled() => {
@@ -517,7 +635,7 @@ impl Ranker for ZenzRanker {
     }
 }
 
-impl Drop for ZenzRanker {
+impl Drop for LmRanker {
     fn drop(&mut self) {
         // 送信側を閉じるとワーカーが終わる。モデルの解放までスレッドの中で済ませてから戻る
         drop(lock(&self.tx).take());
@@ -534,7 +652,7 @@ fn clear_inflight(shared: &Shared, key: &RequestKey) {
     }
 }
 
-fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg: ZenzConfig) {
+fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg: LmRankerConfig) {
     let counters = &shared.counters;
     let mut scorer: Option<Box<dyn LmScorer>> = None;
     let mut last_load_failure: Option<Instant> = None;
@@ -578,6 +696,9 @@ fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg
         }
 
         if scorer.is_none() {
+            if shared.retry_load.swap(false, Ordering::AcqRel) {
+                last_load_failure = None;
+            }
             let blocked = last_load_failure.is_some_and(|t| t.elapsed() < cfg.load_retry);
             if !blocked {
                 let load_began = Instant::now();
@@ -605,22 +726,25 @@ fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg
             continue;
         };
 
-        let infer_started = Instant::now();
-        let result = s.nll(&req.prompt, &req.candidates, &req.cancel);
-        let infer = infer_started.elapsed();
+        let (result, infer) = score(s.as_mut(), &req, &shared);
         match result {
             Ok(nlls) if nlls.len() == req.candidates.len() => {
                 lock(&shared.timings).push_inference(infer);
                 counters.completed.fetch_add(1, Ordering::Relaxed);
                 let scored: Scored = Arc::new(req.candidates.iter().cloned().zip(nlls).collect());
                 // 待っている人がいれば渡す。もういなければ（時間切れ）、次の同じ変換のために残す
-                if req.reply.send((Arc::clone(&scored), infer)).is_err() {
+                if req.reply.send((Some(Arc::clone(&scored)), infer)).is_err() {
                     *lock(&shared.late) = Some((req.key.clone(), scored, infer));
                 }
             }
             // 取り消しは失敗に数えない。子も捨てない（ADR 0074 §3）。返事の送り口は落とす
             Err(LmError::Cancelled) => {
                 counters.cancelled.fetch_add(1, Ordering::Relaxed);
+            }
+            // 読み込み中・長すぎは、失敗にも時間切れにも数えない。「採点なし」で待っている人を起こし、辞書の順で返す
+            Err(LmError::NotReady) => {
+                counters.not_scored.fetch_add(1, Ordering::Relaxed);
+                let _ = req.reply.send((None, Duration::ZERO));
             }
             Ok(_) | Err(_) => {
                 counters.inference_errors.fetch_add(1, Ordering::Relaxed);
@@ -640,8 +764,41 @@ fn worker_loop(rx: Receiver<Request>, loader: LmLoader, shared: Arc<Shared>, cfg
     shared.loaded.store(false, Ordering::Release);
 }
 
+/// 1 回の採点。返す時間は LM 1 回の推論だけ（生の入力を整える処理と記録の取得は時計の外）
+fn score(
+    s: &mut dyn LmScorer,
+    req: &Request,
+    #[cfg_attr(not(feature = "dev-knobs"), allow(unused_variables))] shared: &Shared,
+) -> (Result<Vec<f32>, LmError>, Duration) {
+    match &req.query {
+        Query::Prompt(prompt) => {
+            let started = Instant::now();
+            let result = s.nll(prompt, &req.candidates, &req.cancel);
+            (result, started.elapsed())
+        }
+        Query::Raw {
+            left_context,
+            reading,
+        } => {
+            let normalized = match s.normalize_raw(left_context, reading) {
+                Ok(n) => n,
+                // 整えられなければ採点しない（辞書だけの順位に戻る）
+                Err(e) => return (Err(e), Duration::ZERO),
+            };
+            let started = Instant::now();
+            let result = s.nll_raw(&normalized, &req.candidates, &req.cancel);
+            let elapsed = started.elapsed();
+            #[cfg(feature = "dev-knobs")]
+            {
+                *lock(&shared.last_call_note) = s.call_note();
+            }
+            (result, elapsed)
+        }
+    }
+}
+
 /// 読み込んだ装置に応じた、解放までの時間。GPU で `idle_unload_gpu` があればそれ、なければ `idle_unload`
-fn idle_unload_for(cfg: &ZenzConfig, device: LmDevice) -> Duration {
+fn idle_unload_for(cfg: &LmRankerConfig, device: LmDevice) -> Duration {
     match (device, cfg.idle_unload_gpu) {
         (LmDevice::Gpu, Some(gpu)) => gpu,
         _ => cfg.idle_unload,

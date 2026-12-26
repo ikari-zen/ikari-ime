@@ -5,14 +5,28 @@ use std::fmt;
 
 mod grammar_file;
 mod memory;
+#[cfg(feature = "dev-knobs")]
+mod overrides;
 mod set;
 mod system;
+#[cfg(feature = "dev-knobs")]
+mod word_key;
 
 pub use grammar_file::GrammarFile;
+#[cfg(feature = "dev-knobs")]
+pub use ikari_dict_format::{TargetError, penalty_for_target_total};
 pub use memory::{DenseGrammar, InMemoryDictionary};
+#[cfg(feature = "dev-knobs")]
+pub(crate) use overrides::OverridingDictionary;
+#[cfg(feature = "dev-knobs")]
+pub use overrides::{NotSystemSlot, PenaltyOverrides};
 pub use set::DictionarySet;
 pub(crate) use set::SYSTEM_SLOT;
 pub use system::{LoadedDict, SystemDictionary, open_dir};
+#[cfg(feature = "dev-knobs")]
+pub use word_key::{HintOutcome, KeyLookup, KeyResolution, WordKey};
+#[cfg(feature = "dev-knobs")]
+pub(crate) use word_key::{resolve_key, resolve_with_hint};
 
 /// `ime_penalty` がこの値のエントリは変換では使わない（解析には使う）。ラティスはノードにしない。
 pub use ikari_dict_format::{IME_EXCLUDED, VECTORS_FILE_NAME};

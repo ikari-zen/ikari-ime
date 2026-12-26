@@ -42,12 +42,12 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessAsUserW, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, INFINITE,
-    InitializeProcThreadAttributeList, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    INFINITE, InitializeProcThreadAttributeList, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use super::appcontainer::{self, AppContainerSid};
@@ -212,7 +212,12 @@ pub(super) fn spawn(
     startup.StartupInfo.hStdError = std_handles[2];
     startup.lpAttributeList = attrs.as_ptr();
 
-    let flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+    // 環境は明示して渡す（Vulkan のローダーの設定を引き継がせない）
+    let env_block = environment_block(&cmdline::child_environment(std::env::vars_os()))?;
+    let flags = CREATE_NO_WINDOW
+        | CREATE_SUSPENDED
+        | EXTENDED_STARTUPINFO_PRESENT
+        | CREATE_UNICODE_ENVIRONMENT;
     let cwd_ptr = cwd.as_ref().map_or(ptr::null(), |c| c.as_ptr());
     let security = ChildSecurity::new()?;
     // SAFETY: すべて 0 の値は、この構造体として正しい（成功したら OS が埋める）
@@ -229,7 +234,7 @@ pub(super) fn spawn(
                 security.as_ptr(),
                 1,
                 flags,
-                ptr::null(),
+                env_block.as_ptr().cast(),
                 cwd_ptr,
                 &startup.StartupInfo,
                 &mut info,
@@ -241,7 +246,7 @@ pub(super) fn spawn(
                 security.as_ptr(),
                 1,
                 flags,
-                ptr::null(),
+                env_block.as_ptr().cast(),
                 cwd_ptr,
                 &startup.StartupInfo,
                 &mut info,
@@ -279,6 +284,26 @@ pub(super) fn spawn(
     // 親の端は `io::pipe` の型のまま返す（`ChildStdin` / `ChildStdout` に包むと、同期のハンドルでは
     // 子が終わっても読み取りが終わらない。`super::ToChild` の説明）
     Ok((proc, parent_in, parent_out, state))
+}
+
+/// 環境ブロック（`名前=値` を NUL で区切り、最後に NUL を 1 つ足す。UTF-16）
+fn environment_block(env: &[(OsString, OsString)]) -> io::Result<Vec<u16>> {
+    let mut block = Vec::new();
+    for (name, value) in env {
+        let mut entry = wide(name);
+        entry.push(u16::from(b'='));
+        entry.extend(wide(value));
+        if entry.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "nul in environment",
+            ));
+        }
+        block.extend(entry);
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
 }
 
 fn raw(handle: &OwnedHandle) -> HANDLE {

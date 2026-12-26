@@ -51,8 +51,11 @@ pub struct SetupOptions {
     pub default_vectors: Option<PathBuf>,
     /// `key=value` の行の設定
     pub ranker_config: Option<PathBuf>,
-    /// zenz の GGUF（feature `lm` が要る）
+    /// LM のモデル: ikari-reranker のモデルのディレクトリ（feature `lm-reranker`、macOS）か、zenz の GGUF（feature
+    /// `lm-zenz` だけ）。ADR 0089 §8.7
     pub lm: Option<PathBuf>,
+    /// LM の計算の装置（`--compute`）。None なら ikari-reranker は neural-engine、zenz は gpu
+    pub compute: Option<ikari_stack::lm_cage::ComputeUnits>,
     /// LM を別プロセス（`ikari-lm-host`）で動かすときの実行ファイル。None なら同じプロセス
     pub lm_host: Option<PathBuf>,
     pub lm_budget_ms: Option<u64>,
@@ -118,6 +121,13 @@ pub type LmReporter = Arc<dyn Fn() -> LmReport + Send + Sync>;
 pub type LmTimingReporter = Arc<dyn Fn() -> String + Send + Sync>;
 
 pub struct Setup {
+    /// 辞書番号（`WordId.dict`）と出どころ（"system" / "packs" / "user"）の対応
+    /// 出どころは "system" / "packs:<語彙集の id>" / "user"（ユーザー辞書は id を持たない）
+    pub dict_sources: Vec<(u8, String)>,
+    /// システム辞書のビルドを見分ける値（`Dictionary::dict_id`。system.dict の dict_id。取れない辞書は None）
+    pub system_dict_id: Option<u64>,
+    /// 文法の識別子（`Grammar::grammar_id`。連接表のビルドを見分ける）
+    pub grammar_id: u64,
     pub converter: Arc<Converter>,
     /// 構成の1行（レポートに出す）
     pub description: String,
@@ -202,12 +212,12 @@ pub fn build(
         ranker: set,
         ranker_config: kv,
         // --lm-budget-ms が明示されたときは設定ファイルより優先する。
-        // 省略時は ZenzConfig の既定（上限 300ms）。実際の待ちは変換1回の締め切りで決まる
+        // 省略時は LmRankerConfig の既定（上限 300ms）。実際の待ちは変換1回の締め切りで決まる
         lm: LmOverrides {
             budget_ms: opts.lm_budget_ms,
             idle_unload_secs: None,
             idle_unload_gpu_secs: None,
-            gpu: None,
+            compute: opts.compute,
         },
         mode: AssemblyMode::Eval,
         no_analyzer: opts.no_analyzer,
@@ -218,6 +228,7 @@ pub fn build(
     // 語彙集と、`--user-dir` を明示したときのユーザー辞書を重ねる（一時ディレクトリにはユーザー辞書がない）
     let mut warnings = Vec::new();
     let explicit_user = opts.user_dir.as_ref().map(|p| UserDir::new(p.clone()));
+    let dict_for_ids = Arc::clone(&dict);
     let layered = layer_dictionaries(
         dict,
         &*grammar,
@@ -230,6 +241,10 @@ pub fn build(
     for w in &warnings {
         eprintln!("warning: {w}");
     }
+    let system_dict_id = dict_for_ids.dict_id();
+    let grammar_id = grammar.grammar_id();
+    let layered_packs = layered.packs.clone();
+    let layered_has_user_dict = layered.has_user_dict;
     let mut inputs = StackInputs::new(layered.dict, grammar);
     inputs.has_user_dict = layered.has_user_dict;
     inputs.default_vectors = opts.default_vectors.clone();
@@ -258,7 +273,18 @@ pub fn build(
         })
     });
     let ranker_name = set.as_str();
+    // `layer_dictionaries` の重ね順: システム辞書、語彙集（読めたものだけ）、ユーザー辞書
+    let mut dict_sources = vec![(0u8, "system".to_owned())];
+    for id in &layered_packs {
+        dict_sources.push((dict_sources.len() as u8, format!("packs:{id}")));
+    }
+    if layered_has_user_dict {
+        dict_sources.push((dict_sources.len() as u8, "user".to_owned()));
+    }
     Ok(Setup {
+        dict_sources,
+        system_dict_id,
+        grammar_id,
         converter: stack.converter,
         description: stack.meta.description,
         ranker_name: ranker_name.into(),
@@ -277,7 +303,8 @@ fn map_stack_error(e: StackError) -> SetupError {
             "--ranker topic needs vectors.bin (--vectors, or <dict>/vectors.bin)".into(),
         ),
         StackError::LmNotBuilt => SetupError::Config(
-            "--lm needs a build with the `lm` feature: cargo build -p ikari-eval --features lm-metal (requires cmake)"
+            "--lm with a GGUF needs a build with the `lm-zenz` feature: cargo build -p ikari-eval --features lm-metal (requires cmake). \
+             An ikari-reranker model directory needs --features lm-reranker (macOS)"
                 .into(),
         ),
         StackError::LmModelNotFound(path) => {
@@ -378,7 +405,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "lm"))]
+    #[cfg(not(feature = "lm-zenz"))]
     #[test]
     fn lm_without_the_feature_explains_how_to_build() {
         let (d, g) = mock();

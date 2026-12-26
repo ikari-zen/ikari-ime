@@ -164,14 +164,27 @@ fn split_sections(text: &str) -> Result<[String; 4], UserDataError> {
     ])
 }
 
+/// 何のための検証か。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    /// 形式だけを見る（自分で書いたエクスポートやバックアップの確認）
+    Inspect,
+    /// 上書きしてよいかを見る（学習の大きさ、行数、1 行の長さの上限も確かめる）
+    Import,
+}
+
 /// 検証の失敗。どのセクションで起きたか（ヘッダや構造そのものなら None）を添える。
 type Tagged = (Option<&'static str>, UserDataError);
 
-fn validate(text: &str) -> Result<Sections, UserDataError> {
-    validate_tagged(text, None).map_err(|(_, e)| e)
+fn validate(text: &str, purpose: Purpose) -> Result<Sections, UserDataError> {
+    validate_tagged(text, None, purpose).map_err(|(_, e)| e)
 }
 
-fn validate_tagged(text: &str, grammar: Option<&dyn Grammar>) -> Result<Sections, Tagged> {
+fn validate_tagged(
+    text: &str,
+    grammar: Option<&dyn Grammar>,
+    purpose: Purpose,
+) -> Result<Sections, Tagged> {
     let tag = |index: usize| move |e: UserDataError| (Some(SECTION_NAMES[index]), e);
     let bodies = split_sections(text).map_err(|e| (None, e))?;
     let profile = Profile::parse_settings(&bodies[0]).map_err(tag(0))?;
@@ -179,6 +192,9 @@ fn validate_tagged(text: &str, grammar: Option<&dyn Grammar>) -> Result<Sections
     if let Some(grammar) = grammar {
         // 展開できない辞書を取り込むと、ユーザー辞書全体が使われなくなる（組み立て直しで警告になるだけ）
         user_dict.build(grammar).map_err(tag(1))?;
+    }
+    if purpose == Purpose::Import {
+        LearningStore::check_import_limits(&bodies[2]).map_err(tag(2))?;
     }
     LearningStore::validate_text(&bodies[2]).map_err(tag(2))?;
     let sources = IngestSources::parse(&bodies[3]).map_err(tag(3))?;
@@ -194,9 +210,9 @@ fn validate_tagged(text: &str, grammar: Option<&dyn Grammar>) -> Result<Sections
     })
 }
 
-/// エクスポートのテキストを検証だけする（何も書かない）。
+/// エクスポートのテキストの形式を検証だけする（何も書かない）。インポートの上限は見ない（`check_export`）。
 pub fn validate_export(text: &str) -> Result<ImportSummary, UserDataError> {
-    validate(text).map(|s| s.summary)
+    validate(text, Purpose::Inspect).map(|s| s.summary)
 }
 
 /// 検証の失敗の種類（設定画面に理由として出すための分類）
@@ -266,12 +282,12 @@ impl ExportIssue {
 }
 
 /// `validate_export` の、失敗の理由（セクションと分類）を返す版。`grammar` があれば、
-/// ユーザー辞書の品詞が文法で展開できることも確かめる。何も書かない。
+/// ユーザー辞書の品詞が文法で展開できることも確かめる。インポートの前の検証なので、学習の上限も見る。何も書かない。
 pub fn check_export(
     text: &str,
     grammar: Option<&dyn Grammar>,
 ) -> Result<ImportSummary, ExportIssue> {
-    validate_tagged(text, grammar)
+    validate_tagged(text, grammar, Purpose::Import)
         .map(|s| s.summary)
         .map_err(|(section, e)| ExportIssue::from_error(section, &e))
 }
@@ -280,7 +296,7 @@ pub fn check_export(
 /// 検証に失敗したら何も変えない。書き込みは全ファイルを一時ファイルに書いてから rename する。
 /// 取り込み元の登録候補（`ingest_candidates.tsv`）はエクスポートに含まれないので、そのまま残す。
 pub fn import_text(dir: &UserDir, text: &str) -> Result<ImportSummary, UserDataError> {
-    let sections = validate(text)?;
+    let sections = validate(text, Purpose::Import)?;
     let targets = [
         dir.profile_tsv(),
         dir.user_dict_tsv(),
@@ -437,6 +453,50 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+    }
+
+    #[test]
+    fn learning_over_the_import_limits_is_refused_and_changes_nothing() {
+        use super::super::learning::{
+            MAX_LEARNING_BYTES, MAX_LEARNING_LINE_BYTES, MAX_LEARNING_ROWS,
+        };
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let (da, db) = (UserDir::new(a.path()), UserDir::new(b.path()));
+        populated(&da);
+        populated(&db);
+        let before = snapshot(&db);
+        let good = export_text(&da).unwrap();
+        let with_rows = |rows: &str| {
+            good.replacen(
+                "[ingest_sources]\n",
+                &format!("{rows}[ingest_sources]\n"),
+                1,
+            )
+        };
+        let row = |i: usize, surface: &str| {
+            format!("usage\t-\tword\tよみ\t{surface}\t\t{i:016x}\t1\t1\n")
+        };
+        let base = row(0, "").len() - 1;
+        let longest = "x".repeat(MAX_LEARNING_LINE_BYTES - base);
+        // 上限ちょうどの行は受け取る
+        assert!(check_export(&with_rows(&row(0, &longest)), None).is_ok());
+
+        let long_line = with_rows(&row(0, &format!("{longest}x")));
+        let many_rows: String = (0..=MAX_LEARNING_ROWS).map(|i| row(i, "x")).collect();
+        let large: String = (0..=MAX_LEARNING_BYTES / MAX_LEARNING_LINE_BYTES)
+            .map(|i| row(i, &longest))
+            .collect();
+        for text in [long_line, with_rows(&many_rows), with_rows(&large)] {
+            let issue = check_export(&text, None).unwrap_err();
+            assert_eq!(issue.kind, ExportIssueKind::InvalidEntry);
+            assert_eq!(issue.section, Some(LEARNING_SECTION_NAME));
+            assert!(issue.detail.contains("上限"), "{}", issue.detail);
+            assert!(import_text(&db, &text).is_err());
+            assert_eq!(snapshot(&db), before);
+            // 形式は正しいので、バックアップなどの確認では断らない
+            assert!(validate_export(&text).is_ok());
+        }
     }
 
     #[test]

@@ -114,14 +114,20 @@ pub struct CommonArgs {
     #[arg(long, value_name = "PATH")]
     pub ranker_config: Option<PathBuf>,
 
-    /// zenz の GGUF
-    #[cfg(feature = "lm")]
-    #[arg(long, value_name = "GGUF")]
+    /// LM のモデル: ikari-reranker のモデルのディレクトリ（feature `lm-reranker`、macOS）、または zenz の GGUF
+    /// （feature `lm-zenz` だけ）。ADR 0089 §8.7
+    #[cfg(any(feature = "lm-zenz", feature = "lm-reranker"))]
+    #[arg(long, value_name = "DIR|GGUF")]
     pub lm: Option<PathBuf>,
 
-    /// zenz の待ち時間の上限（ミリ秒）。省略時は ZenzConfig の既定（300ms）。
+    /// LM の計算の装置（neural-engine / gpu / cpu）。省略時は ikari-reranker は neural-engine、zenz は gpu
+    #[cfg(any(feature = "lm-zenz", feature = "lm-reranker"))]
+    #[arg(long, value_name = "UNITS", value_parser = parse_compute)]
+    pub compute: Option<ikari_stack::lm_cage::ComputeUnits>,
+
+    /// zenz の待ち時間の上限（ミリ秒）。省略時は LmRankerConfig の既定（300ms）。
     /// 実際の待ちは変換1回の締め切り（`ConvertOptions.lm_budget`: 読み1文字 6ms、30〜300ms）で決まる
-    #[cfg(feature = "lm")]
+    #[cfg(any(feature = "lm-zenz", feature = "lm-reranker"))]
     #[arg(long, value_name = "MS")]
     pub lm_budget_ms: Option<u64>,
 }
@@ -524,6 +530,13 @@ pub fn parse_jis_keys(s: &str) -> Result<Vec<(JisKey, bool)>, String> {
         ));
     }
     Ok(keys)
+}
+
+/// `--compute` の値（`neural-engine` / `gpu` / `cpu`）
+#[cfg(any(feature = "lm-zenz", feature = "lm-reranker"))]
+fn parse_compute(value: &str) -> Result<ikari_stack::lm_cage::ComputeUnits, String> {
+    ikari_stack::lm_cage::ComputeUnits::from_word(value)
+        .ok_or_else(|| "expected neural-engine, gpu or cpu".to_owned())
 }
 
 #[cfg(test)]

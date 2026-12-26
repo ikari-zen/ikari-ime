@@ -102,6 +102,8 @@ impl Engine {
     /// 入ったら、読み込みを始める（口を待つ間は始めない。[`waiting_for_cage`]）
     pub fn attach_lm_cage(&self, client: Arc<dyn CageClient>) -> Result<(), HandshakeError> {
         self.inner.lm_cage.attach_unverified(client)?;
+        // 付け直された口は新しい機会（ADR 0089 §8.3 の作り直し）。前の口で数えた失敗を持ち越さない
+        self.inner.reset_lm_health();
         self.inner.ensure_warm();
         Ok(())
     }

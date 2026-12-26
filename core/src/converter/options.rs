@@ -9,6 +9,7 @@ use crate::ranker::config::ScopedKv;
 
 const DEFAULT_PAGE_SIZE: usize = 9;
 const DEFAULT_POOL_SIZE: usize = 30;
+/// 掃引していない（#794。`docs/unmeasured-values.md`）
 const DEFAULT_MAX_ASTAR_POPS: usize = 20_000;
 /// Rewriter の候補を入れる位置の既定（辞書の候補を昇順に並べたときの番号。1 = 辞書の1位の直後）
 const DEFAULT_REWRITER_ANCHOR: usize = 1;
@@ -59,8 +60,6 @@ const DEFAULT_NUMERAL_COUNTER_KA_PENALTY: i32 = 8000;
 const DEFAULT_NUMERAL_COUNTER_ADDRESS_BONUS: i32 = 4000;
 /// か国 → 語 の辺から引く値（ADR 0019 §18。4500 までは足りず、5000〜20000 は同じ結果）
 const DEFAULT_NUMERAL_COUNTER_LANGUAGE_BONUS: i32 = 8000;
-// 「第」+ 数詞のあとの序数の助数詞（#240）。掃引（LM あり・なし、全評価セット）で 1 位が悪化せず 第5話 まで直る最小の値（7000 では 第5羽 が残る）
-const DEFAULT_NUMERAL_COUNTER_ORDINAL_BONUS: i32 = 8000;
 /// 上のうち、かな読みの数詞（さん → 三）からの辺の既定（ADR 0030 §13.5）
 const DEFAULT_NUMERAL_COUNTER_ADDRESS_KANA_BONUS: i32 = 6000;
 /// 仮名まじりの 1 語の複合名詞から引く値の既定。0 = 補正なし（ADR 0035 §12。掃引の結果をユーザーが見て決める。#2）
@@ -154,7 +153,8 @@ impl AdverbNounRule {
 ///
 /// 辞書のノード N（品詞1 = 名詞）→ 辞書のノード S（品詞1 = 接尾辞）の辺に、N の開始位置から S の終了位置までを
 /// ちょうど1語で覆う、品詞1 = 名詞で変換用のコストが `cover_max_cost` 以下の辞書のノードがあるときだけ `penalty` を足す
-/// （低数＋名 に対する 定数名）。BOS と EOS の辺には足さない。
+/// （低数＋名 に対する 定数名）。BOS と EOS の辺には足さない。N が 名詞,数詞 のときは足さない
+/// （二＋本＋目 に対する 日本＋目。ADR 0008 §13.4。#705）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NounSuffixRule {
     /// 辺に足す値。0 で規則を止める。既定 6000
@@ -359,9 +359,6 @@ pub struct NumeralCounterRule {
     /// か国（読み かこく の 助数詞可能）→ 語 の辺から引く値。3かこくご が 3か国後 になる（後が語より安い）のを直す。
     /// 0 でこの種類だけ止まる（ADR 0019 §18。#222）
     pub language_bonus: i32,
-    /// 「だい」の直後の数詞 → 序数の助数詞（巻・回・章 など。lattice.rs の `ORDINAL_COUNTER_SURFACES`）の辺から引く値。
-    /// 第10かん が 第10缶 になるのを直す。0 でこの種類だけ止まる（#240）
-    pub ordinal_bonus: i32,
 }
 
 impl Default for NumeralCounterRule {
@@ -373,7 +370,6 @@ impl Default for NumeralCounterRule {
             address_bonus: DEFAULT_NUMERAL_COUNTER_ADDRESS_BONUS,
             address_kana_bonus: DEFAULT_NUMERAL_COUNTER_ADDRESS_KANA_BONUS,
             language_bonus: DEFAULT_NUMERAL_COUNTER_LANGUAGE_BONUS,
-            ordinal_bonus: DEFAULT_NUMERAL_COUNTER_ORDINAL_BONUS,
         }
     }
 }
@@ -381,14 +377,13 @@ impl Default for NumeralCounterRule {
 impl NumeralCounterRule {
     /// `--ranker-config` のキーの接頭辞
     pub const CONFIG_PREFIX: &'static str = "lattice.numeral_counter";
-    const CONFIG_KEYS: [&'static str; 7] = [
+    const CONFIG_KEYS: [&'static str; 6] = [
         "bonus",
         "suffix_bonus",
         "ka_penalty",
         "address_bonus",
         "address_kana_bonus",
         "language_bonus",
-        "ordinal_bonus",
     ];
 
     pub fn disabled() -> Self {
@@ -399,7 +394,6 @@ impl NumeralCounterRule {
             address_bonus: 0,
             address_kana_bonus: 0,
             language_bonus: 0,
-            ordinal_bonus: 0,
         }
     }
 
@@ -410,7 +404,6 @@ impl NumeralCounterRule {
             || self.address_bonus != 0
             || self.address_kana_bonus != 0
             || self.language_bonus != 0
-            || self.ordinal_bonus != 0
     }
 
     /// `lattice.numeral_counter.bonus` で `self` を上書きする（`VolitionalRule::with_kv` と同じ扱い）。
@@ -423,7 +416,6 @@ impl NumeralCounterRule {
             address_bonus: scope.get("address_bonus", self.address_bonus)?,
             address_kana_bonus: scope.get("address_kana_bonus", self.address_kana_bonus)?,
             language_bonus: scope.get("language_bonus", self.language_bonus)?,
-            ordinal_bonus: scope.get("ordinal_bonus", self.ordinal_bonus)?,
         })
     }
 }
@@ -533,7 +525,7 @@ impl ConvertOptions {
     }
 
     /// LM が採点すべき最初のプールの件数（`pool_size + word_reserve + 2`。ADR 0048 §7）。
-    /// stack が `zenz.max_candidates` の既定に使う
+    /// stack が `lm.max_candidates` の既定に使う
     pub fn first_pool_capacity(&self) -> usize {
         self.pool_size.max(1) + self.word_reserve + POOL_FIXED_KANA_CANDIDATES
     }
@@ -595,7 +587,7 @@ mod tests {
             .with_pool_kv(&kv(&[
                 ("convert.pool_size", "40"),
                 ("convert.word_reserve", "5"),
-                ("zenz.weight", "x"),
+                ("lm.weight", "x"),
             ]))
             .unwrap();
         assert_eq!((o.pool_size, o.word_reserve), (40, 5));
@@ -636,7 +628,7 @@ mod tests {
                 ("lattice.adverb_noun.penalty", "0"),
                 ("lattice.adverb_noun.cover_max_cost", "12000"),
                 ("left_context.max_bonus", "1"),
-                ("zenz.weight", "x"),
+                ("lm.weight", "x"),
             ]))
             .unwrap();
         assert_eq!(
@@ -756,7 +748,6 @@ mod tests {
         assert_eq!(base.address_bonus, 4000);
         assert_eq!(base.address_kana_bonus, 6000);
         assert_eq!(base.language_bonus, 8000);
-        assert_eq!(base.ordinal_bonus, 8000);
         assert!(!NumeralCounterRule::disabled().is_enabled());
         let r = base
             .with_kv(&kv(&[
@@ -766,7 +757,6 @@ mod tests {
                 ("lattice.numeral_counter.address_bonus", "0"),
                 ("lattice.numeral_counter.address_kana_bonus", "0"),
                 ("lattice.numeral_counter.language_bonus", "0"),
-                ("lattice.numeral_counter.ordinal_bonus", "0"),
                 ("lattice.volitional.bonus", "7"),
             ]))
             .unwrap();
@@ -783,6 +773,7 @@ mod tests {
             ("lattice.numeral_counter.suffix_bonus", "-1"),
             ("lattice.numeral_counter.ka_penalty", "x"),
             ("lattice.numeral_counter.cap", "1"),
+            ("lattice.numeral_counter.ordinal_bonus", "0"),
         ] {
             assert!(base.with_kv(&kv(&[bad])).is_err(), "{bad:?}");
         }

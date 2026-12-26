@@ -701,6 +701,7 @@ fn snapshot_to_pb(snapshot: &SettingsSnapshot) -> pb::SettingsSnapshot {
         engine_idle_unload_secs: snapshot.engine_idle_unload_secs,
         engine_lm_deadline_ms: snapshot.engine_lm_deadline_ms,
         engine_convert_wait_ms: snapshot.engine_convert_wait_ms,
+        engine_lm_compute: snapshot.engine_lm_compute.clone(),
         emoji_shortcode: snapshot.emoji_shortcode,
         emoji_shortcode_exclude: snapshot.emoji_shortcode_exclude.clone(),
         emoji_small_letters: snapshot.emoji_small_letters,
@@ -730,6 +731,12 @@ pub fn snapshot_from_pb(snapshot: pb::SettingsSnapshot) -> Result<SettingsSnapsh
         engine_idle_unload_secs: snapshot.engine_idle_unload_secs,
         engine_lm_deadline_ms: snapshot.engine_lm_deadline_ms,
         engine_convert_wait_ms: snapshot.engine_convert_wait_ms,
+        // 空は未指定（古い殻・古い設定）。既定にする
+        engine_lm_compute: if snapshot.engine_lm_compute.is_empty() {
+            ikari_shell_core::settings::default_lm_compute().to_owned()
+        } else {
+            snapshot.engine_lm_compute
+        },
         emoji_shortcode: snapshot.emoji_shortcode,
         emoji_shortcode_exclude: snapshot.emoji_shortcode_exclude,
         emoji_small_letters: snapshot.emoji_small_letters,

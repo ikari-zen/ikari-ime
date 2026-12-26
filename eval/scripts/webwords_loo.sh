@@ -4,8 +4,8 @@
 #   webwords_loo.sh <scratch> --base       基準（--no-webwords）の LOO 辞書を作り、loo と guard を流す
 #   webwords_loo.sh <scratch> <点>…         点 = "df,コスト"（webwords_sweep.sh と同じ）
 # scratch に要るもの:
-#   loo-list.tsv                     伏せた Sudachi（loo-raw/sudachi-20260723）と ABR で classify した schema=2 の一覧
-#   loo-src/sudachi-20260723/        伏せた Sudachi（small/core/notcore の lex.csv と matrix.def）。S0 の prepare の出力から作る
+#   loo-list.tsv                     伏せた Sudachi（loo-raw/sudachi-20261015）と ABR で classify した schema=2 の一覧
+#   loo-src/sudachi-20261015/        伏せた Sudachi（small/core/notcore の lex.csv と matrix.def）。S0 の prepare の出力から作る
 #   cases/loo.tsv、cases/guard-eval.tsv    伏せた 8,698 件と、守る群 6,999 読み（eval/scripts/katakana_s0_prepare.py と同じ作り方）
 # 結果: <scratch>/loo/<名前>/{eval/loo.tsv,eval/guard.tsv,compare.md}。要約を <scratch>/loo/summary.tsv に足す。LM は使わない。
 set -euo pipefail
@@ -21,12 +21,12 @@ mkdir -p "$SCR/loo"
 prepare_raw() {
   rm -rf "$RAW"
   ww_prepare_raw "$RAW" "$REPO/data/raw" "$SCR/loo-list.tsv"
-  rm "$RAW/sudachi-20260723"
-  mkdir "$RAW/sudachi-20260723"
+  rm "$RAW/sudachi-20261015"
+  mkdir "$RAW/sudachi-20261015"
   for f in small_lex.csv core_lex.csv notcore_lex.csv; do
-    ln -s "$SCR/loo-src/sudachi-20260723/$f" "$RAW/sudachi-20260723/$f"
+    ln -s "$SCR/loo-src/sudachi-20261015/$f" "$RAW/sudachi-20261015/$f"
   done
-  ln -s "$REPO/data/raw/sudachi-20260723/matrix.def" "$RAW/sudachi-20260723/matrix.def"
+  ln -s "$REPO/data/raw/sudachi-20261015/matrix.def" "$RAW/sudachi-20261015/matrix.def"
 }
 
 run_sets() { # <辞書> <出力ディレクトリ>

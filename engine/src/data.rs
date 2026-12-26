@@ -8,6 +8,19 @@ use ikari_core::{EmojiTable, PostalTable};
 pub(crate) struct SaveState {
     pub(crate) dirty: bool,
     pub(crate) last_save: Instant,
+    /// メモリの学習が、ディスクの学習ファイルと食い違っている（インポートで差し替えたあとの読み直しに失敗した）。
+    /// 立っている間、`save_now` は書かない（古い学習で取り込み済みのファイルを上書きしないため）。
+    /// `refresh_data` がディスクから開き直せたら外す（#799）
+    pub(crate) stale: bool,
+}
+
+/// 見回りのスレッドへの合図（`Inner::janitor`）
+#[derive(Default)]
+pub(crate) struct JanitorSignal {
+    /// `Engine` が落ちた。以後の要求は処理しない
+    pub(crate) stopped: bool,
+    /// 次の見回りを待たずに学習を保存する
+    pub(crate) save_requested: bool,
 }
 
 pub(crate) type Stamp = Option<(SystemTime, u64)>;
@@ -22,6 +35,14 @@ pub(crate) struct DataWatch {
     /// `postal.tsv`。変わったら Stack を組み立て直す（表は Rewriter が持つ）
     postal_path: PathBuf,
     postal_known: Stamp,
+    /// 表の変化を見つけたが、組み立て直しに失敗して反映できていない。次の確認で、もう一度変わったものとして扱う
+    pub(crate) postal_pending: bool,
+    /// 直近の `postal_changed` が、表のファイルそのものの変化によるか（再試行ではなく）
+    postal_fresh: bool,
+    /// 読み直しの失敗が続いた回数（成功で 0 に戻る。再試行の間隔を延ばす。#801）
+    pub(crate) reload_failures: u32,
+    /// 最後に読み直しに失敗した時刻
+    reload_failed_at: Instant,
     pub(crate) last_check: Instant,
 }
 
@@ -39,6 +60,10 @@ impl DataWatch {
             emoji_path,
             postal_known: stamp(&postal_path),
             postal_path,
+            postal_pending: false,
+            postal_fresh: false,
+            reload_failures: 0,
+            reload_failed_at: Instant::now(),
             last_check: Instant::now(),
         }
     }
@@ -60,9 +85,44 @@ impl DataWatch {
     /// 郵便番号の表が前回と違えば true（確認した値を覚える）。
     pub(crate) fn postal_changed(&mut self) -> bool {
         let now = stamp(&self.postal_path);
-        let changed = now != self.postal_known;
+        self.postal_fresh = now != self.postal_known;
+        let changed = self.postal_fresh || self.postal_pending;
         self.postal_known = now;
+        self.postal_pending = false;
         changed
+    }
+
+    /// 読み直しの結果を覚える。失敗が続くほど次の再試行までの間隔が延びる（#801）
+    /// `fresh`（ファイルの新しい変化）での失敗は再試行ではないので、回数を足さず 1 から数え直す
+    fn note_reload(&mut self, ok: bool, fresh: bool) {
+        if ok {
+            self.reload_failures = 0;
+        } else {
+            self.reload_failures = if fresh {
+                1
+            } else {
+                self.reload_failures.saturating_add(1)
+            };
+            self.reload_failed_at = Instant::now();
+        }
+    }
+
+    /// 管理の経路（インポート、設定、リセットの開き直し）で組み立て直しに成功した
+    pub(crate) fn reload_succeeded(&mut self) {
+        self.reload_failures = 0;
+    }
+
+    /// テストだけ: 最後の失敗を `ago` 前のことにする（起動直後の `Instant` は引けないことがある）
+    #[cfg(test)]
+    pub(crate) fn reload_failed_at_for_test(&mut self, ago: Duration) {
+        let now = Instant::now();
+        self.reload_failed_at = now.checked_sub(ago).unwrap_or(now);
+    }
+
+    /// 失敗の再試行（ファイルの新しい変化によらない）を、まだ待つべきか
+    fn retry_is_backing_off(&self) -> bool {
+        self.reload_failures > 0
+            && self.reload_failed_at.elapsed() < reload_retry_interval(self.reload_failures)
     }
 
     /// 絵文字の表が前回と違えば true（確認した値を覚える）。
@@ -72,6 +132,19 @@ impl DataWatch {
         self.emoji_known = now;
         changed
     }
+}
+
+/// 読み直しの失敗が `failures` 回続いているときの、次の再試行までの間隔
+/// （初めは `DATA_CHECK_INTERVAL`、失敗のたびに `RELOAD_RETRY_FACTOR` 倍、`RELOAD_RETRY_MAX` まで。暫定値）
+pub(crate) fn reload_retry_interval(failures: u32) -> Duration {
+    let mut interval = DATA_CHECK_INTERVAL;
+    for _ in 1..failures {
+        interval = interval.saturating_mul(RELOAD_RETRY_FACTOR);
+        if interval >= RELOAD_RETRY_MAX {
+            return RELOAD_RETRY_MAX;
+        }
+    }
+    interval.min(RELOAD_RETRY_MAX)
 }
 
 /// 郵便番号の表が読めて検査に通るか（表の置き場所を選ぶ検査。ADR 0080 §3.2）
@@ -113,6 +186,7 @@ pub(crate) fn load_emoji_reply(path: Option<&Path>) -> pb::EmojiTableReply {
             })
             .collect(),
         data_label: emoji_data_label(&text),
+        unchanged: false,
     }
 }
 
@@ -159,7 +233,23 @@ impl Inner {
         // 両方の確認を済ませてから判断する（短絡で片方の「確認済み」が遅れないように）
         let data_changed = watch.changed();
         let postal_changed = watch.postal_changed();
-        if !data_changed && !postal_changed {
+        let stale = lock_mutex(&self.save).stale;
+        if !data_changed && !postal_changed && !stale {
+            return;
+        }
+        // 失敗の再試行だけなら、間隔を延ばす（ユーザー辞書などの新しい変化は待たせない。#801）
+        let fresh = data_changed || watch.postal_fresh;
+        if !fresh && watch.retry_is_backing_off() {
+            // 表の変化を見つけた印は、次の確認に持ち越す
+            watch.postal_pending |= postal_changed;
+            return;
+        }
+        if stale {
+            let ok = self.reopen_stale_learning(rebuild, postal_changed);
+            watch.note_reload(ok, fresh);
+            if !ok && postal_changed {
+                watch.postal_pending = true;
+            }
             return;
         }
         let mut reuse = Reuse::from_stack(&self.stack());
@@ -167,14 +257,53 @@ impl Inner {
             // 表のファイルが変わったときだけ読み直す（読み込みは数十 ms かかるので、ほかの理由の組み立て直しでは使い回す）
             reuse.postal = None;
         }
-        let _ = self.rebuild_stack(rebuild, &reuse);
+        let ok = self.rebuild_stack(rebuild, &reuse);
+        watch.note_reload(ok, fresh);
+        if !ok && postal_changed {
+            watch.postal_pending = true;
+        }
+    }
+
+    /// 読み直しに失敗して食い違った学習（`SaveState::stale`）を、ディスクから開き直す。
+    /// 古いストアを使い回すと食い違ったままなので `without_learning`。成功したら印を外し、古い分の dirty は捨てる。
+    /// 錠の順は `save_io` → `save`（`watch` はその前）。`save_io` を持つので、`save_now` が古い Stack を握ったまま
+    /// 印の解除のあとに書くことはない（#799）。
+    /// 開き直しで捨てるのは、読み直し失敗から開き直しまでの確定分。バックアップにも残らない（インポートで古いメモリを捨てるのと厳密には同じではない）
+    pub(crate) fn reopen_stale_learning(
+        &self,
+        rebuild: &StackBuilder,
+        postal_changed: bool,
+    ) -> bool {
+        let _io = lock_mutex(&self.save_io);
+        let mut reuse = Reuse::without_learning(&self.stack());
+        if postal_changed {
+            // 郵便番号の表のファイルが変わっていたら読み直す（確認済みにした分を、失敗しても落とさない）
+            reuse.postal = None;
+        }
+        if self.rebuild_stack(rebuild, &reuse) {
+            let mut state = lock_mutex(&self.save);
+            state.stale = false;
+            state.dirty = false;
+            state.last_save = Instant::now();
+            true
+        } else {
+            false
+        }
     }
 
     /// `reuse` を使い回して Stack を組み立て直し、差し替える。成功したら古い Stack の先行計算を捨てる。
     /// 管理の要求（`admin.rs`）も使う。
     pub(crate) fn rebuild_stack(&self, rebuild: &StackBuilder, reuse: &Reuse) -> bool {
-        match rebuild(reuse) {
-            Ok(next) => {
+        #[cfg(test)]
+        let injected = {
+            self.rebuild_attempts.fetch_add(1, Ordering::SeqCst);
+            self.fail_next_rebuild.swap(false, Ordering::SeqCst)
+                | self.fail_all_rebuilds.load(Ordering::SeqCst)
+        };
+        #[cfg(not(test))]
+        let injected = false;
+        match if injected { None } else { Some(rebuild(reuse)) } {
+            Some(Ok(next)) => {
                 let old = self.stack();
                 self.note_stack_swap(&old, &next);
                 *self.stack.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
@@ -183,7 +312,7 @@ impl Inner {
                 self.log.record("reload", 0, self.lm_state_name(), None);
                 true
             }
-            Err(_) => {
+            Some(Err(_)) | None => {
                 self.log
                     .record("reload", 0, self.lm_state_name(), Some("reload_failed"));
                 false
@@ -200,31 +329,59 @@ impl Inner {
         lock_mutex(&self.cache).clear();
     }
 
+    /// 学習の保存を見回りのスレッドに頼み、待たずに戻る。書く前に止まっても、`Shutdown` と `Drop` が書く
+    /// （`dirty` は書き始めるまで立ったまま）
+    pub(crate) fn request_save(&self) {
+        lock_mutex(&self.janitor.0).save_requested = true;
+        self.janitor.1.notify_all();
+    }
+
     pub(crate) fn save_now(&self) {
+        let started = Instant::now();
+        // ファイルの書き込みは `save` を持たずにやる（Commit が dirty を立てるのを待たせない）。
+        // 書き込み同士は `save_io` で 1 つずつにする
+        let _io = lock_mutex(&self.save_io);
+        // `save_io` を取ってから Stack を取る（待っている間に読み直し（インポート）で入れ替わった
+        // 古い学習を握らない）。順は `save_io` → stack の読み取り。stack の書き込み（読み直し）は
+        // 差し替えの一瞬で、その間に別の錠を取らない。`save_io` を持つ側が stack を取るだけなのでデッドロックしない（#783）
         let stack = self.stack();
         let Some(store) = &stack.learning else {
             return;
         };
-        // ファイルの書き込みは `save` を持たずにやる（Commit が dirty を立てるのを待たせない）。
-        // 書き込み同士は `save_io` で 1 つずつにする
-        let _io = lock_mutex(&self.save_io);
         {
             let mut state = lock_mutex(&self.save);
-            if !state.dirty {
+            if !state.dirty || state.stale {
                 return;
             }
             // 書いている間に増えた学習は、次の保存に回る
             state.dirty = false;
         }
+        let writing = Instant::now();
         let result = store.save();
+        let write_us = micros_u64(writing);
         let mut state = lock_mutex(&self.save);
-        match result {
-            Ok(()) => state.last_save = Instant::now(),
+        let (error, note) = match result {
+            Ok(stats) => {
+                state.last_save = Instant::now();
+                let note = format!(
+                    "rows={} bytes={} pruned={} us={write_us}",
+                    stats.rows, stats.bytes, stats.pruned
+                );
+                (None, Some(note))
+            }
             Err(_) => {
                 state.dirty = true;
-                self.log
-                    .record("save", 0, self.lm_state_name(), Some("save_failed"));
+                (Some("save_failed"), None)
             }
-        }
+        };
+        drop(state);
+        // 所要は、前の書き込みの終わりを待った分を含む。`us=` は書き込みだけ
+        self.log.record_note(
+            "save",
+            micros_u64(started),
+            self.lm_state_name(),
+            error,
+            note.as_deref(),
+        );
     }
 }
