@@ -26,13 +26,15 @@ serde_json.workspace = true
 
 [features]
 # zenz（llama.cpp）を使う。cmake が必要（ADR 0002 §13.2）
-lm = ["ikari-stack/lm"]
-lm-metal = ["lm", "ikari-stack/lm-metal"]
-lm-vulkan = ["lm", "ikari-stack/lm-vulkan"]
+lm-zenz = ["ikari-stack/lm-zenz"]
+# ikari-reranker（Core ML）を同じプロセスで読む（macOS だけ。評価と CLI。ADR 0089 §8.7）
+lm-reranker = ["ikari-stack/lm-reranker"]
+lm-metal = ["lm-zenz", "ikari-stack/lm-metal"]
+lm-vulkan = ["lm-zenz", "ikari-stack/lm-vulkan"]
 # `replay` を macOS で使うのに要る。engine の dev-knobs（製品の macOS ビルドは檻役の口だけを使い、口がないと LM が ready にならない。
 # engine/src/lm_cage.rs の product_uses_cage）。workspace 全体で feature が統合されるため、既定ではオフ（製品の前提を崩さない）
 replay-dev = ["ikari-engine/dev-knobs"]
 
 [dev-dependencies]
-ikari-dict-builder.workspace = true
+ikari-dict-builder = { workspace = true, features = ["dev-knobs"] }
 tempfile.workspace = true

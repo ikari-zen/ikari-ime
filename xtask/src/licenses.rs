@@ -2,7 +2,7 @@
 //! 一覧は OS ごとに 1 つ: macOS は `THIRD_PARTY_LICENSES_RUST.md`、Windows は `THIRD_PARTY_LICENSES_RUST_WINDOWS.md`
 //! （インストーラの配置では `THIRD_PARTY_LICENSES_RUST.md` の名前で置く。release.yml）。
 //!
-//! - 配るもの（macOS）: ikari.app に入る Rust の成果物（`ikari-lm-host`（`ikari-lm` の `metal`。llama.cpp はここだけ。ADR 0072 §5）、`ikari-engine-ffi`、`ikari-shell-ffi`）。
+//! - 配るもの（macOS）: ikari.app に入る Rust の成果物（`ikari-lm-host`（`ikari-lm` の `reranker`。製品の子は llama.cpp なし。`--lm-zenz` で足す `metal` は数えない。ADR 0089 §0）、`ikari-engine-ffi`、`ikari-shell-ffi`（通常版の `online`）、通常版の取得の子 `ikari-data`）。
 //!   ビルドの引数は `macos/scripts/build.sh` と合わせる。xtask、評価、cli、dict-builder などは含めない
 //! - 配るもの（Windows）: インストーラの配置に入る成果物（エンジン、TIP、候補窓と設定画面の核、helper、取得の子 `ikari-data`、LM の子（Vulkan））。
 //!   ビルドの引数は `.github/workflows/release.yml` と合わせる。依存の絞り込みは `--target x86_64-pc-windows-msvc`
@@ -45,8 +45,13 @@ const PLATFORMS: [Platform; 2] = [
     Platform {
         output: OUTPUT_FILE,
         target: "",
-        shipped: &[("lm", "metal"), ("engine-ffi", ""), ("shell-ffi", "online")],
-        what: "ikari.app に入る Rust の成果物（`ikari-engine-ffi`、`ikari-shell-ffi`、LM の子 `ikari-lm-host`）",
+        shipped: &[
+            ("lm", "reranker"),
+            ("engine-ffi", ""),
+            ("shell-ffi", "online"),
+            ("fetch", ""),
+        ],
+        what: "ikari.app に入る Rust の成果物（`ikari-engine-ffi`、`ikari-shell-ffi`、取得の子 `ikari-data`（通常版）、LM の子 `ikari-lm-host`）",
     },
     Platform {
         output: OUTPUT_FILE_WINDOWS,
@@ -221,4 +226,92 @@ fn render(groups: &BTreeMap<String, Group>, what: &str) -> String {
     out.truncate(out.trim_end().len());
     out.push('\n');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// パッケージのフォルダの Cargo.toml の `[package] name`（最初の `name =`）
+    fn package_name(root: &Path, dir: &str) -> String {
+        let text = std::fs::read_to_string(root.join(dir).join("Cargo.toml")).unwrap();
+        text.lines()
+            .find_map(|l| {
+                l.strip_prefix("name = \"")?
+                    .strip_suffix('"')
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| panic!("{dir}/Cargo.toml に name がありません"))
+    }
+
+    /// `macos/scripts/build.sh` が `-p <パッケージ>` でビルドする物は、macOS の一覧（`PLATFORMS[0].shipped`）に入っていること（D-04 の再発止め）
+    #[test]
+    fn macos_build_packages_are_covered_by_license_list() {
+        let root = repo_root();
+        let script = std::fs::read_to_string(root.join("macos/scripts/build.sh")).unwrap();
+        let covered: Vec<String> = PLATFORMS[0]
+            .shipped
+            .iter()
+            .map(|(dir, _)| package_name(&root, dir))
+            .collect();
+        let mut built = Vec::new();
+        // cargo のビルドの行だけを見る（`-p` は security や xxd の引数にもある）。引数が次の行に続く形は、`-p ikari-` の語で拾う
+        for line in script.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            let mut words = line.split_whitespace();
+            while let Some(word) = words.next() {
+                if word == "-p"
+                    && let Some(name) = words.next()
+                    && name.starts_with("ikari-")
+                {
+                    built.push(name.to_string());
+                }
+            }
+        }
+        assert!(!built.is_empty(), "build.sh から -p が読めません");
+        for name in built {
+            assert!(
+                covered.contains(&name),
+                "build.sh が作る {name} が licenses.rs の macOS の shipped にありません"
+            );
+        }
+    }
+
+    /// `build.sh` の `local lm_features=…` の最初の値（既定の構成。`--lm-zenz` で足す分は含まない）と、
+    /// `shell_features=(--features …)` の値が、macOS の一覧の feature と合っていること（D-04 の再発止め。名前だけでは feature の違いを見逃す）
+    #[test]
+    fn macos_build_features_match_license_list() {
+        let root = repo_root();
+        let script = std::fs::read_to_string(root.join("macos/scripts/build.sh")).unwrap();
+        let listed = |dir: &str| -> String {
+            PLATFORMS[0]
+                .shipped
+                .iter()
+                .find(|(d, _)| *d == dir)
+                .unwrap_or_else(|| panic!("{dir} が shipped にありません"))
+                .1
+                .to_string()
+        };
+        let lm = script
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("local lm_features="))
+            .expect("build.sh に local lm_features= がありません");
+        assert_eq!(
+            listed("lm"),
+            lm,
+            "LM の子の feature が build.sh の既定と違います"
+        );
+        let shell = script
+            .lines()
+            .find_map(|l| {
+                l.trim()
+                    .strip_prefix("[[ \"$EDITION\" == offline ]] || shell_features=(--features ")
+            })
+            .and_then(|v| v.strip_suffix(')'))
+            .expect("build.sh に shell_features=(--features …) がありません");
+        assert_eq!(
+            listed("shell-ffi"),
+            shell,
+            "shell-ffi の feature が build.sh と違います"
+        );
+    }
 }

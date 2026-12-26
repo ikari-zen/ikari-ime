@@ -154,7 +154,7 @@ mod tests {
     fn real_lib_sh_has_what_xtask_needs() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let c = LibConsts::load(&root).unwrap();
-        assert_eq!(c.get("SUDACHI_DIR_NAME").unwrap(), "sudachi-20260723");
+        assert_eq!(c.get("SUDACHI_DIR_NAME").unwrap(), "sudachi-20261015");
         assert_eq!(c.array("DICT_FILES").unwrap().len(), 3);
         assert!(c.get("ZENZ_MODEL_FILE").unwrap().ends_with(".gguf"));
     }

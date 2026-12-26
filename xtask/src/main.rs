@@ -18,6 +18,7 @@ mod data;
 mod dict;
 mod eval;
 mod licenses;
+mod model;
 mod perf;
 mod scan;
 mod webwords;
@@ -53,6 +54,8 @@ enum Command {
     ScanProduct(scan::Args),
     /// Wikipedia 日本語版のダンプから外来語の一覧を作る（メンテナー用。ADR 0055 §5.1。issue #113）
     Webwords(webwords::Args),
+    /// ikari-reranker のアーカイブを作る（pack）、束へ写す（stage）（ADR 0089 §5。中身はレーン C）
+    Model(model::Args),
 }
 
 /// xtask の誤り。メッセージは利用者に出す。
@@ -79,6 +82,7 @@ fn main() -> ExitCode {
         Command::Licenses(args) => licenses::run(args),
         Command::ScanProduct(args) => scan::run(args),
         Command::Webwords(args) => webwords::run(args),
+        Command::Model(args) => model::run(args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -117,7 +121,8 @@ mod tests {
                 "cov",
                 "licenses",
                 "scan-product",
-                "webwords"
+                "webwords",
+                "model"
             ]
         );
     }

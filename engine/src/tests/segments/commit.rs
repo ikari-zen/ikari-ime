@@ -160,3 +160,42 @@ fn bad_commits_are_rejected_and_keep_the_conversion() {
     let ack = send(&e, commit_body(id, 0, vec![choice(1), choice(0)]));
     assert!(matches!(ack, envelope::Body::Ack(_)), "{ack:?}");
 }
+
+/// 確定のあとの先行計算の left に補うのは、確定した文字列そのもの（選び直しても重ならない）
+#[test]
+fn the_fill_after_a_segment_commit_is_the_committed_surface() {
+    for choices in [
+        vec![choice(0), choice(0)],
+        vec![choice(1), choice(4)],
+        vec![literal("ヒン"), choice(4)],
+    ] {
+        let (e, seam, _mock) = seg_engine();
+        seam.split(READING, &[2]);
+        begin(&e, 1, false);
+        let left = || {
+            Some(pb::SurroundingText {
+                left: "前の文".into(),
+                right: String::new(),
+                available: true,
+            })
+        };
+        let request = |reading: &str| {
+            envelope::Body::Prefetch(pb::Prefetch {
+                session_id: 1,
+                reading: reading.into(),
+                context: left(),
+                context_rev: 1,
+            })
+        };
+        send(&e, request(READING));
+        let r = convert(&e, 1, READING, 1);
+        send(&e, commit_body(r.conversion_id, 0, choices));
+        let committed = history(&e).pop().expect("a commit").1;
+        // アプリはまだ確定を反映していない
+        send(&e, request("し"));
+        let entry = lock_mutex(&e.inner.cache).latest(sk(1), "し").unwrap();
+        let used = entry.ctx.as_ref().unwrap();
+        assert_eq!(used.left, format!("前の文{committed}"));
+        assert_eq!(used.filled, committed.chars().count());
+    }
+}

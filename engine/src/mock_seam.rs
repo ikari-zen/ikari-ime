@@ -18,12 +18,16 @@ use ikari_core::{
     SegmentCommit, SegmentError, SegmentLayout, SegmentSpan, SegmentedOrigin,
 };
 
+use ikari_stack::{LmDevice, lm_trace};
+
 use crate::segments::{Chunk, SegConv, SegmentSeam};
 
 /// 複数の文節の候補の総数
 pub(crate) const MOCK_LIST_LEN: usize = 12;
 /// コアの 1 塊の件数
 pub(crate) const MOCK_CHUNK: usize = 9;
+/// 見立ての LM の待ちで、取り消しの印を見る間隔
+const MOCK_DELAY_STEP: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// モックが受けた呼び出し 1 件
 #[derive(Clone, Debug)]
@@ -52,6 +56,8 @@ pub(crate) struct MockSeam {
     /// 塊を初めて作るときにかかる時間（LM の待ちの代わり）
     delay: Mutex<Duration>,
     calls: Mutex<Vec<Call>>,
+    /// 読み全体の変換を `&mut` で借りたときに 1 回だけ呼ぶもの（変換のロックの中。競合の再現用）
+    on_whole_mut: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// 再変換で受けた (表記, 左文脈, 確定履歴)
     reconverted: Mutex<Vec<(String, String, Vec<Commit>)>>,
 }
@@ -64,6 +70,7 @@ impl MockSeam {
             splits: Mutex::new(HashMap::new()),
             delay: Mutex::new(Duration::ZERO),
             calls: Mutex::new(Vec::new()),
+            on_whole_mut: Mutex::new(None),
             reconverted: Mutex::new(Vec::new()),
         })
     }
@@ -78,6 +85,11 @@ impl MockSeam {
 
     pub fn set_delay(&self, delay: Duration) {
         *self.delay.lock().unwrap() = delay;
+    }
+
+    /// 次に読み全体の変換を `&mut` で借りたときに、1 回だけ `f` を呼ぶ
+    pub fn on_next_whole_mut(&self, f: impl FnOnce() + Send + 'static) {
+        *self.on_whole_mut.lock().unwrap() = Some(Box::new(f));
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -235,6 +247,10 @@ impl SegConv for MockSeg {
     }
 
     fn whole_mut(&mut self) -> &mut Conversion {
+        let hook = self.seam.on_whole_mut.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
         &mut self.whole
     }
 
@@ -265,9 +281,20 @@ impl SegConv for MockSeg {
             }));
         }
         if self.lists[seg].is_none() {
+            // LM を待つ呼び出し（締め切りが先）だけ、LM の待ちに見立てて遅らせる。LM の取り消しの印
+            // （`lm_cancel::scope`）が立てば、そこで待ちをやめる（本物の LM の待ちと同じ）
             let delay = *self.seam.delay.lock().unwrap();
-            if !delay.is_zero() {
-                std::thread::sleep(delay);
+            let waits = deadline.is_some_and(|d| d > Instant::now());
+            if waits {
+                // 本物と同じく、採点は呼んだスレッドの記録に残る（文節の `lm_applied` の元）
+                lm_trace::record_call(LmDevice::Cpu);
+            }
+            if waits && !delay.is_zero() {
+                let cancel = ikari_stack::lm_cancel::current();
+                let until = Instant::now() + delay;
+                while Instant::now() < until && !cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                    std::thread::sleep(MOCK_DELAY_STEP);
+                }
             }
             let template = self.whole.generated()[0].clone();
             let reading = self.layout.spans[seg].reading.clone();
@@ -287,6 +314,10 @@ impl SegConv for MockSeg {
             candidates: list[start..end].to_vec(),
             has_next: end < list.len(),
         }))
+    }
+
+    fn discard_list(&mut self, seg: usize) {
+        self.lists[seg] = None;
     }
 
     fn origin(&self) -> SegmentedOrigin {

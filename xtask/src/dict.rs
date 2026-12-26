@@ -61,6 +61,10 @@ pub struct Args {
     /// 外来語の固有名詞の出発点からの差（掃引用。`<区分>=<値>`。区分は proper.person / proper.place / proper.general。複数指定できる）
     #[arg(long, value_name = "CLASS=VALUE", allow_hyphen_values = true)]
     webwords_proper_offset: Vec<String>,
+    /// 総額を指定して penalty を書き戻す上書き表（TSV。開発用。ADR 0087）。指定したときだけ dict-builder を
+    /// `--features dev-knobs` でビルドする。表の先頭に `#! base_system_dict_id=0x…` の行が要る
+    #[arg(long, value_name = "TSV")]
+    total_overrides: Option<PathBuf>,
 }
 
 impl Args {
@@ -195,6 +199,68 @@ struct Builder<'a> {
     use_abr: bool,
     /// 組み込む外来語の一覧（なければ、または `--no-webwords` なら None。今と同じ辞書を作る）
     webwords_list: Option<PathBuf>,
+    /// 総額の上書き表（指定があるときだけ）。BUILD_INFO に書き、最新かの判定に含める（ADR 0087 §3.5）
+    total_overrides: Option<TotalOverrides>,
+}
+
+/// 上書き表のうち、BUILD_INFO に書くもの（中身の検査は dict-builder が行う）
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TotalOverrides {
+    path: PathBuf,
+    sha256: String,
+    rows: usize,
+    base: String,
+}
+
+const TOTAL_OVERRIDES_BASE_KEY: &str = "#! base_system_dict_id=";
+const TOTAL_OVERRIDES_FEATURE: &str = "dev-knobs";
+
+impl TotalOverrides {
+    fn load(path: &Path) -> Result<Self, Failure> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Failure::new(format!("--total-overrides {}: {e}", path.display())))?;
+        let sha256 =
+            sha256_file(path).map_err(|e| Failure::new(format!("{}: {e}", path.display())))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            sha256,
+            ..Self::summarize(&text)
+        })
+    }
+
+    /// 行数（ヘッダを除くデータ行）とベースの印を読む。形の検査はしない
+    fn summarize(text: &str) -> Self {
+        let base = text
+            .lines()
+            .find_map(|l| l.strip_prefix(TOTAL_OVERRIDES_BASE_KEY))
+            .map_or_else(String::new, |v| v.trim().to_owned());
+        let rows = text
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .count()
+            .saturating_sub(1);
+        Self {
+            path: PathBuf::new(),
+            sha256: String::new(),
+            rows,
+            base,
+        }
+    }
+
+    fn info_lines(&self) -> Vec<String> {
+        vec![
+            format!(
+                "total-overrides.file={}",
+                self.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            ),
+            format!("total-overrides.sha256={}", self.sha256),
+            format!("total-overrides.rows={}", self.rows),
+            format!("total-overrides.base={}", self.base),
+        ]
+    }
 }
 
 /// 失敗したら途中の dict.new を消す。
@@ -271,6 +337,11 @@ impl<'a> Builder<'a> {
             ));
             None
         };
+        let total_overrides = args
+            .total_overrides
+            .as_deref()
+            .map(TotalOverrides::load)
+            .transpose()?;
         for input in &inputs {
             if !input.is_file() {
                 return Err(Failure::new(format!(
@@ -296,6 +367,7 @@ impl<'a> Builder<'a> {
             abr_csv,
             use_abr,
             webwords_list,
+            total_overrides,
         })
     }
 
@@ -354,6 +426,9 @@ impl<'a> Builder<'a> {
         if self.webwords_list.is_some() {
             lines.extend(webwords_info_lines(&self.args));
         }
+        if let Some(total) = &self.total_overrides {
+            lines.extend(total.info_lines());
+        }
         let policy_sha = sha256_file(&self.policy)
             .map_err(|e| Failure::new(format!("{}: {e}", self.policy.display())))?;
         lines.push(format!(
@@ -379,7 +454,13 @@ impl<'a> Builder<'a> {
     }
 
     fn build_builder(&self) -> Result<(), Failure> {
-        exec(cargo(self.root).args(["build", "--release", "--locked", "-p", BUILDER_PACKAGE]))?;
+        let mut build = cargo(self.root);
+        build.args(["build", "--release", "--locked", "-p", BUILDER_PACKAGE]);
+        // 開発用の口は、上書き表を指定したときだけ入れる（指定がなければ今と同じ feature なしのビルド。ADR 0087 §3.1）
+        if self.total_overrides.is_some() {
+            build.args(["--features", TOTAL_OVERRIDES_FEATURE]);
+        }
+        exec(&mut build)?;
         if self.builder.is_file() {
             Ok(())
         } else {
@@ -593,6 +674,9 @@ impl<'a> Builder<'a> {
             .arg(&new)
             .arg("--policy-report")
             .arg(self.build.join("dict-policy-report.md"));
+        if let Some(total) = &self.total_overrides {
+            command.arg("--total-overrides").arg(&total.path);
+        }
         exec(&mut command)?;
 
         log("vectors.bin を作る");
@@ -711,6 +795,41 @@ mod tests {
         let mut argv = vec!["--data", data_arg.as_str()];
         argv.extend_from_slice(extra);
         Builder::new(&root, &consts, parse(&argv))?.input_info()
+    }
+
+    const OVERRIDES_TSV: &str = "#! base_system_dict_id=0x00000000000000ab\n# note\nreading\tsurface\tleft_id\tright_id\tpos_id\ttarget_total\nあ\tア\t1\t1\t0\t100\nい\tイ\t1\t1\t0\t-5\n";
+
+    #[test]
+    fn without_total_overrides_build_info_has_no_such_lines() {
+        let data = fake_data(false);
+        let info = input_info(data.path(), &[]).unwrap();
+        assert!(!info.contains("total-overrides"), "{info}");
+    }
+
+    #[test]
+    fn total_overrides_are_recorded_by_basename_sha_rows_and_base() {
+        let data = fake_data(false);
+        let table = data.path().join("learned.tsv");
+        std::fs::write(&table, OVERRIDES_TSV).unwrap();
+        let arg = table.to_string_lossy().into_owned();
+        let info = input_info(data.path(), &["--total-overrides", &arg]).unwrap();
+        let sha = sha256_file(&table).unwrap();
+        assert!(info.contains("total-overrides.file=learned.tsv"), "{info}");
+        assert!(!info.contains(&data.path().to_string_lossy().into_owned()));
+        assert!(info.contains(&format!("total-overrides.sha256={sha}")));
+        assert!(info.contains("total-overrides.rows=2"), "{info}");
+        assert!(info.contains("total-overrides.base=0x00000000000000ab"));
+        // 表を替えると、最新かの判定に使う入力の部分が変わる（作り直す）
+        std::fs::write(&table, OVERRIDES_TSV.replace("100", "101")).unwrap();
+        let changed = input_info(data.path(), &["--total-overrides", &arg]).unwrap();
+        assert_ne!(info, changed);
+    }
+
+    #[test]
+    fn missing_total_overrides_file_is_an_error() {
+        let data = fake_data(false);
+        let missing = data.path().join("none.tsv").to_string_lossy().into_owned();
+        assert!(input_info(data.path(), &["--total-overrides", &missing]).is_err());
     }
 
     #[test]

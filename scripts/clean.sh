@@ -28,6 +28,8 @@ readonly DEFAULT_STALE_DAYS=14
 readonly ARTIFACT_IGNORED_ROOTS=(eval scratch)
 # 対象の中でも消さないパス（前方一致）
 readonly ARTIFACT_PROTECTED=(data macos/Frameworks)
+# 共有のビルドの置き場（reranker-spm/build.rs。鍵ごとのディレクトリ + .lock + 中の .last-used）。リポジトリの外
+readonly SHARED_BUILD_ROOT="${HOME}/Library/Caches/ikari-ime-build"
 
 REPO_DIR="$IKARI_ROOT"
 APPLY=0
@@ -257,9 +259,12 @@ remove_path() { # 対象 理由。REPO_DIR の下だけ消す
   local path="$1" reason="$2"
   case "$path" in
     "$REPO_DIR"/target|"$REPO_DIR"/target/*|"$REPO_DIR"/eval/*|"$REPO_DIR"/scratch/*) ;;
+    "$SHARED_BUILD_ROOT"/spm-*/build/*) ;;
     *) die "対象外のパスは消せません: $path" ;;
   esac
-  emit delete "${path#"$REPO_DIR"/}" "${reason}（$(human_size "$path")）"
+  local shown="${path#"$REPO_DIR"/}"
+  [[ "$path" != "$SHARED_BUILD_ROOT"/* ]] || shown="~/Library/Caches/ikari-ime-build/${path#"$SHARED_BUILD_ROOT"/}"
+  emit delete "$shown" "${reason}（$(human_size "$path")）"
   if [[ "$APPLY" -eq 1 ]]; then
     if rm -rf "$path"; then DELETED=$((DELETED + 1)); else FAILED=$((FAILED + 1)); warn "$path を消せなかった"; fi
   fi
@@ -289,6 +294,21 @@ do_artifacts() {
     fi
     emit keep "target/" "全体は消さない（$(human_size "$t")。--deep で消す）"
   fi
+  # 共有の SentencePiece のビルド（鍵が変わって使われなくなった置き場。最後に使われてから STALE_DAYS 日たったもの）
+  local key
+  for key in "$SHARED_BUILD_ROOT"/spm-*/build/*/; do
+    [[ -d "$key" ]] || continue
+    key="${key%/}"
+    # .last-used が無ければ置き場の更新時刻で見る
+    local stamp="$key/.last-used"
+    [[ -e "$stamp" ]] || stamp="$key"
+    if [[ -n "$(find "$stamp" -maxdepth 0 -mtime "+$STALE_DAYS" 2>/dev/null)" ]]; then
+      remove_path "$key" "共有の SentencePiece のビルドで ${STALE_DAYS} 日使われていない"
+      [[ "$APPLY" -eq 0 ]] || rm -f "$key.lock"
+    else
+      emit keep "~/Library/Caches/ikari-ime-build/${key#"$SHARED_BUILD_ROOT"/}" "共有の SentencePiece のビルド（最近使われた）"
+    fi
+  done
   # 無視ファイル（eval/ と scratch/ の下だけ）
   while IFS= read -r -d '' rel; do
     [[ -n "$rel" ]] || continue

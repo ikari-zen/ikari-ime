@@ -5,5 +5,5 @@ pub use ikari_resource::{
     DEFAULT_LIMITS, LmLimits, ModelProfile, PromptFormat, ZENZ_V3_2_SMALL_PROFILE, profile_by_id,
 };
 
-/// zenz-v3.2 small の profile（`ZenzConfig` の既定の元）
+/// zenz-v3.2 small の profile（`LmRankerConfig` の既定の元）
 pub const ZENZ_V3_2_SMALL: ModelProfile = ZENZ_V3_2_SMALL_PROFILE;

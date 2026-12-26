@@ -1,0 +1,768 @@
+//! `Reranker`（読み込みと 1 回の採点。ADR 0089 §8.2）。
+//!
+//! 読み込み（[`Reranker::load`]）:
+//! 1. 入出力の記述、モデルの記述、`tokenizer.model` を読み、`compiled/ikari-reranker-int8.mlmodelc` を探す。
+//! 2. 形式、`inputs_spec`（[`spec::KNOWN`]。版は呼ぶ側の `inputs_version` と同じ）、`stages`、`functions`、`k`、
+//!    `window`、`score_order`、`special`、tokenizer の sha256、`io` の形（式 [`feeds::input_descs`]）、モデルの記述の
+//!    sha256、weight.bin の大きさを照らす。1 つでも違えば [`LoadError`]。
+//! 3. 長さだけで決まる表（[`feeds::Tables`]）を作る。
+//! 4. 最初の段（M）をその場で読んで温める。残り（L。`load_xl` なら XL も）は別のスレッドで順に読んで温め、できた段から
+//!    チャネルで渡す。全部済んだら（または失敗したら）[`BackgroundDone`] を 1 回呼ぶ。
+//!
+//! 1 回の採点（[`Reranker::score`]）: 裏で読めた段を待たずに取り込み → トークン化 → `build`（段は入出力の記述の順）→
+//! `MLMultiArray` に直接書く → predict 1 回 → `scores` の FP16 の先頭 n 個を f32 に。入力が要る段がまだ無ければ
+//! [`ScoreError::NotReady`]。入力は全部の段で作るので、読んだ段の点は段の分け方で変わらない。
+
+use std::marker::PhantomData;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use objc2::rc::autoreleasepool;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::api::{
+    BackgroundDone, CallReport, LoadError, LoadOptions, LoadReport, NotReady, ScoreError, Scored,
+    StageState, Units,
+};
+use crate::build::{BuildError, Built, EncodeError, Encoder, build};
+use crate::coreml::{self, Function, PrepareError};
+use crate::feeds::{self, DType, Form, InputDesc, ModelDims, Tables};
+use crate::spec::{self, Stage};
+
+impl Encoder for ikari_reranker_spm::Processor {
+    fn encode(&self, text: &str) -> Result<Vec<u32>, EncodeError> {
+        ikari_reranker_spm::Processor::encode(self, text).map_err(|e| EncodeError(e.0.to_owned()))
+    }
+}
+
+/// 温めの入力。どの段にも入る短いもの。全部の段に同じ `Built` を流す
+const WARM_UP_LEFT: &str = "";
+const WARM_UP_READING: &str = "かな";
+const WARM_UP_CANDS: &[&str] = &["かな", "仮名"];
+
+/// 裏の読み込みのスレッドの名前
+const LOAD_THREAD_NAME: &str = "ikari-reranker-load";
+
+fn sha256_hex(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// 1 つの段（関数）
+struct Loaded {
+    stage: Stage,
+    inputs: Vec<InputDesc>,
+    func: Function,
+}
+
+/// 読み込みのスレッドから採点の側へ、読んだ段を 1 回だけ渡すための包み
+struct Handoff {
+    func: Loaded,
+}
+
+// SAFETY: Apple の `MLModel` の文書の条件は「1 度に 1 つのスレッドか dispatch queue で使う」で、作ったスレッドに
+// 限らない（`loadContentsOfURL:...completionHandler:` も任意のキューでモデルを渡す）。読み込みのスレッドは
+// 読み込みと温めを終えてから所有権ごと送り、そのあと一切触らない。`Function` は `Sync` でないままで、受け取った
+// `Reranker` は `!Send` なので、以後は受け取ったスレッドだけが使う。チャネルの送受信が前後の順序を保証する
+unsafe impl Send for Handoff {}
+
+/// 裏で読んでいる段の受け口。どの呼び出しも待たない（`wait` を除く）。Core ML なしで試験できるように型を分ける。
+struct Pending<T> {
+    rx: Option<Receiver<(&'static str, Result<T, String>)>>,
+    /// まだ届いていない段（読む順）
+    waiting: Vec<&'static str>,
+    failed: Vec<(&'static str, String)>,
+}
+
+impl<T> Pending<T> {
+    fn none() -> Self {
+        Self {
+            rx: None,
+            waiting: Vec::new(),
+            failed: Vec::new(),
+        }
+    }
+
+    fn new(rx: Receiver<(&'static str, Result<T, String>)>, waiting: Vec<&'static str>) -> Self {
+        Self {
+            rx: Some(rx),
+            waiting,
+            failed: Vec::new(),
+        }
+    }
+
+    /// 届いた分を `done` に渡す。`block` なら全部の段が届くまで待つ。
+    fn receive(&mut self, block: bool, mut done: impl FnMut(T)) {
+        while let Some(rx) = &self.rx {
+            if self.waiting.is_empty() {
+                self.rx = None;
+                break;
+            }
+            let msg = if block {
+                rx.recv().map_err(|_| TryRecvError::Disconnected)
+            } else {
+                rx.try_recv()
+            };
+            match msg {
+                Ok((name, r)) => {
+                    self.waiting.retain(|w| *w != name);
+                    match r {
+                        Ok(t) => done(t),
+                        Err(m) => self.failed.push((name, m)),
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                // 読み込みのスレッドが panic などで止まった
+                Err(TryRecvError::Disconnected) => {
+                    for name in self.waiting.drain(..) {
+                        self.failed.push((name, "load thread stopped".to_string()));
+                    }
+                    self.rx = None;
+                }
+            }
+        }
+    }
+
+    /// まだ使えない段の理由。
+    fn not_ready(&self, name: &str) -> NotReady {
+        if self.waiting.contains(&name) {
+            NotReady::Loading
+        } else if let Some((_, m)) = self.failed.iter().find(|(n, _)| *n == name) {
+            NotReady::Failed(m.clone())
+        } else {
+            NotReady::NotRequested
+        }
+    }
+}
+
+/// 1 つの段を読む（温めは別）。
+fn load_stage(
+    compiled: &Path,
+    stage: Stage,
+    inputs: Vec<InputDesc>,
+    units: Units,
+) -> Result<(Loaded, Duration), LoadError> {
+    let t = Instant::now();
+    let func = coreml::load(compiled, stage.name, units).map_err(|message| LoadError::CoreMl {
+        function: stage.name.to_string(),
+        message,
+    })?;
+    let d = t.elapsed();
+    Ok((
+        Loaded {
+            stage,
+            inputs,
+            func,
+        },
+        d,
+    ))
+}
+
+/// 決まった短い入力を 1 回流す。点が有限でなければ誤り。
+fn warm_up_stage(f: &Loaded, tables: &Tables, b: &Built) -> Result<Duration, LoadError> {
+    let wu = |message: String| LoadError::WarmUp {
+        function: f.stage.name.to_string(),
+        message,
+    };
+    let t = Instant::now();
+    let (s, _) =
+        autoreleasepool(|_| run(f, tables, b, b.cands.len())).map_err(|e| wu(e.to_string()))?;
+    if !all_finite(&s) {
+        return Err(wu("non-finite score".into()));
+    }
+    Ok(t.elapsed())
+}
+
+/// 読み込んだモデル。`MLModel` は 1 度に 1 つのスレッドで使うので、受け取ったスレッドだけで使う（`!Send`）
+pub struct Reranker {
+    spm: ikari_reranker_spm::Processor,
+    stages: &'static [Stage],
+    tables: Arc<Tables>,
+    funcs: Vec<Loaded>,
+    pending: Pending<Handoff>,
+    _not_send: PhantomData<*const ()>,
+}
+
+#[derive(Deserialize, PartialEq, Eq, Debug)]
+struct StageJson {
+    name: String,
+    #[serde(rename = "P")]
+    p: usize,
+    #[serde(rename = "C")]
+    c: usize,
+}
+
+/// 照らし終えた入出力の記述とモデルの記述の中身
+#[derive(Debug)]
+pub(crate) struct Checked {
+    pub inputs_spec: &'static str,
+    pub stages: &'static [Stage],
+    pub dims: ModelDims,
+    /// 段の順の `io[段]`
+    pub io: Vec<Value>,
+    /// 入出力の記述の `packages.int8.weight_bin` の大きさ（バイト）
+    pub weight_bin_bytes: u64,
+}
+
+fn spec_err(m: impl Into<String>) -> LoadError {
+    LoadError::Spec(m.into())
+}
+
+fn field<'a>(v: &'a Value, key: &str, file: &str) -> Result<&'a Value, LoadError> {
+    v.get(key)
+        .ok_or_else(|| LoadError::Manifest(format!("{file}: no {key}")))
+}
+
+fn str_field<'a>(v: &'a Value, key: &str, file: &str) -> Result<&'a str, LoadError> {
+    field(v, key, file)?
+        .as_str()
+        .ok_or_else(|| LoadError::Manifest(format!("{file}: {key} is not a string")))
+}
+
+/// `stages` の欄が、`want` と名前、P、C、順まで同じか
+fn stages_equal(v: &Value, want: &[Stage]) -> bool {
+    match Vec::<StageJson>::deserialize(v) {
+        Ok(got) => {
+            got.len() == want.len()
+                && got
+                    .iter()
+                    .zip(want)
+                    .all(|(g, w)| g.name == w.name && g.p == w.p && g.c == w.c)
+        }
+        Err(_) => false,
+    }
+}
+
+/// 入出力の記述、モデルの記述、tokenizer.model の sha256 を照らす（読み込みの 2）。`io` は段ごとに返す
+/// （形の照合は [`check_io`]）
+pub(crate) fn check_manifest(
+    manifest: &[u8],
+    model_json: &[u8],
+    tokenizer_sha256: &str,
+    inputs_version: u32,
+) -> Result<Checked, LoadError> {
+    let (mf, mo) = (spec::MANIFEST_FILE, spec::MODEL_FILE);
+    let man: Value = serde_json::from_slice(manifest)
+        .map_err(|e| LoadError::Manifest(format!("{mf}: not json: {e}")))?;
+    let model: Value = serde_json::from_slice(model_json)
+        .map_err(|e| LoadError::Manifest(format!("{mo}: not json: {e}")))?;
+
+    // 入出力の記述
+    if str_field(&man, "format", mf)? != spec::MANIFEST_FORMAT {
+        return Err(LoadError::Manifest(format!("{mf}: unknown format")));
+    }
+    let raw_spec = str_field(&man, "inputs_spec", mf)?;
+    let (inputs_spec, stages) = spec::KNOWN
+        .iter()
+        .find(|(s, _)| *s == raw_spec)
+        .copied()
+        .ok_or_else(|| spec_err(format!("{mf}: unknown inputs_spec")))?;
+    if spec::inputs_version(inputs_spec) != Some(inputs_version) {
+        return Err(spec_err(format!(
+            "{mf}: inputs_spec version differs from {inputs_version}"
+        )));
+    }
+    // 学習の規則（無ければ変換の規則と同じ）。違う規則で学習した重みは読まない
+    if let Some(v) = man.get("model_inputs_spec")
+        && v.as_str() != Some(inputs_spec)
+    {
+        return Err(spec_err(format!("{mf}: model_inputs_spec differs")));
+    }
+    let names: Vec<&str> = stages.iter().map(|s| s.name).collect();
+    if !stages_equal(field(&man, "stages", mf)?, stages) {
+        return Err(spec_err(format!("{mf}: stages differ")));
+    }
+    let functions: Option<Vec<&str>> = field(&man, "functions", mf)?
+        .as_array()
+        .and_then(|a| a.iter().map(|x| x.as_str()).collect());
+    if functions.as_deref() != Some(&names[..]) {
+        return Err(spec_err(format!("{mf}: functions differ from stages")));
+    }
+    let common = [
+        ("k", json!(spec::K)),
+        ("window", json!(spec::WINDOW)),
+        ("score_order", json!(spec::SCORE_ORDER)),
+    ];
+    for (key, want) in &common {
+        if field(&man, key, mf)? != want {
+            return Err(spec_err(format!("{mf}: {key} is not {want}")));
+        }
+    }
+    if str_field(&man, "model_json_sha256", mf)? != sha256_hex(model_json) {
+        return Err(LoadError::Manifest(format!(
+            "{mf}: model_json_sha256 differs from {mo}"
+        )));
+    }
+    let pk = spec::PACKAGE_KEY;
+    let Some(package) = field(&man, "packages", mf)?
+        .get(pk)
+        .filter(|p| p.is_object())
+    else {
+        return Err(LoadError::Manifest(format!("{mf}: no packages.{pk}")));
+    };
+    // weight.bin は 1 つにまとまっている前提。大きさを compiled/ の側と照らす（load）
+    let weight_bin_bytes = match package.get("weight_bin").and_then(Value::as_object) {
+        Some(w) if w.len() == 1 => w.values().next().and_then(Value::as_u64),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        LoadError::Manifest(format!("{mf}: packages.{pk}.weight_bin is not one size"))
+    })?;
+
+    // モデルの記述
+    if str_field(&model, "format", mo)? != spec::MODEL_FORMAT {
+        return Err(LoadError::Manifest(format!("{mo}: unknown format")));
+    }
+    if str_field(&model, "inputs_spec", mo)? != inputs_spec {
+        return Err(spec_err(format!("{mo}: inputs_spec differs from {mf}")));
+    }
+    if !stages_equal(field(&model, "stages", mo)?, stages) {
+        return Err(spec_err(format!("{mo}: stages differ")));
+    }
+    for (key, want) in &common {
+        if field(&model, key, mo)? != want {
+            return Err(spec_err(format!("{mo}: {key} is not {want}")));
+        }
+    }
+    let special = json!({"unk": spec::UNK, "bos": spec::BOS, "eos": spec::EOS, "pad": spec::PAD, "sep": spec::SEP});
+    if field(&model, "special", mo)? != &special {
+        return Err(spec_err(format!("{mo}: special differs")));
+    }
+    let tok = field(&model, "tokenizer", mo)?;
+    if tok.get("file").and_then(Value::as_str) != Some(spec::TOKENIZER_FILE)
+        || tok.get("sha256").and_then(Value::as_str) != Some(spec::TOKENIZER_SHA256)
+    {
+        return Err(LoadError::Tokenizer(format!("{mo}: tokenizer differs")));
+    }
+    if tokenizer_sha256 != spec::TOKENIZER_SHA256 {
+        return Err(LoadError::Tokenizer("tokenizer sha256 differs".to_owned()));
+    }
+    let wsha = field(&model, "weights", mo)?
+        .get("sha256")
+        .and_then(Value::as_str);
+    if wsha.is_none() || wsha != man.get("weights_sha256").and_then(Value::as_str) {
+        return Err(LoadError::Manifest(format!(
+            "{mf}: weights_sha256 differs from {mo}"
+        )));
+    }
+    let cfg = field(&model, "config", mo)?;
+    let int = |k: &str| -> Result<usize, LoadError> {
+        cfg.get(k)
+            .and_then(Value::as_u64)
+            .map(|x| x as usize)
+            .ok_or_else(|| LoadError::Manifest(format!("{mo}: no config.{k}")))
+    };
+    let float = |k: &str| -> Result<f64, LoadError> {
+        cfg.get(k)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| LoadError::Manifest(format!("{mo}: no config.{k}")))
+    };
+    let dims = ModelDims {
+        hidden_size: int("hidden_size")?,
+        num_attention_heads: int("num_attention_heads")?,
+        global_rope_theta: float("global_rope_theta")?,
+        local_rope_theta: float("local_rope_theta")?,
+    };
+    if int("vocab_size")? != spec::VOCAB_SIZE {
+        return Err(spec_err("config.vocab_size differs"));
+    }
+    if int("local_attention")? / 2 != spec::WINDOW {
+        return Err(spec_err("half of config.local_attention is not the window"));
+    }
+    if dims.num_attention_heads == 0
+        || !dims.hidden_size.is_multiple_of(dims.num_attention_heads)
+        || !(dims.hidden_size / dims.num_attention_heads).is_multiple_of(2)
+    {
+        return Err(spec_err("bad head dimension"));
+    }
+
+    let io = field(&man, "io", mf)?;
+    let io = stages
+        .iter()
+        .map(|s| {
+            io.get(s.name)
+                .cloned()
+                .ok_or_else(|| spec_err(format!("{mf}: no io.{}", s.name)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Checked {
+        inputs_spec,
+        stages,
+        dims,
+        io,
+        weight_bin_bytes,
+    })
+}
+
+fn form_str(f: Form) -> &'static str {
+    match f {
+        Form::B => "b",
+        Form::C => "c",
+    }
+}
+
+fn dtype_str(d: DType) -> &'static str {
+    match d {
+        DType::I32 => "int32",
+        DType::F16 => "float16",
+    }
+}
+
+/// 入出力の記述の `io[段]` が、式から出る形（`descs`）、形（`form`）、出力 `scores`（[K] の FP16）と同じか。
+pub(crate) fn check_io(
+    io: &Value,
+    stage: &Stage,
+    form: Form,
+    descs: &[InputDesc],
+) -> Result<(), LoadError> {
+    let name = stage.name;
+    if io.get("form").and_then(Value::as_str) != Some(form_str(form)) {
+        return Err(spec_err(format!(
+            "io.{name}.form が {} でない",
+            form_str(form)
+        )));
+    }
+    let got = io
+        .get("inputs")
+        .and_then(Value::as_object)
+        .ok_or_else(|| spec_err(format!("io.{name}.inputs が無い")))?;
+    if got.len() != descs.len() {
+        return Err(spec_err(format!(
+            "io.{name}.inputs の数が {} でない（{}）",
+            descs.len(),
+            got.len()
+        )));
+    }
+    for d in descs {
+        let want = json!([d.shape, dtype_str(d.dtype)]);
+        if got.get(d.name) != Some(&want) {
+            return Err(spec_err(format!(
+                "io.{name}.inputs.{} が {want} でない",
+                d.name
+            )));
+        }
+    }
+    let want_out = json!({coreml::OUTPUT: [[spec::K], "float16"]});
+    if io.get("outputs") != Some(&want_out) {
+        return Err(spec_err(format!("io.{name}.outputs が {want_out} でない")));
+    }
+    Ok(())
+}
+
+/// `compiled/…mlmodelc/weights/weight.bin` の大きさが入出力の記述の `packages.int8.weight_bin` と同じか。
+/// mlmodelc と入出力の記述を結びつける軽い確かめ（中身の sha256 は檻役が照らす。ADR 0089 §7.2）。
+pub(crate) fn check_weight_bin(compiled: &Path, want: u64) -> Result<(), LoadError> {
+    let path = compiled.join("weights").join("weight.bin");
+    let got = std::fs::metadata(&path)
+        .map_err(|e| LoadError::Manifest(format!("cannot read weight.bin: {}", e.kind())))?
+        .len();
+    if got != want {
+        return Err(LoadError::Manifest(format!(
+            "weight.bin size {got} differs from the manifest ({want})"
+        )));
+    }
+    Ok(())
+}
+
+/// 点に有限でない値があるか。
+pub(crate) fn all_finite(s: &[f32]) -> bool {
+    s.iter().all(|x| x.is_finite())
+}
+
+/// 1 回の predict（入力の用意、predict、取り出し）。返す時間は [feeds, predict, 取り出し]。
+fn run(
+    f: &Loaded,
+    tables: &Tables,
+    b: &Built,
+    n: usize,
+) -> Result<(Vec<f32>, [Duration; 3]), ScoreError> {
+    let core = |message: String| ScoreError::CoreMl {
+        function: f.stage.name.to_string(),
+        message,
+    };
+    let t0 = Instant::now();
+    let prepared = f
+        .func
+        .prepare(&f.inputs, |inp, dst| {
+            tables
+                .write(b, &f.stage, inp, dst)
+                .map_err(|e| e.to_string())
+        })
+        .map_err(|e| match e {
+            PrepareError::Write(m) => ScoreError::Input(format!("feeds（{}）: {m}", f.stage.name)),
+            PrepareError::CoreMl(m) => core(m),
+        })?;
+    let t1 = Instant::now();
+    let out = f.func.predict(&prepared).map_err(core)?;
+    let t2 = Instant::now();
+    let scores = out.scores(n).map_err(core)?;
+    let t3 = Instant::now();
+    Ok((scores, [t1 - t0, t2 - t1, t3 - t2]))
+}
+
+impl Reranker {
+    /// `dir` は入出力の記述、モデルの記述、`tokenizer.model`、`compiled/` を持つ場所。最初の段（M）だけを読んで返し、
+    /// 残りは別のスレッドで読む（モジュールの説明の 4）。裏の段が全部済んだら（失敗したら）`done` を 1 回呼ぶ
+    /// （裏で読む段が無ければ、戻る前に `Ok` で呼ぶ）。照合と最初の段の失敗は `LoadError`（`done` は呼ばない）
+    pub fn load(
+        dir: &Path,
+        o: &LoadOptions,
+        done: BackgroundDone,
+    ) -> Result<(Self, LoadReport), LoadError> {
+        let read = |name: &str| {
+            std::fs::read(dir.join(name))
+                .map_err(|e| LoadError::Manifest(format!("cannot read {name}: {}", e.kind())))
+        };
+        let manifest = read(spec::MANIFEST_FILE)?;
+        let model_json = read(spec::MODEL_FILE)?;
+        let tok_path = dir.join(spec::TOKENIZER_FILE);
+        let tokenizer = std::fs::read(&tok_path)
+            .map_err(|e| LoadError::Tokenizer(format!("cannot read tokenizer: {}", e.kind())))?;
+        let compiled = dir.join(spec::COMPILED_DIR);
+        if !compiled.is_dir() {
+            return Err(LoadError::Manifest(format!("no {}", spec::COMPILED_DIR)));
+        }
+        let c = check_manifest(
+            &manifest,
+            &model_json,
+            &sha256_hex(&tokenizer),
+            o.inputs_version,
+        )?;
+        check_weight_bin(&compiled, c.weight_bin_bytes)?;
+        let mut descs = Vec::with_capacity(c.stages.len());
+        for (st, io) in c.stages.iter().zip(&c.io) {
+            let d = feeds::input_descs(st, &c.dims);
+            check_io(io, st, feeds::form_of(st), &d)?;
+            descs.push(d);
+        }
+        let spm = ikari_reranker_spm::Processor::open(&tok_path)
+            .map_err(|e| LoadError::Tokenizer(e.to_string()))?;
+        let tables = Arc::new(Tables::new(&c.dims, c.stages));
+
+        // その場で読む段（最初の 1 つ）と、裏で読む段に分ける
+        let mut now = Vec::with_capacity(1);
+        let mut later = Vec::new();
+        for (i, (st, inputs)) in c.stages.iter().zip(descs).enumerate() {
+            if i == 0 {
+                now.push((*st, inputs));
+            } else if *st != spec::XL || o.load_xl {
+                later.push((*st, inputs));
+            }
+        }
+        let mut funcs = Vec::with_capacity(c.stages.len());
+        let mut load_t = Vec::with_capacity(now.len());
+        for (st, inputs) in now {
+            let (f, d) = load_stage(&compiled, st, inputs, o.units)?;
+            load_t.push((st.name, d));
+            funcs.push(f);
+        }
+        let mut me = Self {
+            spm,
+            stages: c.stages,
+            tables,
+            funcs,
+            pending: Pending::none(),
+            _not_send: PhantomData,
+        };
+        let mut warm = Vec::new();
+        if o.warm_up {
+            let b = me.warm_up_input()?;
+            for f in &me.funcs {
+                warm.push((f.stage.name, warm_up_stage(f, &me.tables, &b)?));
+            }
+        }
+        if later.is_empty() {
+            done(Ok(()));
+        } else {
+            me.pending = me.spawn_loader(compiled, later, o, done)?;
+        }
+        Ok((
+            me,
+            LoadReport {
+                inputs_spec: c.inputs_spec,
+                stages: c.stages,
+                load: load_t,
+                warm_up: warm,
+            },
+        ))
+    }
+
+    /// 温めの入力（どの段の関数にも同じものを流す）
+    fn warm_up_input(&self) -> Result<Built, LoadError> {
+        build(
+            WARM_UP_LEFT,
+            WARM_UP_READING,
+            WARM_UP_CANDS,
+            &self.spm,
+            self.stages,
+        )
+        .map_err(|e| LoadError::WarmUp {
+            function: String::new(),
+            message: format!("build: {e}"),
+        })
+    }
+
+    /// `later` の段を順に読むスレッドを起こす。1 つの段が失敗しても次の段は読む。全部が済んだら `done` を呼ぶ
+    /// （失敗があれば最初の失敗で）
+    fn spawn_loader(
+        &self,
+        compiled: std::path::PathBuf,
+        later: Vec<(Stage, Vec<InputDesc>)>,
+        o: &LoadOptions,
+        done: BackgroundDone,
+    ) -> Result<Pending<Handoff>, LoadError> {
+        let names: Vec<&'static str> = later.iter().map(|(st, _)| st.name).collect();
+        let warm = if o.warm_up {
+            Some(self.warm_up_input()?)
+        } else {
+            None
+        };
+        let tables = Arc::clone(&self.tables);
+        let units: Units = o.units;
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name(LOAD_THREAD_NAME.into())
+            .spawn(move || {
+                let mut first_failure = None;
+                for (st, inputs) in later {
+                    let r = autoreleasepool(|_| {
+                        let (func, _) = load_stage(&compiled, st, inputs, units)?;
+                        if let Some(b) = &warm {
+                            warm_up_stage(&func, &tables, b)?;
+                        }
+                        Ok(Handoff { func })
+                    });
+                    let r = r.map_err(|e: LoadError| {
+                        let m = e.to_string();
+                        first_failure.get_or_insert(e);
+                        m
+                    });
+                    // 受け手（Reranker）が捨てられていたら、残りは読まない
+                    if tx.send((st.name, r)).is_err() {
+                        return;
+                    }
+                }
+                done(first_failure.map_or(Ok(()), Err));
+            })
+            .map_err(|e| LoadError::CoreMl {
+                function: names.join(","),
+                message: format!("cannot start the load thread: {}", e.kind()),
+            })?;
+        Ok(Pending::new(rx, names))
+    }
+
+    /// 裏で読み終わった段を取り込む。`block` でなければ待たない
+    fn receive(&mut self, block: bool) {
+        let funcs = &mut self.funcs;
+        self.pending.receive(block, |h| funcs.push(h.func));
+    }
+
+    /// 段の今の状態（待たない）。manifest に無い名前は `None`。
+    pub fn stage_state(&mut self, name: &str) -> Option<StageState> {
+        self.receive(false);
+        let st = self.stages.iter().find(|s| s.name == name)?;
+        Some(if self.funcs.iter().any(|f| f.stage == *st) {
+            StageState::Ready
+        } else {
+            StageState::NotReady(self.pending.not_ready(name))
+        })
+    }
+
+    /// 裏の読み込みが全部終わるまで待つ（試験と、同じプロセスで読む評価・CLI 向け。製品の子は待たない）。
+    /// 失敗した段の名前を返す
+    pub fn wait_background(&mut self) -> Vec<&'static str> {
+        self.receive(true);
+        self.pending.failed.iter().map(|(n, _)| *n).collect()
+    }
+
+    /// `left` と `reading` は整えたあとの値。返す点は候補と同じ数で、小さいほど上。
+    pub fn score(
+        &mut self,
+        left: &str,
+        reading: &str,
+        cands: &[&str],
+    ) -> Result<Scored, ScoreError> {
+        let n = cands.len();
+        if n == 0 {
+            return Ok(Scored {
+                scores: Vec::new(),
+                report: CallReport {
+                    stage: "",
+                    n: 0,
+                    shared_tokens: 0,
+                    longest_cand_tokens: 0,
+                    truncated: 0,
+                    left_dropped: 0,
+                    phases: [Duration::ZERO; 4],
+                },
+            });
+        }
+        if n > spec::K {
+            return Err(ScoreError::Input(format!(
+                "{n} candidates exceed {}",
+                spec::K
+            )));
+        }
+        if cands.iter().any(|c| c.is_empty()) {
+            return Err(ScoreError::Input("empty candidate".into()));
+        }
+        self.receive(false);
+        autoreleasepool(|_| self.score_in_pool(left, reading, cands))
+    }
+
+    fn score_in_pool(
+        &self,
+        left: &str,
+        reading: &str,
+        cands: &[&str],
+    ) -> Result<Scored, ScoreError> {
+        let n = cands.len();
+        let t0 = Instant::now();
+        let b = build(left, reading, cands, &self.spm, self.stages).map_err(|e| match e {
+            BuildError::Encode(e) => ScoreError::Input(format!("encode: {e}")),
+            BuildError::Input(m) => ScoreError::Input(m),
+        })?;
+        if let Some(r) = b.fallback {
+            return Err(ScoreError::Fallback(r));
+        }
+        let st = b
+            .stage
+            .ok_or_else(|| ScoreError::Input("no stage from build".into()))?;
+        let f = self
+            .funcs
+            .iter()
+            .find(|f| f.stage == st)
+            .ok_or_else(|| ScoreError::NotReady {
+                stage: st.name,
+                reason: self.pending.not_ready(st.name),
+            })?;
+        if b.cands.len() != n {
+            return Err(ScoreError::Input("candidate count differs".into()));
+        }
+        let t_build = t0.elapsed();
+        let (scores, [t_feeds, t_pred, t_read]) = run(f, &self.tables, &b, n)?;
+        if !all_finite(&scores) {
+            return Err(ScoreError::NonFinite {
+                function: st.name.to_string(),
+            });
+        }
+        Ok(Scored {
+            scores,
+            report: CallReport {
+                stage: st.name,
+                n,
+                shared_tokens: b.p(),
+                longest_cand_tokens: b.cand_tokens.iter().copied().max().unwrap_or(0),
+                truncated: b.truncated.iter().filter(|t| **t).count(),
+                left_dropped: b.left_dropped,
+                phases: [t_build, t_feeds, t_pred, t_read],
+            },
+        })
+    }
+}

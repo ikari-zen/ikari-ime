@@ -31,13 +31,12 @@ pub enum Edition {
     Offline,
 }
 
-/// 画面に出してよい機能（ADR 0080 §7.2）
+/// 画面に出してよい機能（ADR 0080 §7.2）。「URL から取る」（自由指定のモデルの取得）の印は、0.1.0 で macOS の
+/// 画面から外した（ADR 0089 §0 の 14）。Windows（0.2.0 まで）の画面は [`url_model_fetch_for`] を別に読む
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Capabilities {
     /// 版（「このソフトについて」に出す名前）
     pub edition: Edition,
-    /// 「URL から取る」（自由指定のモデルの取得）
-    pub url_model_fetch: bool,
     /// 「新しい版を確認」
     pub version_check: bool,
     /// 「ファイルから取り込む」（#246。両方の版で出す）
@@ -78,13 +77,23 @@ pub const fn capabilities_for(inputs: EditionInputs) -> Capabilities {
     } else {
         Edition::Offline
     };
-    let can_fetch = inputs.online && inputs.data_tool_present;
     Capabilities {
         edition,
-        url_model_fetch: can_fetch && inputs.user_models_offered,
-        version_check: can_fetch,
+        version_check: can_fetch(inputs),
         file_import: true,
     }
+}
+
+/// 通信する機能を出せるか（核があり、かつ `ikari-data` がある）
+const fn can_fetch(inputs: EditionInputs) -> bool {
+    inputs.online && inputs.data_tool_present
+}
+
+/// 「URL から取る」（自由指定のモデルの取得）を出してよいか。通信でき、かつ自由指定のモデルを読める構成のとき
+/// （取っても読めないものを出さない）。読むのは Windows の画面の口（`windows/settings` の `edition_abi`）だけ。
+/// macOS の画面の口からは外した（ADR 0089 §0 の 14）
+pub const fn url_model_fetch_for(inputs: EditionInputs) -> bool {
+    can_fetch(inputs) && inputs.user_models_offered
 }
 
 /// このビルドの版と、出してよい機能（[`EditionInputs::this_build`] で [`capabilities_for`] を呼ぶ）
@@ -111,11 +120,11 @@ mod tests {
             capabilities_for(inputs(true, true, true)),
             Capabilities {
                 edition: Edition::Normal,
-                url_model_fetch: true,
                 version_check: true,
                 file_import: true,
             }
         );
+        assert!(url_model_fetch_for(inputs(true, true, true)));
     }
 
     /// オフライン版は、ほかの入力にかかわらず、通信する機能を出さない。取り込みは出す
@@ -127,12 +136,12 @@ mod tests {
                     capabilities_for(inputs(false, data, user)),
                     Capabilities {
                         edition: Edition::Offline,
-                        url_model_fetch: false,
                         version_check: false,
                         file_import: true,
                     },
                     "data={data} user={user}"
                 );
+                assert!(!url_model_fetch_for(inputs(false, data, user)));
             }
         }
     }
@@ -142,14 +151,16 @@ mod tests {
     fn normal_without_the_data_tool_hides_network_features() {
         let c = capabilities_for(inputs(true, false, true));
         assert_eq!(c.edition, Edition::Normal);
-        assert!(!c.url_model_fetch && !c.version_check && c.file_import);
+        assert!(!c.version_check && c.file_import);
+        assert!(!url_model_fetch_for(inputs(true, false, true)));
     }
 
     /// 自由指定のモデルを読めない構成では、URL からの取得だけを出さない（版の確認は出す）
     #[test]
     fn url_fetch_needs_the_user_model_cage() {
         let c = capabilities_for(inputs(true, true, false));
-        assert!(!c.url_model_fetch && c.version_check && c.file_import);
+        assert!(c.version_check && c.file_import);
+        assert!(!url_model_fetch_for(inputs(true, true, false)));
     }
 
     /// 引数なしの関数は、ビルドの feature で版が決まる。自由指定は、エンジンと同じ値を読む
@@ -169,7 +180,7 @@ mod tests {
     fn url_fetch_is_hidden_where_user_models_are_not_offered() {
         if !cfg!(windows) {
             assert!(!EditionInputs::this_build().user_models_offered);
-            assert!(!edition_capabilities().url_model_fetch);
+            assert!(!url_model_fetch_for(EditionInputs::this_build()));
         }
     }
 

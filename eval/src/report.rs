@@ -225,6 +225,8 @@ pub fn render_markdown(summary: &Summary, results: &[CaseResult], meta: &ReportM
             lm.late_hits
         );
     }
+    let truncated = results.iter().filter(|r| r.astar_truncated).count();
+    let _ = writeln!(out, "- A* 打ち切り: {truncated} 回");
     if meta.build != "release" {
         let _ = writeln!(out, "- 注意: {} ビルドなので、応答時間は参考値", meta.build);
     }
@@ -363,6 +365,14 @@ mod tests {
     }
 
     #[test]
+    fn report_counts_astar_truncated_cases() {
+        let mut results = vec![result("a", "k", &[], Some(1)), result("b", "k", &[], None)];
+        results[1].astar_truncated = true;
+        let md = render_markdown(&summarize(&results), &results, &meta());
+        assert!(md.contains("- A* 打ち切り: 1 回"));
+    }
+
+    #[test]
     fn report_has_required_sections() {
         let cfg = EvalConfig {
             max_rank: 50,
@@ -375,6 +385,7 @@ mod tests {
         assert!(md.contains("(4 cases)"));
         assert!(md.contains("grammar_id=0x0000000000000abc"));
         assert!(md.contains("最大RSS: 未計測"));
+        assert!(md.contains("- A* 打ち切り: 0 回"));
         assert!(md.contains("## 正解率"));
         assert!(md.contains("| 全体 | 4 | 1 |"));
         assert!(md.contains("| kind:話題 | 2 | 1 | 50.0% |"));

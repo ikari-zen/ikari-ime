@@ -97,7 +97,7 @@ func makeSettingsModel(_ harness: Harness) async -> SettingsModel {
         defer { harness.close() }
         let model = await makeSettingsModel(harness)
         #expect(model.values.lmDeadlineMs == 300)
-        #expect(model.values.convertWaitMs == 30)
+        #expect(model.values.convertWaitMs == 100)
         await model.setLMDeadlineMs(800)
         await model.setConvertWaitMs(0)
         #expect(model.values.lmDeadlineMs == 800)
@@ -106,6 +106,15 @@ func makeSettingsModel(_ harness: Harness) async -> SettingsModel {
         #expect(model.values.lmDeadlineMs == SettingsValues.lmDeadlineRange.lowerBound)
         await model.setLMDeadlineMs(1_000_000)
         #expect(model.values.lmDeadlineMs == SettingsValues.lmDeadlineRange.upperBound)
+
+        // 計算の装置: 選択肢は shell-core が返し、使えない語は送られない（ADR 0089 §8.6）
+        #expect(SettingsValues.lmComputeChoices.contains(model.values.lmCompute))
+        #expect(!SettingsValues.lmComputeChoices.contains("cpu"))
+        #expect(SettingsValues.lmComputeDeveloperChoices.contains("cpu"))
+        await model.setLMCompute("gpu")
+        #expect(model.values.lmCompute == "gpu")
+        await model.setLMCompute("quantum")
+        #expect(model.values.lmCompute == "gpu")
         await model.setConvertWaitMs(-5)
         #expect(model.values.convertWaitMs == 0)
         await model.setConvertWaitMs(1_000)

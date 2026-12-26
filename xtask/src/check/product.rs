@@ -18,6 +18,21 @@ const FEATURE_NAME: &str = "dev-knobs";
 /// `dev-knobs` を依存の feature に付けてよい `Cargo.toml`（開発の道具。製品に入らない）。
 /// `engine/Cargo.toml` は `[dev-dependencies]`（テストだけ。単体の `cargo test -p ikari-engine` で lm_host のテストが要る。#491）に限る
 const KNOB_USERS: &[&str] = &["cli/Cargo.toml", "eval/Cargo.toml", "engine/Cargo.toml"];
+/// `KNOB_USERS` のうち、依存に付けてよい節を限るもの（`engine/Cargo.toml` は開発用の依存だけ）
+const KNOB_USER_SECTION: &[(&str, &str)] = &[("engine/Cargo.toml", "[dev-dependencies]")];
+/// `[features]` の中で、`dev-knobs` を有効にしてよい feature（`dev-knobs` 自身のほかは、この表だけ）
+const KNOB_FEATURE_USERS: &[(&str, &str)] = &[("eval/Cargo.toml", "replay-dev")];
+const FEATURES_SECTION: &str = "[features]";
+/// 製品として出す crate。`dev-knobs` が、この crate だけを入口にした依存の木（通常・ビルド）に入っていないことを見る
+const PRODUCT_PACKAGES: &[&str] = &[
+    "ikari-engine-ffi",
+    "ikari-shell-ffi",
+    "ikari-engine-host",
+    "ikari-tip",
+    "ikari-candidate",
+    "ikari-settings-core",
+    "ikari-lm",
+];
 /// 開発用の文字列を調べるソースの置き場（先頭のディレクトリ）。xtask、CLI、評価、macOS の殻は対象外
 const SOURCE_ROOTS: &[&str] = &[
     "core/",
@@ -84,12 +99,63 @@ pub fn dev_knobs_wiring(root: &Path) -> Result<(), Failure> {
             continue;
         }
         let text = read(root, &file)?;
-        let allowed = KNOB_USERS.contains(&file.as_str());
-        for line in knob_wiring_problems(&text, allowed) {
+        for line in knob_wiring_problems(&text, &file) {
             problems.push(format!("{file}: {line}"));
         }
     }
     finish(problems)
+}
+
+/// 製品の crate ごとに、解決した feature の木（通常・ビルドの依存）に `dev-knobs` が入っていないこと。
+/// 成果物の文字列からは見分けられない口（文字列を持たない関数）も、ここで漏れを見つけられる
+pub fn dev_knobs_resolved(root: &Path) -> Result<(), Failure> {
+    log("製品の crate の依存の木に dev-knobs が入っていないこと（ADR 0067 §6）");
+    let mut problems = Vec::new();
+    for package in PRODUCT_PACKAGES {
+        let output = crate::data::run::cargo(root)
+            .args([
+                "tree",
+                "-p",
+                package,
+                "-e",
+                "normal,build",
+                "--target",
+                "all",
+            ])
+            .args(["--prefix", "none", "-f", "{p} [{f}]"])
+            .output()
+            .map_err(|e| Failure::new(format!("cargo tree を起動できません: {e}")))?;
+        if !output.status.success() {
+            return Err(Failure::new(format!(
+                "cargo tree -p {package} が失敗しました"
+            )));
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for crate_name in resolved_knob_crates(&text) {
+            problems.push(format!(
+                "{package}: 依存の木の `{crate_name}` に `{FEATURE_NAME}` が入っています（製品のビルドに入ります）"
+            ));
+        }
+    }
+    finish(problems)
+}
+
+/// `cargo tree -f "{p} [{f}]"` の出力から、`dev-knobs` を有効にしている crate の名前（重複なし）
+fn resolved_knob_crates(tree: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in tree.lines() {
+        let Some((head, rest)) = line.split_once(" [") else {
+            continue;
+        };
+        let features = rest.split(']').next().unwrap_or("");
+        if features.split(',').any(|f| f.trim() == FEATURE_NAME) {
+            let name = head.split_whitespace().next().unwrap_or(head).to_owned();
+            if !found.contains(&name) {
+                found.push(name);
+            }
+        }
+    }
+    found
 }
 
 /// 開発用の文字列が、`dev-knobs` の feature の中（かテスト）にしか書かれていないこと
@@ -360,21 +426,50 @@ fn workflow_rustflags_without_crt_static(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// `Cargo.toml` の 1 ファイルの、`dev-knobs` の付け方の問題（行の文）。`allowed` は依存に付けてよいファイル
-fn knob_wiring_problems(text: &str, allowed: bool) -> Vec<String> {
+/// `Cargo.toml` の 1 ファイル（`file` は相対パス）の、`dev-knobs` の付け方の問題（行の文）。
+/// 節を見て判断する: `[features]` の中では `dev-knobs` 自身の定義だけ（`default` と、ほかの feature からの有効化は、
+/// `KNOB_FEATURE_USERS` のほかは断る）、依存の節では `KNOB_USERS` だけ（節の限りは `KNOB_USER_SECTION`）
+fn knob_wiring_problems(text: &str, file: &str) -> Vec<String> {
+    let allowed = KNOB_USERS.contains(&file);
+    let section_limit = KNOB_USER_SECTION
+        .iter()
+        .find(|(f, _)| *f == file)
+        .map(|(_, s)| *s);
     let mut problems = Vec::new();
+    let mut section = "";
     for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line;
+            continue;
+        }
         if line.starts_with('#') || !line.contains(FEATURE_NAME) {
             continue;
         }
-        if line.starts_with("default") {
+        let key = line.split('=').next().unwrap_or("").trim();
+        if section == FEATURES_SECTION {
+            if key == "default" {
+                problems.push(format!(
+                    "既定の feature に `{FEATURE_NAME}` があります: {line}"
+                ));
+            } else if key != FEATURE_NAME && !KNOB_FEATURE_USERS.contains(&(file, key)) {
+                problems.push(format!(
+                    "別の feature が `{FEATURE_NAME}` を有効にしています（許すのは {} だけ）: {line}",
+                    KNOB_FEATURE_USERS
+                        .iter()
+                        .map(|(f, k)| format!("{f} の {k}"))
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            }
+        } else if key.starts_with("default") {
             problems.push(format!(
                 "既定の feature に `{FEATURE_NAME}` があります: {line}"
             ));
-        } else if line.contains("features") && !allowed {
+        } else if !allowed || section_limit.is_some_and(|limit| section != limit) {
             problems.push(format!(
-                "依存に `{FEATURE_NAME}` を付けています（付けてよいのは {} だけ）: {line}",
-                KNOB_USERS.join("、")
+                "依存に `{FEATURE_NAME}` を付けています（付けてよいのは {} だけ。engine は {} の中だけ）: {line}",
+                KNOB_USERS.join("、"),
+                KNOB_USER_SECTION.first().map_or("", |(_, s)| *s)
             ));
         }
     }
@@ -488,10 +583,56 @@ mod tests {
     #[test]
     fn knob_wiring() {
         let manifest = "[features]\ndev-knobs = [\"a/dev-knobs\"]\n[dependencies]\nikari-core = { workspace = true, features = [\"dev-knobs\"] }\n";
-        assert!(knob_wiring_problems(manifest, true).is_empty());
-        assert_eq!(knob_wiring_problems(manifest, false).len(), 1);
+        assert!(knob_wiring_problems(manifest, "cli/Cargo.toml").is_empty());
+        assert_eq!(
+            knob_wiring_problems(manifest, "shell-ffi/Cargo.toml").len(),
+            1
+        );
         let default = "[features]\ndefault = [\"dev-knobs\"]\n";
-        assert_eq!(knob_wiring_problems(default, true).len(), 1);
+        assert_eq!(knob_wiring_problems(default, "cli/Cargo.toml").len(), 1);
+    }
+
+    #[test]
+    fn knob_wiring_checks_the_section_and_other_features() {
+        // engine は開発用の依存の節だけ
+        let in_normal =
+            "[dependencies]\nikari-core = { workspace = true, features = [\"dev-knobs\"] }\n";
+        assert_eq!(
+            knob_wiring_problems(in_normal, "engine/Cargo.toml").len(),
+            1
+        );
+        let in_dev =
+            "[dev-dependencies]\nikari-core = { workspace = true, features = [\"dev-knobs\"] }\n";
+        assert!(knob_wiring_problems(in_dev, "engine/Cargo.toml").is_empty());
+        // 別の feature が dev-knobs を有効にする（わざと混ぜた写し）
+        let mixed = "[features]\ndev-knobs = []\nfast = [\"ikari-core/dev-knobs\"]\n";
+        assert_eq!(knob_wiring_problems(mixed, "stack/Cargo.toml").len(), 1);
+        assert!(knob_wiring_problems(mixed, "eval/Cargo.toml").len() == 1);
+        let replay = "[features]\nreplay-dev = [\"ikari-engine/dev-knobs\"]\n";
+        assert!(knob_wiring_problems(replay, "eval/Cargo.toml").is_empty());
+        assert_eq!(knob_wiring_problems(replay, "cli/Cargo.toml").len(), 1);
+        // 依存の節の既定の feature
+        let dep_default = "[dependencies]\ndefault = [\"dev-knobs\"]\n";
+        assert_eq!(knob_wiring_problems(dep_default, "cli/Cargo.toml").len(), 1);
+    }
+
+    #[test]
+    fn resolved_tree_with_knobs_is_found() {
+        let tree = "ikari-engine v0.1.0 (/x) []\nikari-core v0.1.0 (/y) [dev-knobs]\nserde v1 [default,std]\nikari-core v0.1.0 (/y) [dev-knobs] (*)\n";
+        assert_eq!(resolved_knob_crates(tree), ["ikari-core"]);
+        assert!(resolved_knob_crates("serde v1 [default,std]\n").is_empty());
+    }
+
+    #[test]
+    fn the_repository_has_no_knobs_in_product_trees() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        assert!(dev_knobs_resolved(&root).is_ok());
+    }
+
+    #[test]
+    fn the_repository_manifests_pass_the_wiring_check() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        assert!(dev_knobs_wiring(&root).is_ok());
     }
 
     #[test]
