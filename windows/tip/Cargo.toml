@@ -27,7 +27,7 @@ prost.workspace = true
 # features は使う API の名前空間だけ（全アプリのプロセスに入る DLL なので、増やすときは理由を書く）。
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62.2"
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
     # BOOL、HRESULT、HMODULE、RECT など
     "Win32_Foundation",
     # 入力モードのアイコンを描く（CreateDIBSection、DrawTextW。タスクバーの入力インジケーター。#370）
