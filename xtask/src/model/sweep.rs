@@ -58,6 +58,10 @@ const COL_READING: usize = 3;
 const COL_EXPECTED: usize = 4;
 const COL_RANK: usize = 6;
 const COL_SPLIT: usize = 10;
+/// 12 列目 confident（1 なら確信あり。#787。古い出力にはない）
+const COL_CONFIDENT: usize = 11;
+const FLAG_ON: &str = "1";
+const FLAG_OFF: &str = "0";
 const SPLIT_DEV: &str = "dev";
 const SPLIT_TEST: &str = "test";
 const NOT_FOUND: &str = "圏外";
@@ -196,6 +200,11 @@ struct Tally {
     /// LM の呼び出しと時間切れ（`ikari-eval` の標準出力から。LM なし・古い出力は 0）
     lm_calls: u64,
     lm_timeouts: u64,
+    /// `confident` 列のある行の数（古い出力は 0 で、確信の列は「-」にする）
+    confident_n: u32,
+    /// 確信あり（`confident` が 1）の行の数と、そのうち 1 位が正解でない行の数
+    confident: u32,
+    confident_wrong: u32,
 }
 
 /// `--out-cases` の TSV（1 行目はヘッダ）から 1 位の数を数える。7 列目 rank が 1 なら 1 位、11 列目 split で dev・test に分ける。
@@ -206,6 +215,17 @@ fn tally(cases_tsv: &str) -> Tally {
         let top = fields.get(COL_RANK).is_some_and(|r| *r == "1");
         t.n += 1;
         t.top1 += u32::from(top);
+        if let Some(flag) = fields
+            .get(COL_CONFIDENT)
+            .copied()
+            .filter(|f| *f == FLAG_ON || *f == FLAG_OFF)
+        {
+            t.confident_n += 1;
+            if flag == FLAG_ON {
+                t.confident += 1;
+                t.confident_wrong += u32::from(!top);
+            }
+        }
         match fields.get(COL_SPLIT).copied() {
             Some(SPLIT_DEV) => {
                 t.dev_n += 1;
@@ -345,6 +365,9 @@ fn compare(order: &[String], results: &Results) -> Comparison {
                 total.test_top1 += t.test_top1;
                 total.lm_calls += t.lm_calls;
                 total.lm_timeouts += t.lm_timeouts;
+                total.confident_n += t.confident_n;
+                total.confident += t.confident;
+                total.confident_wrong += t.confident_wrong;
             }
         }
         total
@@ -410,6 +433,33 @@ fn timeout_rate(t: &Tally) -> Option<f64> {
     (t.lm_calls > 0).then(|| t.lm_timeouts as f64 / t.lm_calls as f64)
 }
 
+fn confident_cells(t: &Tally) -> (String, String) {
+    match confident_rates(t) {
+        Some((rate, wrong)) => (
+            format!("{:.1}% ({}/{})", rate * 100.0, t.confident, t.confident_n),
+            format!(
+                "{:.1}% ({}/{})",
+                wrong * 100.0,
+                t.confident_wrong,
+                t.confident
+            ),
+        ),
+        None => ("-".to_owned(), "-".to_owned()),
+    }
+}
+
+/// 確信ありの割合（`confident` 列のある行に対して）と、確信ありのうち誤りの割合。列がなければ None
+fn confident_rates(t: &Tally) -> Option<(f64, f64)> {
+    (t.confident_n > 0).then(|| {
+        let wrong = if t.confident == 0 {
+            0.0
+        } else {
+            f64::from(t.confident_wrong) / f64::from(t.confident)
+        };
+        (f64::from(t.confident) / f64::from(t.confident_n), wrong)
+    })
+}
+
 fn render_comparison(c: &Comparison) -> String {
     let mut out = String::new();
     out.push_str(&format!(
@@ -417,9 +467,9 @@ fn render_comparison(c: &Comparison) -> String {
         c.common.len()
     ));
     out.push_str(
-        "| 構成 | 1 位（全体） | LM なしとの差 | dev | dev の差 | test | test の差 | 改善 | 悪化 | LM の呼び出し | 時間切れ |\n",
+        "| 構成 | 1 位（全体） | LM なしとの差 | dev | dev の差 | test | test の差 | 改善 | 悪化 | LM の呼び出し | 時間切れ | 確信ありの割合 | 確信ありのうち誤り |\n",
     );
-    out.push_str("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    out.push_str("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
     for r in &c.rows {
         let (calls, timeouts) = match timeout_rate(&r.total) {
             Some(rate) => (
@@ -429,7 +479,7 @@ fn render_comparison(c: &Comparison) -> String {
             None => ("-".to_owned(), "-".to_owned()),
         };
         out.push_str(&format!(
-            "| {} | {} / {} | {} | {} / {} | {} | {} / {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} / {} | {} | {} / {} | {} | {} / {} | {} | {} | {} | {} | {} | {} | {} |\n",
             r.config,
             r.total.top1,
             r.total.n,
@@ -444,6 +494,8 @@ fn render_comparison(c: &Comparison) -> String {
             unsigned("-", r.worsened),
             calls,
             timeouts,
+            confident_cells(&r.total).0,
+            confident_cells(&r.total).1,
         ));
     }
     if c.no_baseline {
@@ -1336,6 +1388,8 @@ mod tests {
     const CASES_HEADER: &str =
         "id\tkind\tcontext\treading\texpected\ttop1\trank\tcold_ms\twarm_p99_ms\ttags\tsplit\n";
 
+    const CASES_HEADER_CONF: &str = "id\tkind\tcontext\treading\texpected\ttop1\trank\tcold_ms\twarm_p99_ms\ttags\tsplit\tconfident\n";
+
     fn cases(rows: &[(&str, &str)]) -> String {
         let mut text = String::from(CASES_HEADER);
         for (rank, split) in rows {
@@ -1380,6 +1434,31 @@ mod tests {
         assert_eq!(tally("header only\n"), Tally::default());
         // CRLF でも数が変わらない
         assert_eq!(tally(&cases(&[("1", "dev")]).replace('\n', "\r\n")).top1, 1);
+    }
+
+    #[test]
+    fn tally_counts_confident_rows() {
+        let row = |rank: &str, flag: &str| {
+            format!("x\t守る\t\tよみ\t語\t語\t{rank}\t1\t1\tt\tdev\t{flag}\n")
+        };
+        let text = format!(
+            "{CASES_HEADER_CONF}{}{}{}{}",
+            row("1", "1"),
+            row("2", "1"),
+            row("1", "0"),
+            row("", "0")
+        );
+        let t = tally(&text);
+        assert_eq!(
+            (t.n, t.confident_n, t.confident, t.confident_wrong),
+            (4, 4, 2, 1)
+        );
+        assert_eq!(confident_rates(&t), Some((0.5, 0.5)));
+        // 古い出力（confident 列なし）は数えない
+        let old = tally(&cases(&[("1", "dev")]));
+        assert_eq!(old.confident_n, 0);
+        assert_eq!(confident_rates(&old), None);
+        assert_eq!(confident_cells(&old).0, "-");
     }
 
     #[test]

@@ -33,10 +33,10 @@ mod testutil;
 
 pub(crate) use report::cell;
 pub use report::{
-    Group, LatencyStats, LmReport, ReportMeta, Summary, render_cases_tsv, render_markdown,
-    summarize,
+    ConfidentStats, Group, LatencyStats, LmReport, ReportMeta, Summary, confident_stats,
+    render_cases_tsv, render_markdown, summarize,
 };
-pub use run::{CaseResult, EvalConfig, ProfileResolver, RunOptions, run, run_with};
+pub use run::{CaseResult, EvalConfig, ProfileResolver, RunOptions, TopGap, run, run_with};
 pub use segments::{SegmentCase, load_segment_cases};
 pub(crate) use set::validate_expected;
 pub use set::{
