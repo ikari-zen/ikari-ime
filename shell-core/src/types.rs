@@ -304,6 +304,30 @@ pub enum LmDeviceInfo {
     NeuralEngine,
 }
 
+/// 使っているモデルの形（`engine.proto` の `LmForm`。ADR 0091 §3）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LmFormInfo {
+    #[default]
+    Unspecified,
+    CoreMl,
+    CoreAi,
+}
+
+/// `core-ml` に落ちた理由（`engine.proto` の `LmFormFallback`）。落ちていなければ `Unspecified`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LmFormFallbackInfo {
+    #[default]
+    Unspecified,
+    Unreadable,
+    GoldenMismatch,
+    TooSlow,
+    ChildExited,
+    ScoreTimeout,
+    ScoreFailed,
+}
+
 /// 1 回の変換の LM の様子（`engine.proto` の `LmReport` の写し。ADR 0061 §6.2）。時間は us。
 /// 表示のためだけで、振る舞いには使わない。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -323,6 +347,12 @@ pub struct LmReportInfo {
     /// 要求した装置（エンジンの設定値 `engine.lm_compute`。ADR 0089 §0 の 16）。古いエンジンは `Unspecified`
     #[serde(default)]
     pub requested_device: LmDeviceInfo,
+    /// 使っているモデルの形（ADR 0091 §3。古いエンジンは `Unspecified`）
+    #[serde(default)]
+    pub form: LmFormInfo,
+    /// `core-ml` に落ちた理由
+    #[serde(default)]
+    pub form_fallback: LmFormFallbackInfo,
     #[serde(default)]
     pub calls: u32,
     #[serde(default)]
