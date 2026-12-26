@@ -354,9 +354,10 @@ pub fn install_panic_hook(sink: PanicSink) {
         if PRINTS_PANIC_MESSAGE {
             prev(info);
         }
+        // Windows の `file!()` は区切りが `\\` になるので、`/` に揃えてから絞り込む（そのままだと必ず `external` に落ちる）
         let loc = info
             .location()
-            .map(|l| format!("{}:{}", l.file(), l.line()));
+            .map(|l| format!("{}:{}", l.file().replace('\\', "/"), l.line()));
         let loc = loc.as_deref().map_or(EXTERNAL_LOCATION, sanitize_location);
         let thread = std::thread::current();
         let thread = thread_word(thread.name());
