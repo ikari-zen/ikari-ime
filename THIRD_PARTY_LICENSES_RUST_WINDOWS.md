@@ -341,7 +341,7 @@ limitations under the License.
 - percent-encoding 2.3.2（https://github.com/servo/rust-url/）
 - prost 0.14.6（https://github.com/tokio-rs/prost）
 - prost-derive 0.14.6（https://github.com/tokio-rs/prost）
-- unicode-segmentation 1.13.3（https://github.com/unicode-rs/unicode-segmentation）
+- unicode-segmentation 1.14.0（https://github.com/unicode-rs/unicode-segmentation）
 
 ````text
                               Apache License
