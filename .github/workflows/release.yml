@@ -186,7 +186,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo run --locked --release --quiet --package xtask -- data fetch --data "$DATA_DIR" \
-            --only sudachi --only chive --only zenz --only emoji --only abr --only postal --only webwords
+            --only sudachi --only chive --only zenz --only reranker --only emoji --only abr --only postal --only webwords
           df -h "$RUNNER_TEMP"
       - name: 辞書を作る（cargo xtask dict）
         run: |
@@ -203,6 +203,10 @@ jobs:
           mkdir -p "$out/build" "$out/raw"
           cp -R "$DATA_DIR/build/dict" "$out/build/dict"
           cp -R "$DATA_DIR/raw/zenz" "$out/raw/zenz"
+          # 製品の reranker（ikari-reranker。ADR 0089 §5・§7）。取得に失敗していたら、ここまで来ない（--only で名指しした取得は
+          # 表の値が暫定、または取得元が無いと失敗する）。無いまま先へ進まず、ここでも止める
+          test -d "$DATA_DIR/raw/models" || { echo "reranker のモデルがありません（$DATA_DIR/raw/models）。リリースの取得元と表の sha256 を確かめる" >&2; exit 1; }
+          cp -R "$DATA_DIR/raw/models" "$out/raw/models"
           # 設定画面の「同梱の辞書（日付）」用に、同梱の BUILD_INFO の複製にだけ作った日付を足す（engine/src/data_location.rs の
           # parse_build_date が読む `date=YYYY-MM-DD`）。$DATA_DIR 側の BUILD_INFO は決定的ビルドの判定に使うので変えない。
           # 1 つの成果物を両 OS で使うので、日付も同じ（ADR 0080 §3.2・§9）
@@ -526,7 +530,7 @@ jobs:
       # （ADR 0069 §6 の 5、ADR 0080 §3.4・§7.3）。--distribution で、Smoke を束に入れず、エンジンの許可リストからも外す（#40）。
       # --dmg で dmg にする（圧縮は make-dmg.sh の既定）。出力は target/macos/release-adhoc-dist<-offline>/
       - name: ikari.app をビルドして dmg にする（ad-hoc、配布用）
-        run: macos/scripts/build.sh --signing adhoc --release --distribution --edition "$EDITION" --data-dir "$BUNDLE_DIR/data" --dmg
+        run: macos/scripts/build.sh --signing adhoc --release --distribution --edition "$EDITION" --data-dir "$BUNDLE_DIR/data" --stage-models --dmg
       # 配る物（dmg）の中の束を、読み取り専用でマウントして調べる: 署名の検証と、版ごとの中身の検査（cargo xtask scan-product
       # --macos-app。xtask/src/scan/macos.rs。Smoke が無い、取得の部品と取得の印の有無、開発用の文字列、同梱のデータ）
       - name: dmg の中の束を検査する

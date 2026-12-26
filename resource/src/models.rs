@@ -315,6 +315,44 @@ const RERANKER_130M_R1_FILES: &[ModelFile] = &[
     },
 ];
 
+/// reranker の ID（= モデル名 = 版の名前）の形の検査（ADR 0091 §0 の 6。ADR 0089 §0 の 8 の `<大きさ>-r<N>` を改めた）。
+/// `ikari-reranker-<大きさ>-r<N>`（r1、r2。変えない）か、12-31 の書き出しからの
+/// `ikari-reranker-<大きさ>-YYYYMMDD-HHMM`（JST。書き出しを始めた時刻）。大きさは小文字と数字（今は `130m`）。
+/// 日付と時刻は桁数と範囲（月 1〜12、日 1〜31、時 0〜23、分 0〜59）まで見る
+pub fn check_reranker_id(id: &str) -> Result<(), &'static str> {
+    const BAD: &str =
+        "reranker id must be ikari-reranker-<size>-r<N> or ikari-reranker-<size>-YYYYMMDD-HHMM";
+    let rest = id.strip_prefix("ikari-reranker-").ok_or(BAD)?;
+    let (size, version) = rest.split_once('-').ok_or(BAD)?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if size.is_empty()
+        || !size
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        return Err(BAD);
+    }
+    if let Some(n) = version.strip_prefix('r') {
+        return if digits(n) { Ok(()) } else { Err(BAD) };
+    }
+    let (date, time) = version.split_once('-').ok_or(BAD)?;
+    if date.len() != 8 || time.len() != 4 || !digits(date) || !digits(time) {
+        return Err(BAD);
+    }
+    let num = |s: &str| s.parse::<u32>().unwrap_or(u32::MAX);
+    let (month, day, hour, minute) = (
+        num(&date[4..6]),
+        num(&date[6..8]),
+        num(&time[..2]),
+        num(&time[2..]),
+    );
+    if (1..=12).contains(&month) && (1..=31).contains(&day) && hour < 24 && minute < 60 {
+        Ok(())
+    } else {
+        Err(BAD)
+    }
+}
+
 /// ikari-reranker 130m の Release の tar（ADR 0089 §4）。**暫定**（同上）
 const RERANKER_130M_R1_URL: &str = "https://github.com/ikari-zen/ikari-reranker/releases/download/130m-r1/ikari-reranker-130m-r1-int8.tar";
 
@@ -480,6 +518,9 @@ pub fn check_spec(spec: &ModelSpec) -> Result<(), String> {
             }
         }
         (ModelFormat::CoreMlReranker, ModelProfileKind::Reranker(r)) => {
+            if let Err(what) = check_reranker_id(spec.id) {
+                return fail(what);
+            }
             let paths: Vec<&str> = spec.files.iter().map(|f| f.path).collect();
             if paths != RERANKER_FILES {
                 return fail("reranker files differ from RERANKER_FILES");
@@ -730,6 +771,35 @@ mod tests {
     }
 
     #[test]
+    fn reranker_id_shape() {
+        for ok in [
+            "ikari-reranker-130m-r1",
+            "ikari-reranker-130m-r12",
+            "ikari-reranker-130m-20261231-0930",
+            "ikari-reranker-test-r1",
+        ] {
+            assert_eq!(check_reranker_id(ok), Ok(()), "{ok}");
+        }
+        for bad in [
+            "",
+            "ikari-reranker-",
+            "ikari-reranker-130m",
+            "ikari-reranker-130m-r",
+            "ikari-reranker-130m-rx",
+            "ikari-reranker-130m-2026123-0930",
+            "ikari-reranker-130m-20261231-930",
+            "ikari-reranker-130m-20261331-0930",
+            "ikari-reranker-130m-20261231-2460",
+            "ikari-reranker-130m-20261231",
+            "ikari-reranker-130m-20261231-0930-x",
+            "ikari-reranker-130M-r1",
+            "reranker-130m-r1",
+        ] {
+            assert!(check_reranker_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn reranker_file_lists_are_sorted_and_partition_the_whole() {
         assert!(RERANKER_FILES.windows(2).all(|w| w[0] < w[1]));
         let mut both: Vec<&str> = RERANKER_MODEL_FILES
@@ -745,7 +815,7 @@ mod tests {
 
     fn sample_reranker(files: &'static [ModelFile], profile: RerankerProfile) -> ModelSpec {
         ModelSpec {
-            id: "sample-reranker",
+            id: "ikari-reranker-sample-r1",
             display_name: "sample",
             format: ModelFormat::CoreMlReranker,
             files,
