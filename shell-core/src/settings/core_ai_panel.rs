@@ -97,7 +97,7 @@ pub struct CoreAiPanel {
     pub detail: String,
     pub fetch: Option<CoreAiButton>,
     pub remove: Option<CoreAiButton>,
-    /// 取得・削除の頼みに使う表の ID（取得のボタンがあるときだけ）
+    /// 取得・削除の頼みに使う表の ID（表に引けたときだけ）
     pub model_id: String,
     /// 取得の大きさ（バイト。表から。無ければ 0）
     pub size_bytes: u64,

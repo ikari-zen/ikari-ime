@@ -76,6 +76,10 @@ struct FakeState: Sendable {
     var lmDevice: Ikari_Engine_V1_LmDevice = .gpu
     /// `Hello` の `lmRequestedDevice`（エンジンの設定値 `engine.lm_compute`。既定は未指定）
     var lmRequestedDevice: Ikari_Engine_V1_LmDevice = .unspecified
+    /// `Hello` の `coreAi`・`lmForm`・`lmArch`（ADR 0091。既定は未指定・空）
+    var coreAi: Ikari_Engine_V1_CoreAiState = .unspecified
+    var lmForm: Ikari_Engine_V1_LmForm = .unspecified
+    var lmArch = ""
     var usageRows: UInt32 = 1234
     var initialRows: UInt32 = 5678
     let maxRows: UInt32 = 200_000
@@ -264,6 +268,9 @@ final class FakeShell: @unchecked Sendable {
                 reply.lm = state.settings["engine.lm"] == "off" ? .lmDisabled : .lmReady
                 reply.lmDevice = state.lmDevice
                 reply.lmRequestedDevice = state.lmRequestedDevice
+                reply.coreAi = state.coreAi
+                reply.lmForm = state.lmForm
+                reply.lmArch = state.lmArch
                 reply.dictSource = state.dictSource
                 reply.dictDate = state.dictDate
                 $0.helloReply = reply
