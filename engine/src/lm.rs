@@ -64,6 +64,26 @@ impl Inner {
         }
     }
 
+    /// 使っているモデルの形（`HelloReply.lm_form`。ADR 0091 §10.2）。スタブ: 値はレーン L2 が入れる
+    pub(crate) fn lm_form(&self) -> pb::LmForm {
+        pb::LmForm::Unspecified
+    }
+
+    /// `core-ml` に落ちた理由（`HelloReply.lm_form_fallback`。ADR 0091 §3）。スタブ: 同上
+    pub(crate) fn lm_form_fallback(&self) -> pb::LmFormFallback {
+        pb::LmFormFallback::Unspecified
+    }
+
+    /// 取得した Core AI の組の様子（`HelloReply.core_ai`。ADR 0091 §5.1）。スタブ: 同上
+    pub(crate) fn core_ai_state(&self) -> pb::CoreAiState {
+        pb::CoreAiState::Unspecified
+    }
+
+    /// この機械の機種の語（`HelloReply.lm_arch`。分からなければ空。ADR 0091 §3）。スタブ: 同上
+    pub(crate) fn lm_arch(&self) -> String {
+        String::new()
+    }
+
     /// 子の失敗の数えを作り直し、読み込みをもう一度始める（ADR 0089 §8.3。`engine.lm_compute` を切り替えたとき・
     /// 檻役の口が付け直されたとき。時間がたったら戻すかと間隔は決めていない）
     pub(crate) fn reset_lm_health(&self) {

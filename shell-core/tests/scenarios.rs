@@ -475,6 +475,8 @@ fn lm_report_reply(report: &LmReportInfo) -> v1::LmReport {
             LmDeviceInfo::NeuralEngine => v1::LmDevice::NeuralEngine,
         } as i32,
         requested_device: v1::LmDevice::Unspecified as i32,
+        lm_form: v1::LmForm::Unspecified as i32,
+        lm_form_fallback: v1::LmFormFallback::Unspecified as i32,
         calls: report.calls,
         timeouts: report.timeouts,
         late_hits: report.late_hits,

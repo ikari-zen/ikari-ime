@@ -114,6 +114,9 @@ pub(crate) fn build_lm_report(
         timeouts: trace.timeouts,
         late_hits: trace.late_hits,
         lm_state: lm_state as i32,
+        // スタブ（ADR 0091 §10.2）: 値はレーン L2 が入れる
+        lm_form: pb::LmForm::Unspecified as i32,
+        lm_form_fallback: pb::LmFormFallback::Unspecified as i32,
     }
 }
 

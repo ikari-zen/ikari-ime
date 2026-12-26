@@ -28,6 +28,150 @@ fileprivate nonisolated struct _GeneratedWithProtocGenSwiftVersion: SwiftProtobu
   typealias Version = _2
 }
 
+/// 使っているモデルの形（ADR 0091 §3）。CORE_ML: 束に入れた ids 入力の形。CORE_AI: 取得した機種ごとの形
+public nonisolated enum Ikari_Engine_V1_LmForm: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case coreMl // = 1
+  case coreAi // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .coreMl
+    case 2: self = .coreAi
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .coreMl: return 1
+    case .coreAi: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Ikari_Engine_V1_LmForm] = [
+    .unspecified,
+    .coreMl,
+    .coreAi,
+  ]
+
+}
+
+/// `core-ai` を使っていて `core-ml` に落ちた理由（ADR 0091 §3 の規則）。落ちていなければ UNSPECIFIED。
+/// UNREADABLE・GOLDEN_MISMATCH・TOO_SLOW: 子の読み込みの失敗の理由（`lm::host::proto::LoadFailReason` と 1 対 1）。
+/// CHILD_EXITED: `Ready` の前に子が落ちた。SCORE_TIMEOUT・SCORE_FAILED: 採点の時間切れ・誤りが上限に達した
+public nonisolated enum Ikari_Engine_V1_LmFormFallback: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case unreadable // = 1
+  case goldenMismatch // = 2
+  case tooSlow // = 3
+  case childExited // = 4
+  case scoreTimeout // = 5
+  case scoreFailed // = 6
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .unreadable
+    case 2: self = .goldenMismatch
+    case 3: self = .tooSlow
+    case 4: self = .childExited
+    case 5: self = .scoreTimeout
+    case 6: self = .scoreFailed
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .unreadable: return 1
+    case .goldenMismatch: return 2
+    case .tooSlow: return 3
+    case .childExited: return 4
+    case .scoreTimeout: return 5
+    case .scoreFailed: return 6
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Ikari_Engine_V1_LmFormFallback] = [
+    .unspecified,
+    .unreadable,
+    .goldenMismatch,
+    .tooSlow,
+    .childExited,
+    .scoreTimeout,
+    .scoreFailed,
+  ]
+
+}
+
+/// NO_PACKAGE: 表に、この機種の組が無い。NOT_FETCHED: あるが、まだ取っていない。FETCHED: 取って置いてある。
+/// REFETCH_NEEDED: 前のモデルの物しか無い（取り直しが要る。ADR 0091 §5.1）
+public nonisolated enum Ikari_Engine_V1_CoreAiState: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case noPackage // = 1
+  case notFetched // = 2
+  case fetched // = 3
+  case refetchNeeded // = 4
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .noPackage
+    case 2: self = .notFetched
+    case 3: self = .fetched
+    case 4: self = .refetchNeeded
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .noPackage: return 1
+    case .notFetched: return 2
+    case .fetched: return 3
+    case .refetchNeeded: return 4
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Ikari_Engine_V1_CoreAiState] = [
+    .unspecified,
+    .noPackage,
+    .notFetched,
+    .fetched,
+    .refetchNeeded,
+  ]
+
+}
+
 /// LM_FAILURE_MODEL_UNAVAILABLE: 檻役がモデルの写しを用意できなかった（ディスクが足りない、束の元が表と合わない、書けない。
 /// 檻役の返事 `model-unavailable`）。理由を足すときは語を足すだけ（番号と名前は再利用しない）
 public nonisolated enum Ikari_Engine_V1_LmFailure: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -940,6 +1084,25 @@ public nonisolated struct Ikari_Engine_V1_Envelope: Sendable {
     set {body = .removeSegments(newValue)}
   }
 
+  /// ---- 取得した Core AI の組（ADR 0091 §5.2、§10.2。追加だけなので schema_version は 1 のまま）----
+  /// 設定画面が送る。契約の時点では受け口だけ（BAD_REQUEST）。成功の返事の種類と、終わりを待つかは未決定（レーン L3 の前に決める）
+  public var installCoreAi: Ikari_Engine_V1_CoreAiInstall {
+    get {
+      if case .installCoreAi(let v)? = body {return v}
+      return Ikari_Engine_V1_CoreAiInstall()
+    }
+    set {body = .installCoreAi(newValue)}
+  }
+
+  /// 置いた物を消す
+  public var removeCoreAi: Ikari_Engine_V1_CoreAiRemove {
+    get {
+      if case .removeCoreAi(let v)? = body {return v}
+      return Ikari_Engine_V1_CoreAiRemove()
+    }
+    set {body = .removeCoreAi(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -1001,6 +1164,11 @@ public nonisolated struct Ikari_Engine_V1_Envelope: Sendable {
     case setProfile(Ikari_Engine_V1_ProfileSet)
     /// ---- 文節ごとの削除（ADR 0050 §5.3。追加だけなので schema_version は 1 のまま）----
     case removeSegments(Ikari_Engine_V1_RemoveSegments)
+    /// ---- 取得した Core AI の組（ADR 0091 §5.2、§10.2。追加だけなので schema_version は 1 のまま）----
+    /// 設定画面が送る。契約の時点では受け口だけ（BAD_REQUEST）。成功の返事の種類と、終わりを待つかは未決定（レーン L3 の前に決める）
+    case installCoreAi(Ikari_Engine_V1_CoreAiInstall)
+    /// 置いた物を消す
+    case removeCoreAi(Ikari_Engine_V1_CoreAiRemove)
 
   }
 
@@ -1071,6 +1239,45 @@ public nonisolated struct Ikari_Engine_V1_HelloReply: Sendable {
 
   /// lm が LM_FAILED のときの理由（ADR 0089 §7.2 の 5。追加だけ）。それ以外と古いエンジンは UNSPECIFIED
   public var lmFailure: Ikari_Engine_V1_LmFailure = .unspecified
+
+  /// ここから ADR 0091 §10.2（追加だけ。古いエンジンと、まだ値を入れないエンジンは UNSPECIFIED・空）。
+  /// 使っているモデルの形、`core-ml` に落ちた理由、取得した Core AI の組の様子、この機械の機種の語
+  public var lmForm: Ikari_Engine_V1_LmForm = .unspecified
+
+  public var lmFormFallback: Ikari_Engine_V1_LmFormFallback = .unspecified
+
+  public var coreAi: Ikari_Engine_V1_CoreAiState = .unspecified
+
+  public var lmArch: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// id は表の ID、arch は機種の語。どちらもエンジンが自分の表と完全一致で照らす。パスと URL は受けない（ADR 0091 §10.2）
+public nonisolated struct Ikari_Engine_V1_CoreAiInstall: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var id: String = String()
+
+  public var arch: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Ikari_Engine_V1_CoreAiRemove: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var id: String = String()
+
+  public var arch: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1306,6 +1513,11 @@ public nonisolated struct Ikari_Engine_V1_LmReport: Sendable {
   /// 要求した装置（エンジンの設定値 `engine.lm_compute`。device は実際の装置。ADR 0089 §0 の 16。追加だけ。
   /// 古いエンジンは UNSPECIFIED）
   public var requestedDevice: Ikari_Engine_V1_LmDevice = .unspecified
+
+  /// 使っているモデルの形と、`core-ml` に落ちた理由（ADR 0091 §3、§10.2。`developer.lm_status` に出す。追加だけ）
+  public var lmForm: Ikari_Engine_V1_LmForm = .unspecified
+
+  public var lmFormFallback: Ikari_Engine_V1_LmFormFallback = .unspecified
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2020,6 +2232,18 @@ public nonisolated struct Ikari_Engine_V1_DiagTag: Sendable {
 
 fileprivate nonisolated let _protobuf_package = "ikari.engine.v1"
 
+nonisolated extension Ikari_Engine_V1_LmForm: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LM_FORM_UNSPECIFIED\0\u{1}LM_FORM_CORE_ML\0\u{1}LM_FORM_CORE_AI\0")
+}
+
+nonisolated extension Ikari_Engine_V1_LmFormFallback: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LM_FORM_FALLBACK_UNSPECIFIED\0\u{1}LM_FORM_FALLBACK_UNREADABLE\0\u{1}LM_FORM_FALLBACK_GOLDEN_MISMATCH\0\u{1}LM_FORM_FALLBACK_TOO_SLOW\0\u{1}LM_FORM_FALLBACK_CHILD_EXITED\0\u{1}LM_FORM_FALLBACK_SCORE_TIMEOUT\0\u{1}LM_FORM_FALLBACK_SCORE_FAILED\0")
+}
+
+nonisolated extension Ikari_Engine_V1_CoreAiState: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CORE_AI_STATE_UNSPECIFIED\0\u{1}CORE_AI_STATE_NO_PACKAGE\0\u{1}CORE_AI_STATE_NOT_FETCHED\0\u{1}CORE_AI_STATE_FETCHED\0\u{1}CORE_AI_STATE_REFETCH_NEEDED\0")
+}
+
 nonisolated extension Ikari_Engine_V1_LmFailure: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LM_FAILURE_UNSPECIFIED\0\u{1}LM_FAILURE_MODEL_UNAVAILABLE\0")
 }
@@ -2070,7 +2294,7 @@ nonisolated extension Ikari_Engine_V1_ProfileWeightKind: SwiftProtobuf._ProtoNam
 
 nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Envelope"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}schema_version\0\u{3}request_id\0\u{2}\u{8}hello\0\u{3}hello_reply\0\u{3}begin_session\0\u{1}ack\0\u{3}end_session\0\u{1}prefetch\0\u{1}convert\0\u{3}convert_reply\0\u{1}page\0\u{3}page_reply\0\u{1}commit\0\u{3}commit_text\0\u{1}cancel\0\u{1}shutdown\0\u{3}segment_page\0\u{3}segment_page_reply\0\u{3}resize_segment\0\u{3}segment_layout\0\u{3}commit_segments\0\u{1}reconvert\0\u{1}error\0\u{3}emoji_table\0\u{3}emoji_table_reply\0\u{1}diag\0\u{3}postal_lookup\0\u{3}postal_lookup_reply\0\u{4}\u{5}list_user_dict\0\u{3}user_dict_list_reply\0\u{3}add_user_dict\0\u{3}remove_user_dict\0\u{3}learning_status\0\u{3}learning_status_reply\0\u{3}reset_learning\0\u{3}export_data\0\u{3}export_reply\0\u{3}import_data\0\u{3}import_reply\0\u{3}get_profile\0\u{3}profile_reply\0\u{3}set_profile\0\u{3}remove_segments\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}schema_version\0\u{3}request_id\0\u{2}\u{8}hello\0\u{3}hello_reply\0\u{3}begin_session\0\u{1}ack\0\u{3}end_session\0\u{1}prefetch\0\u{1}convert\0\u{3}convert_reply\0\u{1}page\0\u{3}page_reply\0\u{1}commit\0\u{3}commit_text\0\u{1}cancel\0\u{1}shutdown\0\u{3}segment_page\0\u{3}segment_page_reply\0\u{3}resize_segment\0\u{3}segment_layout\0\u{3}commit_segments\0\u{1}reconvert\0\u{1}error\0\u{3}emoji_table\0\u{3}emoji_table_reply\0\u{1}diag\0\u{3}postal_lookup\0\u{3}postal_lookup_reply\0\u{4}\u{5}list_user_dict\0\u{3}user_dict_list_reply\0\u{3}add_user_dict\0\u{3}remove_user_dict\0\u{3}learning_status\0\u{3}learning_status_reply\0\u{3}reset_learning\0\u{3}export_data\0\u{3}export_reply\0\u{3}import_data\0\u{3}import_reply\0\u{3}get_profile\0\u{3}profile_reply\0\u{3}set_profile\0\u{3}remove_segments\0\u{3}install_core_ai\0\u{3}remove_core_ai\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2613,6 +2837,32 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
           self.body = .removeSegments(v)
         }
       }()
+      case 55: try {
+        var v: Ikari_Engine_V1_CoreAiInstall?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .installCoreAi(let m) = current {v = m; self.body = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .installCoreAi(v)
+        }
+      }()
+      case 56: try {
+        var v: Ikari_Engine_V1_CoreAiRemove?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .removeCoreAi(let m) = current {v = m; self.body = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .removeCoreAi(v)
+        }
+      }()
       default: break
       }
     }
@@ -2794,6 +3044,14 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
       guard case .removeSegments(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 54)
     }()
+    case .installCoreAi?: try {
+      guard case .installCoreAi(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 55)
+    }()
+    case .removeCoreAi?: try {
+      guard case .removeCoreAi(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 56)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -2880,7 +3138,7 @@ nonisolated extension Ikari_Engine_V1_Hello: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HelloReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}engine_version\0\u{3}dict_label\0\u{1}lm\0\u{3}learning_quarantined\0\u{3}lm_device\0\u{3}lm_cage\0\u{3}dict_source\0\u{3}dict_date\0\u{3}lm_requested_device\0\u{3}lm_failure\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}engine_version\0\u{3}dict_label\0\u{1}lm\0\u{3}learning_quarantined\0\u{3}lm_device\0\u{3}lm_cage\0\u{3}dict_source\0\u{3}dict_date\0\u{3}lm_requested_device\0\u{3}lm_failure\0\u{3}lm_form\0\u{3}lm_form_fallback\0\u{3}core_ai\0\u{3}lm_arch\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2898,6 +3156,10 @@ nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftPr
       case 8: try { try decoder.decodeSingularStringField(value: &self.dictDate) }()
       case 9: try { try decoder.decodeSingularEnumField(value: &self.lmRequestedDevice) }()
       case 10: try { try decoder.decodeSingularEnumField(value: &self.lmFailure) }()
+      case 11: try { try decoder.decodeSingularEnumField(value: &self.lmForm) }()
+      case 12: try { try decoder.decodeSingularEnumField(value: &self.lmFormFallback) }()
+      case 13: try { try decoder.decodeSingularEnumField(value: &self.coreAi) }()
+      case 14: try { try decoder.decodeSingularStringField(value: &self.lmArch) }()
       default: break
       }
     }
@@ -2934,6 +3196,18 @@ nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftPr
     if self.lmFailure != .unspecified {
       try visitor.visitSingularEnumField(value: self.lmFailure, fieldNumber: 10)
     }
+    if self.lmForm != .unspecified {
+      try visitor.visitSingularEnumField(value: self.lmForm, fieldNumber: 11)
+    }
+    if self.lmFormFallback != .unspecified {
+      try visitor.visitSingularEnumField(value: self.lmFormFallback, fieldNumber: 12)
+    }
+    if self.coreAi != .unspecified {
+      try visitor.visitSingularEnumField(value: self.coreAi, fieldNumber: 13)
+    }
+    if !self.lmArch.isEmpty {
+      try visitor.visitSingularStringField(value: self.lmArch, fieldNumber: 14)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2948,6 +3222,80 @@ nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftPr
     if lhs.dictDate != rhs.dictDate {return false}
     if lhs.lmRequestedDevice != rhs.lmRequestedDevice {return false}
     if lhs.lmFailure != rhs.lmFailure {return false}
+    if lhs.lmForm != rhs.lmForm {return false}
+    if lhs.lmFormFallback != rhs.lmFormFallback {return false}
+    if lhs.coreAi != rhs.coreAi {return false}
+    if lhs.lmArch != rhs.lmArch {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Ikari_Engine_V1_CoreAiInstall: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CoreAiInstall"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}arch\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.arch) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.arch.isEmpty {
+      try visitor.visitSingularStringField(value: self.arch, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Ikari_Engine_V1_CoreAiInstall, rhs: Ikari_Engine_V1_CoreAiInstall) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.arch != rhs.arch {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Ikari_Engine_V1_CoreAiRemove: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CoreAiRemove"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}arch\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.arch) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.arch.isEmpty {
+      try visitor.visitSingularStringField(value: self.arch, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Ikari_Engine_V1_CoreAiRemove, rhs: Ikari_Engine_V1_CoreAiRemove) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.arch != rhs.arch {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -3369,7 +3717,7 @@ nonisolated extension Ikari_Engine_V1_ConvertReply: SwiftProtobuf.Message, Swift
 
 nonisolated extension Ikari_Engine_V1_LmReport: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".LmReport"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}verdict\0\u{3}wait_micros\0\u{3}infer_micros\0\u{3}lm_deadline_micros\0\u{3}convert_wait_micros\0\u{1}device\0\u{1}calls\0\u{1}timeouts\0\u{3}late_hits\0\u{3}lm_state\0\u{3}requested_device\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}verdict\0\u{3}wait_micros\0\u{3}infer_micros\0\u{3}lm_deadline_micros\0\u{3}convert_wait_micros\0\u{1}device\0\u{1}calls\0\u{1}timeouts\0\u{3}late_hits\0\u{3}lm_state\0\u{3}requested_device\0\u{3}lm_form\0\u{3}lm_form_fallback\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3388,6 +3736,8 @@ nonisolated extension Ikari_Engine_V1_LmReport: SwiftProtobuf.Message, SwiftProt
       case 9: try { try decoder.decodeSingularUInt32Field(value: &self.lateHits) }()
       case 10: try { try decoder.decodeSingularEnumField(value: &self.lmState) }()
       case 11: try { try decoder.decodeSingularEnumField(value: &self.requestedDevice) }()
+      case 12: try { try decoder.decodeSingularEnumField(value: &self.lmForm) }()
+      case 13: try { try decoder.decodeSingularEnumField(value: &self.lmFormFallback) }()
       default: break
       }
     }
@@ -3427,6 +3777,12 @@ nonisolated extension Ikari_Engine_V1_LmReport: SwiftProtobuf.Message, SwiftProt
     if self.requestedDevice != .unspecified {
       try visitor.visitSingularEnumField(value: self.requestedDevice, fieldNumber: 11)
     }
+    if self.lmForm != .unspecified {
+      try visitor.visitSingularEnumField(value: self.lmForm, fieldNumber: 12)
+    }
+    if self.lmFormFallback != .unspecified {
+      try visitor.visitSingularEnumField(value: self.lmFormFallback, fieldNumber: 13)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3442,6 +3798,8 @@ nonisolated extension Ikari_Engine_V1_LmReport: SwiftProtobuf.Message, SwiftProt
     if lhs.lateHits != rhs.lateHits {return false}
     if lhs.lmState != rhs.lmState {return false}
     if lhs.requestedDevice != rhs.requestedDevice {return false}
+    if lhs.lmForm != rhs.lmForm {return false}
+    if lhs.lmFormFallback != rhs.lmFormFallback {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

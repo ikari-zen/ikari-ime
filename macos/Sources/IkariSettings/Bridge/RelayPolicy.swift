@@ -30,6 +30,8 @@ enum RelayPolicy {
             .diag,
             // 英語のモードの郵便番号（ADR 0032 §9.1）は殻の入力だけが頼む。設定アプリから中継しない
             .postalLookup, .postalLookupReply,
+            // 取得した Core AI の組（ADR 0091 §10.2）。設定画面のボタンができるまで（レーン L4）中継しない
+            .installCoreAi, .removeCoreAi,
             nil:
             return false
         }

@@ -54,6 +54,10 @@ impl Inner {
             // 設定値（`engine.lm_compute`）。子の報せではない（ADR 0089 §8.2 の 2）
             lm_requested_device: convert::proto_requested(self.lm_requested_compute()) as i32,
             lm_failure: self.lm_failure() as i32,
+            lm_form: self.lm_form() as i32,
+            lm_form_fallback: self.lm_form_fallback() as i32,
+            core_ai: self.core_ai_state() as i32,
+            lm_arch: self.lm_arch(),
         })
     }
 

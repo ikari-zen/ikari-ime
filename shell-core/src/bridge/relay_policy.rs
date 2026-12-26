@@ -61,7 +61,10 @@ pub fn is_allowed(body: Option<&EnvelopeBody>) -> bool {
         | EnvelopeBody::Diag(_)
         // 英語のモードの郵便番号（ADR 0032 §9.1）は殻の入力だけが頼む
         | EnvelopeBody::PostalLookup(_)
-        | EnvelopeBody::PostalLookupReply(_) => false,
+        | EnvelopeBody::PostalLookupReply(_)
+        // 取得した Core AI の組（ADR 0091 §10.2）。設定画面のボタンができるまで（レーン L4）中継しない
+        | EnvelopeBody::InstallCoreAi(_)
+        | EnvelopeBody::RemoveCoreAi(_) => false,
     }
 }
 
@@ -165,6 +168,8 @@ mod tests {
             EnvelopeBody::Reconvert(Default::default()),
             EnvelopeBody::PostalLookup(Default::default()),
             EnvelopeBody::PostalLookupReply(Default::default()),
+            EnvelopeBody::InstallCoreAi(Default::default()),
+            EnvelopeBody::RemoveCoreAi(Default::default()),
             EnvelopeBody::EmojiTable(Default::default()),
             EnvelopeBody::Diag(Default::default()),
         ];
