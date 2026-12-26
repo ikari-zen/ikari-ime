@@ -378,6 +378,7 @@ mod tests {
             files: Box::leak(files.into_boxed_slice()),
             source: None,
             profile: ModelProfileKind::Reranker(profile),
+            core_ai: &[],
         }));
         let data = root.join("Containers/io.example.cage/Data");
         fs::create_dir_all(&data).unwrap();

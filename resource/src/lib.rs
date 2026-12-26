@@ -38,12 +38,12 @@ pub use model_list::{
     USER_MODEL_HEX_DIGITS, USER_MODEL_PREFIX, UserModelEntry, UserModelId, sanitize_display_name,
 };
 pub use models::{
-    KNOWN_MODELS, KnownModel, MODEL_PRESETS, MODELS, MODELS_DIR, ModelFile, ModelFormat,
-    ModelPreset, ModelProfileKind, ModelSource, ModelSpec, RERANKER_FILES,
-    RERANKER_LEFT_CONTEXT_CHARS, RERANKER_MAX_CANDIDATES_LIMIT, RERANKER_MODEL_FILES,
-    RERANKER_NOTICE_FILES, RERANKER_SOURCE_HOST, RerankerProfile, ZENZ_SMALL_FILE_NAME,
-    ZENZ_SMALL_ID, ZENZ_SMALL_SHA256, ZENZ_SMALL_SIZE, ZENZ_SMALL_URL, check_spec, model_by_id,
-    preset_by_id,
+    CORE_AI_OFFERED, CoreAiPackage, EmbeddingTable, KNOWN_MODELS, KnownModel, MODEL_PRESETS,
+    MODELS, MODELS_DIR, ModelFile, ModelFormat, ModelPreset, ModelProfileKind, ModelSource,
+    ModelSpec, RERANKER_FILES, RERANKER_LEFT_CONTEXT_CHARS, RERANKER_MAX_CANDIDATES_LIMIT,
+    RERANKER_MODEL_FILES, RERANKER_NOTICE_FILES, RERANKER_SOURCE_HOST, RerankerProfile,
+    ZENZ_SMALL_FILE_NAME, ZENZ_SMALL_ID, ZENZ_SMALL_SHA256, ZENZ_SMALL_SIZE, ZENZ_SMALL_URL,
+    check_spec, core_ai_package, model_by_id, preset_by_id,
 };
 pub use profile::{
     DEFAULT_LIMITS, LmLimits, ModelProfile, PromptFormat, ZENZ_V3_2_SMALL_PROFILE, profile_by_id,
