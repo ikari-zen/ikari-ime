@@ -178,12 +178,12 @@ pub(crate) fn page_candidates(
 
 /// 確信度の閾値: LM なしの変換で、1 位と 2 位の `Candidate.score` の差がこれ以上なら confident（#69）。
 /// 暫定。評価セットの測定（保守的の案）で決めた値で、診断ログの `gap=` を見て見直す。
-pub(crate) const CONFIDENT_GAP_WITHOUT_LM: i32 = 5000;
+pub const CONFIDENT_GAP_WITHOUT_LM: i32 = 5000;
 /// 確信度の閾値: LM ありの変換（返事の `lm_applied`）。LM で差の目盛りが大きくなるため別にする（#69）。暫定
-pub(crate) const CONFIDENT_GAP_WITH_LM: i32 = 10000;
+pub const CONFIDENT_GAP_WITH_LM: i32 = 10000;
 
 /// 1 位と 2 位のスコアの差が閾値以上か（#69）
-pub(crate) fn is_confident(gap: i32, lm_applied: bool) -> bool {
+pub fn is_confident(gap: i32, lm_applied: bool) -> bool {
     let threshold = if lm_applied {
         CONFIDENT_GAP_WITH_LM
     } else {
