@@ -16,7 +16,7 @@ cargo xtask model sweep --model-dir <モデルのディレクトリ> --out <結�
 
 | 指定 | 意味 |
 | --- | --- |
-| `--configs "a=2.0,t=6000;a=3.0,t=12000"` | 構成（a は `lm.alpha`、t は `lm.max_total`）。省略時は alpha 1.0/1.5/2.0/3.0/4.0 × 6000 と、alpha 2.0/3.0 × 12000/24000 |
+| `--configs "a=2.0,t=6000;a=3.0,t=12000"` | 構成（a は `lm.alpha`、t は `lm.max_total`。`t=unlimited` で上限なし。非有限の NLL の候補は、採点内の有限な最大の加算になる）。省略時は alpha 1.0/1.5/2.0/3.0/4.0 × 6000 と、alpha 2.0/3.0 × 12000/24000 |
 | `--skip-carry` | `carry-*` のセット（1 セット約 7 分）を測らない |
 | `--sets weekday,verbs` | 測るセットを絞る（既定は `segments` 以外の全部） |
 | `--compute` | LM の計算の装置（既定 `neural-engine`） |

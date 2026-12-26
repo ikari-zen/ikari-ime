@@ -31,7 +31,7 @@ mod llama;
 pub mod reranker;
 
 pub use cancel::CancelToken;
-pub use config::{CONFIG_PREFIX, LmRankerConfig};
+pub use config::{CONFIG_PREFIX, LmRankerConfig, MaxTotal};
 pub use error::LmError;
 #[cfg(feature = "dev-knobs")]
 pub use placement::GPU_ENV;

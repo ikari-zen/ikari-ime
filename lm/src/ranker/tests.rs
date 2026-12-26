@@ -359,6 +359,74 @@ fn non_finite_nll_is_penalized_not_fatal() {
     );
 }
 
+fn unlimited_cfg() -> LmRankerConfig {
+    LmRankerConfig {
+        max_total: MaxTotal::Unlimited,
+        ..cfg(2000, 60_000)
+    }
+}
+
+#[test]
+fn unlimited_max_total_passes_deltas_over_6000() {
+    // 差 7000 と 9000。既定（6000）では両方 6000 で止まり、無制限ではそのまま足される
+    let nlls = [("a", 1.0), ("b", 8.0), ("c", 10.0)];
+    let mk = || vec![dict_cand("a", 0), dict_cand("b", 0), dict_cand("c", 0)];
+    let fx = Fixture::new();
+    let state = mock(&nlls);
+    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
+    let mut capped = mk();
+    fx.rank(&r, &Context::new(), "x", &mut capped);
+    assert_eq!(
+        capped.iter().map(|c| c.score).collect::<Vec<_>>(),
+        vec![0, 6000, 6000]
+    );
+    let state = mock(&nlls);
+    let r = LmRanker::new(loader(&state), unlimited_cfg());
+    let mut free = mk();
+    fx.rank(&r, &Context::new(), "x", &mut free);
+    assert_eq!(
+        free.iter().map(|c| c.score).collect::<Vec<_>>(),
+        vec![0, 7000, 9000]
+    );
+}
+
+#[test]
+fn unlimited_non_finite_nll_gets_the_largest_finite_delta() {
+    let state = mock(&[
+        ("a", 1.0),
+        ("big", 11.0),
+        ("long", f32::INFINITY),
+        ("nan", f32::NAN),
+    ]);
+    let r = LmRanker::new(loader(&state), unlimited_cfg());
+    let fx = Fixture::new();
+    let mut cands = vec![
+        dict_cand("a", 0),
+        dict_cand("big", 0),
+        dict_cand("long", 0),
+        dict_cand("nan", 0),
+    ];
+    fx.rank(&r, &Context::new(), "x", &mut cands);
+    assert_eq!(
+        cands.iter().map(|c| c.score).collect::<Vec<_>>(),
+        vec![0, 10000, 10000, 10000]
+    );
+}
+
+#[test]
+fn unlimited_non_finite_nll_without_a_wide_gap_is_not_below_finite_ones() {
+    // 有限の最大の差が小さいときは、非有限もその値（既定の 6000 までは上げない）
+    let state = mock(&[("a", 1.0), ("b", 2.0), ("long", f32::INFINITY)]);
+    let r = LmRanker::new(loader(&state), unlimited_cfg());
+    let fx = Fixture::new();
+    let mut cands = vec![dict_cand("a", 0), dict_cand("b", 0), dict_cand("long", 0)];
+    fx.rank(&r, &Context::new(), "x", &mut cands);
+    assert_eq!(
+        cands.iter().map(|c| c.score).collect::<Vec<_>>(),
+        vec![0, 1000, 1000]
+    );
+}
+
 #[test]
 fn timeout_leaves_scores_untouched_and_late_result_is_reused() {
     let state = mock(&[("品詞", 2.0), ("瀕死", 5.0)]);

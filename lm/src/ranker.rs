@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use ikari_core::{Candidate, CandidateOrigin, RankInput, Ranker};
 
 use crate::cancel::{self, CancelToken};
-use crate::config::{COST_PER_NAT, LmRankerConfig};
+use crate::config::{COST_PER_NAT, DEFAULT_MAX_TOTAL, LmRankerConfig, MaxTotal};
 use crate::error::LmError;
 use crate::prompt::{
     PromptInput, build_prompt_for, head_chars, join_topic, tail_chars, topic_words,
@@ -391,12 +391,29 @@ impl LmRanker {
         let Some(min) = finite.iter().copied().reduce(f32::min) else {
             return;
         };
+        let raw_delta =
+            |nll: f32| -> i32 { (cfg.alpha * (nll - min) * COST_PER_NAT).round() as i32 };
+        // NLL が非有限の候補の加算。上限があればその値（今までどおり）。無制限のときは上限がないので、
+        // 採点内の有限な候補の最大の加算に揃える（最悪の候補と同じ扱い。上限の代わりに既定の 6000 を
+        // 足すと、無制限で 6000 を超える有限の候補より軽くなってしまうため）。有限の候補は
+        // `min` があるので必ずあるが、念のため無ければ既定の上限
+        let non_finite_delta = match cfg.max_total {
+            MaxTotal::Capped(cap) => cap,
+            MaxTotal::Unlimited => finite
+                .iter()
+                .map(|&v| raw_delta(v).max(0))
+                .max()
+                .unwrap_or(DEFAULT_MAX_TOTAL),
+        };
         let delta_of = |nll: f32| -> i32 {
             if !nll.is_finite() {
-                return cfg.max_total;
+                return non_finite_delta;
             }
-            let d = cfg.alpha * (nll - min) * COST_PER_NAT;
-            (d.round() as i32).clamp(0, cfg.max_total)
+            let d = raw_delta(nll);
+            match cfg.max_total {
+                MaxTotal::Capped(cap) => d.clamp(0, cap),
+                MaxTotal::Unlimited => d.max(0),
+            }
         };
         // 採点した候補のうち base_cost が最小のもの（Rewriter の候補の基準にする）
         let mut anchor: Option<(i32, i32)> = None; // (base_cost, delta)
