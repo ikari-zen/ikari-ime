@@ -58,8 +58,6 @@ use crate::placement::{self, GpuState};
 use crate::prompt::tail_chars;
 use crate::scorer::{LmDevice, LmLoader, LmScorer, NormalizedRaw, RAW_UNSUPPORTED};
 
-#[cfg(all(feature = "reranker", target_os = "macos"))]
-pub(crate) use form::checked_arch;
 use form::{FormFallback, FormHealth, MacOsVersion};
 
 /// 仮置き（計測で決めた値ではない。ADR 0060 Q4 の (3)）: 起動から `Ready` までの上限。

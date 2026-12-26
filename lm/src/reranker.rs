@@ -4,6 +4,8 @@
 //!   （済んだら [`LaterLoad`] で知らせる）。採点（[`RerankerChild`]）は、親から受けた左文脈と読みを整えてから
 //!   （`normalize_left`・`normalize_reading`。エンジンに reranker のコードを入れないため子が行う）点を付け、
 //!   読み手の誤りを §8.2 の 5 の表のとおり返事にする。
+//! - Core AI の形の子（`--form core-ai`。ADR 0091 §3）: [`load_core_ai_child`]。順と採点の約束は同じで、読み込みの失敗に
+//!   理由（golden の点が違う・遅い）が付く。機種の語（`--print-arch`）は [`device_arch`]。
 //! - XL は読まない（0.1.0。§8.2 の 4）。XL が要る長さの入力は「読みが長すぎる」と同じ扱い（`NotReady(TooLong)`）。
 //!
 //! - 同じプロセス（評価と CLI。stack の `lm-reranker`）: [`in_process_loader`] が全部の形（XL を除く）を読み終えてから
@@ -15,13 +17,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ikari_reranker::{LoadOptions, NotReady, Reranker, ScoreError, Units};
-use ikari_resource::{ModelProfileKind, ModelSpec};
+use ikari_reranker::{
+    CoreAiLoadOptions, CoreAiReranker, LoadError, LoadOptions, NotReady, Reranker, ScoreError,
+    Scored, Units,
+};
+use ikari_resource::{CoreAiPackage, ModelProfileKind, ModelSpec};
 
 use crate::cancel::CancelToken;
 use crate::error::LmError;
 use crate::host::cage::{ComputeUnits, ModelFormKind};
-use crate::host::proto::{NotReadyReason, ScoreInput};
+use crate::host::proto::{LoadFailReason, NotReadyReason, ScoreInput};
 use crate::host::{ChildScoreError, ChildScorer, LaterLoad, ReadyInfo};
 use crate::placement::GpuState;
 use crate::scorer::{LmDevice, LmLoader, LmScorer, NormalizedRaw, RAW_UNSUPPORTED};
@@ -75,6 +80,8 @@ pub fn child_error(e: ScoreError) -> ChildScoreError {
         // （その変換だけ LM なし。取り決めの語は増やさず、「この入力は採点しない」の `TooLong` に載せる）
         ScoreError::Input(_) => ChildScoreError::NotReady(NotReadyReason::TooLong),
         ScoreError::CoreMl { .. } => ChildScoreError::Inference("reranker core ml".to_owned()),
+        // 範囲の外の ID もここ（子の誤りに数える。上限で `core-ml`。ADR 0091 §3 の 3）
+        ScoreError::CoreAi { .. } => ChildScoreError::Inference("reranker core ai".to_owned()),
         ScoreError::NonFinite { .. } => {
             ChildScoreError::Inference("reranker non-finite".to_owned())
         }
@@ -93,21 +100,30 @@ impl ChildScorer for RerankerChild {
         candidates: &[String],
         cancel: &CancelToken,
     ) -> Result<Vec<f32>, ChildScoreError> {
-        let ScoreInput::Raw { left, reading } = input else {
-            return Err(ChildScoreError::Inference(INPUT_KIND_MISMATCH.to_owned()));
-        };
-        // Core ML の採点は途中で止まらない（ADR 0089 §8.3）。始める前にだけ印を見る
-        if cancel.is_cancelled() {
-            return Err(ChildScoreError::Cancelled);
-        }
-        let left = ikari_reranker::normalize_left(left);
-        let reading = ikari_reranker::normalize_reading(reading);
-        let cands: Vec<&str> = candidates.iter().map(String::as_str).collect();
-        self.rr
-            .score(&left, &reading, &cands)
-            .map(|s| s.scores)
-            .map_err(child_error)
+        score_raw(input, candidates, cancel, |l, r, c| self.rr.score(l, r, c))
     }
+}
+
+/// 生の入力を整えて、読み手の `score` を呼ぶ（Core ML と Core AI で同じ）
+fn score_raw(
+    input: &ScoreInput,
+    candidates: &[String],
+    cancel: &CancelToken,
+    score: impl FnOnce(&str, &str, &[&str]) -> Result<Scored, ScoreError>,
+) -> Result<Vec<f32>, ChildScoreError> {
+    let ScoreInput::Raw { left, reading } = input else {
+        return Err(ChildScoreError::Inference(INPUT_KIND_MISMATCH.to_owned()));
+    };
+    // 採点は途中で止まらない（ADR 0089 §8.3）。始める前にだけ印を見る
+    if cancel.is_cancelled() {
+        return Err(ChildScoreError::Cancelled);
+    }
+    let left = ikari_reranker::normalize_left(left);
+    let reading = ikari_reranker::normalize_reading(reading);
+    let cands: Vec<&str> = candidates.iter().map(String::as_str).collect();
+    score(&left, &reading, &cands)
+        .map(|s| s.scores)
+        .map_err(child_error)
 }
 
 /// 子の読み込み: `dir` のモデルの M を読んで返す。L は読み込みのスレッドで読み、済んだら `later` で知らせる。
@@ -129,6 +145,88 @@ pub fn load_child(
         form: Some(ModelFormKind::CoreMl),
     };
     Ok((Box::new(RerankerChild { rr }), info))
+}
+
+/// Core AI の形の子の中の採点
+struct CoreAiChild {
+    rr: CoreAiReranker,
+}
+
+impl ChildScorer for CoreAiChild {
+    fn score(
+        &mut self,
+        input: &ScoreInput,
+        candidates: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, ChildScoreError> {
+        score_raw(input, candidates, cancel, |l, r, c| self.rr.score(l, r, c))
+    }
+}
+
+/// 表の行と組から、Core AI の読み込みの指定を作る（reranker の行で、装置が Neural Engine のときだけ。ADR 0091 §3）
+fn core_ai_options(
+    spec: &ModelSpec,
+    package: &CoreAiPackage,
+    compute: ComputeUnits,
+) -> Result<CoreAiLoadOptions, LmError> {
+    if compute != ComputeUnits::NeuralEngine {
+        return Err(LmError::Load("core ai needs the neural engine".to_owned()));
+    }
+    let inputs_version = load_options(spec, compute)?.inputs_version;
+    Ok(CoreAiLoadOptions {
+        table_path: package.table.path.to_owned(),
+        rows: package.table.rows,
+        dim: package.table.dim,
+        inputs_version,
+        // 時間の上限は未定（測ってから決める。ADR 0091 §5.3）。決まるまで見ない
+        golden_max_time: None,
+    })
+}
+
+/// Core AI の形の子の読み込み（[`load_child`] と同じ約束）。`dir` は組の置き場（`core-ai-<機種>/`）
+pub fn load_core_ai_child(
+    spec: &ModelSpec,
+    package: &CoreAiPackage,
+    dir: &Path,
+    compute: ComputeUnits,
+    later: LaterLoad,
+) -> Result<(Box<dyn ChildScorer>, ReadyInfo), LmError> {
+    let opts = core_ai_options(spec, package, compute)?;
+    let done = Box::new(move |r: Result<(), LoadError>| match r {
+        Ok(()) => later.done(true),
+        Err(e) => later.failed(load_fail_reason(&e)),
+    });
+    let rr = CoreAiReranker::load(dir, &opts, done).map_err(|e| core_ai_load_error(&e))?;
+    let info = ReadyInfo {
+        requested: compute,
+        device: LmDevice::Unknown,
+        gpu: GpuState::NotBuilt,
+        devices: DEVICES_UNKNOWN.to_owned(),
+        form: Some(ModelFormKind::CoreAi),
+    };
+    Ok((Box::new(CoreAiChild { rr }), info))
+}
+
+/// この機械の機種の語（文字の種類と長さの検査は、受けた監督がする。ADR 0091 §3）
+pub fn device_arch() -> Result<String, LmError> {
+    ikari_reranker::coreai::device_arch()
+        .map_err(|e| LmError::Load(format!("core ai arch: {}", e.word())))
+}
+
+/// 親に知らせる、読み込みの失敗の理由
+fn load_fail_reason(e: &LoadError) -> LoadFailReason {
+    match e {
+        LoadError::GoldenMismatch { .. } => LoadFailReason::GoldenMismatch,
+        LoadError::TooSlow { .. } => LoadFailReason::TooSlow,
+        _ => LoadFailReason::Unreadable,
+    }
+}
+
+fn core_ai_load_error(e: &LoadError) -> LmError {
+    match load_fail_reason(e) {
+        LoadFailReason::Unreadable => LmError::Load(load_error_word(e).to_owned()),
+        reason => LmError::LoadRejected(reason),
+    }
 }
 
 /// 同じプロセスの採点（評価と CLI）。生の入力だけを受ける
@@ -209,6 +307,10 @@ fn load_error_word(e: &ikari_reranker::LoadError) -> &'static str {
         ikari_reranker::LoadError::Tokenizer(_) => "reranker tokenizer",
         ikari_reranker::LoadError::CoreMl { .. } => "reranker core ml load",
         ikari_reranker::LoadError::WarmUp { .. } => "reranker warm up",
+        ikari_reranker::LoadError::Table(_) => "reranker table",
+        ikari_reranker::LoadError::CoreAi { .. } => "reranker core ai load",
+        ikari_reranker::LoadError::GoldenMismatch { .. } => "reranker golden mismatch",
+        ikari_reranker::LoadError::TooSlow { .. } => "reranker too slow",
     }
 }
 
@@ -251,12 +353,77 @@ mod tests {
             ScoreError::NonFinite {
                 function: "M".into(),
             },
+            ScoreError::CoreAi {
+                function: "M".into(),
+                word: "id out of range",
+            },
         ] {
             let ChildScoreError::Inference(m) = child_error(e) else {
                 panic!("inference");
             };
             assert!(!m.contains('/'), "{m}");
         }
+    }
+
+    #[test]
+    fn core_ai_load_errors_carry_their_reason() {
+        let m = || "M".to_owned();
+        for (e, want) in [
+            (
+                LoadError::GoldenMismatch { function: m() },
+                LoadFailReason::GoldenMismatch,
+            ),
+            (
+                LoadError::TooSlow { function: m() },
+                LoadFailReason::TooSlow,
+            ),
+            (LoadError::Table("table size"), LoadFailReason::Unreadable),
+            (
+                LoadError::CoreAi {
+                    function: m(),
+                    word: "load-failed",
+                },
+                LoadFailReason::Unreadable,
+            ),
+        ] {
+            assert_eq!(core_ai_load_error(&e).load_fail_reason(), want, "{e:?}");
+        }
+    }
+
+    const PACKAGE: CoreAiPackage = CoreAiPackage {
+        arch: "h16g",
+        source: ikari_resource::ModelSource::File { url: "", host: "" },
+        files: &[],
+        table: ikari_resource::EmbeddingTable {
+            path: "embedding.fp16.bin",
+            rows: 7,
+            dim: 5,
+        },
+    };
+
+    #[test]
+    fn core_ai_options_come_from_the_table_and_need_the_neural_engine() {
+        let spec =
+            ikari_resource::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID).unwrap();
+        let o = core_ai_options(spec, &PACKAGE, ComputeUnits::NeuralEngine).unwrap();
+        assert_eq!((o.rows, o.dim), (7, 5));
+        assert_eq!(o.table_path, "embedding.fp16.bin");
+        for other in [ComputeUnits::Gpu, ComputeUnits::Cpu] {
+            assert!(core_ai_options(spec, &PACKAGE, other).is_err());
+        }
+        let zenz = ikari_resource::model_by_id(ikari_resource::ZENZ_SMALL_ID).unwrap();
+        assert!(core_ai_options(zenz, &PACKAGE, ComputeUnits::NeuralEngine).is_err());
+    }
+
+    /// 組のファイルが無い置き場は、panic せずに読み込みの失敗（文にパスを含めない）
+    #[test]
+    fn a_missing_core_ai_package_is_a_load_failure() {
+        let spec =
+            ikari_resource::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID).unwrap();
+        let opts = core_ai_options(spec, &PACKAGE, ComputeUnits::NeuralEngine).unwrap();
+        let e = CoreAiReranker::load(Path::new("/nonexistent"), &opts, Box::new(|_| {})).err();
+        let e = core_ai_load_error(&e.expect("no package"));
+        assert!(!e.to_string().contains('/'), "{e}");
     }
 
     #[test]

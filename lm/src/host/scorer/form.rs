@@ -77,7 +77,7 @@ impl MacOsVersion {
 }
 
 /// 機種の語の検査（契約の補足決定 3）: 英数字と `-` `_` だけ、長さ 1〜32。外れたら None（使わず、ログにも書かない）
-pub(crate) fn checked_arch(word: &str) -> Option<&str> {
+pub(super) fn checked_arch(word: &str) -> Option<&str> {
     let ok = (1..=MAX_ARCH_BYTES).contains(&word.len())
         && word
             .bytes()
