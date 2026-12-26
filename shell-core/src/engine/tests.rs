@@ -574,6 +574,85 @@ fn an_engine_that_opened_late_gets_hello_and_sessions_before_the_next_request() 
 }
 
 #[test]
+fn availability_follows_the_replies() {
+    let h = Harness::new();
+    assert_eq!(h.link.availability(), EngineAvailability::Unknown);
+    h.respond(|_| Some(error_reply(v1::ErrorCode::EngineNotReady)));
+    let _ = h.link.hello("1.0", SEC);
+    assert_eq!(h.link.availability(), EngineAvailability::NotReady);
+    // 時間切れ 1 回では変えない
+    h.respond(|_| None);
+    let _ = h.link.convert(sample_request(), MS);
+    assert_eq!(h.link.availability(), EngineAvailability::NotReady);
+    // 開けたら戻る
+    h.respond(|env| default_response(env, "1.0"));
+    h.link.convert(sample_request(), SEC).unwrap();
+    assert_eq!(h.link.availability(), EngineAvailability::Available);
+}
+
+#[test]
+fn availability_is_suspended_only_while_resting() {
+    let h = Harness::new();
+    h.link.hello("1.0", SEC).unwrap();
+    for _ in 0..CRASH_LIMIT {
+        h.down(DownKind::Interrupted);
+    }
+    assert_eq!(h.link.availability(), EngineAvailability::Suspended);
+    // 休んでいる間に要求がなくても、休みが明けたとき、返事が来るまでは使えるとは言わない
+    h.clock.advance(SUSPENSION);
+    assert_eq!(h.link.availability(), EngineAvailability::Unreachable);
+    h.link.convert(sample_request(), SEC).unwrap();
+    assert_eq!(h.link.availability(), EngineAvailability::Available);
+}
+
+#[test]
+fn a_request_refused_while_resting_does_not_change_what_was_known() {
+    let mut state = LinkState {
+        availability: EngineAvailability::NotReady,
+        suspended_until: Some(SUSPENSION),
+        ..LinkState::default()
+    };
+    let refused = Err(state.admit(Duration::ZERO).unwrap_err());
+    state.observe_availability(&refused);
+    assert_eq!(state.availability, EngineAvailability::NotReady);
+    // 休みが明けてから、つながらなかったときは覚える
+    state.admit(SUSPENSION).unwrap();
+    state.observe_availability(&Err(EngineError::Unavailable));
+    assert_eq!(state.availability, EngineAvailability::Unreachable);
+}
+
+/// つながらないトランスポート
+struct NoTransport;
+
+impl EngineTransport for NoTransport {
+    fn connect(&self) -> Result<TransportHandle, TransportError> {
+        Err(TransportError::Unavailable)
+    }
+    fn request(
+        &self,
+        _: TransportHandle,
+        _: &[u8],
+        _: Duration,
+    ) -> Result<Vec<u8>, TransportError> {
+        Err(TransportError::Unavailable)
+    }
+    fn post(&self, _: TransportHandle, _: &[u8]) {}
+    fn close(&self, _: TransportHandle) {}
+    fn pid(&self, _: TransportHandle) -> Option<i32> {
+        None
+    }
+}
+
+#[test]
+fn availability_is_unreachable_without_a_connection_unless_we_asked_it_to_exit() {
+    let link = EngineLink::new(Box::new(NoTransport), Arc::new(FakeClock::default()));
+    link.shutdown(v1::ShutdownReason::SettingsChanged);
+    assert_eq!(link.availability(), EngineAvailability::Unknown);
+    let _ = link.hello("1.0", SEC);
+    assert_eq!(link.availability(), EngineAvailability::Unreachable);
+}
+
+#[test]
 fn unknown_session_resends_hello_and_sessions_then_retries_once() {
     // 後から開いたエンジンは、ENGINE_NOT_READY ではなく UNKNOWN_SESSION を返す（実機で起きた）
     let h = Harness::new();
@@ -1644,10 +1723,11 @@ fn emoji_table_asks_for_the_table_and_decodes_the_reply() {
                 emoji: "😄".into(),
             }],
             data_label: "emoji".into(),
+            unchanged: false,
         }))),
         _ => None,
     });
-    let table = h.link.emoji_table(SEC).unwrap();
+    let table = h.link.emoji_table("", SEC).unwrap();
     assert_eq!(table.entries[0].name, "smile");
     assert!(matches!(
         h.latest().requests[0].body,
@@ -1659,7 +1739,7 @@ fn emoji_table_asks_for_the_table_and_decodes_the_reply() {
 fn emoji_table_and_postal_lookup_fail_without_blocking_when_the_engine_does_not_answer() {
     let h = Harness::new();
     h.respond(|_| None);
-    assert_eq!(h.link.emoji_table(MS), Err(EngineError::Timeout));
+    assert_eq!(h.link.emoji_table("", MS), Err(EngineError::Timeout));
     assert_eq!(
         h.link.postal_lookup("1000001", MS),
         Err(EngineError::Timeout)

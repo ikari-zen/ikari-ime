@@ -6,7 +6,7 @@
 //!   キャッシュに置く。`Convert` はキャッシュに当たればすぐ返し、計算中なら締め切りまで待ち、
 //!   間に合わなければ LM を使わずにその場で変換する。
 //! - 返したページは差し替えない（NFR-05。`Conversion` の性質のまま）。
-//! - 学習はメモリに記録し、5 秒ごとと `EndSession`、`Shutdown`、`Drop` で保存する。
+//! - 学習はメモリに記録し、5 秒ごとと `Shutdown`、`Drop` で保存する。`EndSession` は見回りのスレッドに保存を頼む。
 //! - データのディレクトリは `engine.lock` を OS のファイルロック（Unix は flock、Windows は `LockFileExW`）で持つ（CLI の学習ファイルの書き込みとの排他）。
 //! - 管理の要求（ユーザー辞書、学習、エクスポート／インポート、プロファイル。ADR 0005 §8）は `admin.rs`。
 //!
@@ -26,6 +26,7 @@ pub mod data_location;
 mod diag;
 mod diag_schema;
 mod dispatch;
+mod fallback;
 mod lm;
 mod lm_cage;
 mod lock;
@@ -41,6 +42,7 @@ mod session;
 #[cfg(test)]
 use crate::convert::DEFAULT_CONVERT_WAIT;
 mod settings;
+mod thread_qos;
 mod workers;
 
 use std::collections::HashMap;
@@ -60,10 +62,10 @@ use ikari_proto::SCHEMA_VERSION;
 use ikari_proto::v1 as pb;
 use ikari_proto::v1::{Envelope, ErrorCode, ErrorReply, LmState, envelope};
 use ikari_runmark::RunMark;
-use ikari_stack::lm_cage::CageSlot;
+use ikari_stack::lm_cage::{CageSlot, ComputeUnits};
 use ikari_stack::{
-    DictSetReject, LmIsolation, LmOverrides, LmStats, ProfileSel, RankerSet, Reuse, Stack,
-    StackError, StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
+    DictSetReject, LmIsolation, LmOverrides, ProfileSel, RankerSet, Reuse, Stack, StackError,
+    StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
     lm_host_exe_name,
 };
 use prost::Message;
@@ -75,10 +77,14 @@ use crate::cache::{
 use crate::connection::{ConnectionIds, SessionKey};
 use crate::context_limits::ContextLimits;
 use crate::convert::candidate_kind;
-use crate::data::{DataWatch, SaveState, emoji_table_valid, load_emoji_reply, postal_table_valid};
+use crate::data::{
+    DataWatch, JanitorSignal, SaveState, emoji_table_valid, load_emoji_reply, postal_table_valid,
+};
 use crate::data_location::{DataLocations, DataStatus, LocationKind, TableChoice};
 use crate::log::{EngineLog, LOG_DIR_NAME, RUN_MARK_FILE_NAME};
-use crate::segments::{LookJob, LookaheadQueue, RealSeam, SegEntry, SegmentSeam, layout_reply};
+use crate::segments::{
+    AfterRequest, LookJob, LookaheadQueue, RealSeam, SegEntry, SegmentSeam, layout_reply,
+};
 use crate::session::Session;
 
 pub use crate::connection::{Connection, ConnectionId};
@@ -114,6 +120,9 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const JANITOR_TICK: Duration = Duration::from_secs(1);
 /// ユーザー辞書とプロファイルの更新を見る間隔
 const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// 読み直しの失敗が続くときの、再試行の間隔の倍率と上限（暫定。`docs/unmeasured-values.md`。#801）
+const RELOAD_RETRY_FACTOR: u32 = 2;
+const RELOAD_RETRY_MAX: Duration = Duration::from_secs(10);
 /// `idle_unload_secs == 0`（解放しない）を LM の設定に渡すときの値（10 年）
 const NEVER_UNLOAD_SECS: u64 = 315_360_000;
 /// どの場所の辞書とモデルを使っているかの行（`data_location dict=<語> model=<語>`。ADR 0080 §3.2）
@@ -173,7 +182,7 @@ pub struct EngineParts {
     /// LM を使うはずか（使えなければ `LM_FAILED`、使わない設定なら `LM_DISABLED`）
     pub lm_requested: bool,
     pub lm_budget: LmBudget,
-    /// Space で計算中の先行計算を待つ上限（`engine.convert_wait_ms`。既定は `DEFAULT_CONVERT_WAIT`）
+    /// Space で計算中の先行計算の結果だけを待つ時間（`engine.convert_wait_ms`。既定は `DEFAULT_CONVERT_WAIT`）
     pub convert_wait: Duration,
     pub lock: Option<EngineLock>,
 }
@@ -182,12 +191,12 @@ pub struct EngineParts {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LmHostChoice {
     /// エンジンの実行ファイルと同じフォルダの `ikari-lm-host` を、別プロセスとして使う（製品）。
-    /// そこに無ければ、同じプロセスで動かす（feature `lm` のビルドだけ。なければ LM なし）
+    /// そこに無ければ、同じプロセスで動かす（feature `lm-zenz` のビルドだけ。なければ LM なし）
     #[default]
     Beside,
     /// 指定の実行ファイルを、別プロセスとして使う（テスト、計測）
     Exe(PathBuf),
-    /// 同じプロセスで動かす（feature `lm` が要る。テスト、計測）
+    /// 同じプロセスで動かす（feature `lm-zenz` が要る。テスト、計測）
     InProcess,
 }
 
@@ -210,6 +219,16 @@ impl LmHostChoice {
     }
 }
 
+/// 解放までの秒数（0 = 解放しない）。設定ファイルの明示が最優先。無ければ、表のモデル（製品の reranker）は
+/// 解放しない（ADR 0089 §11 の暫定。殻が渡す既定の 300 秒を上書きする）。それ以外は殻の値
+fn effective_idle_unload_secs(explicit: Option<u32>, shell_default: u32, preset: bool) -> u32 {
+    match explicit {
+        Some(secs) => secs,
+        None if preset => 0,
+        None => shell_default,
+    }
+}
+
 /// エンジンの Stack の設定。`idle_unload_secs == 0` は解放しない。
 pub fn stack_options(idle_unload_secs: u32, budget: LmBudget) -> StackOptions {
     let unload = if idle_unload_secs == 0 {
@@ -220,11 +239,11 @@ pub fn stack_options(idle_unload_secs: u32, budget: LmBudget) -> StackOptions {
     StackOptions {
         ranker: RankerSet::Full,
         lm: LmOverrides {
-            // 待ちの長さは変換 1 回ごとの締め切りで決まる。ZenzRanker の `budget` は上限として最大に合わせる
+            // 待ちの長さは変換 1 回ごとの締め切りで決まる。LmRanker の `budget` は上限として最大に合わせる
             budget_ms: Some(budget.max.as_millis() as u64),
             idle_unload_secs: Some(unload),
             idle_unload_gpu_secs: None,
-            gpu: None,
+            compute: None,
         },
         profile: ProfileSel::User,
         convert: ConvertOptions {
@@ -278,11 +297,15 @@ impl Engine {
         let locations = DataLocations::new(&data_dir, bundled);
         let settings = settings::load(&data_dir);
         let lm_requested = settings.lm.unwrap_or(cfg.enable_lm);
-        let idle_unload_secs = settings.idle_unload_secs.unwrap_or(cfg.idle_unload_secs);
 
         let lock = EngineLock::acquire(&data_dir).map_err(|e| EngineError::Open(e.to_string()))?;
         // inbox のモデルの束を取り込む（D-4 の条件 1。モデルのハンドルを開く前に、ここ 1 か所で）
-        let imported = model_import::import_models(&data_dir, &model_select::format_words());
+        // 製品の LM は 1 つなので、macOS の製品は取り込まない（ADR 0089 §0 の 14。Windows と開発用は取り込む）
+        let imported = if settings::reads_lm_model() {
+            model_import::import_models(&data_dir, &model_select::format_words())
+        } else {
+            Vec::new()
+        };
         // 別プロセスの子があれば、このビルドに llama.cpp が無くても LM を使える
         let lm_host = lm_host.resolve();
         // どのモデルを、どの檻の段で読むか（ADR 0060 §7、ADR 0072 §12.8 の 1。`model_select`）。
@@ -293,10 +316,15 @@ impl Engine {
             &settings,
             model_select::user_models_offered(lm_host.is_some()),
         );
+        let idle_unload_secs = effective_idle_unload_secs(
+            settings.idle_unload_secs,
+            cfg.idle_unload_secs,
+            resolved.preset.is_some(),
+        );
         // 照合したハンドルは、エンジンの寿命の間持ち、子に渡す（FC-3）。読まないビルドでは持たない
         let lm_handle = resolved
             .model
-            .filter(|_| lm_host.is_some() || cfg!(feature = "lm"));
+            .filter(|_| lm_host.is_some() || cfg!(feature = "lm-zenz"));
         // 読み込みの印は、子を起こす前に書く（D-4 の条件 5。最初に読み込めたら消す）
         let loading_mark = Arc::new(model_select::LoadingMark::default());
         if let Some(id) = resolved.loading.filter(|_| lm_handle.is_some()) {
@@ -309,6 +337,8 @@ impl Engine {
             cage: model_select::cage_for(resolved.origin),
             launcher: lm_cage::product_launcher(&lm_cage_slot),
             model: lm_handle,
+            // 表のモデルは子でだけ動く（同じプロセスの読み込みは無い）。子が無ければ LM なし
+            preset: resolved.preset.filter(|_| lm_host.is_some()),
         };
         // GPU のときだけ解放を遅くする対象か（Vulkan。Metal の挙動は変えない）。別プロセスのときは、
         // このビルドの feature ではなく OS で見る（子が Vulkan のビルドかは、エンジンからは分からない。
@@ -328,7 +358,7 @@ impl Engine {
             ..LmBudget::default()
         };
         let mut opts = stack_options(idle_unload_secs, lm_budget);
-        opts.lm.gpu = Some(settings.lm_gpu_or_default());
+        opts.lm.compute = Some(settings.lm_compute_or_default());
         opts.lm_isolation = lm_isolation;
         opts.lm_format = resolved.format;
         if slow_gpu_unload {
@@ -381,7 +411,11 @@ impl Engine {
             None,
             lm_cage_slot,
             loading_mark,
-            Some(OpenedData { locations, status }),
+            Some(OpenedData {
+                locations,
+                status,
+                lm_compute: settings.lm_compute_or_default(),
+            }),
         );
         engine
             .inner
@@ -395,6 +429,10 @@ impl Engine {
         }
         for (file_name, reason) in &resolved.rejects {
             engine.inner.record_lm_reject(file_name, *reason);
+        }
+        // 使えない `engine.lm_compute` は既定に倒し、1 行だけ残す（値は書かない。ADR 0089 §8.6）
+        if settings.lm_compute_ignored {
+            engine.inner.record_lm_compute_ignored();
         }
         Ok(engine)
     }
@@ -445,6 +483,7 @@ impl Engine {
             None => (None, None),
         };
         let watch = data_dir.as_deref().map(DataWatch::new).map(Mutex::new);
+        let lm_compute = opened.as_ref().map(|o| o.lm_compute);
         let (locations, data_status) = opened.map(|o| (o.locations, o.status)).unzip();
         let emoji_choice = match &locations {
             Some(locations) => {
@@ -473,8 +512,9 @@ impl Engine {
             save: Mutex::new(SaveState {
                 dirty: false,
                 last_save: Instant::now(),
+                stale: false,
             }),
-            stop: (Mutex::new(false), Condvar::new()),
+            janitor: (Mutex::new(JanitorSignal::default()), Condvar::new()),
             next_conversion: AtomicU64::new(1),
             connections: ConnectionIds::new(),
             lm_requested,
@@ -486,12 +526,23 @@ impl Engine {
             data_dir: admin_dir,
             admin: Mutex::new(()),
             save_io: Mutex::new(()),
+            #[cfg(test)]
+            after_import_backup: Mutex::new(None),
+            #[cfg(test)]
+            after_reset_backup: Mutex::new(None),
+            #[cfg(test)]
+            fail_next_rebuild: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_all_rebuilds: AtomicBool::new(false),
+            #[cfg(test)]
+            rebuild_attempts: std::sync::atomic::AtomicUsize::new(0),
             learning_quarantined,
             seam_override,
             lm_cage,
             loading_mark,
             locations,
             data_status,
+            lm_compute,
         });
         diag::set_panic_log(&inner.log);
         // 前回の終わり方は、このエンジンの最初の行にする（ワーカーを起こす前に書く）
@@ -540,6 +591,8 @@ impl Engine {
 struct OpenedData {
     locations: DataLocations,
     status: DataStatus,
+    /// 設定 `engine.lm_compute`（使えない値は既定に倒したあと）。画面とエンジンの proto の「要求した装置」に入れる
+    lm_compute: ComputeUnits,
 }
 
 /// 選んだ辞書の組
@@ -593,7 +646,7 @@ impl Inner {
         }
         let started = Instant::now();
         let done = self.process(conn, req);
-        let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let micros = micros_u64(started);
         // 成功した `DiagEvent` は、`diag` が事象そのものの行を書く（要求の行は重ねて書かない）
         if done.kind != diag::KIND_DIAG {
             self.diag.count_request();
@@ -715,13 +768,14 @@ struct Inner {
     /// 文節の先読み（ADR 0006 §3.4）
     lookahead: LookaheadQueue,
     save: Mutex<SaveState>,
-    stop: (Mutex<bool>, Condvar),
+    /// 見回りのスレッドへの合図（停止、保存の依頼）
+    janitor: (Mutex<JanitorSignal>, Condvar),
     next_conversion: AtomicU64,
     /// 接続の番号の払い出し（ADR 0064 §4）
     connections: ConnectionIds,
     lm_requested: bool,
     lm_budget: LmBudget,
-    /// Space で計算中の先行計算を待つ上限
+    /// Space で計算中の先行計算の結果だけを待つ時間
     convert_wait: Duration,
     warming: Arc<AtomicBool>,
     log: Arc<EngineLog>,
@@ -732,6 +786,21 @@ struct Inner {
     admin: Mutex<()>,
     /// 学習ファイルの書き込みを 1 つずつにする（`save` の状態とは別。書き込みの間、状態を持たない）
     save_io: Mutex<()>,
+    /// テストだけ: インポートのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。保存との重なりを作る（#783）
+    #[cfg(test)]
+    after_import_backup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// テストだけ: リセットのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。Stack の差し替えを作る（#798）
+    #[cfg(test)]
+    after_reset_backup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// テストだけ: 次の Stack の組み立て直しを 1 回失敗させる（#799）
+    #[cfg(test)]
+    fail_next_rebuild: AtomicBool,
+    /// テストだけ: 組み立て直しを、外されるまで失敗させ続ける（#801）
+    #[cfg(test)]
+    fail_all_rebuilds: AtomicBool,
+    /// テストだけ: 組み立て直しの試みの回数
+    #[cfg(test)]
+    rebuild_attempts: std::sync::atomic::AtomicUsize,
     /// 起動時に不正な学習ファイルを退避した記録。Hello の返事に入れたら下ろして、1 回だけ伝える（#271）
     learning_quarantined: AtomicBool,
     /// 文節の区切りをコアに頼む口。None なら本番（`RealSeam`）。テストだけがモックを入れる
@@ -744,6 +813,8 @@ struct Inner {
     locations: Option<DataLocations>,
     /// どちらの場所の辞書とモデルを使っているか（`open` のときだけ）
     data_status: Option<DataStatus>,
+    /// 要求した装置（設定 `engine.lm_compute`。`open` のときだけ。ADR 0089 §0 の 16）。None なら未指定と報せる
+    lm_compute: Option<ComputeUnits>,
 }
 
 /// 起動時にデータ用フォルダ（本体、backups、logs）を 0700、中のファイルを 0600 にする。
@@ -843,9 +914,37 @@ impl Inner {
     }
 }
 
+fn micros_u64(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
 fn micros_u32(since: Instant) -> u32 {
     u32::try_from(since.elapsed().as_micros()).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod idle_unload_tests {
+    use super::effective_idle_unload_secs;
+
+    const SHELL_DEFAULT: u32 = 300;
+
+    #[test]
+    fn preset_models_are_not_unloaded_unless_the_settings_say_so() {
+        // 表のモデル: 殻の既定（300）は上書きし、設定ファイルの明示（0 を含む）は尊重する
+        assert_eq!(effective_idle_unload_secs(None, SHELL_DEFAULT, true), 0);
+        assert_eq!(
+            effective_idle_unload_secs(Some(60), SHELL_DEFAULT, true),
+            60
+        );
+        assert_eq!(effective_idle_unload_secs(Some(0), SHELL_DEFAULT, true), 0);
+        // zenz（表のモデルでない）は今までどおり
+        assert_eq!(effective_idle_unload_secs(None, SHELL_DEFAULT, false), 300);
+        assert_eq!(
+            effective_idle_unload_secs(Some(60), SHELL_DEFAULT, false),
+            60
+        );
+    }
+}

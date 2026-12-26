@@ -19,6 +19,7 @@ pub mod reading;
 pub mod replay;
 pub mod report;
 pub mod resolve_keys;
+pub mod retention;
 pub mod rss;
 pub mod run;
 pub mod scenario;

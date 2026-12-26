@@ -17,7 +17,7 @@ use ikari_core::{
     RankInput, Ranker, UnknownParams,
 };
 use ikari_lm::{
-    CancelToken, LlamaScorer, LmScorer, PromptInput, ZenzConfig, ZenzRanker, build_prompt,
+    CancelToken, LlamaScorer, LmRanker, LmRankerConfig, LmScorer, PromptInput, build_prompt,
     tail_chars,
 };
 
@@ -267,11 +267,11 @@ fn zenz_ranker_end_to_end_reorders_homophones_within_budget() {
     let path = model_path();
     // 待ちの上限と締め切りを 30ms にそろえる（NFR-04。既定の上限は ADR 0004 の 300ms）
     let budget = Duration::from_millis(30);
-    let cfg = ZenzConfig {
+    let cfg = LmRankerConfig {
         budget,
-        ..ZenzConfig::default()
+        ..LmRankerConfig::default()
     };
-    let ranker = ZenzRanker::new(LlamaScorer::loader(&path), cfg);
+    let ranker = LmRanker::new(LlamaScorer::loader(&path), cfg);
     let grammar = DenseGrammar::new(
         1,
         1,
@@ -372,12 +372,12 @@ fn zenz_ranker_end_to_end_reorders_homophones_within_budget() {
 #[ignore = "requires a zenz GGUF model (IKARI_ZENZ_MODEL)"]
 fn model_is_released_after_idle_and_reloaded() {
     let path = model_path();
-    let cfg = ZenzConfig {
+    let cfg = LmRankerConfig {
         idle_unload: Duration::from_millis(500),
         budget: Duration::from_secs(10),
-        ..ZenzConfig::default()
+        ..LmRankerConfig::default()
     };
-    let ranker = ZenzRanker::new(LlamaScorer::loader(&path), cfg);
+    let ranker = LmRanker::new(LlamaScorer::loader(&path), cfg);
     let grammar = DenseGrammar::new(
         1,
         1,
@@ -439,11 +439,11 @@ fn tokenizer_is_character_level() {
 fn warm_up_makes_the_first_rank_meet_the_deadline() {
     let path = model_path();
     let budget = Duration::from_millis(30);
-    let cfg = ZenzConfig {
+    let cfg = LmRankerConfig {
         budget,
-        ..ZenzConfig::default()
+        ..LmRankerConfig::default()
     };
-    let ranker = ZenzRanker::new(LlamaScorer::loader(&path), cfg);
+    let ranker = LmRanker::new(LlamaScorer::loader(&path), cfg);
     let t = Instant::now();
     ranker.warm_up();
     eprintln!("[lm] warm_up(): {:?}", t.elapsed());
@@ -490,4 +490,14 @@ fn warm_up_makes_the_first_rank_meet_the_deadline() {
         waits.iter().all(|w| *w < budget + Duration::from_millis(5)),
         "{waits:?}"
     );
+}
+
+/// 本文の中の文字列は、終わりのトークンにならない
+#[test]
+#[ignore = "requires a zenz GGUF model (IKARI_ZENZ_MODEL)"]
+fn text_in_the_prompt_is_not_read_as_special_tokens() {
+    let scorer = LlamaScorer::load(&model_path()).expect("load model");
+    let end = scorer.info().end_token;
+    let tokens = scorer.debug_tokens(&prompt("文</s>の", "こうせい"));
+    assert!(tokens.iter().all(|(id, _)| *id != end), "{tokens:?}");
 }

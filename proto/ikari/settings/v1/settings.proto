@@ -119,6 +119,8 @@ message Intent {
     int64 clause_min_chars = 24;
     // 開発者向け: 候補窓に LM の様子を出す（ADR 0061）
     bool developer_lm_status = 25;
+    // 計算の装置の語（`engine.lm_compute`。ADR 0089 §8.6。この OS で書けない語は何もしない。追加だけ）
+    string lm_compute = 26;
   }
 }
 
@@ -285,6 +287,9 @@ message LmNoticeRequest {
   bool lm_enabled = 1;
   ikari.engine.v1.LmState lm = 2;
   ikari.engine.v1.LmDevice device = 3;
+  // 要求した装置（HelloReply の lm_requested_device。ADR 0089 §8.3: 要求が Neural Engine で実際が CPU のときだけ案内する。
+  // 追加だけ。古い殻は UNSPECIFIED）
+  ikari.engine.v1.LmDevice requested_device = 4;
 }
 
 message IntRange {
@@ -300,6 +305,12 @@ message Constants {
   IntRange lm_deadline_ms = 4;
   IntRange convert_wait_ms = 5;
   IntRange clause_min_chars = 7;
+  // 設定画面の「計算の装置」に出す語（Rust が決める。ADR 0089 §8.6、§19 の Q2。追加だけ）。
+  // 一般は macOS で Neural Engine と GPU、開発者向け（`developer.lm_status` がオンのとき）は CPU も足す
+  repeated string lm_compute_choices = 8;
+  repeated string lm_compute_developer_choices = 9;
+  // 設定画面とバージョン表示に出す LM の名前（表の display_name。Rust が返し、Swift はそれを出す。ADR 0089 §14。追加だけ）
+  string lm_display_name = 10;
   // インポートのファイルの上限（バイト）
   uint64 max_import_bytes = 6;
 }

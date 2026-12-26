@@ -646,6 +646,26 @@ fn deadline_reaches_the_clause_ranker() {
 }
 
 #[test]
+fn a_discarded_list_is_ranked_again_and_the_others_stay() {
+    let rec = recorder();
+    let conv = converter_with(rec.clone(), Vec::new());
+    let mut seg = segmented(&conv, "はじめてしった");
+    let layout = seg.layout().clone();
+    let first = page_surfaces(&mut seg, 0, 0);
+    let second = page_surfaces(&mut seg, 1, 0);
+    rec.seen.lock().unwrap().clear();
+    seg.discard_list(1);
+    // 範囲外は何もしない
+    seg.discard_list(layout.spans.len());
+    assert_eq!(seg.layout(), &layout);
+    assert_eq!(page_surfaces(&mut seg, 0, 0), first);
+    assert_eq!(page_surfaces(&mut seg, 1, 0), second);
+    let seen = rec.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "only the discarded clause is ranked again");
+    assert_eq!(seen[0].0, "しった");
+}
+
+#[test]
 fn page_arguments_are_checked() {
     let conv = converter();
     let mut seg = segmented(&conv, "はじめてしった");

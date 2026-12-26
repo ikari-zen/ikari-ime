@@ -2,7 +2,7 @@
 # リファクタの前後で振る舞いが変わっていないことを確かめるための snapshot（docs/refactor-plan-2026-10.md §6.1、§7.1）。
 #
 # 取る:
-#   snapshot.sh <出力ディレクトリ> [--lm <gguf>] [--ajimee] [--smoke] [--no-ref]
+#   snapshot.sh <出力ディレクトリ> [--lm <ikari-reranker のディレクトリ|gguf>] [--compute neural-engine|gpu|cpu] [--ajimee] [--smoke] [--no-ref]
 # 取って基準と比べる（--lm / --ajimee / --smoke は基準の meta.env と同じものが既定）:
 #   snapshot.sh --compare <基準のディレクトリ> [<出力ディレクトリ>]
 #   <出力ディレクトリ> が取得済み（COMPLETE がある）なら、取り直さずに比べるだけ。

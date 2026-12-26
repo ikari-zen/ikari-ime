@@ -1,14 +1,20 @@
 //! 変換の要求（先行計算、変換、ページ、確定、取り消し、終了）。
 
-use ikari_stack::{LmDevice, LmTrace};
+use ikari_stack::lm_cage::ComputeUnits;
+use ikari_stack::{CancelToken, LmDevice, LmTrace, lm_trace};
 
 use super::*;
+use crate::fallback::FallbackJob;
+use crate::rss::Usage;
 
-/// Space（Convert）で、計算中の先行計算を待つ最大の時間の既定（NFR-04。Space から数える。ADR 0021 L1）。
+/// Space（Convert）で、計算中の先行計算の結果だけを待つ時間の既定（NFR-04。Space から数える。ADR 0021 L1、#808）。
 /// `engine.convert_wait_ms` で変えられる
 #[cfg(test)]
 pub(crate) const DEFAULT_CONVERT_WAIT: Duration =
     Duration::from_millis(settings::DEFAULT_CONVERT_WAIT_MS as u64);
+
+/// 変換したばかりの区切りの版（コアの `Converter::segment`）
+const INITIAL_LAYOUT_REV: u32 = 0;
 
 pub(crate) fn candidate_kind(origin: CandidateOrigin) -> pb::CandidateKind {
     match origin {
@@ -57,10 +63,21 @@ fn micros_of(d: Duration) -> u32 {
     saturating_u32(u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
 }
 
+/// 要求した装置（設定 `engine.lm_compute`）を proto の装置に。None は未指定
+pub(crate) fn proto_requested(requested: Option<ComputeUnits>) -> pb::LmDevice {
+    match requested {
+        Some(ComputeUnits::NeuralEngine) => pb::LmDevice::NeuralEngine,
+        Some(ComputeUnits::Gpu) => pb::LmDevice::Gpu,
+        Some(ComputeUnits::Cpu) => pb::LmDevice::Cpu,
+        None => pb::LmDevice::Unspecified,
+    }
+}
+
 pub(crate) fn proto_device(d: LmDevice) -> pb::LmDevice {
     match d {
         LmDevice::Cpu => pb::LmDevice::Cpu,
         LmDevice::Gpu => pb::LmDevice::Gpu,
+        LmDevice::NeuralEngine => pb::LmDevice::NeuralEngine,
         LmDevice::Unknown => pb::LmDevice::Unspecified,
     }
 }
@@ -70,6 +87,7 @@ pub(crate) fn device_word(d: LmDevice) -> &'static str {
     match d {
         LmDevice::Cpu => "cpu",
         LmDevice::Gpu => "gpu",
+        LmDevice::NeuralEngine => "neural-engine",
         LmDevice::Unknown => "none",
     }
 }
@@ -79,6 +97,7 @@ pub(crate) fn build_lm_report(
     verdict: pb::LmVerdict,
     trace: &LmTrace,
     device: LmDevice,
+    requested: Option<ComputeUnits>,
     lm_state: LmState,
     lm_deadline: Duration,
     convert_wait: Duration,
@@ -90,6 +109,7 @@ pub(crate) fn build_lm_report(
         lm_deadline_micros: micros_of(lm_deadline),
         convert_wait_micros: micros_of(convert_wait),
         device: proto_device(device) as i32,
+        requested_device: proto_requested(requested) as i32,
         calls: trace.calls,
         timeouts: trace.timeouts,
         late_hits: trace.late_hits,
@@ -123,7 +143,7 @@ pub(crate) fn check_reading(reading: &str) -> Result<(), Fail> {
 /// `index` ページ目（1 ページ `page_size` 件）の候補と、次のページがあるか。
 /// 変換の内部のページの大きさと独立に、生成済みの列を切り出す。
 pub(crate) fn page_candidates(
-    conv: &SharedConversion,
+    entry: &mut SegEntry,
     index: usize,
     page_size: usize,
     deadline: Option<Instant>,
@@ -132,7 +152,6 @@ pub(crate) fn page_candidates(
         .checked_mul(page_size)
         .ok_or(Fail::bad("page index out of range"))?;
     let end = start + page_size;
-    let mut entry = lock_mutex(conv);
     let conv = entry.whole_mut();
     // 次のページがあるかを正確に返すため、end の次の 1 件まで生成する
     let mut chunk = 0;
@@ -173,11 +192,10 @@ pub(crate) fn is_confident(gap: i32, lm_applied: bool) -> bool {
     gap >= threshold
 }
 
-/// 読み全体の候補の、1 位と 2 位のスコアの差（`page_candidates` のあとに呼ぶ）。
+/// 読み全体の候補の、1 位と 2 位のスコアの差（`page_candidates` のあとに、同じロックの中で呼ぶ）。
 /// 候補が 1 件だけ（次もない）なら None（一覧を出す意味がないので confident）
-fn top_gap(conv: &SharedConversion, has_next: bool) -> Gap {
-    let mut entry = lock_mutex(conv);
-    match entry.whole_mut().generated() {
+fn top_gap(entry: &SegEntry, has_next: bool) -> Gap {
+    match entry.whole().generated() {
         [first, second, ..] => Gap::Known(second.score.saturating_sub(first.score)),
         [_] if !has_next => Gap::Single,
         _ => Gap::Unknown,
@@ -279,7 +297,20 @@ impl Inner {
             reading: p.reading,
             context_rev: p.context_rev,
         };
-        if lock_mutex(&self.cache).find(&key).is_some() {
+        // 取り消された計算は作り直す（取り消しの途中のものも。待っても結果にならない）
+        let cached = lock_mutex(&self.cache).find_or_discard_lost(&key);
+        if let Some(cached) = cached {
+            // 前の読みに戻った。上で止めた（または前に止めた）文節 0 の先読みを出し直す（#753）。
+            // 計算中なら、先行計算が終わったときに依頼する。待たない
+            if let Some((conv, ..)) = cached.wait_ready(Instant::now()) {
+                self.lookahead.submit(LookJob::first_segment(
+                    session,
+                    conv,
+                    MAX_PAGE_SIZE as usize,
+                    INITIAL_LAYOUT_REV,
+                    CancelToken::new(),
+                ));
+            }
             return ack;
         }
         let stack = self.stack();
@@ -287,12 +318,17 @@ impl Inner {
             .as_ref()
             .map_or(p.context.as_ref(), |f| Some(&f.surrounding));
         let ctx = self.context_for(&stack, false, history, surrounding);
-        let entry = CacheEntry::with_context(key, PrefetchContext::new(surrounding, filled_chars));
+        self.submit_prefetch(key, PrefetchContext::new(surrounding, filled_chars), ctx);
+        ack
+    }
+
+    /// 先行計算を 1 件、キャッシュに入れて依頼する。同じセッションの待っていた依頼は捨てる
+    fn submit_prefetch(&self, key: CacheKey, used: PrefetchContext, ctx: Context) {
+        let entry = CacheEntry::with_context(key, used);
         lock_mutex(&self.cache).insert(Arc::clone(&entry));
         if let Some(replaced) = self.queue.submit(entry, ctx) {
             lock_mutex(&self.cache).remove(&replaced);
         }
-        ack
     }
 
     /// 返事と、ログの注記（キャッシュの使われ方と LM の有無。固定の語だけ）を返す
@@ -303,6 +339,7 @@ impl Inner {
     ) -> Result<(envelope::Body, Option<String>), Fail> {
         let session = SessionKey::new(conn, c.session_id);
         let started = Instant::now();
+        let mut usage = Usage::now();
         // 変換の時点で終わっていない先行計算の数（数だけ。#159）
         let qlen = self.queue.pending();
         check_reading(&c.reading)?;
@@ -328,8 +365,15 @@ impl Inner {
 
         let mut by_content = false;
         let mut fill_note = None;
-        let (cached, outcome) = if secure {
-            (None, CacheOutcome::Miss(MissReason::None))
+        let fallback_job = || FallbackJob {
+            stack: Arc::clone(&stack),
+            seam: self.seam(&stack),
+            reading: c.reading.clone(),
+            context: self.context_for(&stack, secure, history.clone(), c.context.as_ref()),
+        };
+        // 使う先行計算（`Ok`）か、できているその場の変換（`Err(Some)`）。どちらもなければ `Err(None)`
+        let (made, outcome) = if secure {
+            (Err(None), CacheOutcome::Miss(MissReason::None))
         } else {
             let key = CacheKey {
                 session,
@@ -355,41 +399,43 @@ impl Inner {
                 }
             };
             match entry {
-                None => (None, CacheOutcome::Miss(reason)),
-                Some(e) => {
-                    // 計算中なら、Space から `convert_wait` まで待つ
-                    let computing = e.is_computing();
-                    let hit = e.wait_ready(Instant::now() + self.convert_wait);
-                    let outcome = match (computing, hit.is_some()) {
-                        (false, true) => CacheOutcome::Hit,
-                        (true, true) => CacheOutcome::WaitHit,
-                        (true, false) => CacheOutcome::WaitMiss,
-                        // 計算に失敗した、または捨てられたもの
-                        (false, false) => CacheOutcome::Miss(MissReason::None),
-                    };
-                    (hit, outcome)
+                None => (Err(None), CacheOutcome::Miss(reason)),
+                // 計算中なら、Space から `convert_wait` まで先行計算だけを待つ。過ぎたら、待つ間に進めて
+                // おいた LM なしの変換と、先行計算の、先にできたほうを使う（#808）
+                Some(e) if e.is_computing() => {
+                    match fallback::race(&e, fallback_job(), Instant::now() + self.convert_wait) {
+                        Ok(ready) => (Ok(ready), CacheOutcome::WaitHit),
+                        Err(made) => (Err(Some(made)), CacheOutcome::WaitMiss),
+                    }
                 }
+                Some(e) => match e.wait_ready(Instant::now()) {
+                    Some(ready) => (Ok(ready), CacheOutcome::Hit),
+                    // 計算に失敗した、または捨てられたもの
+                    None => (Err(None), CacheOutcome::Miss(MissReason::None)),
+                },
             }
         };
-        let (conv, lm_applied, lm_trace) = match cached {
-            Some(hit) => hit,
-            None => {
-                // 先行計算がない、または間に合わなかった。LM を使わずにその場で変換する
-                let ctx = self.context_for(&stack, secure, history, c.context.as_ref());
-                let conv = stack
-                    .converter
-                    .convert_until(&c.reading, &ctx, Some(Instant::now()));
-                let seg = self.seam(&stack).segment(conv);
-                (
-                    Arc::new(Mutex::new(SegEntry::new(seg))),
-                    false,
-                    LmTrace::default(),
-                )
+        let mut fallback_took = None;
+        let (conv, lm_applied, lm_trace) = match made {
+            Ok(ready) => ready,
+            Err(made) => {
+                // 先行計算がない、または間に合わなかった。LM を使わないその場の変換を使う
+                let made = made.unwrap_or_else(|| fallback_job().run());
+                fallback_took = Some(made.took);
+                usage.add_cpu(made.helper_cpu_us.unwrap_or(0));
+                (Arc::new(Mutex::new(made.entry)), false, LmTrace::default())
             }
         };
+        let pages_started = Instant::now();
 
-        let (candidates, has_next) = page_candidates(&conv, 0, page_size, Some(Instant::now()))?;
-        let gap = top_gap(&conv, has_next);
+        // 前の変換の先読みと、先行計算が Ready にしたあとに文節 0 を作っている先読みを止める（#753。
+        // 文節 0 はこの下で LM なしで作る。ADR 0006 §3.4）。このあとに来る文節 0 の依頼が割り込んで
+        // LM を待たせないよう、ロックは文節 0 ができるまで放さない
+        self.lookahead.forget_session(session);
+        let (mut entry, _) = self.lock_conversion(session, &conv, None);
+        let (candidates, has_next) =
+            page_candidates(&mut entry, 0, page_size, Some(Instant::now()))?;
+        let gap = top_gap(&entry, has_next);
         let (confident, gap_note) = match gap {
             Gap::Known(g) => (is_confident(g, lm_applied), g.to_string()),
             Gap::Single => (true, "na".to_string()),
@@ -397,13 +443,18 @@ impl Inner {
         };
         let conversion_id = self.next_conversion.fetch_add(1, Ordering::Relaxed);
         let layout = {
-            let mut entry = lock_mutex(&conv);
             let layout = entry.layout().clone();
             // 1 文節なら、文節 0 の列は読み全体の列そのもの（ADR 0006 §2.3）
-            let (page0, page0_next) = if layout.spans.len() == 1 {
-                (candidates.clone(), has_next)
+            let (page0, page0_next, page0_lm) = if layout.spans.len() == 1 {
+                (candidates.clone(), has_next, lm_applied)
             } else {
-                entry.segment_page(0, 0, page_size, &[], Some(Instant::now()))?
+                // 文節 0 の列は読み全体とは別に作るので、LM が効いたかも別に見る（先読みが作ったか、
+                // 届いていた LM の結果でここで作ったか。#753）
+                lm_trace::begin();
+                let (page, next) =
+                    entry.segment_page(0, 0, page_size, &[], Some(Instant::now()))?;
+                let applied = entry.list_lm_applied(0) || lm_trace::take().applied();
+                (page, next, applied)
             };
             layout_reply(
                 conversion_id,
@@ -414,15 +465,18 @@ impl Inner {
                     page_index: 0,
                     candidates: page0,
                     has_next: page0_next,
-                    lm_applied,
+                    lm_applied: page0_lm,
                     engine_micros: micros_u32(started),
                 }),
                 micros_u32(started),
             )
         };
-        // 前の変換の先読みは捨てる。2 文節以上なら、返事のあとに文節 1 以降の 1 ページ目を裏で作る
-        // （秘密の入力は先読みしない。ADR 0006 §3.4、§5.3）
-        self.lookahead.forget_session(session);
+        drop(entry);
+        // その場の変換だけの所要（先行計算を待った時間を除く。候補と文節 0 の 1 ページ目まで）
+        let fallback_us = fallback_took
+            .map(|took| micros_u64(pages_started).saturating_add(u64::from(micros_of(took))));
+        // 2 文節以上なら、返事のあとに文節 1 以降の 1 ページ目を裏で作る（秘密の入力は先読みしない。
+        // ADR 0006 §3.4、§5.3）
         if !secure && layout.segments.len() >= 2 {
             self.lookahead.submit(LookJob::new(
                 session,
@@ -441,6 +495,7 @@ impl Inner {
             lm_verdict(lm_state, secure, outcome, lm_applied, lm_trace.calls),
             &lm_trace,
             lm_device,
+            self.lm_requested_compute(),
             lm_state,
             self.lm_budget.max,
             self.convert_wait,
@@ -463,11 +518,14 @@ impl Inner {
             layout: Some(layout),
             lm_report: Some(lm_report),
         });
-        let mut note = format!(
-            "{} gap={gap_note} confident={}",
-            outcome.log_note(lm_applied),
-            u8::from(confident)
-        );
+        let mut note = outcome.log_note(lm_applied);
+        // 読みの中身から決まる数なので、secure では書かない（`rlen` と同じ守り）
+        if !secure {
+            note.push_str(&format!(
+                " gap={gap_note} confident={}",
+                u8::from(confident)
+            ));
+        }
         // 中身で当たったときだけ印を付ける（番号で当たったときは今どおり）
         if by_content && matches!(outcome, CacheOutcome::Hit | CacheOutcome::WaitHit) {
             note = note.replacen(
@@ -490,6 +548,13 @@ impl Inner {
             note.push_str(&format!(" rlen={}", c.reading.chars().count()));
         }
         note.push_str(&format!(" qlen={qlen}"));
+        // 遅い原因の切り分け用（#776）。所要は読みの長さと関わるので、secure では増やさない
+        if !secure {
+            note.push_str(&usage.log_fields());
+            if let Some(us) = fallback_us {
+                note.push_str(&format!(" fallback_us={us}"));
+            }
+        }
         // アプリ別の偏りを行単位で見られるように（ADR 0034 §9-1。2026-10-30）。secure は書かない
         if let Some(app) = self.app_note(session) {
             note.push(' ');
@@ -514,26 +579,26 @@ impl Inner {
         if index > MAX_PAGE_INDEX {
             return Err(Fail::bad("page index out of range"));
         }
-        let (conv, page_size, _) = lock_mutex(&self.conversions)
+        let (conv, page_size, session) = lock_mutex(&self.conversions)
             .get(conn, p.conversion_id)
             .ok_or(UNKNOWN_CONVERSION)?;
-        let (budget, layout) = {
-            let entry = lock_mutex(&conv);
-            (
-                self.lm_budget.for_reading(entry.whole().reading()),
-                entry.layout().clone(),
-            )
-        };
-        let before = self.lm_stats();
-        // 次のページの生成には、そのときまでに届いた LM の結果を使ってよい
-        let (candidates, has_next) =
-            page_candidates(&conv, index, page_size, Some(Instant::now() + budget))?;
+        // 文節の先読みがロックを持っていれば止める（#751）
+        let goes_on = AfterRequest::GoesOn;
+        let (layout, lm_applied, (candidates, has_next)) =
+            self.with_conversion(session, &conv, page_size, None, goes_on, |entry| {
+                let budget = self.lm_budget.for_reading(entry.whole().reading());
+                lm_trace::begin();
+                // 次のページの生成には、そのときまでに届いた LM の結果を使ってよい
+                let deadline = Some(Instant::now() + budget);
+                let page = page_candidates(entry, index, page_size, deadline)?;
+                Ok((entry.layout().clone(), lm_trace::take().applied(), page))
+            })?;
         Ok(envelope::Body::PageReply(pb::ConvertReply {
             conversion_id: p.conversion_id,
             page_index: p.index,
             candidates,
             has_next,
-            lm_applied: self.lm_applied_since(before),
+            lm_applied,
             confident: false,
             engine_micros: micros_u32(started),
             lm_report: None, // Page の返事には入れない（ADR 0061 D7）
@@ -554,23 +619,25 @@ impl Inner {
         conn: ConnectionId,
         c: pb::Commit,
     ) -> Result<(envelope::Body, Option<String>), Fail> {
-        let (conv, _, session) = lock_mutex(&self.conversions)
+        let (conv, page_size, session) = lock_mutex(&self.conversions)
             .get(conn, c.conversion_id)
             .ok_or(UNKNOWN_CONVERSION)?;
         let index = usize::try_from(c.candidate_index).unwrap_or(usize::MAX);
-        let (event, reading, surface) = {
-            let entry = lock_mutex(&conv);
-            let conv = entry.whole();
-            let candidate = conv
-                .generated()
-                .get(index)
-                .ok_or(Fail::bad("candidate index out of range"))?;
-            (
-                conv.commit(index),
-                conv.reading().to_owned(),
-                candidate.surface.clone(),
-            )
-        };
+        // 文節の先読みがロックを持っていれば止める（#751。確定は LM を使わない）
+        let ends = AfterRequest::Ends;
+        let (event, reading, surface) =
+            self.with_conversion(session, &conv, page_size, None, ends, |entry| {
+                let conv = entry.whole();
+                let candidate = conv
+                    .generated()
+                    .get(index)
+                    .ok_or(Fail::bad("candidate index out of range"))?;
+                Ok((
+                    conv.commit(index),
+                    conv.reading().to_owned(),
+                    candidate.surface.clone(),
+                ))
+            })?;
         lock_mutex(&self.conversions).remove(conn, c.conversion_id);
         // secure の確定は `commit` が None を返す（学習も履歴もしない。NFR-18）
         let mut note = None;
@@ -607,8 +674,39 @@ impl Inner {
     }
 
     pub(crate) fn cancel(&self, conn: ConnectionId, c: pb::Cancel) -> envelope::Body {
-        lock_mutex(&self.conversions).remove(conn, c.conversion_id);
+        let found = {
+            let mut conversions = lock_mutex(&self.conversions);
+            let found = conversions.get(conn, c.conversion_id);
+            conversions.remove(conn, c.conversion_id);
+            found
+        };
+        if let Some((conv, _, session)) = found {
+            self.prefetch_again_if_edited(session, &conv);
+        }
         envelope::Body::Ack(pb::Ack {})
+    }
+
+    /// 区切りを変えたまま取り消した変換を、同じ読みと文脈で先行計算し直す。殻は、読みに戻っただけでは
+    /// `Prefetch` を送らない（読みが変わっていない）ので、ここで作らないと次の Space が LM なしになる
+    fn prefetch_again_if_edited(&self, session: SessionKey, conv: &SharedConversion) {
+        let Some(edited) = lock_mutex(&self.cache).take_edited(conv) else {
+            return;
+        };
+        // ほかの先行計算があれば、止めない（もう別の読みに進んでいる）
+        if self.queue.pending() > 0 {
+            return;
+        }
+        let (Some(used), Ok((false, history))) = (&edited.ctx, self.session_info(session)) else {
+            return;
+        };
+        let surrounding = pb::SurroundingText {
+            left: used.left.clone(),
+            right: used.right.clone(),
+            available: used.available,
+        };
+        self.ensure_warm();
+        let ctx = self.context_for(&self.stack(), false, history, Some(&surrounding));
+        self.submit_prefetch(edited.key.clone(), used.clone(), ctx);
     }
 
     /// 保存して Ack を返す。プロセスを終わらせるのは XPC サービスの役目（返事を送ってから exit する）。

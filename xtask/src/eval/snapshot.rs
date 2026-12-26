@@ -2,7 +2,8 @@
 //! （docs/refactor-plan-2026-10.md §6.1、§7.1）。`eval/scripts/snapshot.sh` の移し先。出力ディレクトリの形、画面の出力、終了コードは
 //! シェルと同じにしてある。
 //!
-//! 取る: `snapshot <出力ディレクトリ> [--lm <gguf>] [--ajimee] [--smoke] [--no-ref]`。
+//! 取る: `snapshot <出力ディレクトリ> [--lm <ディレクトリ|gguf>] [--compute <装置>] [--ajimee] [--smoke] [--no-ref]`。
+//! `--lm` が ikari-reranker のモデルのディレクトリなら `lm-reranker`、gguf なら `lm-metal`（zenz）のバイナリで流す（ADR 0089 §8.7）。
 //! 取って基準と比べる: `snapshot --compare <基準のディレクトリ> [<出力ディレクトリ>]`
 //! （`--lm` / `--ajimee` / `--smoke` は基準の meta.env と同じものが既定）。`<出力ディレクトリ>` が取得済み（COMPLETE がある）なら、
 //! 取り直さずに比べるだけ。
@@ -147,9 +148,12 @@ const CARRY_SCENARIO: &str = "c182-carryover";
 pub struct Args {
     /// 出力ディレクトリ（--compare のときの既定: target/refactor-snapshot/<コミット>-<日時>）
     out: Option<PathBuf>,
-    /// LM のモデル（gguf）。LM ありの構成も取る
+    /// LM のモデル（ikari-reranker のモデルのディレクトリ、または zenz の gguf）。LM ありの構成も取る
     #[arg(long)]
     lm: Option<String>,
+    /// LM の計算の装置（neural-engine / gpu / cpu）。ikari-eval の `--compute` に渡す。省略時は ikari-eval の既定
+    #[arg(long, requires = "lm")]
+    compute: Option<String>,
     /// AJIMEE の評価も取る（eval/scripts/fetch_ajimee.sh で取得しておく）
     #[arg(long)]
     ajimee: bool,
@@ -201,10 +205,22 @@ struct Snapshot {
     eval: PathBuf,
     cli: PathBuf,
     lm: String,
+    /// LM の計算の装置の語（空なら渡さない）
+    compute: String,
     ajimee: bool,
     smoke: bool,
     reference: bool,
     fail_count: u32,
+}
+
+/// ikari-reranker のモデルのディレクトリの印: 子が読む 7 ファイル（表の並び）の `<sha256>  <名前>` の行を並べた文の sha256
+fn reranker_dir_sha256(dir: &Path) -> Result<String, Failure> {
+    let mut lines = String::new();
+    for name in ikari_resource::models::RERANKER_MODEL_FILES {
+        let sha = sha256_file(&dir.join(name)).map_err(|e| die(format!("{name}: {e}")))?;
+        lines.push_str(&format!("{sha}  {name}\n"));
+    }
+    Ok(crate::data::sha256::sha256_hex(lines.as_bytes()))
 }
 
 fn exe(name: &str) -> String {
@@ -248,6 +264,7 @@ fn now(format: &str) -> String {
 impl Snapshot {
     fn new(root: &Path, args: Args) -> Result<Self, Failure> {
         let mut lm = args.lm.clone().unwrap_or_default();
+        let mut compute = args.compute.clone().unwrap_or_default();
         let mut ajimee = args.ajimee;
         let mut smoke = args.smoke;
         let out = if let Some(base) = &args.compare {
@@ -261,6 +278,9 @@ impl Snapshot {
             let meta = read_text(&base.join("meta.env"));
             if args.lm.is_none() {
                 lm = meta_value(&meta, "LM");
+            }
+            if args.compute.is_none() {
+                compute = meta_value(&meta, "LM_COMPUTE");
             }
             if !args.ajimee {
                 ajimee = meta_value(&meta, "AJIMEE") == "1";
@@ -297,6 +317,7 @@ impl Snapshot {
             eval: PathBuf::new(),
             cli: PathBuf::new(),
             lm,
+            compute,
             ajimee,
             smoke,
             reference: !args.no_ref,
@@ -349,14 +370,20 @@ impl Snapshot {
             let tdir = std::env::var_os("IKARI_SNAPSHOT_TARGET_DIR")
                 .filter(|v| !v.is_empty())
                 .map_or_else(|| self.root.join(DEFAULT_LM_TARGET_DIR), PathBuf::from);
-            log(&format!("build (release, lm-metal) -> {}", tdir.display()));
+            // ikari-reranker のモデルはディレクトリ、zenz は gguf のファイル
+            let feature = if self.lm_is_reranker() {
+                "lm-reranker"
+            } else {
+                "lm-metal"
+            };
+            log(&format!("build (release, {feature}) -> {}", tdir.display()));
             build.env("CARGO_TARGET_DIR", &tdir).args([
                 "-p",
                 "ikari-eval",
                 "-p",
                 "ikari-cli",
                 "--features",
-                "lm-metal",
+                feature,
             ]);
             tdir
         };
@@ -372,6 +399,20 @@ impl Snapshot {
         self.eval = bin_dir.join("release").join(exe("ikari-eval"));
         self.cli = bin_dir.join("release").join(exe("ikari"));
         Ok(())
+    }
+
+    /// `--lm` が ikari-reranker のモデルのディレクトリか
+    fn lm_is_reranker(&self) -> bool {
+        Path::new(&self.lm).is_dir()
+    }
+
+    /// ikari-eval に渡す `--lm <モデル>`（と `--compute <装置>`）
+    fn lm_args(&self) -> Vec<String> {
+        let mut args = vec!["--lm".to_owned(), self.lm.clone()];
+        if !self.compute.is_empty() {
+            args.extend(["--compute".to_owned(), self.compute.clone()]);
+        }
+        args
     }
 
     fn eval_dir(&self) -> PathBuf {
@@ -434,10 +475,9 @@ impl Snapshot {
         let err = self.eval_dir().join(format!("{name}.err"));
         let mut base = self.base_args(ranker);
         if use_lm {
+            base.extend(self.lm_args());
             base.extend(
                 [
-                    "--lm",
-                    &self.lm,
                     "--lm-budget-ms",
                     &LM_BUDGET_MS.to_string(),
                     "--lm-deadline-ms",
@@ -530,7 +570,8 @@ impl Snapshot {
     fn run_ref(&self, name: &str, ranker: &str, extra: &[&str]) -> Result<(), Failure> {
         let md = self.out.join("ref").join(format!("{name}.md"));
         let mut args = self.base_args(ranker);
-        args.extend(["--lm", &self.lm, "--repeat", &LM_REPEAT.to_string()].map(str::to_owned));
+        args.extend(self.lm_args());
+        args.extend(["--repeat".to_owned(), LM_REPEAT.to_string()]);
         args.extend(extra.iter().map(|s| (*s).to_owned()));
         args.extend([
             "--out-cases".to_owned(),
@@ -562,10 +603,9 @@ impl Snapshot {
         args.extend(["--scenario".to_owned(), file.to_owned()]);
         args.extend(extra.iter().map(|s| (*s).to_owned()));
         if use_lm {
+            args.extend(self.lm_args());
             args.extend(
                 [
-                    "--lm",
-                    &self.lm,
                     "--lm-budget-ms",
                     &LM_BUDGET_MS.to_string(),
                     "--lm-deadline-ms",
@@ -747,8 +787,12 @@ impl Snapshot {
             self.cli.display(),
         );
         if !self.lm.is_empty() {
-            let sha =
-                sha256_file(Path::new(&self.lm)).map_err(|e| die(format!("{}: {e}", self.lm)))?;
+            meta.push_str(&format!("LM_COMPUTE={}\n", self.compute));
+            let sha = if self.lm_is_reranker() {
+                reranker_dir_sha256(Path::new(&self.lm))?
+            } else {
+                sha256_file(Path::new(&self.lm)).map_err(|e| die(format!("{}: {e}", self.lm)))?
+            };
             meta.push_str(&format!("LM_SHA256={sha}\n"));
         }
         write(&self.out.join("meta.env"), &meta)?;

@@ -1,0 +1,38 @@
+//! ikari-reranker（ikari の自作の並べ替えモデル。Core ML）の読み込みと採点（ADR 0089 §8、§17 のレーン A）。
+//!
+//! 辞書が作った候補に点を付ける（点は小さいほど良い。zenz の NLL と同じ向き）。候補を足さない。
+//! `ikari-lm` を知らない（依存は `ikari-lm` → この crate → `ikari-reranker-spm` の一方向）。
+//!
+//! | モジュール | 中身 | OS |
+//! | --- | --- | --- |
+//! | `spec` | 段、既知の入力の仕様、特殊記号の id、形式の識別子 | どこでも |
+//! | `normalize` | 左文脈と読みの整え（子の中で呼ぶ） | どこでも |
+//! | `build` | `Encoder` の上で 1 回の入力を組む（`Built`） | どこでも |
+//! | `feeds` | `Built` から Core ML の入力を書く。長さだけで決まる表 | どこでも |
+//! | `api` | 読み込みと採点の型 | どこでも |
+//! | `coreml` | `MLModel` の薄い口 | macOS、feature `coreml` |
+//! | `reranker` | `Reranker`（M をその場で、L を裏で読む） | macOS、feature `coreml` |
+//!
+//! ログと誤りの文には、入力の文字列とパスを入れない（NFR-19）。
+
+pub mod api;
+pub mod build;
+pub mod feeds;
+pub mod normalize;
+pub mod spec;
+
+#[cfg(all(feature = "coreml", target_os = "macos"))]
+pub mod coreml;
+#[cfg(all(feature = "coreml", target_os = "macos"))]
+mod reranker;
+
+pub use api::{
+    BackgroundDone, CallReport, FallbackReason, LoadError, LoadOptions, LoadReport, NotReady,
+    ScoreError, Scored, StageState, Units,
+};
+pub use build::{BuildError, Built, EncodeError, Encoder, build};
+pub use normalize::{normalize_left, normalize_reading};
+pub use spec::Stage;
+
+#[cfg(all(feature = "coreml", target_os = "macos"))]
+pub use reranker::Reranker;

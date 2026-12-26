@@ -83,20 +83,37 @@ struct ClientAccess: @unchecked Sendable {
     /// （S0-3: VS Code では絶対位置ではなく相対位置で、その文字の矩形が取れる。`firstRect` は使えない）。
     /// 取れなければ `firstRect` を試す（長さ 0 の範囲に答えないクライアントがあるので、1 文字ぶんでも試す）。
     /// 使えるか（ゼロ、NaN など）は shell-core が決めるので、取れた値を順に返す
-    func caretRects() -> [CGRect] {
-        var rects: [CGRect] = []
-        var lineRect = NSRect.zero
-        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
-        rects.append(lineRect)
-
-        let marked = client.markedRange()
-        guard marked.location != NSNotFound else { return rects }
-        for length in [0, 1] {
-            var actual = NSRange(location: 0, length: 0)
-            rects.append(
-                client.firstRect(forCharacterRange: NSRange(location: marked.location, length: length), actualRange: &actual))
+    ///
+    /// 呼び出し側が決まった時点で読むのをやめられるよう、遅延で返す（アプリへの同期の問い合わせを、要るぶんだけにする。#796 LT-N3）
+    func caretRects() -> some Sequence<CGRect> {
+        let client = self.client
+        return AnySequence<CGRect> {
+            // 終わったら（nil を返したら）以後は何度呼んでも nil
+            var step = 0
+            var finished = false
+            var marked = NSRange(location: NSNotFound, length: 0)
+            return AnyIterator<CGRect> {
+                guard !finished else { return nil }
+                defer { step += 1 }
+                switch step {
+                case 0:
+                    var lineRect = NSRect.zero
+                    _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
+                    return lineRect
+                case 1, 2:
+                    if step == 1 {
+                        marked = client.markedRange()
+                        guard marked.location != NSNotFound else { finished = true; return nil }
+                    }
+                    var actual = NSRange(location: 0, length: 0)
+                    return client.firstRect(
+                        forCharacterRange: NSRange(location: marked.location, length: step - 1), actualRange: &actual)
+                default:
+                    finished = true
+                    return nil
+                }
+            }
         }
-        return rects
     }
 
     var windowLevel: NSWindow.Level {

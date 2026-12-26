@@ -2,6 +2,11 @@
 //!
 //! 取り消し（ADR 0074 §3.1）: 読み取りのスレッドが `Cancel { id }` を受けたら、「ここまで取り消し済み」の番号を上げ、
 //! 今の採点がその番号以下なら印を立てる（枠を本体に回さない）。本体は、要求を取り出したときと、推論の止めどころで見る。
+//!
+//! スレッド（ADR 0089 §8.2）: 本体（採点）のスレッドは、要求と「後の読み込みの知らせ」（[`LaterLoad`]）を 1 つの
+//! チャネルで受ける。reranker は M を読んで `Ready` を出したあと、L を読み込みのスレッドで読み、済んだら知らせる。
+//! 本体はそれを受けて、入力を待たずに `Loaded` か `Failed { id: 0, kind: Load }` を 1 枚書く（書くのは本体だけ）。
+//! zenz（[`serve`]）は `Ready` の直後に `Loaded` を書く（M・L の区別がない）。
 
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,9 +16,12 @@ use std::time::Duration;
 
 use crate::cancel::CancelToken;
 use crate::error::LmError;
+use crate::host::cage::ComputeUnits;
 #[cfg(unix)]
 use crate::host::cage::PARENT_WATCH_INTERVAL;
-use crate::host::proto::{FailKind, PROTOCOL_VERSION, Reply, Request, read_frame, write_frame};
+use crate::host::proto::{
+    FailKind, NotReadyReason, PROTOCOL_VERSION, Reply, Request, ScoreInput, read_frame, write_frame,
+};
 use crate::placement::GpuState;
 use crate::scorer::{LmDevice, LmScorer};
 
@@ -24,9 +32,120 @@ const PARENT_WATCH_THREAD_NAME: &str = "ikari-lm-host-parent";
 /// 推論の中で固まっているときだけ、`on_input_end`（プロセスを終わらせる）が効く。計測で決めた値ではない
 const INPUT_END_GRACE: Duration = Duration::from_secs(2);
 
+/// 採点の入力の種類が、この子の scorer に合わないときの誤りの文（固定。版 3 の `ScoreInput::Raw` は reranker の子だけが受ける）
+const INPUT_KIND_MISMATCH: &str = "input kind does not match the model";
+
+/// 後の形（L）の読み込みの失敗の知らせに添える文（固定。読み手の文は親に送らない。パスを含みうる）
+const LATER_LOAD_FAILED: &str = "later load failed";
+
+/// 子の採点の失敗（[`ChildScorer::score`]）。親への返事は [`Reply::NotReady`] か [`Reply::Failed`]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChildScoreError {
+    /// 採点しない（失敗に数えない。ADR 0089 §8.2 の 5 の表）
+    NotReady(NotReadyReason),
+    /// この要求の採点に失敗した（`Failed { kind: Inference }`）
+    Inference(String),
+    /// 取り消された
+    Cancelled,
+}
+
+/// 子の中の採点（版 3。ADR 0089 §8.2）。zenz は `ScoreInput::Prompt`、reranker は `ScoreInput::Raw` だけを受ける
+pub trait ChildScorer {
+    fn score(
+        &mut self,
+        input: &ScoreInput,
+        candidates: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, ChildScoreError>;
+}
+
+/// 本体のチャネルに入るもの
+enum Event {
+    /// 採点の要求。None は読めない枠（本体が終わる）
+    Request(Option<Request>),
+    /// 後の読み込みが済んだ（`Ok`）か、失敗した
+    Later(Result<(), ()>),
+    /// 入力が閉じた（本体が終わる。後の読み込みの知らせを待たない）
+    InputClosed,
+}
+
+/// 後の形（L）の読み込みの知らせ（ADR 0089 §8.2 の 5）。読み込みのスレッドから 1 回だけ [`LaterLoad::done`] を呼ぶ。
+/// 呼ばずに捨てると（読み込みのスレッドが止まった）、失敗として知らせる。`Ready` を書く前に呼ばれたら（全部を
+/// その場で読んだ）、本体が `Ready` の直後に書く（`Loaded` が `Ready` より先や、採点の返事の後ろに回らないように）
+pub struct LaterLoad {
+    shared: Option<Arc<Mutex<LaterSlot>>>,
+}
+
+/// `Ready` を書いたか、その前に届いた知らせ
+struct LaterSlot {
+    tx: mpsc::Sender<Event>,
+    ready_written: bool,
+    early: Option<Result<(), ()>>,
+}
+
+impl LaterLoad {
+    /// 後の読み込みが済んだ（`true`）か、失敗した（`false`）
+    pub fn done(mut self, loaded: bool) {
+        self.send(if loaded { Ok(()) } else { Err(()) });
+    }
+
+    fn send(&mut self, result: Result<(), ()>) {
+        let Some(shared) = self.shared.take() else {
+            return;
+        };
+        let mut slot = shared.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.ready_written {
+            let _ = slot.tx.send(Event::Later(result));
+        } else {
+            slot.early = Some(result);
+        }
+    }
+}
+
+impl Drop for LaterLoad {
+    fn drop(&mut self) {
+        self.send(Err(()));
+    }
+}
+
+fn later_reply(result: Result<(), ()>) -> Reply {
+    match result {
+        Ok(()) => Reply::Loaded,
+        Err(()) => Reply::Failed {
+            id: 0,
+            kind: FailKind::Load,
+            message: LATER_LOAD_FAILED.to_owned(),
+        },
+    }
+}
+
+/// zenz の `LmScorer` を子の採点にする（プロンプトだけを受ける）
+struct PromptChild(Box<dyn LmScorer>);
+
+impl ChildScorer for PromptChild {
+    fn score(
+        &mut self,
+        input: &ScoreInput,
+        candidates: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, ChildScoreError> {
+        let ScoreInput::Prompt(prompt) = input else {
+            return Err(ChildScoreError::Inference(INPUT_KIND_MISMATCH.to_owned()));
+        };
+        match self.0.nll(prompt, candidates, cancel) {
+            Ok(nll) => Ok(nll),
+            Err(LmError::Cancelled) => Err(ChildScoreError::Cancelled),
+            Err(e) => Err(ChildScoreError::Inference(e.to_string())),
+        }
+    }
+}
+
 /// 読み込みの結果として親に知らせるもの（`Reply::Ready` の中身）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadyInfo {
+    /// 起動の引数で受けた装置（ADR 0089 §8.2 の 2）
+    pub requested: ComputeUnits,
+    /// 実際の装置
     pub device: LmDevice,
     pub gpu: GpuState,
     pub devices: String,
@@ -132,18 +251,40 @@ fn is_orphaned(first_parent: libc::pid_t) -> bool {
     first_parent == INIT_PID || parent_id() != first_parent
 }
 
-/// 要求を読んで採点し、返す。入力が閉じる（親が終わった・子を手放した）か、出力に書けなくなったら戻る。
+/// 要求を読んで採点し、返す（zenz。`Ready` の直後に `Loaded` を書く）。入力が閉じる（親が終わった・子を手放した）か、
+/// 出力に書けなくなったら戻る。
 ///
 /// - `load`: モデルを読み込む。失敗したら `Failed(Load)` を 1 枚返して戻る。
 /// - `on_input_end`: 入力が閉じて [`INPUT_END_GRACE`] が経ったときに、読み取りのスレッドから呼ぶ。
 ///   実物はここでプロセスを終わらせる（親が死んだのに、推論の中で固まって残るのを防ぐ）。
 ///
 /// 入力は、読み込みの前から別スレッドで読む（読み込みに時間がかかっている間に親が死んでも気づける）。
-pub fn serve<R, W, L, E>(input: R, mut output: W, load: L, on_input_end: E) -> io::Result<()>
+pub fn serve<R, W, L, E>(input: R, output: W, load: L, on_input_end: E) -> io::Result<()>
 where
     R: Read + Send + 'static,
     W: Write,
     L: FnOnce() -> Result<(Box<dyn LmScorer>, ReadyInfo), LmError>,
+    E: FnOnce() + Send + 'static,
+{
+    serve_child(
+        input,
+        output,
+        |later: LaterLoad| {
+            let (scorer, info) = load()?;
+            later.done(true);
+            Ok((Box::new(PromptChild(scorer)) as Box<dyn ChildScorer>, info))
+        },
+        on_input_end,
+    )
+}
+
+/// [`serve`] の一般の形（版 3）。`load` は `Ready` の前に済ませる分（reranker は M）を読み、後の分（L）は
+/// 受けた [`LaterLoad`] で知らせる（読み込みのスレッドに渡す。全部を読み終えていれば、その場で `done(true)`）
+pub fn serve_child<R, W, L, E>(input: R, mut output: W, load: L, on_input_end: E) -> io::Result<()>
+where
+    R: Read + Send + 'static,
+    W: Write,
+    L: FnOnce(LaterLoad) -> Result<(Box<dyn ChildScorer>, ReadyInfo), LmError>,
     E: FnOnce() + Send + 'static,
 {
     // 入力の終わりと親の終わりの、先に気づいたほうが 1 回だけ呼ぶ
@@ -159,8 +300,16 @@ where
     };
     // 本体が戻ったら、親の見張りも終わる
     let _watch = ParentWatch::start(end_once.clone())?;
-    // 本体に回すのは採点の要求だけ。None は読めない枠（本体が終わる）
-    let (tx, rx) = mpsc::channel::<Option<Request>>();
+    // 本体に回すのは採点の要求と後の読み込みの知らせだけ
+    let (tx, rx) = mpsc::channel::<Event>();
+    let slot = Arc::new(Mutex::new(LaterSlot {
+        tx: tx.clone(),
+        ready_written: false,
+        early: None,
+    }));
+    let later = LaterLoad {
+        shared: Some(Arc::clone(&slot)),
+    };
     let cancels = Arc::new(Cancels::default());
     let reader_cancels = Arc::clone(&cancels);
     thread::Builder::new()
@@ -176,24 +325,34 @@ where
                     Ok(r) => Some(r),
                     Err(_) => None,
                 };
-                if tx.send(request).is_err() {
+                if tx.send(Event::Request(request)).is_err() {
                     return;
                 }
             }
+            let _ = tx.send(Event::InputClosed);
             drop(tx);
             thread::sleep(INPUT_END_GRACE);
             end_once();
         })?;
 
-    let mut scorer = match load() {
+    let mut scorer = match load(later) {
         Ok((scorer, info)) => {
             let ready = Reply::Ready {
                 version: PROTOCOL_VERSION,
+                requested: info.requested,
                 device: info.device,
                 gpu: info.gpu,
                 devices: info.devices,
             };
             write_frame(&mut output, &ready.encode())?;
+            let early = {
+                let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+                slot.ready_written = true;
+                slot.early.take()
+            };
+            if let Some(result) = early {
+                write_frame(&mut output, &later_reply(result).encode())?;
+            }
             scorer
         }
         Err(e) => {
@@ -206,11 +365,19 @@ where
         }
     };
 
-    for request in rx {
+    for event in rx {
+        let request = match event {
+            Event::Later(result) => {
+                write_frame(&mut output, &later_reply(result).encode())?;
+                continue;
+            }
+            Event::InputClosed => break,
+            Event::Request(r) => r,
+        };
         // 読めない要求は、親が壊れている。続けずに終わる（親は子がいなくなったと見て、起動し直す）
         let Some(Request::Score {
             id,
-            prompt,
+            input,
             candidates,
         }) = request
         else {
@@ -227,20 +394,21 @@ where
             continue;
         }
         let token = cancels.begin(id);
-        let result = scorer.nll(&prompt, &candidates, &token);
+        let result = scorer.score(&input, &candidates, &token);
         cancels.end();
         let reply = match result {
             Ok(nll) if nll.len() == candidates.len() => Reply::Scores { id, nll },
-            Err(LmError::Cancelled) => cancelled(),
             Ok(_) => Reply::Failed {
                 id,
                 kind: FailKind::Inference,
                 message: "wrong number of scores".to_owned(),
             },
-            Err(e) => Reply::Failed {
+            Err(ChildScoreError::Cancelled) => cancelled(),
+            Err(ChildScoreError::NotReady(reason)) => Reply::NotReady { id, reason },
+            Err(ChildScoreError::Inference(message)) => Reply::Failed {
                 id,
                 kind: FailKind::Inference,
-                message: e.to_string(),
+                message,
             },
         };
         write_frame(&mut output, &reply.encode())?;
@@ -279,6 +447,7 @@ mod tests {
 
     fn info() -> ReadyInfo {
         ReadyInfo {
+            requested: ComputeUnits::Cpu,
             device: LmDevice::Cpu,
             gpu: GpuState::NotBuilt,
             devices: "cpu".to_owned(),
@@ -290,7 +459,7 @@ mod tests {
         for (id, prompt, cands) in list {
             let r = Request::Score {
                 id: *id,
-                prompt: (*prompt).to_owned(),
+                input: ScoreInput::Prompt((*prompt).to_owned()),
                 candidates: cands.iter().map(|c| (*c).to_owned()).collect(),
             };
             write_frame(&mut bytes, &r.encode()).unwrap();
@@ -322,7 +491,7 @@ mod tests {
         )
         .unwrap();
         let got = replies(&output);
-        assert_eq!(got.len(), 4);
+        assert_eq!(got.len(), 5);
         assert!(matches!(
             got[0],
             Reply::Ready {
@@ -331,22 +500,24 @@ mod tests {
                 ..
             }
         ));
+        // zenz は Ready の直後に Loaded（要求がすでに届いていても、その前）
+        assert_eq!(got[1], Reply::Loaded);
         assert_eq!(
-            got[1],
+            got[2],
             Reply::Scores {
                 id: 1,
                 nll: vec![2.0, 1.0]
             }
         );
         assert!(matches!(
-            got[2],
+            got[3],
             Reply::Failed {
                 id: 2,
                 kind: FailKind::Inference,
                 ..
             }
         ));
-        assert_eq!(got[3], Reply::Scores { id: 3, nll: vec![] });
+        assert_eq!(got[4], Reply::Scores { id: 3, nll: vec![] });
     }
 
     #[test]
@@ -367,15 +538,15 @@ mod tests {
         )
         .unwrap();
         let got = replies(&output);
-        assert_eq!(got.len(), 4, "{got:?}");
-        for (reply, want) in got[1..3].iter().zip([1, 2]) {
+        assert_eq!(got.len(), 5, "{got:?}");
+        for (reply, want) in got[2..4].iter().zip([1, 2]) {
             assert!(
                 matches!(reply, Reply::Failed { id, kind: FailKind::Cancelled, .. } if *id == want),
                 "{reply:?}"
             );
         }
         assert_eq!(
-            got[3],
+            got[4],
             Reply::Scores {
                 id: 3,
                 nll: vec![2.0]
@@ -433,5 +604,173 @@ mod tests {
         assert!(!called.load(Ordering::SeqCst));
         thread::sleep(INPUT_END_GRACE + Duration::from_millis(500));
         assert!(called.load(Ordering::SeqCst));
+    }
+
+    /// reranker の形: 後の読み込みを読み込みのスレッドで知らせる。要求は `NotReady` の理由つきで返る
+    struct StagedScorer {
+        loaded: Arc<AtomicBool>,
+    }
+
+    impl ChildScorer for StagedScorer {
+        fn score(
+            &mut self,
+            input: &ScoreInput,
+            candidates: &[String],
+            _: &CancelToken,
+        ) -> Result<Vec<f32>, ChildScoreError> {
+            let ScoreInput::Raw { reading, .. } = input else {
+                return Err(ChildScoreError::Inference(INPUT_KIND_MISMATCH.to_owned()));
+            };
+            if reading.chars().count() > 3 && !self.loaded.load(Ordering::SeqCst) {
+                return Err(ChildScoreError::NotReady(NotReadyReason::Loading));
+            }
+            Ok(vec![0.5; candidates.len()])
+        }
+    }
+
+    fn raw(id: u64, reading: &str) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let r = Request::Score {
+            id,
+            input: ScoreInput::Raw {
+                left: String::new(),
+                reading: reading.to_owned(),
+            },
+            candidates: vec!["a".to_owned()],
+        };
+        write_frame(&mut bytes, &r.encode()).unwrap();
+        bytes
+    }
+
+    /// 入力をあとから流す読み口（後の読み込みの知らせより後に要求を届けるため）
+    struct Gate {
+        rx: mpsc::Receiver<Vec<u8>>,
+        buf: Vec<u8>,
+    }
+
+    impl Read for Gate {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.buf.is_empty() {
+                match self.rx.recv() {
+                    Ok(b) => self.buf = b,
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = out.len().min(self.buf.len());
+            out[..n].copy_from_slice(&self.buf[..n]);
+            self.buf.drain(..n);
+            Ok(n)
+        }
+    }
+
+    fn staged_run(later_ok: bool) -> Vec<Reply> {
+        let (feed, rx) = mpsc::channel();
+        let loaded = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let flag = Arc::clone(&loaded);
+        let mut output = Vec::new();
+        let driver = thread::spawn(move || {
+            // L がまだのときの長い読み
+            feed.send(raw(1, "かんじを")).unwrap();
+            // 後の読み込みが済むのを待ってから
+            done_rx.recv().unwrap();
+            thread::sleep(Duration::from_millis(50));
+            feed.send(raw(2, "かんじを")).unwrap();
+        });
+        serve_child(
+            Gate {
+                rx,
+                buf: Vec::new(),
+            },
+            &mut output,
+            move |later: LaterLoad| {
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(100));
+                    flag.store(later_ok, Ordering::SeqCst);
+                    later.done(later_ok);
+                    done_tx.send(()).unwrap();
+                });
+                Ok((
+                    Box::new(StagedScorer { loaded }) as Box<dyn ChildScorer>,
+                    info(),
+                ))
+            },
+            || {},
+        )
+        .unwrap();
+        driver.join().unwrap();
+        replies(&output)
+    }
+
+    #[test]
+    fn a_staged_child_sends_ready_then_not_ready_then_loaded_without_input() {
+        let got = staged_run(true);
+        assert!(matches!(got[0], Reply::Ready { .. }), "{got:?}");
+        assert_eq!(
+            got[1],
+            Reply::NotReady {
+                id: 1,
+                reason: NotReadyReason::Loading
+            }
+        );
+        assert_eq!(got[2], Reply::Loaded);
+        assert_eq!(
+            got[3],
+            Reply::Scores {
+                id: 2,
+                nll: vec![0.5]
+            }
+        );
+        assert_eq!(got.len(), 4);
+    }
+
+    #[test]
+    fn a_later_load_failure_is_one_failed_load_with_id_zero() {
+        let got = staged_run(false);
+        let fails: Vec<&Reply> = got
+            .iter()
+            .filter(|r| matches!(r, Reply::Failed { id: 0, .. }))
+            .collect();
+        assert_eq!(fails.len(), 1, "{got:?}");
+        assert!(matches!(
+            fails[0],
+            Reply::Failed {
+                id: 0,
+                kind: FailKind::Load,
+                message
+            } if message == LATER_LOAD_FAILED
+        ));
+        assert!(!got.contains(&Reply::Loaded));
+    }
+
+    /// 知らせを呼ばずに捨てた（読み込みのスレッドが止まった）ときも、失敗として 1 回知らせる
+    #[test]
+    fn a_dropped_later_load_counts_as_a_failure() {
+        let mut output = Vec::new();
+        serve_child(
+            io::Cursor::new(Vec::new()),
+            &mut output,
+            |later: LaterLoad| {
+                drop(later);
+                Ok((
+                    Box::new(StagedScorer {
+                        loaded: Arc::new(AtomicBool::new(false)),
+                    }) as Box<dyn ChildScorer>,
+                    info(),
+                ))
+            },
+            || {},
+        )
+        .unwrap();
+        let got = replies(&output);
+        assert!(matches!(got[0], Reply::Ready { .. }));
+        assert!(matches!(
+            got[1],
+            Reply::Failed {
+                id: 0,
+                kind: FailKind::Load,
+                ..
+            }
+        ));
     }
 }

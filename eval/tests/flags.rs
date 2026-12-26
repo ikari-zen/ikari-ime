@@ -386,7 +386,7 @@ fn ingest_holdout_without_a_ledger_gives_no_cases() {
     assert!(stdout(&o).contains("ingest-holdout:"), "{}", stdout(&o));
 }
 
-#[cfg(not(feature = "lm"))]
+#[cfg(not(feature = "lm-zenz"))]
 #[test]
 fn lm_flag_without_the_feature_is_an_error() {
     let env = Env::new();

@@ -9,7 +9,7 @@ pub(crate) struct Processed {
     pub(crate) error: Option<&'static str>,
     /// 文節の数、区切り直しの向き。ユーザーの文字列は入れない
     pub(crate) note: Option<String>,
-    /// true なら、成功したときに `engine.log` へ行を書かない（secure のセッションの開始と終わり。NFR-18）
+    /// true なら、成功しても失敗しても `engine.log` へ行を書かない（secure のセッションの要求。NFR-18）
     pub(crate) silent: bool,
 }
 
@@ -23,6 +23,16 @@ impl Processed {
             silent: false,
         }
     }
+}
+
+/// 要求のセッションが secure か（ログの行を書くかを決める）
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Secrecy {
+    Normal,
+    /// 行を書かない
+    Secure,
+    /// 変換の番号を引けない。行は書くが、読みから決まる数は書かない
+    Unknown,
 }
 
 pub(crate) fn request_kind(body: &envelope::Body) -> &'static str {
@@ -124,12 +134,25 @@ fn join_notes(first: Option<String>, second: Option<String>) -> Option<String> {
 }
 
 impl Inner {
-    /// secure のセッションの `BeginSession` / `EndSession` か。そうなら成功してもログに行を書かない（NFR-18）
-    fn is_secure_lifecycle(&self, conn: ConnectionId, body: &envelope::Body) -> bool {
-        match body {
-            envelope::Body::BeginSession(b) => b.secure,
-            envelope::Body::EndSession(e) => self.session_is_secure(conn, e.session_id),
-            _ => false,
+    /// 要求のセッションが secure か（NFR-18）。処理の前に呼ぶ（確定などで、変換が表から消えるため）
+    fn request_secrecy(&self, conn: ConnectionId, body: &envelope::Body) -> Secrecy {
+        let secure = match (body, request_session(body), request_conversion(body)) {
+            (envelope::Body::BeginSession(b), _, _) => b.secure,
+            (_, Some(id), _) => self.session_is_secure(conn, id),
+            // 変換の番号だけで来る要求は、変換の表からセッションを引く
+            (_, None, Some(conv)) => {
+                let found = crate::cache::lock(&self.conversions).get(conn, conv);
+                let Some((_, _, key)) = found else {
+                    return Secrecy::Unknown;
+                };
+                self.session_is_secure(conn, key.id)
+            }
+            (_, None, None) => false,
+        };
+        if secure {
+            Secrecy::Secure
+        } else {
+            Secrecy::Normal
         }
     }
 
@@ -156,10 +179,33 @@ impl Inner {
                 code,
             );
         };
+        let secrecy = self.request_secrecy(conn, &body);
+        let mut done = self.process_body(
+            conn,
+            req.len(),
+            env.schema_version,
+            request_id,
+            body,
+            secrecy,
+        );
+        done.silent = secrecy == Secrecy::Secure;
+        done
+    }
+
+    /// 読めた要求の中身を処理する（大きさと版の検査、振り分け、注記）
+    fn process_body(
+        &self,
+        conn: ConnectionId,
+        req_len: usize,
+        schema_version: u32,
+        request_id: u64,
+        body: envelope::Body,
+        secrecy: Secrecy,
+    ) -> Processed {
         let kind = request_kind(&body);
         let resize = segments::resize_direction(&body);
         // 上限は 2 段。大きな要求を許すのは ImportData だけ
-        if req.len() > MAX_REQUEST_BYTES && !matches!(body, envelope::Body::ImportData(_)) {
+        if req_len > MAX_REQUEST_BYTES && !matches!(body, envelope::Body::ImportData(_)) {
             let code = ErrorCode::BadRequest;
             return Processed::failed(
                 error_envelope(request_id, code, "request too large"),
@@ -169,7 +215,7 @@ impl Inner {
         }
         // 版が違っても Shutdown だけは受ける（殻が古いエンジンを止めるため）
         let is_shutdown = matches!(body, envelope::Body::Shutdown(_));
-        if env.schema_version != SCHEMA_VERSION && !is_shutdown {
+        if schema_version != SCHEMA_VERSION && !is_shutdown {
             let code = ErrorCode::SchemaMismatch;
             return Processed::failed(
                 error_envelope(request_id, code, "schema version mismatch"),
@@ -183,7 +229,6 @@ impl Inner {
             envelope::Body::Convert(_) | envelope::Body::Reconvert(_)
         );
         let request_conv = request_conversion(&body);
-        let silent = self.is_secure_lifecycle(conn, &body);
         let result = catch_unwind(AssertUnwindSafe(|| self.dispatch(conn, body)))
             .unwrap_or(Err(Fail::new(ErrorCode::Internal, "internal error")));
         match result {
@@ -196,7 +241,11 @@ impl Inner {
                     session.filter(|_| creates_conversion),
                     request_conv.or_else(|| reply_conversion(&reply)),
                 );
-                let note = join_notes(ids, join_notes(segments::log_note(&reply, resize), trace));
+                // secure でないと分かっているときだけ、文節の数を書く（読みの中身から決まる数）
+                let layout_note = (secrecy == Secrecy::Normal)
+                    .then(|| segments::log_note(&reply, resize))
+                    .flatten();
+                let note = join_notes(ids, join_notes(layout_note, trace));
                 Processed {
                     reply: Envelope {
                         schema_version: SCHEMA_VERSION,
@@ -207,7 +256,7 @@ impl Inner {
                     kind,
                     error: issue,
                     note,
-                    silent,
+                    silent: false,
                 }
             }
             Err(fail) => {
@@ -294,8 +343,16 @@ impl Inner {
 
     /// 絵文字の表の要求（ADR 0027 §9.2、§9.3）。読み込み済みの表（`data.rs` が起動時と見回りで読む）を返す。
     /// ファイルがなければ空の表（エラーにしない）。
-    pub(crate) fn emoji_table(&self, _request: pb::EmojiTableRequest) -> envelope::Body {
+    /// 殻の `known_data_label` が今の版と同じ（で空でない）なら、表を送らず `unchanged` を返す（#796）。
+    pub(crate) fn emoji_table(&self, request: pb::EmojiTableRequest) -> envelope::Body {
         let reply = Arc::clone(&self.emoji.read().unwrap_or_else(|e| e.into_inner()));
+        if !request.known_data_label.is_empty() && request.known_data_label == reply.data_label {
+            return envelope::Body::EmojiTableReply(pb::EmojiTableReply {
+                entries: Vec::new(),
+                data_label: reply.data_label.clone(),
+                unchanged: true,
+            });
+        }
         envelope::Body::EmojiTableReply((*reply).clone())
     }
 

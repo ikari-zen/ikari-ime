@@ -17,9 +17,28 @@ pub const USER_MODELS_OFFERED: bool = if cfg!(windows) {
     false
 };
 
+/// この OS で設定 `engine.lm_compute` に書ける語（ADR 0089 §8.6。エンジンの読み取りと殻の選べる値が同じ 1 か所を読む）。
+/// `neural-engine` は macOS だけ。macOS の製品の画面に何を出すか（`cpu` は開発者向け）は §19 の Q2 で殻が決める
+pub const fn lm_compute_choices() -> &'static [&'static str] {
+    if cfg!(target_vendor = "apple") {
+        &["neural-engine", "gpu", "cpu"]
+    } else {
+        &["gpu", "cpu"]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neural_engine_is_offered_only_on_apple() {
+        assert_eq!(
+            lm_compute_choices().contains(&"neural-engine"),
+            cfg!(target_vendor = "apple")
+        );
+        assert!(lm_compute_choices().contains(&"gpu") && lm_compute_choices().contains(&"cpu"));
+    }
 
     /// Windows は出す。macOS は解放の値に従う（既定は出さない）。ほかは出さない
     #[test]

@@ -299,6 +299,26 @@ private func sampleState() -> FakeState {
         model.openBackupFolder()
         #expect(dialogs.revealed.last == model.backupsDirectory)
     }
+
+    @Test func backupFolderMustBeAPlainDirectory() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let harness = try await Harness.make()
+        defer { harness.close() }
+        let dialogs = ScriptedDialogs()
+        let model = makeModel(harness, dialogs: dialogs, dataDirectory: directory)
+
+        let other = directory.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: model.backupsDirectory, withDestinationURL: other)
+        model.openBackupFolder()
+        #expect(dialogs.revealed == [directory])
+
+        try FileManager.default.removeItem(at: model.backupsDirectory)
+        try Data().write(to: model.backupsDirectory)
+        model.openBackupFolder()
+        #expect(dialogs.revealed == [directory, directory])
+    }
 }
 
 @Suite struct LearningTextsTests {

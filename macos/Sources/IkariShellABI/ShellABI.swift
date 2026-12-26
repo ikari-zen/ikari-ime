@@ -73,23 +73,21 @@ public struct EditionCapabilities: Sendable, Equatable {
         case offline
     }
 
+    /// 「URL から取る」の印は 0.1.0 で外した（ADR 0089 §0 の 14）
     public let edition: Edition
-    /// 「URL から取る」（自由指定のモデルの取得）
-    public let urlModelFetch: Bool
     /// 「新しい版を確認」
     public let versionCheck: Bool
     /// 「ファイルから取り込む」
     public let fileImport: Bool
 
-    public init(edition: Edition, urlModelFetch: Bool, versionCheck: Bool, fileImport: Bool) {
+    public init(edition: Edition, versionCheck: Bool, fileImport: Bool) {
         self.edition = edition
-        self.urlModelFetch = urlModelFetch
         self.versionCheck = versionCheck
         self.fileImport = fileImport
     }
 
     /// 値を取れないとき（FFI のないビルド、呼び出しの失敗）の値。通信する機能を出さない側に倒す
-    public static let unavailable = EditionCapabilities(edition: .normal, urlModelFetch: false, versionCheck: false, fileImport: true)
+    public static let unavailable = EditionCapabilities(edition: .normal, versionCheck: false, fileImport: true)
 }
 
 #if IKARI_HAS_SHELL_FFI
@@ -302,7 +300,6 @@ public enum ShellSettings {
         let edition: EditionCapabilities.Edition = out.edition == Int32(IKARI_EDITION_OFFLINE.rawValue) ? .offline : .normal
         return EditionCapabilities(
             edition: edition,
-            urlModelFetch: out.url_model_fetch != 0,
             versionCheck: out.version_check != 0,
             fileImport: out.file_import != 0)
     }

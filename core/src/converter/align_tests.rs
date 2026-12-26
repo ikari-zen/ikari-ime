@@ -443,6 +443,19 @@ fn small_kana_additions_are_excluded_and_top1_skips_them() {
 }
 
 #[test]
+fn kana_only_small_kana_additions_are_skipped_by_align_too() {
+    // 目的: かなだけの表記（ねェ）も、候補にできない経路として 1 位・対抗にしない（#795）
+    let g = grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    d.add("ね", "ね", ID_NOUN, ID_NOUN, 3000, POS_ID_NOUN);
+    d.add("ね", "ねェ", ID_NOUN, ID_NOUN, 100, POS_ID_NOUN);
+    let conv = converter_of(d, g);
+    let r = conv.align("ね", &Context::new(), "ねェ");
+    assert_eq!(r.status, AlignStatus::NoLatticePath);
+    assert_eq!(r.top1.unwrap().words[0].surface, "ね");
+}
+
+#[test]
 fn dictionary_set_indices_are_told_apart_by_dict() {
     use crate::dict::DictionarySet;
     let g = grammar();

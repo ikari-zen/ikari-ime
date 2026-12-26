@@ -5,6 +5,9 @@
 //  - 単体テスト（`FileDescriptorTransport.socketPair()` の片方を渡す）
 //  - `IkariSettings --fake-bridge`: 本物の殻とエンジンなしで全タブを動かして見る
 // 本物の殻（S3）とエンジン（E3）の挙動を写すが、置き換えではない（品詞の検証などは粗い）。
+//
+// 開発用。リリースのビルドには入れない（`#if DEBUG`）。
+#if DEBUG
 import Foundation
 import IkariBridge
 import IkariProto
@@ -38,7 +41,8 @@ struct FakeState: Sendable {
         "engine.lm": "on",
         "engine.idle_unload_secs": "300",
         "engine.lm_deadline_ms": "300",
-        "engine.convert_wait_ms": "30",
+        "engine.convert_wait_ms": "100",
+        "engine.lm_compute": "neural-engine",
         "clause.min_chars": "3",
         "emoji.shortcode": "off",
         "emoji.small_letters": "off",
@@ -70,6 +74,8 @@ struct FakeState: Sendable {
     var userDict: [UserEntry] = []
     /// Hello の返事の LM の実行装置（#425。既定は GPU）
     var lmDevice: Ikari_Engine_V1_LmDevice = .gpu
+    /// `Hello` の `lmRequestedDevice`（エンジンの設定値 `engine.lm_compute`。既定は未指定）
+    var lmRequestedDevice: Ikari_Engine_V1_LmDevice = .unspecified
     var usageRows: UInt32 = 1234
     var initialRows: UInt32 = 5678
     let maxRows: UInt32 = 200_000
@@ -217,6 +223,7 @@ final class FakeShell: @unchecked Sendable {
         guard isKnown(key: key) else { return false }
         switch key {
         case "engine.lm": return value == "on" || value == "off"
+        case "engine.lm_compute": return ["neural-engine", "gpu", "cpu"].contains(value)
         case "engine.idle_unload_secs", "engine.lm_deadline_ms", "engine.convert_wait_ms":
             return Int(value).map { $0 >= 0 } ?? false
         default:
@@ -256,6 +263,7 @@ final class FakeShell: @unchecked Sendable {
                 reply.dictLabel = "SudachiDict Core 20261015 (fake)"
                 reply.lm = state.settings["engine.lm"] == "off" ? .lmDisabled : .lmReady
                 reply.lmDevice = state.lmDevice
+                reply.lmRequestedDevice = state.lmRequestedDevice
                 reply.dictSource = state.dictSource
                 reply.dictDate = state.dictDate
                 $0.helloReply = reply
@@ -473,3 +481,4 @@ final class FakeShell: @unchecked Sendable {
         return reply
     }
 }
+#endif

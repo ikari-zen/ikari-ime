@@ -64,7 +64,16 @@ message HelloReply { string engine_version = 1; string dict_label = 2; LmState l
                      LmDevice lm_device = 5; LmCage lm_cage = 6;
                      // 使っている辞書の出どころと、その BUILD_INFO の日付（ADR 0080 §3.2。追加のみ）。
                      // dict_date は YYYY-MM-DD。不明（BUILD_INFO が無い・日付の行が無い）のときは空
-                     DictSource dict_source = 7; string dict_date = 8; }
+                     DictSource dict_source = 7; string dict_date = 8;
+                     // 要求した装置（ADR 0089 §8.2 の 2、§0 の 16）。値はエンジンの設定値（`engine.lm_compute`）で、子の報せ
+                     // （取り決めの Ready.requested。ログ用）ではない。lm_device（実際の装置）と並べて `developer.lm_status` と案内に使う。
+                     // CPU・GPU・NEURAL_ENGINE。古いエンジン、決まっていないときは UNSPECIFIED（追加だけ）
+                     LmDevice lm_requested_device = 9;
+                     // lm が LM_FAILED のときの理由（ADR 0089 §7.2 の 5。追加だけ）。それ以外と古いエンジンは UNSPECIFIED
+                     LmFailure lm_failure = 10; }
+// LM_FAILURE_MODEL_UNAVAILABLE: 檻役がモデルの写しを用意できなかった（ディスクが足りない、束の元が表と合わない、書けない。
+// 檻役の返事 `model-unavailable`）。理由を足すときは語を足すだけ（番号と名前は再利用しない）
+enum LmFailure { LM_FAILURE_UNSPECIFIED = 0; LM_FAILURE_MODEL_UNAVAILABLE = 1; }
 // DICT_SOURCE_UNSPECIFIED: 分からない（open で開かなかったエンジン、古いエンジン）。BUNDLED: 同梱の辞書。USER: 利用者のデータの場所に入れた辞書
 enum DictSource { DICT_SOURCE_UNSPECIFIED = 0; DICT_SOURCE_BUNDLED = 1; DICT_SOURCE_USER = 2; }
 // LM_CAGE_NONE: 檻に届かない（macOS で檻役の口が無い・確かめに失敗した。LM なし）。LEVEL1: 段 1。LEVEL2: 段 2
@@ -92,11 +101,15 @@ message ConvertReply { uint64 conversion_id = 1; uint32 page_index = 2; repeated
 // ---- LM の様子（ADR 0061 §5.3。時間は us）----
 enum LmVerdict { LM_VERDICT_UNSPECIFIED = 0; LM_APPLIED = 1; LM_TIMED_OUT = 2; LM_NOT_SCORED = 3;
                  LM_PREFETCH_LATE = 4; LM_NO_PREFETCH = 5; LM_SECURE = 6; LM_UNAVAILABLE = 7; }
-enum LmDevice { LM_DEVICE_UNSPECIFIED = 0; LM_DEVICE_CPU = 1; LM_DEVICE_GPU = 2; }
+// LM_DEVICE_NEURAL_ENGINE: ikari-reranker の Core ML の Neural Engine（ADR 0089 §8.2。追加だけ。古い殻は知らない値として扱う）
+enum LmDevice { LM_DEVICE_UNSPECIFIED = 0; LM_DEVICE_CPU = 1; LM_DEVICE_GPU = 2; LM_DEVICE_NEURAL_ENGINE = 3; }
 // 開発者向けの表示とログのための、その変換の LM の様子（ADR 0061）。振る舞いには使わない
 message LmReport { LmVerdict verdict = 1; uint32 wait_micros = 2; uint32 infer_micros = 3;
                    uint32 lm_deadline_micros = 4; uint32 convert_wait_micros = 5; LmDevice device = 6;
-                   uint32 calls = 7; uint32 timeouts = 8; uint32 late_hits = 9; LmState lm_state = 10; }
+                   uint32 calls = 7; uint32 timeouts = 8; uint32 late_hits = 9; LmState lm_state = 10;
+                   // 要求した装置（エンジンの設定値 `engine.lm_compute`。device は実際の装置。ADR 0089 §0 の 16。追加だけ。
+                   // 古いエンジンは UNSPECIFIED）
+                   LmDevice requested_device = 11; }
 message Commit { uint64 conversion_id = 1; uint32 candidate_index = 2; }   // 生成済みの列の中の位置（ページをまたいだ通し番号）
 message CommitText { uint64 session_id = 1; string reading = 2; string surface = 3; }
 message Cancel { uint64 conversion_id = 1; }
@@ -168,9 +181,13 @@ message ProfileReply { repeated ProfileDomainState domains = 1; }   // 同梱の
 message ProfileSet { repeated ProfileDomainState domains = 1; }     // 全体を置き換える。OFF は書かない
 
 // ---- 絵文字のショートコード（ADR 0027 §9.2）----
-message EmojiTableRequest {}   // 殻がセッションの開始時と、データの版が変わったときに頼む（非同期）
+// 殻がセッションの開始時と、データの版が変わったときに頼む（非同期）。
+// known_data_label: 殻が持っている表の data_label（空は「持っていない」）。エンジンの今の版と同じなら、表を送らず unchanged を返す
+// （入力先が替わるたびに全件を送らないため。#796。追加だけ）
+message EmojiTableRequest { string known_data_label = 1; }
 message EmojiEntry { string name = 1; string emoji = 2; }
-message EmojiTableReply { repeated EmojiEntry entries = 1; string data_label = 2; }   // 名前の昇順。データがなければ空
+// 名前の昇順。データがなければ空。unchanged が true のとき entries は空で、殻の表（known_data_label の版）をそのまま使う
+message EmojiTableReply { repeated EmojiEntry entries = 1; string data_label = 2; bool unchanged = 3; }
 
 // ---- 診断ログ（ADR 0034 §2.2、§4.2）。値は数と固定の語だけ。許可リストは engine/src/diag_schema.rs ----
 message DiagEvent {

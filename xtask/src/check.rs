@@ -141,6 +141,7 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
     public_clone::run(root)?;
     product::crt_static(root)?;
     product::dev_knobs_wiring(root)?;
+    product::dev_knobs_resolved(root)?;
     product::startup_hook_off(root)?;
     product::dev_strings_gated(root)?;
     product::lm_spawn_single(root)?;
@@ -385,6 +386,10 @@ fn windows_check(root: &Path) -> Result<(), Failure> {
     exec(&mut command)
 }
 
+/// SentencePiece の C++ のソースの場所（`ikari-reranker-spm` の build.rs と同じ）
+const SPM_SRC_ENV: &str = "IKARI_SPM_SRC";
+const SPM_SRC_UNDER_HOME: &str = "Library/Caches/ikari-ime-build/spm-0.2.3/src";
+
 fn rust_lm(root: &Path) -> Result<(), Failure> {
     log("LM つきの clippy と test（llama.cpp をビルドする。cmake が要る）");
     if !succeeds_quietly(Command::new("cmake").arg("--version")) {
@@ -412,7 +417,45 @@ fn rust_lm(root: &Path) -> Result<(), Failure> {
     for (package, feature) in &clippy[..3] {
         exec(cargo(root).args(["test", "-p", package, "--features", feature]))?;
     }
-    Ok(())
+    rust_reranker(root)
+}
+
+/// 製品の LM の子（ikari-reranker。Core ML。ADR 0089）の clippy と test。SentencePiece の C++ のソースが要る
+/// （`reranker-spm/fetch.sh` で取る。ビルド中は通信しない）。実物のモデルの試験は環境変数があるときだけ走る
+fn rust_reranker(root: &Path) -> Result<(), Failure> {
+    log("ikari-reranker つきの clippy と test（SentencePiece の C++ をビルドする）");
+    let src = std::env::var_os(SPM_SRC_ENV)
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(SPM_SRC_UNDER_HOME))
+        });
+    if !src.as_deref().is_some_and(Path::is_dir) {
+        return Err(Failure::new(
+            "SentencePiece のソースがありません（reranker-spm/fetch.sh で取る。場所は IKARI_SPM_SRC）",
+        ));
+    }
+    exec(cargo(root).args([
+        "clippy",
+        "-p",
+        "ikari-lm",
+        "-p",
+        "ikari-reranker",
+        "--features",
+        "ikari-lm/reranker",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]))?;
+    exec(cargo(root).args([
+        "test",
+        "-p",
+        "ikari-lm",
+        "-p",
+        "ikari-reranker",
+        "--features",
+        "ikari-lm/reranker",
+    ]))
 }
 
 fn swift_timeout() -> u64 {

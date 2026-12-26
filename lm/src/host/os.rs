@@ -240,7 +240,7 @@ pub(super) fn spawn(
 /// [`cage::CageGpu`]: crate::host::cage::CageGpu
 pub(super) fn spawn_via_cage(
     slot: &crate::host::cage::CageSlot,
-    model: &crate::host::ModelHandle,
+    model: CageTarget<'_>,
     args: &[OsString],
     cage: crate::host::scorer::HostCage,
 ) -> io::Result<(ChildProc, ToChild, FromChild)> {
@@ -257,6 +257,18 @@ pub(super) fn spawn_via_cage(
     }
 }
 
+/// 檻役に頼む子のモデル（gguf は照合したハンドル、表のモデルは ID と装置。ADR 0089 §8.1）
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CageTarget<'a> {
+    Gguf(&'a crate::host::ModelHandle),
+    // macOS 以外では檻役の起動がないので、中身は読まれない
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Preset(
+        &'static ikari_resource::ModelSpec,
+        crate::host::cage::ComputeUnits,
+    ),
+}
+
 /// 檻役に頼む起動（macOS）
 #[cfg(target_vendor = "apple")]
 mod apple_cage {
@@ -265,10 +277,9 @@ mod apple_cage {
     use std::os::fd::OwnedFd;
     use std::process::{ChildStdin, ChildStdout};
 
-    use super::{CageState, ChildProc, ProcHandle, imp};
+    use super::{CageState, CageTarget, ChildProc, ProcHandle, imp};
     use crate::host::ARG_GPU;
-    use crate::host::ModelHandle;
-    use crate::host::cage::{CageGpu, CageLaunch, CageSlot};
+    use crate::host::cage::{CageGpu, CageLaunch, CageModel, CageSlot};
 
     /// `--gpu <語>` の語（無い・知らない語は誤り）
     fn gpu_of(args: &[OsString]) -> io::Result<CageGpu> {
@@ -282,21 +293,27 @@ mod apple_cage {
 
     pub(super) fn spawn(
         slot: &CageSlot,
-        model: &ModelHandle,
+        target: CageTarget<'_>,
         args: &[OsString],
     ) -> io::Result<(ChildProc, ChildStdin, ChildStdout)> {
         let Some(cage) = slot.current() else {
             return Err(io::Error::new(io::ErrorKind::NotConnected, "no lm cage"));
         };
-        let gpu = gpu_of(args)?;
+        let model = match target {
+            CageTarget::Gguf(model) => CageModel::Gguf {
+                file: model.for_child()?,
+                gpu: gpu_of(args)?,
+            },
+            // 引数は檻役が表の ID と装置の語から組む（ここで組んだ `args` は送らない）
+            CageTarget::Preset(model, compute) => CageModel::Preset { model, compute },
+        };
         // 子が読む側（標準入力）と、子が書く側（標準出力）
         let (child_in, parent_in) = io::pipe()?;
         let (parent_out, child_out) = io::pipe()?;
         let launch = CageLaunch {
             stdin: child_in,
             stdout: child_out,
-            model: model.for_child()?,
-            gpu,
+            model,
         };
         // 子の側の端は `launch` の中で閉じる
         let child = cage.launch(launch)?;

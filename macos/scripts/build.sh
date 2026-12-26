@@ -2,12 +2,15 @@
 # ikari.app をビルドして署名する（ADR 0004 §9.2）。
 #
 #   macos/scripts/build.sh [--signing team|adhoc] [--release|--debug] [--edition normal|offline] [--data-dir <data>] [--dmg]
-#                          [--no-lm] [--skip-rust] [--allow-stub] [--frameworks-only] [--distribution]
+#                          [--no-lm] [--lm-zenz] [--skip-rust] [--allow-stub] [--frameworks-only] [--distribution]
 #
 #   --signing team   Apple Development 証明書（チームID（`lib.sh` の `TEAM_ID`））で署名する。既定
 #   --signing adhoc  ad-hoc 署名（署名要件は identifier の一致だけになる）
 #   --release/--debug  Swift のビルド種別（Rust は常に release）。既定は release
 #   --no-lm          llama.cpp（Metal）を入れない（cmake が使えないとき、LM が要らないとき）。LM の子（ikari-lm-host）も、檻役（IkariLMCage.xpc）も作らない
+#   --lm-zenz        LM の子に、製品の ikari-reranker（Core ML）に加えて、開発用の zenz（llama.cpp、Metal）も入れる（ADR 0089 §0 の 1）。
+#                    付けなければ、子は ikari-reranker だけ（llama.cpp なし）。reranker の子は SentencePiece の C++ のソースが要る
+#                    （無ければ reranker-spm/fetch.sh で取る。場所は IKARI_SPM_SRC、既定は ~/Library/Caches/ikari-ime-build/spm-0.2.3/src）
 #   --skip-rust      cargo と XCFramework の作成を飛ばし、macos/Frameworks/ にあるものを使う（ikari-data は target/data/ のビルド済みを使う）
 #   --allow-stub     XCFramework がなくてもビルドする（FFI なしのスタブのエンジンになる。インストールしてはいけない）。
 #                    檻役の bin（ikari-lm-cage）が無いときは、これを付けても失敗する（--no-lm を付けるか、--skip-rust を外す）
@@ -17,6 +20,10 @@
 #   --data-dir <data>  同梱するデータ（辞書とモデル）の元（cargo xtask data install の --src と同じ並び。<data>/build/dict/、<data>/raw/zenz/）。
 #                    束の中のエンジンの XPC の Resources/data/ に置き、署名のあと、封印とモデルの sha256 を検査する（ADR 0080 §3.4）。
 #                    付けなければデータなしの束（開発用。今までどおり）。--distribution のときは必須
+#   --stage-models   ikari-reranker のモデルを、檻役の束の Resources/models/<ID>/ へ写す（--data-dir が要る。元は <data>/raw/models/<ID>/、
+#                    `cargo xtask data fetch --only reranker` で取る。表との照合と写しは `cargo xtask model stage`。ADR 0089 §7。シェルは判断しない）
+#   --models-data <data>  --stage-models の元（<data>/raw/models/<ID>/）だけを指す。辞書と zenz を同梱しない開発の束で
+#                    reranker を写すときに使う（--data-dir があればそちらが元）
 #   --dmg            署名と検査のあと、dmg を作る。--distribution が要る（配る物だけ。macos/scripts/make-dmg.sh。出力は <出力先>/<名前>.dmg）
 #   --frameworks-only  XCFramework（macos/Frameworks/）だけ作って終わる。Swift のビルド、組み立て、署名はしない（CI の swift test 用）
 #
@@ -38,12 +45,15 @@ FRAMEWORKS_ONLY=0
 DISTRIBUTION=0
 EDITION=normal
 DATA_DIR=""
+MODELS_DATA=""
+STAGE_MODELS=0
+LM_ZENZ=0
 MAKE_DMG=0
 # 値を取るオプションに値が無いときは、使い方を出して 64（EX_USAGE）で終わる（shift で黙って終わらせない）
 need_value() {
   if [[ $# -lt 2 || -z "$2" ]]; then
     printf 'error: %s に値がありません\n' "$1" >&2
-    sed -n '2,24p' "${BASH_SOURCE[0]}" >&2
+    sed -n '2,26p' "${BASH_SOURCE[0]}" >&2
     exit 64
   fi
 }
@@ -60,8 +70,11 @@ while [[ $# -gt 0 ]]; do
     --edition=*) EDITION="${1#--edition=}" ;;
     --data-dir) need_value "$@"; DATA_DIR="$2"; shift ;;
     --data-dir=*) DATA_DIR="${1#--data-dir=}" ;;
+    --models-data) need_value "$@"; MODELS_DATA="$2"; shift ;;
+    --stage-models) STAGE_MODELS=1 ;;
+    --lm-zenz) LM_ZENZ=1 ;;
     --dmg) MAKE_DMG=1 ;;
-    -h | --help) sed -n '2,24p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h | --help) sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) parse_common_flag "$1" || die "不明な引数: $1" ;;
   esac
   shift
@@ -72,11 +85,23 @@ case "$EDITION" in
   *) die "--edition は normal か offline です: $EDITION" ;;
 esac
 [[ "$MAKE_DMG" -eq 0 || "$DISTRIBUTION" -eq 1 ]] || die "--dmg は --distribution と一緒に使います（dmg は配る物。Smoke の無い束だけを入れる。ADR 0069 §6）"
+# モデルを写す元（--data-dir があればそちら、無ければ --models-data）
+STAGE_DATA="${DATA_DIR:-$MODELS_DATA}"
+[[ "$STAGE_MODELS" -eq 0 || -n "$STAGE_DATA" ]] || die "--stage-models は --data-dir か --models-data が要ります（元は <data>/raw/models/）"
+[[ -z "$MODELS_DATA" || -d "$MODELS_DATA" ]] || die "--models-data がディレクトリではありません: $MODELS_DATA"
+[[ "$STAGE_MODELS" -eq 0 || "$WITH_LM" -eq 1 ]] || die "--stage-models は --no-lm と一緒に使えません（モデルは檻役の束に入れる）"
 [[ -z "$DATA_DIR" || -d "$DATA_DIR" ]] || die "--data-dir がディレクトリではありません: $DATA_DIR"
 [[ "$FRAMEWORKS_ONLY" -eq 0 || "$SKIP_RUST" -eq 0 ]] || die "--frameworks-only と --skip-rust は同時に使えません"
 
 [[ "$DISTRIBUTION" -eq 0 || "$SIGNING" == adhoc ]] || die "--distribution は --signing adhoc と一緒に使います（配布物は未署名。team の署名は開発用）"
 [[ "$DISTRIBUTION" -eq 0 || "$ALLOW_STUB" -eq 0 ]] || die "--distribution は --allow-stub と一緒に使えません（配布物に FFI なしのスタブを入れない）"
+[[ "$DISTRIBUTION" -eq 0 || "$CONFIG" == release ]] || die "--distribution は --debug と一緒に使えません（開発用のコードが入る。#768）"
+# 配布のビルドでは、環境変数による差し替え（NOTICE の置き場、SentencePiece のソースの置き場）を受けない（SC-08。
+# 配る物が、手元の環境に左右されないようにする）
+if [[ "$DISTRIBUTION" -eq 1 ]]; then
+  [[ -z "${IKARI_NOTICE_DIR:-}" ]] || die "--distribution では IKARI_NOTICE_DIR を使えません（配る物の NOTICE は docs/dist-notices/ だけから取る）"
+  [[ -z "${IKARI_SPM_SRC:-}" ]] || die "--distribution では IKARI_SPM_SRC を使えません（SentencePiece のソースは既定の置き場に、固定の sha256 を照らして取る）"
+fi
 # 配る物は辞書とモデルを同梱する（ADR 0080 §0。0.1.0 から同梱）。データなしの束を配らない
 [[ "$DISTRIBUTION" -eq 0 || -n "$DATA_DIR" ]] || die "--distribution は --data-dir が要ります（配る物は辞書とモデルを同梱する。ADR 0080 §0）"
 OUT="$(bundle_out_dir)"
@@ -89,6 +114,9 @@ OUT="$OUT$EDITION_SUFFIX"
 # エンジンの許可リストに Smoke を含めるか（配布用は含めない）
 SHELL_REQ_TARGET=shell
 [[ "$DISTRIBUTION" -eq 0 ]] || SHELL_REQ_TARGET=shell-distribution
+# 配布用は C++（SentencePiece）を共有の置き場で作らず、この作業コピーの target の中で作り直す
+# （共有の成果物を混ぜない。再現できるビルド。ADR 0069 §4.1）
+[[ "$DISTRIBUTION" -eq 0 ]] || export IKARI_SPM_SHARED_BUILD=0
 APP="$OUT/$APP_NAME"
 XPC="$APP/Contents/XPCServices/IkariEngine.xpc"
 # 檻役（ADR 0077）。LM の子を起動して回収するだけの XPC サービス（App Sandbox だけ。子はこの Sandbox を引き継ぐ）
@@ -232,13 +260,32 @@ build_rust() {
   check_native_libs "$reported"
 
   if [[ "$WITH_LM" == 1 ]]; then
-    log "cargo build: $LM_HOST_NAME (features: metal)"
+    # 製品の子は ikari-reranker だけ（llama.cpp なし。ADR 0089 §0 の 1）。--lm-zenz のときだけ zenz（Metal）も入れる
+    local lm_features=reranker
+    [[ "$LM_ZENZ" == 0 ]] || lm_features=reranker,metal
+    # SentencePiece の C++ のソース（ikari-reranker-spm の build.rs はビルド中に通信しない）。無いときだけ取る
+    # （取り直すと展開し直すので、C++ を組み直さないよう、あるときは触らない）
+    local spm_src="${IKARI_SPM_SRC:-$HOME/Library/Caches/ikari-ime-build/spm-0.2.3/src}"
+    # 展開済みでも、固定（cpp/sources.tsv のコメント以外の行）と展開時の印（.sources.pin）が違えば古いので取り直す
+    local spm_pin_ok=0
+    if [[ -d "$spm_src" ]] && [[ -f "$spm_src/.sources.pin" ]] \
+      && [[ "$(grep -v '^#' "$IKARI_ROOT/reranker-spm/cpp/sources.tsv")" == "$(<"$spm_src/.sources.pin")" ]]; then
+      spm_pin_ok=1
+    fi
+    # 配布のビルドは、展開済みのキャッシュを信用せず、毎回 fetch.sh で固定の sha256 を照らして展開し直す（SC-08）
+    [[ "$DISTRIBUTION" -eq 0 ]] || spm_pin_ok=0
+    if [[ "$spm_pin_ok" == 0 ]]; then
+      [[ -z "${IKARI_SPM_SRC:-}" ]] || die "IKARI_SPM_SRC（$spm_src）がない、または reranker-spm/cpp/sources.tsv の固定と合いません（reranker-spm/fetch.sh <置き場> で作り直す）"
+      log "SentencePiece のソースを取る（reranker-spm/fetch.sh。無い、または固定が変わった）"
+      "$IKARI_ROOT/reranker-spm/fetch.sh" || die "SentencePiece のソースを取れません"
+    fi
+    log "cargo build: $LM_HOST_NAME (features: $lm_features)"
     # llama.cpp の cpp-httplib は、Homebrew の OpenSSL が見つかると HTTPS 対応で組む。ikari は llama の HTTP を使わない
     # （モデルは自分で読む）ので、OpenSSL を探させない。探させると、ランナーのイメージの更新で OpenSSL の版が変わったとき、
     # CMake のキャッシュに残った古い絶対パスのせいで `OpenSSL::SSL` が作られず落ちる（2026-12-18 の PR #717 の CI）。
     # `CMAKE_` で始まる環境変数は llama-cpp-sys-2 の build.rs が CMake に渡す。
     (cd "$IKARI_ROOT" && CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE CARGO_TARGET_DIR="$IKARI_ROOT/target/lm" cargo build --release --locked \
-      --target "$RUST_TARGET" -p ikari-lm --bin "$LM_HOST_NAME" --features metal)
+      --target "$RUST_TARGET" -p ikari-lm --bin "$LM_HOST_NAME" --features "$lm_features")
     [[ -x "$LM_HOST_BUILT" ]] || die "$LM_HOST_BUILT がありません"
   fi
 
@@ -334,6 +381,10 @@ assemble_bundle() {
     [[ -x "$LM_CAGE_BUILT" ]] || die "$LM_CAGE_BUILT がありません（--skip-rust を外してビルドするか、--no-lm を付ける）"
     cp "$LM_HOST_BUILT" "$CAGE/Contents/MacOS/$LM_HOST_NAME"
     cp "$LM_CAGE_BUILT" "$CAGE/Contents/MacOS/$LM_CAGE_NAME"
+    if [[ "$STAGE_MODELS" -eq 1 ]]; then
+      log "ikari-reranker を檻役の束へ写す（表と照らす）"
+      (cd "$IKARI_ROOT" && cargo xtask model stage --data "$STAGE_DATA" --dest "$CAGE/Contents/Resources/models") || die "モデルを写せません"
+    fi
   fi
   cp "$BIN_DIR/IkariSettings" "$SETTINGS/Contents/MacOS/IkariSettings"
 
@@ -625,10 +676,21 @@ verify_bundled_data() {
   echo "bundled data: sealed by the engine signature, $(wc -l <"$BUNDLED_DATA_LIST" | tr -d ' ') files match the staged sha256, model matches the pinned sha256"
 }
 
+# 配布用: 開発用の偽の殻（`#if DEBUG`）が実行ファイルに無いこと（#768）。短い文字列は strings に出ないので、シンボルの型名で見る。
+# シンボルを読めない（strip されたなど）ときに素通りしないよう、必ずある型名（SocketConnector）も確かめる
+verify_no_dev_code() {
+  local symbols
+  symbols="$(nm "$1")" || die "$1 のシンボルを読めません"
+  [[ "$symbols" == *SocketConnector* ]] || die "$1 のシンボルに型名がありません（開発用のコードの有無を確かめられない）"
+  [[ "$symbols" != *FakeShell* && "$symbols" != *FakeBridgeConnector* ]] || die "配布用の設定アプリに開発用の偽の殻があります"
+  echo "settings app: no development-only code"
+}
+
 # 設定アプリ（ADR 0005 §6.2、§10.1「署名」）: Hardened Runtime、Sandbox なし、network の権限なし（NFR-17）、
 # 殻の署名要件（SigningRequirements.settingsApp）を満たす、外側の署名に封印されている
 verify_settings_app() {
   codesign --verify --deep --strict --verbose=2 "$SETTINGS"
+  [[ "$DISTRIBUTION" -eq 0 ]] || verify_no_dev_code "$SETTINGS/Contents/MacOS/IkariSettings"
 
   local info identifier
   info="$(codesign -dv "$SETTINGS" 2>&1)"

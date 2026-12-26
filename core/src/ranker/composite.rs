@@ -372,7 +372,7 @@ mod tests {
                 r("learning", &[("仕様", -1000)]),
                 r("topic", &[("使用", -4500), ("仕様", -4500)]),
                 // LM 相当（名前は何でもよい）。ガードの外
-                r("zenz", &[("仕様", 200)]),
+                r("lm", &[("仕様", 200)]),
             ],
             guard,
             LearningGuardConfig::default(),
@@ -424,7 +424,7 @@ mod tests {
         let composite = CompositeRanker::new(vec![
             r("left_context", &[("しよう", -2500)]),
             r("topic", &[("使用", -4500)]),
-            r("zenz", &[("しよう", 9000)]),
+            r("lm", &[("しよう", 9000)]),
         ]);
         let env = Env::new();
         let mut cands = vec![named_cand("使用", 5000), named_cand("しよう", 6500)];
@@ -485,7 +485,7 @@ mod tests {
         let learning: Arc<dyn Ranker> = Arc::new(FakeLearning { bonus, free });
         // 実際の並び: 学習 -> 話題 -> LM
         let lm: Arc<dyn Ranker> = Arc::new(ByTable {
-            name: "zenz",
+            name: "lm",
             deltas: &[],
         });
         let composite = CompositeRanker::new(vec![learning, topic, lm]);
@@ -601,7 +601,7 @@ mod tests {
         let both = CompositeRanker::new(vec![
             r("left_context", &[]),
             r("doc_cache", &[]),
-            r("zenz", &[]),
+            r("lm", &[]),
             r("topic", &[]),
         ]);
         assert_eq!(both.guard_after, Some(3));
@@ -778,14 +778,14 @@ mod english_first_tests {
 
     #[test]
     fn it_overturns_a_language_model_that_prefers_latin() {
-        let c = CompositeRanker::new(vec![ranker("topic", &[]), ranker("zenz", &[(LATIN, 9000)])]);
+        let c = CompositeRanker::new(vec![ranker("topic", &[]), ranker("lm", &[(LATIN, 9000)])]);
         let o = order(&c, false);
         assert_eq!(surfaces(&o), [KATAKANA, LATIN, READING]);
     }
 
     #[test]
     fn nothing_changes_when_the_first_is_not_latin() {
-        let c = CompositeRanker::new(vec![ranker("zenz", &[(KATAKANA, 20000)])]);
+        let c = CompositeRanker::new(vec![ranker("lm", &[(KATAKANA, 20000)])]);
         let o = order(&c, false);
         assert_eq!(surfaces(&o), [KATAKANA, LATIN, READING]);
         // 繰り上げではなく、もともとの1位。スコアは差分だけ
@@ -862,7 +862,7 @@ mod keep_noun_suru_tests {
     const POS_GENERAL_NOUN: &str = "名詞,普通名詞,一般,*,*,*";
     const POS_SURU: &str = "動詞,非自立可能,*,*,サ行変格,終止形-一般";
 
-    /// 表記ごとの差分を足す LM のふり（名前は "zenz"）
+    /// 表記ごとの差分を足す LM のふり（名前は "lm"）
     struct FakeLm(&'static [(&'static str, i32)]);
 
     impl Ranker for FakeLm {
@@ -874,7 +874,7 @@ mod keep_noun_suru_tests {
             }
         }
         fn name(&self) -> &str {
-            "zenz"
+            "lm"
         }
     }
 

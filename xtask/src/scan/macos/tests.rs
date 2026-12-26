@@ -94,6 +94,7 @@ impl Fake {
         let pinned = Pinned {
             model_file: MODEL_FILE,
             model_sha256: &self.sha,
+            require_cage_models: false,
         };
         check_with(&self.app(), edition, &pinned)
     }
@@ -114,6 +115,20 @@ fn good_bundles_pass() {
         let fake = Fake::new(edition);
         assert_eq!(fake.problems(edition), Vec::<String>::new(), "{edition:?}");
     }
+}
+
+/// 配る束（本番の設定）は、檻役にモデルが無いと通らない（同じ偽の束が、同梱の要らない設定では通る）
+#[test]
+fn a_distribution_bundle_without_the_reranker_fails() {
+    const { assert!(PINNED.require_cage_models) };
+    let fake = Fake::new(Edition::Normal);
+    let pinned = Pinned {
+        model_file: MODEL_FILE,
+        model_sha256: &fake.sha,
+        require_cage_models: true,
+    };
+    let problems = check_with(&fake.app(), Edition::Normal, &pinned).unwrap();
+    assert_one(&problems, "製品のモデルがありません");
 }
 
 #[test]
@@ -392,6 +407,32 @@ fn missing_or_wrong_bundled_data_fails() {
         &fake.problems(Edition::Normal),
         "モデルの sha256 が表の値と違います",
     );
+
+    let fake = Fake::new(Edition::Normal);
+    std::fs::remove_file(at(&fake.data(), "NOTICE.txt")).unwrap();
+    fake.reseal();
+    assert_one(
+        &fake.problems(Edition::Normal),
+        "表示（NOTICE.txt）がない、または空",
+    );
+
+    let fake = Fake::new(Edition::Normal);
+    write(&fake.data(), "NOTICE.txt", b"");
+    fake.reseal();
+    assert_one(
+        &fake.problems(Edition::Normal),
+        "表示（NOTICE.txt）がない、または空",
+    );
+
+    let fake = Fake::new(Edition::Normal);
+    write(&fake.data(), "licenses/Apache-2.0.txt", b"");
+    fake.reseal();
+    assert_one(&fake.problems(Edition::Normal), "許諾文（licenses/");
+
+    let fake = Fake::new(Edition::Normal);
+    std::fs::remove_dir_all(at(&fake.data(), "licenses")).unwrap();
+    fake.reseal();
+    assert_one(&fake.problems(Edition::Normal), "許諾文（licenses/");
 
     let fake = Fake::new(Edition::Offline);
     std::fs::remove_dir_all(fake.data()).unwrap();

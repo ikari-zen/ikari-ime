@@ -43,7 +43,7 @@ mod args;
 
 use args::{
     AlignArgs, Cli, Command, EngineArgs, OpsArgs, ReachArgs, ReadingArgs, ReplayArgs,
-    ResolveKeysArgs, RunArgs, SegmentsArgs, SetFormat, SplitArg,
+    ResolveKeysArgs, RetentionArgs, RunArgs, SegmentsArgs, SetFormat, SplitArg,
 };
 
 const DICT_DIR_ENV: &str = "IKARI_DICT_DIR";
@@ -114,6 +114,7 @@ fn run_main() -> Result<ExitCode, Box<dyn Error>> {
         Some(Command::Align(args)) => run_align(args),
         Some(Command::ResolveKeys(args)) => run_resolve_keys(args),
         Some(Command::Replay(args)) => run_replay_mode(args),
+        Some(Command::Retention(args)) => run_retention(args),
         None => run_eval(cli.run),
     }
 }
@@ -135,6 +136,7 @@ fn open_setup(
         ranker_config: args.ranker_config.clone(),
         lm: args.lm.clone(),
         lm_host: args.lm_host.clone(),
+        compute: args.compute,
         lm_budget_ms: args.lm_budget_ms,
         user_dir: args.user_dir.clone(),
         clock: None,
@@ -356,9 +358,20 @@ fn run_scenario_mode(
         store
             .recent()
             .set_clock(RecentClock::Manual(manual_clock.clone()));
+        if let Some(max) = args.learning_max_rows {
+            store.set_max_rows_for_eval(max);
+        }
     }
+    let save_store = setup.store.clone();
     let mut host = ConverterHost {
         manual_clock: Some(manual_clock),
+        on_save: Some(Box::new(move || {
+            if let Some(store) = &save_store
+                && let Err(e) = store.save()
+            {
+                eprintln!("warning: save failed: {e}");
+            }
+        })),
         converter: &setup.converter,
         lm_deadline: args.lm_deadline_ms.map(std::time::Duration::from_millis),
         carry: Some(args.carry_params()),
@@ -396,8 +409,9 @@ fn run_scenario_mode(
 fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
     use ikari_eval::replay::{
         DEFAULT_QUANTILES, EngineSetup, ReplayEngine, ReplayMeta, ReplayOptions, debug_infer_keys,
-        file_name_of, load_average, parse_quantiles, render_cases_tsv as render_replay_cases,
-        render_markdown as render_replay, run_replay, summarize as summarize_replay,
+        file_name_of, load_average, parse_log_times, parse_quantiles,
+        render_cases_tsv as render_replay_cases, render_markdown as render_replay,
+        render_segments_markdown, run_replay, summarize as summarize_replay, summarize_segments,
     };
 
     if !cfg!(feature = "replay-dev") {
@@ -429,12 +443,17 @@ fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
         lm_host: args.lm_host.clone(),
         ranker_config: ranker_config.clone(),
         lm_deadline: args.lm_deadline_ms.map(Duration::from_millis),
+        engine_log: args.replay_segment_ops_ms.is_some(),
     };
+    let segment_ops = args
+        .replay_segment_ops_ms
+        .map(|ms| (Duration::from_millis(ms), args.replay_segment_op));
     let mut engine = ReplayEngine::open(&setup)?;
     let opts = ReplayOptions {
         seed: args.replay_seed,
         settle: Duration::from_millis(args.replay_settle_ms),
         limit: args.replay_limit,
+        segment_ops,
     };
     let load_before = load_average();
     let started = std::time::Instant::now();
@@ -458,6 +477,14 @@ fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
         elapsed: started.elapsed(),
     };
     print!("{}", render_replay(&meta, &summarize_replay(&outcomes)));
+    if segment_ops.is_some() {
+        let log = engine.finish().unwrap_or_default();
+        let times = parse_log_times(&log);
+        print!(
+            "{}",
+            render_segments_markdown(&summarize_segments(&outcomes, &times), segment_ops)
+        );
+    }
     if let Some(path) = &args.out_cases {
         std::fs::write(path, render_replay_cases(&outcomes))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -478,6 +505,7 @@ fn open_engine_setup(args: &EngineArgs) -> Result<Setup, Box<dyn Error>> {
         ranker_config: args.ranker_config.clone(),
         lm: args.lm.clone(),
         lm_host: args.lm_host.clone(),
+        compute: args.compute,
         lm_budget_ms: args.lm_budget_ms,
         user_dir: args.user_dir.clone(),
         clock: None,
@@ -489,6 +517,117 @@ fn open_engine_setup(args: &EngineArgs) -> Result<Setup, Box<dyn Error>> {
         ),
     };
     Ok(build(loaded.dict, loaded.grammar, &opts)?)
+}
+
+fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
+    use ikari_core::user::{
+        PruneOrderFn, default_prune_order, prune_order_unconditional_last,
+        prune_order_unconditional_last_by_count,
+    };
+    use ikari_eval::retention::{
+        Retention, RetentionConfig, items_from_cases, manual_clock, pick_pairs, render,
+        render_pair_regressions,
+    };
+    args.engine.ranker = RankerSet::Full;
+    let mut cases = Vec::new();
+    for p in &args.sets {
+        cases.extend(load_cases(&read_file(p)?).map_err(|e| format!("{}: {e}", p.display()))?);
+    }
+    let items = items_from_cases(&cases);
+    let setup = open_engine_setup(&args.engine)?;
+    let store = setup
+        .store
+        .clone()
+        .ok_or("the full ranker has no learning store")?;
+    let clock = manual_clock(&store);
+    let caps = args
+        .caps
+        .iter()
+        .map(|c| {
+            if c == "max" {
+                Ok(usize::MAX)
+            } else {
+                c.parse::<usize>().map_err(|e| format!("--caps {c}: {e}"))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let orders: Vec<(String, PruneOrderFn)> = args
+        .orders
+        .iter()
+        .map(|o| match o.as_str() {
+            "current" => Ok((o.clone(), default_prune_order as PruneOrderFn)),
+            "c" => Ok((o.clone(), prune_order_unconditional_last as PruneOrderFn)),
+            "c2" => Ok((
+                o.clone(),
+                prune_order_unconditional_last_by_count as PruneOrderFn,
+            )),
+            other => Err(format!("--orders {other}: expected current, c or c2")),
+        })
+        .collect::<Result<_, _>>()?;
+    let cfg = RetentionConfig {
+        targets: args.targets,
+        caps,
+        ks: args.ks.clone(),
+        commits_per_day: args.commits_per_day,
+        save_every: args.save_every,
+        max_rank: args.max_rank,
+        pairs: args.pairs,
+        floor_percent: args.floor_percent,
+    };
+    let runner = Retention {
+        converter: &setup.converter,
+        store: &store,
+        vectors: setup.vectors.as_deref(),
+        clock,
+    };
+    let candidate_pairs = pick_pairs(&items, cfg.pairs.saturating_mul(2));
+    let pair_readings: HashSet<String> = candidate_pairs
+        .iter()
+        .map(|p| p.0.reading.clone())
+        .collect();
+    let targets = runner.pick_targets(&items, cfg.targets, cfg.max_rank, &pair_readings);
+    let mut pairs = runner.learnable_pairs(&targets, candidate_pairs, cfg.max_rank);
+    pairs.truncate(cfg.pairs);
+    let used: HashSet<&str> = targets
+        .iter()
+        .map(|t| t.reading.as_str())
+        .chain(pairs.iter().map(|p| p.0.reading.as_str()))
+        .collect();
+    let fillers: Vec<_> = items
+        .iter()
+        .filter(|i| !used.contains(i.reading.as_str()))
+        .cloned()
+        .collect();
+    eprintln!(
+        "targets={} pairs={} fillers={}",
+        targets.len(),
+        pairs.len(),
+        fillers.len()
+    );
+    let by_order: Vec<_> = orders
+        .iter()
+        .map(|(name, order)| {
+            let results: Vec<_> = cfg
+                .caps
+                .iter()
+                .map(|&cap| {
+                    eprintln!("order={name} cap={cap}");
+                    runner.run_cap(cap, &targets, &pairs, &fillers, &cfg, *order)
+                })
+                .collect();
+            (name.clone(), results)
+        })
+        .collect();
+    let label = format!("ranker=full・LM なし、{}", setup.description);
+    print!(
+        "{}",
+        render(&by_order, &cfg, targets.len(), pairs.len(), &label)
+    );
+    print!(
+        "{}",
+        render_pair_regressions(&by_order, &pairs, args.list_limit)
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 fn split_sel(arg: SplitArg) -> SplitSel {

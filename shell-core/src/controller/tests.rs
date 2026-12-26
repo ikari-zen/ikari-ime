@@ -938,3 +938,78 @@ mod secure_session {
         assert_eq!(begins[0].client_bundle_id, "com.example.Editor");
     }
 }
+
+// ---------------------------------------------------------------- 絵文字の表（#796）
+
+/// 絵文字の表の要求に答える輸送。要求の `known_data_label` を記録する。版が同じなら表を送らず `unchanged` を返す（エンジンの動き）。
+#[derive(Clone, Default)]
+struct EmojiEngine(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl EngineTransport for EmojiEngine {
+    fn connect(&self) -> Result<TransportHandle, TransportError> {
+        Ok(TransportHandle(1))
+    }
+    fn request(
+        &self,
+        _: TransportHandle,
+        bytes: &[u8],
+        _: Duration,
+    ) -> Result<Vec<u8>, TransportError> {
+        use ikari_proto::v1::{EmojiEntry, EmojiTableReply, Envelope, envelope::Body};
+        use prost::Message;
+        const LABEL: &str = "emoji-v1";
+        let request = Envelope::decode(bytes).unwrap();
+        let body = match request.body {
+            Some(Body::EmojiTable(r)) => {
+                let unchanged = r.known_data_label == LABEL;
+                self.0.lock().unwrap().push(r.known_data_label);
+                Body::EmojiTableReply(EmojiTableReply {
+                    entries: if unchanged {
+                        Vec::new()
+                    } else {
+                        vec![EmojiEntry {
+                            name: "smile".into(),
+                            emoji: "😄".into(),
+                        }]
+                    },
+                    data_label: LABEL.into(),
+                    unchanged,
+                })
+            }
+            Some(Body::Hello(_)) => Body::HelloReply(Default::default()),
+            _ => Body::Ack(Default::default()),
+        };
+        Ok(Envelope {
+            schema_version: request.schema_version,
+            request_id: request.request_id,
+            body: Some(body),
+        }
+        .encode_to_vec())
+    }
+    fn post(&self, _: TransportHandle, _: &[u8]) {}
+    fn close(&self, _: TransportHandle) {}
+    fn pid(&self, _: TransportHandle) -> Option<i32> {
+        None
+    }
+}
+
+#[test]
+fn the_emoji_table_is_asked_with_the_held_version_and_kept_when_unchanged() {
+    let transport = EmojiEngine::default();
+    let asked = transport.0.clone();
+    let mut shell = shell_with(
+        SettingsSource::Inline(String::new()),
+        resources(),
+        true,
+        Box::new(transport),
+    );
+    activate(&mut shell);
+    // 2 回目の activate で、表を持っているので版を伝える
+    activate(&mut shell);
+    // 3 回目: 前回が unchanged でも表は残っていて、版を伝え続ける
+    activate(&mut shell);
+    assert_eq!(*asked.lock().unwrap(), ["", "emoji-v1", "emoji-v1"]);
+    assert!(!shell.emoji.table.is_empty());
+    assert_eq!(shell.emoji.data_label, "emoji-v1");
+    assert_eq!(shell.emoji.version, 1);
+}

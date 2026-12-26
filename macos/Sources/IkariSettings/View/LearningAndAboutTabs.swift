@@ -69,7 +69,7 @@ struct AboutTab: View {
                 if let source = model.dictSourceText {
                     LabeledContent("辞書の出どころ") { Text(source) }
                 }
-                LabeledContent("言語モデル（zenz）") {
+                LabeledContent("言語モデル（\(SettingsValues.lmDisplayName)）") {
                     HStack {
                         Text(model.lmText ?? "—")
                         Button("更新", systemImage: "arrow.clockwise") { Task { await model.load() } }

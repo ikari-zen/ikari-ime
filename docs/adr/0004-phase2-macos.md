@@ -552,3 +552,7 @@ com.apple.security.temporary-exception.files.home-relative-path.read-write = ["/
 | 7 | エンジンの Sandbox に、`~/Library/Application Support/ikari-ime/` の読み書きだけを一時例外で許す | リード（案どおり） |
 | 8 | エンジンが動いている間は、CLI からの学習ファイルの書き込みをエラーにする（flock） | リード（案どおり） |
 | 9 | 対応 OS は macOS 26 と 27。実機での確認は 27 だけ | リード（案どおり） |
+
+
+## 追記（2026-12-25。Fable レビュー波 1。LT-04）
+`EndSession` は、学習の保存を要求の経路で行わず、保存の見回りのスレッドを起こして、そこで書く（同じ接続の次の要求が保存の完了を待たない）。`Shutdown` と `Drop` は従来どおり保存する。5 秒ごとの保存は変わらない。本文の「`EndSession` のときに保存する」は、この意味に読む。`EndSession` の返事のあと、書き終える前にプロセスが強制終了されると、その分の学習を失う（最大でも見回りの間隔 1 回分。実機では未確認）。
