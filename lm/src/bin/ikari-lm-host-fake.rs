@@ -1,7 +1,7 @@
 //! テスト用の偽の `ikari-lm-host`（モデルなし）。配布物には入れない。
 //!
 //! 引数は本物と同じ（`--model <パス> --gpu on|off|cpu`）。`--model` のファイルを「台本」として読む（`key=value` の行）。
-//! 表のモデルの子に見立てるときは、`--model <台本>` に `--preset <ID> --compute <装置>` を足す（試験が包みの
+//! 表のモデルの子に見立てるときは、`--model <台本>` に `--preset <ID> --compute <装置> --form <形>` を足す（試験が包みの
 //! シェルで足す）。このとき装置は `--compute` に従う（neural-engine・gpu は速い装置、cpu は CPU）。
 //! テストは、次に起動する子の挙動を `<台本のパス>.next` に書いて変えられる（あれば台本より優先する）。台本そのものは、
 //! エンジンが照合したモデルとして開いたまま持つので（Windows は書き込みの共有なし）、書き換えない。
@@ -41,11 +41,11 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
-use ikari_lm::host::cage::ComputeUnits;
+use ikari_lm::host::cage::{ComputeUnits, ModelFormKind};
 use ikari_lm::host::proto::{NotReadyReason, Reply, ScoreInput, write_frame};
 use ikari_lm::host::{
-    ARG_COMPUTE, ARG_GPU, ARG_GPU_ON, ARG_MODEL, ARG_PRESET, ChildScoreError, ChildScorer,
-    LaterLoad, ReadyInfo, serve_child,
+    ARG_COMPUTE, ARG_FORM, ARG_GPU, ARG_GPU_ON, ARG_MODEL, ARG_PRESET, ChildScoreError,
+    ChildScorer, LaterLoad, ReadyInfo, serve_child,
 };
 use ikari_lm::{CancelToken, GpuState, LmDevice};
 
@@ -283,6 +283,7 @@ fn main() -> ExitCode {
     let compute = value_of(ARG_PRESET)
         .and(value_of(ARG_COMPUTE))
         .and_then(|w| ComputeUnits::from_word(&w));
+    let form = value_of(ARG_FORM).and_then(|w| ModelFormKind::from_word(&w));
     let gpu_arg = match compute {
         Some(units) => units.word().to_owned(),
         None => value_of(ARG_GPU).unwrap_or_default(),
@@ -336,6 +337,7 @@ fn main() -> ExitCode {
             device: LmDevice::Cpu,
             gpu: GpuState::NotBuilt,
             devices: "cpu".to_owned(),
+            form: None,
         };
         let _ = write_frame(&mut std::io::stdout().lock(), &ready.encode());
         thread::sleep(FOREVER);
@@ -372,6 +374,7 @@ fn main() -> ExitCode {
                 (false, _) => GpuState::OffSetting,
             },
             devices: "cpu,fake:Gpu".to_owned(),
+            form,
         };
         finish_later(&script, later);
         let scorer = FakeScorer {

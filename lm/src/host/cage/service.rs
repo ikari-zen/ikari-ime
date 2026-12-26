@@ -6,31 +6,38 @@
 //!   受けた fd は [`probe_fd`] と [`check_launch_fds`] で確かめてから起動する。子は接続ごとに 1 つ、全体で
 //!   [`MAX_CHILDREN_TOTAL`] まで。接続が無効になったら、その接続の子を止めて回収する。
 //! - 相手の確認は、口ごとの署名要件（束の Info.plist。無ければ、その口の接続をすべて断る）。
-//! - 表のモデル（版 2。ADR 0089 §7.2・§8.1）: `launch` に `preset`（表の ID）と `compute`（装置の語）が来たら、ID を表で
-//!   検査し、子を起こす前に自分の束の `Resources/models/<ID>/` から自分のコンテナの写しを用意して照らす
+//! - 表のモデル（版 2。ADR 0089 §7.2・§8.1）: `launch` に `preset`（表の ID）と `compute`（装置の語）と
+//!   `form`（形の語。版 3）が来たら、ID を表で検査し、子を起こす前に自分の束の `Resources/models/<ID>/` から自分のコンテナの写しを用意して照らす
 //!   （[`crate::host::preset_copy::prepare`]）。できなければ子を起こさず `model-unavailable`。引数は
 //!   [`super::preset_child_args`] で組む（パスは受けない・渡さない）。モデルの fd は受けない。
+//! - 取得した Core AI の組（版 3。ADR 0091 §5.2・§6.1）: `install`（tar の fd を受けて照らして置く）、`remove`（消す）、
+//!   `core-ai` の `launch`（子を起こす前に毎回照らす。無い・合わないなら `model-unavailable`）。`install` と `remove` は、
+//!   檻役の全体で子が 1 つもいないときだけ行い、終わるまで `launch` に `busy` を返す（[`Gate`]）。中身は
+//!   [`crate::host::preset_copy::core_ai`]。tar の fd は子に渡さない。
 //!   判断の置き場所: Rust（写しと照合は表で決まったことを行うだけ。いつ起動し・止め・諦めるかはエンジンのまま）。
 
 use std::ffi::{CStr, CString};
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 use super::client::XpcCageClient;
 use super::spawn::{self, CagedChild};
 use super::xpc::{self, Connection, Kind, Obj, RawObj};
 use super::{
     CAGE_PROTOCOL_VERSION, CageGpu, CageReply, CageSession, ComputeUnits, FdRole,
-    MAX_CHILDREN_TOTAL, check_launch_fds, child_args, fd_allowed, preset_child_args, probe_fd,
-    wire,
+    INSTALL_WORK_LIMIT, MAX_CHILDREN_TOTAL, ModelForm, arch_probe_child_args, check_launch_fds,
+    child_args, fd_allowed, preset_child_args, probe_fd, wire,
 };
 use crate::host::HOST_EXE_STEM;
 use crate::host::container::container_data_dir;
-use crate::host::preset_copy;
-use ikari_resource::{MODELS_DIR, ModelFormat, ModelSpec, model_by_id};
+use crate::host::preset_copy::{self, CopyError, Prepared, core_ai};
+use ikari_resource::core_ai::is_arch_word;
+use ikari_resource::{CoreAiPackage, MODELS, MODELS_DIR, ModelFormat, ModelSpec};
 
 /// 檻役の判断を持たない芯（子の起動、数え方、回収）。テストはプロセスの中の匿名の口でこれを動かす
 #[derive(Debug)]
@@ -41,8 +48,89 @@ pub struct CageCore {
     live: Arc<AtomicUsize>,
     /// 子がいる間、XPC サービスを終わらせない（サービスとして動くときだけ）
     transactions: bool,
-    /// 起動（数の確保、表のモデルの写しの用意、子の起動）を、接続をまたいで 1 つずつにする（ADR 0089 §7.4）
-    launch_gate: Mutex<()>,
+    /// 起動と、取得した組の出し入れを、接続をまたいで 1 つずつにする（ADR 0089 §7.4、ADR 0091 §5.2）
+    gate: Gate,
+    /// `coreai-cache` を消せなかった（次の要求でもう一度消す。コンテナには書かず、メモリだけ）
+    cache_kept: AtomicBool,
+    /// モデルの表（製品は [`MODELS`]。試験だけが差し替える）
+    models: &'static [ModelSpec],
+    /// 試験だけ: 束の `models/` と、コンテナの `Data` の代わり
+    places: Option<(PathBuf, PathBuf)>,
+}
+
+/// 檻役の中で 1 つずつにする門
+#[derive(Debug, Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    freed: Condvar,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum GateState {
+    #[default]
+    Free,
+    /// 起動（数の確保、写しの用意と照合、子の起動）
+    Launching,
+    /// 取得した組の出し入れ
+    Changing,
+}
+
+/// 門を持っている印。捨てると空ける
+struct GatePass<'a>(&'a Gate);
+
+impl Drop for GatePass<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.state) = GateState::Free;
+        self.0.freed.notify_all();
+    }
+}
+
+impl Gate {
+    /// 起動のために入る。ほかの起動は待つ。出し入れの間は待たずに断る（None）
+    fn enter_launch(&self) -> Option<GatePass<'_>> {
+        let mut state = lock(&self.state);
+        loop {
+            match *state {
+                GateState::Free => {
+                    *state = GateState::Launching;
+                    return Some(GatePass(self));
+                }
+                GateState::Launching => {
+                    state = self.freed.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+                GateState::Changing => return None,
+            }
+        }
+    }
+
+    /// 出し入れのために入る。誰かがいれば断る（None）
+    fn enter_change(&self) -> Option<GatePass<'_>> {
+        let mut state = lock(&self.state);
+        (*state == GateState::Free).then(|| {
+            *state = GateState::Changing;
+            GatePass(self)
+        })
+    }
+}
+
+/// 出し入れの間、XPC サービスを終わらせない
+struct Transaction(bool);
+
+impl Transaction {
+    fn begin(on: bool) -> Transaction {
+        if on {
+            xpc::transaction_begin();
+        }
+        Transaction(on)
+    }
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        if self.0 {
+            xpc::transaction_end();
+        }
+    }
 }
 
 /// 接続 1 本の状態
@@ -56,11 +144,23 @@ struct PeerState {
 struct Answer {
     reply: CageReply,
     pid: Option<u32>,
+    /// 前のモデルの、取得した組を消した
+    stale_package: bool,
+    /// `coreai-cache` を消せていない
+    cache_kept: bool,
+    /// `stop` だけ: 止める前に異常に終わっていた
+    crashed: bool,
 }
 
 impl Answer {
     fn of(reply: CageReply) -> Answer {
-        Answer { reply, pid: None }
+        Answer {
+            reply,
+            pid: None,
+            stale_package: false,
+            cache_kept: false,
+            crashed: false,
+        }
     }
 }
 
@@ -71,8 +171,48 @@ impl CageCore {
             program: program.is_absolute().then(|| program.to_owned()),
             live: Arc::new(AtomicUsize::new(0)),
             transactions: false,
-            launch_gate: Mutex::new(()),
+            gate: Gate::default(),
+            cache_kept: AtomicBool::new(false),
+            models: MODELS,
+            places: None,
         }
+    }
+
+    /// 試験だけ: 表と、束の `models/`・コンテナの `Data` を差し替えた芯
+    #[cfg(test)]
+    pub(super) fn with_places(
+        program: &Path,
+        models: &'static [ModelSpec],
+        bundle_models: &Path,
+        data: &Path,
+    ) -> CageCore {
+        CageCore {
+            models,
+            places: Some((bundle_models.to_owned(), data.to_owned())),
+            ..CageCore::new(program)
+        }
+    }
+
+    /// 試験だけ: 組の出し入れの最中の状態を作る（返す物を捨てるまで）
+    #[cfg(test)]
+    pub(super) fn hold_gate_for_change(&self) -> impl Drop + '_ {
+        self.gate.enter_change().unwrap()
+    }
+
+    /// 自分のコンテナの `Data`（[`container_data_dir`]）
+    fn data_dir(&self) -> io::Result<Option<PathBuf>> {
+        match &self.places {
+            Some((_, data)) => Ok(Some(data.clone())),
+            None => container_data_dir(),
+        }
+    }
+
+    /// 要求の ID から、reranker の表の行を引く
+    fn preset_of(&self, message: &Obj) -> Option<&'static ModelSpec> {
+        let id = message.get_str(wire::KEY_PRESET)?;
+        self.models
+            .iter()
+            .find(|m| m.id == id && m.format == ModelFormat::CoreMlReranker)
     }
 
     /// 動いている子の数（全体）
@@ -105,9 +245,14 @@ impl CageCore {
         match message.get_str(wire::KEY_OP).as_deref() {
             Some(wire::OP_HELLO) => {
                 // hello は fd を付けない（FC-1）。付いていれば形の違い
-                if [wire::KEY_STDIN, wire::KEY_STDOUT, wire::KEY_MODEL]
-                    .iter()
-                    .any(|k| message.has(k))
+                if [
+                    wire::KEY_STDIN,
+                    wire::KEY_STDOUT,
+                    wire::KEY_MODEL,
+                    wire::KEY_TAR,
+                ]
+                .iter()
+                .any(|k| message.has(k))
                 {
                     return Answer::of(CageReply::BadRequest);
                 }
@@ -117,12 +262,18 @@ impl CageCore {
             Some(wire::OP_STOP) => match state.session.admit_launch(version) {
                 Err(reply) => Answer::of(reply),
                 Ok(()) => {
-                    if let Some(child) = state.child.take() {
-                        child.kill_and_reap();
+                    let crashed = state
+                        .child
+                        .take()
+                        .is_some_and(|child| child.kill_and_reap());
+                    Answer {
+                        crashed,
+                        ..Answer::of(CageReply::Ok)
                     }
-                    Answer::of(CageReply::Ok)
                 }
             },
+            Some(wire::OP_INSTALL) => self.change_package(state, version, message, true),
+            Some(wire::OP_REMOVE) => self.change_package(state, version, message, false),
             _ => Answer::of(CageReply::BadRequest),
         }
     }
@@ -135,7 +286,13 @@ impl CageCore {
             return Answer::of(CageReply::Busy);
         }
         // 子の止めと回収（`stop`、接続の終わり）はこの錠を取らない（起動を待たせても、止めは待たせない）
-        let _gate = lock(&self.launch_gate);
+        // 取得した組の出し入れの間は、待たせずに断る
+        let Some(_pass) = self.gate.enter_launch() else {
+            return Answer::of(CageReply::Busy);
+        };
+        if message.has(wire::KEY_PROBE) {
+            return self.launch_arch_probe(state, message);
+        }
         if message.has(wire::KEY_PRESET) {
             return self.launch_preset(state, message);
         }
@@ -160,13 +317,125 @@ impl CageCore {
         self.start(state, &child_args(gpu), &stdin, &stdout, Some(&model))
     }
 
+    /// 取得した Core AI の組を置く（`install`）・消す（`remove`）。モジュールの説明のとおり、子が 1 つもいないときだけ。
+    /// 返事は終わってから。表に無い ID・機種の語、知らない形、余計なキー、fd の種類違いは `bad-request`、
+    /// 表と合わない tar は `install-rejected`、書けない・締め切り・場所が分からないときは `model-unavailable`
+    fn change_package(
+        &self,
+        state: &PeerState,
+        version: Option<u64>,
+        message: &Obj,
+        install: bool,
+    ) -> Answer {
+        if let Err(reply) = state.session.admit_launch(version) {
+            return Answer::of(reply);
+        }
+        let Some((spec, package)) = self.package_of(message) else {
+            return Answer::of(CageReply::BadRequest);
+        };
+        let extra = [
+            wire::KEY_GPU,
+            wire::KEY_STDIN,
+            wire::KEY_STDOUT,
+            wire::KEY_MODEL,
+            wire::KEY_COMPUTE,
+            wire::KEY_PROBE,
+            wire::KEY_CLEAR_CACHE,
+        ];
+        if extra.iter().any(|k| message.has(k)) || message.has(wire::KEY_TAR) != install {
+            return Answer::of(CageReply::BadRequest);
+        }
+        let tar = message.dup_fd(wire::KEY_TAR);
+        // ふつうのファイルを読み取りだけで開いたもの（モデルの fd と同じ役）
+        let tar_ok =
+            |fd: &OwnedFd| probe_fd(fd.as_fd()).is_ok_and(|facts| fd_allowed(FdRole::Model, facts));
+        if install && !tar.as_ref().is_some_and(tar_ok) {
+            return Answer::of(CageReply::BadRequest);
+        }
+        let Some(_pass) = self.gate.enter_change() else {
+            return Answer::of(CageReply::Busy);
+        };
+        if self.live_children() > 0 {
+            return Answer::of(CageReply::Busy);
+        }
+        let _transaction = Transaction::begin(self.transactions);
+        let Ok(Some(data)) = self.data_dir() else {
+            return Answer::of(CageReply::ModelUnavailable);
+        };
+        let result = match tar {
+            Some(tar) => core_ai::install(
+                &data,
+                spec,
+                package,
+                &File::from(tar),
+                Instant::now() + INSTALL_WORK_LIMIT,
+            ),
+            None => core_ai::remove(&data, spec),
+        };
+        match result {
+            Ok(prepared) => Answer {
+                cache_kept: self.note_cache(prepared.core_ai_cache_kept),
+                ..Answer::of(CageReply::Ok)
+            },
+            Err(CopyError::Io) => Answer::of(CageReply::ModelUnavailable),
+            Err(CopyError::BadSpec | CopyError::SourceMismatch) => {
+                Answer::of(CageReply::InstallRejected)
+            }
+        }
+    }
+
+    /// `install`・`remove` の要求の ID・形・機種の語から、表の行と組を引く（完全一致だけ。形は `core-ai` だけ）
+    fn package_of(&self, message: &Obj) -> Option<(&'static ModelSpec, &'static CoreAiPackage)> {
+        let spec = self.preset_of(message)?;
+        let form = message.get_str(wire::KEY_FORM)?;
+        let arch = message
+            .get_str(wire::KEY_ARCH)
+            .filter(|a| is_arch_word(a))?;
+        match ModelForm::from_words(spec, &form, Some(&arch))? {
+            ModelForm::CoreAi(package) => Some((spec, package)),
+            ModelForm::CoreMl => None,
+        }
+    }
+
+    /// `coreai-cache` を消せなかったかを覚え、そのまま返す
+    fn note_cache(&self, kept: bool) -> bool {
+        self.cache_kept.store(kept, Ordering::Release);
+        kept
+    }
+
+    /// 機種の語を返すだけの子を起こす（ADR 0091 §3）。受けるのはパイプ 2 つだけ。モデルにもコンテナにも触れない
+    fn launch_arch_probe(&self, state: &mut PeerState, message: &Obj) -> Answer {
+        let extra = [
+            wire::KEY_PRESET,
+            wire::KEY_COMPUTE,
+            wire::KEY_FORM,
+            wire::KEY_ARCH,
+            wire::KEY_GPU,
+            wire::KEY_MODEL,
+            wire::KEY_TAR,
+            wire::KEY_CLEAR_CACHE,
+        ];
+        if message.get_str(wire::KEY_PROBE).as_deref() != Some(wire::PROBE_ARCH)
+            || extra.iter().any(|k| message.has(k))
+        {
+            return Answer::of(CageReply::BadRequest);
+        }
+        let fds = (
+            message.dup_fd(wire::KEY_STDIN),
+            message.dup_fd(wire::KEY_STDOUT),
+        );
+        let (Some(stdin), Some(stdout)) = fds else {
+            return Answer::of(CageReply::BadRequest);
+        };
+        if !pipes_are_allowed(&stdin, &stdout) {
+            return Answer::of(CageReply::BadRequest);
+        }
+        self.start(state, &arch_probe_child_args(), &stdin, &stdout, None)
+    }
+
     /// 表のモデルの起動（モジュールの説明）。モデルの fd が付いていれば形の違い
     fn launch_preset(&self, state: &mut PeerState, message: &Obj) -> Answer {
-        let spec = message
-            .get_str(wire::KEY_PRESET)
-            .as_deref()
-            .and_then(model_by_id)
-            .filter(|m| m.format == ModelFormat::CoreMlReranker);
+        let spec = self.preset_of(message);
         let compute = message
             .get_str(wire::KEY_COMPUTE)
             .as_deref()
@@ -174,7 +443,27 @@ impl CageCore {
         let (Some(spec), Some(compute)) = (spec, compute) else {
             return Answer::of(CageReply::BadRequest);
         };
-        if message.has(wire::KEY_MODEL) || message.has(wire::KEY_GPU) {
+        // 形の語は必ず要る（版 3）。知らない語、表に無い機種の語は断る
+        let form = message.get_str(wire::KEY_FORM).and_then(|word| {
+            let arch = message.get_str(wire::KEY_ARCH);
+            // 機種の語が文字列でない伝言を、語が無いものとして通さない
+            if arch.is_none() && message.has(wire::KEY_ARCH) {
+                return None;
+            }
+            if arch.as_deref().is_some_and(|a| !is_arch_word(a)) {
+                return None;
+            }
+            ModelForm::from_words(spec, &word, arch.as_deref())
+        });
+        let Some(form) = form else {
+            return Answer::of(CageReply::BadRequest);
+        };
+        if message.has(wire::KEY_MODEL) || message.has(wire::KEY_GPU) || message.has(wire::KEY_TAR)
+        {
+            return Answer::of(CageReply::BadRequest);
+        }
+        let clear_cache = message.has(wire::KEY_CLEAR_CACHE);
+        if clear_cache && message.get_u64(wire::KEY_CLEAR_CACHE) != Some(1) {
             return Answer::of(CageReply::BadRequest);
         }
         let fds = (
@@ -194,34 +483,60 @@ impl CageCore {
         if self.live_children() > 0 {
             return Answer::of(CageReply::Busy);
         }
-        if let Err(reply) = self.prepare_copy(spec) {
-            return Answer::of(reply);
+        let mut prepared = Prepared::default();
+        let result = self.prepare_form(spec, form, clear_cache, &mut prepared);
+        let answer = match result {
+            Err(reply) => Answer::of(reply),
+            Ok(()) => self.start(
+                state,
+                &preset_child_args(spec, compute, form),
+                &stdin,
+                &stdout,
+                None,
+            ),
+        };
+        Answer {
+            stale_package: prepared.stale_package,
+            cache_kept: self.note_cache(prepared.core_ai_cache_kept),
+            ..answer
         }
-        self.start(
-            state,
-            &preset_child_args(spec, compute),
-            &stdin,
-            &stdout,
-            None,
-        )
     }
 
-    /// 子を起こす前に、写しを用意して照らす。Sandbox の外（開発の起動）では写さない（子は束を直に読む）。
-    /// 檻の中なのにコンテナの場所を求められない・写せない・束が表と合わないときは `model-unavailable`
-    fn prepare_copy(&self, spec: &'static ModelSpec) -> Result<(), CageReply> {
-        let data = match container_data_dir() {
-            Ok(Some(data)) => data,
-            Ok(None) => return Ok(()),
-            Err(_) => return Err(CageReply::ModelUnavailable),
+    /// 子を起こす前に、読む形を用意して照らす。`core-ml` は束から写し（Sandbox の外（開発の起動）では写さない。子は
+    /// 束を直に読む）、`core-ai` は置いてある組を照らすだけ。檻の中なのにコンテナの場所を求められない・写せない・
+    /// 合わない・置いてないときは `model-unavailable`
+    fn prepare_form(
+        &self,
+        spec: &'static ModelSpec,
+        form: ModelForm,
+        clear_cache: bool,
+        prepared: &mut Prepared,
+    ) -> Result<(), CageReply> {
+        let data = match (self.data_dir(), form) {
+            (Ok(Some(data)), _) => data,
+            (Ok(None), ModelForm::CoreMl) => return Ok(()),
+            _ => return Err(CageReply::ModelUnavailable),
         };
-        let models = self.bundle_models().ok_or(CageReply::ModelUnavailable)?;
-        preset_copy::prepare(&models, &data, spec)
-            .map(|_| ())
-            .map_err(|_| CageReply::ModelUnavailable)
+        // 前の子が異常に終わった、または前に消せなかった（補助なので、消せなくても続ける）
+        let mut kept = (clear_cache || self.cache_kept.load(Ordering::Acquire))
+            && !core_ai::clear_cache(&data);
+        let result = match form {
+            ModelForm::CoreMl => {
+                let models = self.bundle_models().ok_or(CageReply::ModelUnavailable)?;
+                preset_copy::prepare(&models, &data, spec).map(|p| *prepared = p)
+            }
+            ModelForm::CoreAi(package) => core_ai::prepare(&data, spec, package, prepared),
+        };
+        kept |= prepared.core_ai_cache_kept;
+        prepared.core_ai_cache_kept = kept;
+        result.map_err(|_| CageReply::ModelUnavailable)
     }
 
     /// 自分の束の `Resources/models`（子の実行ファイルの `../Resources/models`）
     fn bundle_models(&self) -> Option<PathBuf> {
+        if let Some((bundle, _)) = &self.places {
+            return Some(bundle.clone());
+        }
         let macos = self.program.as_deref()?.parent()?;
         Some(macos.parent()?.join("Resources").join(MODELS_DIR))
     }
@@ -257,8 +572,8 @@ impl CageCore {
                 let pid = child.pid();
                 state.child = Some(child);
                 Answer {
-                    reply: CageReply::Ok,
                     pid: Some(pid),
+                    ..Answer::of(CageReply::Ok)
                 }
             }
             Err(_) => {
@@ -400,6 +715,15 @@ fn write_answer(reply: &Obj, answer: &Answer) {
     reply.set_u64(wire::KEY_VERSION, u64::from(CAGE_PROTOCOL_VERSION));
     if let Some(pid) = answer.pid {
         reply.set_u64(wire::KEY_PID, u64::from(pid));
+    }
+    for (on, key) in [
+        (answer.stale_package, wire::KEY_STALE_PACKAGE),
+        (answer.cache_kept, wire::KEY_CACHE_KEPT),
+        (answer.crashed, wire::KEY_CRASHED),
+    ] {
+        if on {
+            reply.set_u64(key, 1);
+        }
     }
 }
 

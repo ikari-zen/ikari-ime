@@ -47,6 +47,16 @@ pub const COMPILED_DIR: &str = "compiled/ikari-reranker-int8.mlmodelc";
 /// 入出力の記述の `packages` の鍵（int8）
 pub const PACKAGE_KEY: &str = "int8";
 
+/// Core AI の組の中の関数の名前（段ごとに `.aimodelc` が別で、関数は 1 つ）
+pub const CORE_AI_FUNCTION: &str = "main";
+/// Core AI の組の中の、読み込みの確かめに使う小さな golden
+pub const CORE_AI_GOLDEN_FILE: &str = "golden.json";
+
+/// Core AI の組の中の、段の `.aimodelc`（組の置き場からの相対）
+pub fn core_ai_bundle(stage: &Stage) -> String {
+    format!("compiled/{}.aimodelc", stage.name)
+}
+
 /// `inputs_spec` の段の組。知らない版なら `None`
 pub fn known_stages(inputs_spec: &str) -> Option<&'static [Stage]> {
     KNOWN
@@ -71,6 +81,8 @@ pub const EOS: u32 = 2;
 pub const PAD: u32 = 3;
 pub const SEP: u32 = 4;
 
+/// 点の出力の名前（Core ML と Core AI で同じ）
+pub const OUTPUT: &str = "scores";
 /// 1 回に採点する候補の数
 pub const K: usize = 32;
 /// 局所の注意の窓（トークンの論理位置の差の絶対値がこれ以下なら見える。左文脈の長さではない）

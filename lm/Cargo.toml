@@ -12,6 +12,9 @@ llama = ["dep:llama-cpp-2"]
 # ikari-reranker（Core ML）による採点（ADR 0089 §8）。macOS だけで効く（ほかの OS では何も足さない）。
 # C++ の SentencePiece をビルドする（ソースは reranker-spm/fetch.sh で取る）。製品の子（ikari-lm-host）はこれだけで作る
 reranker = ["dep:ikari-reranker", "ikari-reranker/coreml"]
+# Core AI の形も読む（ADR 0091 §4、§10.2 の中継）。明示の指定だけで入れる（既定のビルドと製品は、まだ付けない）。
+# `core-ml` に落とせるように `reranker` を含む
+coreai = ["reranker", "ikari-reranker/coreai"]
 metal = ["llama", "llama-cpp-2/metal"]
 # Vulkan（Windows。ADR 0059 §2.2）。バックエンドを別の DLL にして exe の隣の `backends\` から読む。
 # ビルドに Vulkan SDK（`VULKAN_SDK`）が要る。`metal` とは同時に付けない。`llama` だけのビルドは SDK が要らない

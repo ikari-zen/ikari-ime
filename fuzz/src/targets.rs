@@ -22,8 +22,11 @@ use ikari_dict_format::{
 use ikari_input::RomajiTable;
 use ikari_lm::host::proto::{Reply as LmReply, Request as LmRequest};
 use ikari_pipe::frame::read_frame_limited;
+use ikari_resource::models::{EmbeddingTable, ManifestPin, RERANKER_130M_R1_ID};
+use ikari_resource::sha256::sha256_reader;
 use ikari_resource::{
-    Component, ComponentKind, Created, FileEntry, Manifest, Origin, fetch_report,
+    Component, ComponentKind, CoreAiPackage, Created, FileEntry, Manifest, ModelSource, Origin,
+    core_ai, fetch_report, model_by_id, ustar,
 };
 use ikari_shell_core::bridge::frame_codec::{FrameDecoder, decode_body};
 use ikari_shell_core::settings::{KeyChord, parse_bundle_id_list, validate as validate_settings};
@@ -61,6 +64,12 @@ pub const TARGETS: &[Target] = &[
         summary: "Manifest::from_json / fetch_report::parse_line",
         seeds: resource_seeds,
         run: fuzz_resource,
+    },
+    Target {
+        name: "core-ai",
+        summary: "取得した Core AI の tar（ustar）と manifest.json",
+        seeds: core_ai_seeds,
+        run: fuzz_core_ai,
     },
     Target {
         name: "ipc",
@@ -233,6 +242,66 @@ fn resource_seeds() -> Vec<Vec<u8>> {
     ]
 }
 
+/// Core AI の tar の見本の行の中身（最初だけ 2 バイト、ほかは 1 バイト）と、その sha256
+const CORE_AI_FILES: [&str; 3] = ["embedding.fp16.bin", "golden.json", "model.aimodelc/main"];
+/// 埋め込みの表の見本（2 バイト）の sha256
+const SHA_OF_AA: &str = "961b6dd3ede3cb8ecbaacbd68de040cd78eb2ed5889130cceb4c49268ea4d506";
+const SHA_OF_A: &str = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb";
+
+fn core_ai_manifest(arch: &str) -> String {
+    let files: Vec<String> = CORE_AI_FILES
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            format!(
+                r#"{{"name":"files/{:04}","path":"{path}","size":{},"sha256":"{}"}}"#,
+                i + 1,
+                if i == 0 { 2 } else { 1 },
+                if i == 0 { SHA_OF_AA } else { SHA_OF_A }
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"format":"ikari-reranker-coreai{}","id":"{RERANKER_130M_R1_ID}","arch":"{arch}","min_macos":"27.0","table":{{"rows":1,"cols":1,"dtype":"fp16-le"}},"files":[{}]}}"#,
+        "-manifest/1",
+        files.join(",")
+    )
+}
+
+/// 見本の表の行
+fn core_ai_package_for(sha256: &'static str, size: u64) -> CoreAiPackage {
+    CoreAiPackage {
+        arch: "h16g",
+        source: ModelSource::Tar {
+            url: "https://example.com/x",
+            host: "example.com",
+            sha256: SHA_OF_A,
+            size: 1,
+        },
+        manifest: ManifestPin { sha256, size },
+        table: EmbeddingTable {
+            path: core_ai::TABLE_FILE,
+            rows: 1,
+            dim: 1,
+        },
+    }
+}
+
+fn core_ai_seeds() -> Vec<Vec<u8>> {
+    let manifest = core_ai_manifest("h16g");
+    let mut writer = ustar::Writer::new(Vec::new());
+    writer
+        .append_bytes(core_ai::MANIFEST_NAME, manifest.as_bytes())
+        .expect("seed tar");
+    for (i, body) in [&b"aa"[..], b"a", b"a"].iter().enumerate() {
+        writer
+            .append_bytes(&format!("files/{:04}", i + 1), body)
+            .expect("seed tar");
+    }
+    let tar = writer.finish().expect("seed tar");
+    vec![b"".to_vec(), manifest.into_bytes(), tar]
+}
+
 fn ipc_seeds() -> Vec<Vec<u8>> {
     vec![
         b"".to_vec(),
@@ -307,6 +376,41 @@ pub fn fuzz_resource(data: &[u8]) {
             let _ = fetch_report::parse_line(line);
         }
     });
+}
+
+/// 檻役が照らす前に解釈するのは tar の見出しだけ、manifest は表の sha256 と合ったあとだけ。ここでは、入力の manifest を
+/// 表の値とみなして、その先の検査と展開（書き先は捨てる）まで流す
+pub fn fuzz_core_ai(data: &[u8]) {
+    let _ = parse_core_ai(data);
+    let _ = unpack_core_ai(data);
+    // 見本の表のまま（manifest の照合で断るまで）
+    if let Some(spec) = model_by_id(RERANKER_130M_R1_ID) {
+        let package = core_ai_package_for(SHA_OF_A, 1);
+        let sink = |_: &str| Ok(std::io::sink());
+        let _ = core_ai::unpack_with(&mut &data[..], spec, &package, sink);
+    }
+}
+
+fn parse_core_ai(manifest: &[u8]) -> Option<usize> {
+    let spec = model_by_id(RERANKER_130M_R1_ID)?;
+    core_ai::parse_manifest(manifest, spec, &core_ai_package_for(SHA_OF_A, 1))
+        .ok()
+        .map(|files| files.len())
+}
+
+fn unpack_core_ai(data: &[u8]) -> Option<usize> {
+    const HEADER: usize = 512;
+    let spec = model_by_id(RERANKER_130M_R1_ID)?;
+    let size = ustar::first_entry_size(&mut &data[..], core_ai::MANIFEST_NAME).ok()?;
+    let end = HEADER.checked_add(usize::try_from(size).ok()?)?;
+    let manifest = data.get(HEADER..end)?;
+    // 表の値は `'static` なので、読める manifest のときだけ残す（読めなければ、この先は同じ誤りになるだけ）
+    parse_core_ai(manifest)?;
+    let sha256: &'static str = sha256_reader(manifest).ok()?.leak();
+    let package = core_ai_package_for(sha256, size);
+    core_ai::unpack_with(&mut &data[..], spec, &package, |_| Ok(std::io::sink()))
+        .ok()
+        .map(|files| files.len())
 }
 
 pub fn fuzz_ipc(data: &[u8]) {
@@ -389,6 +493,10 @@ mod tests {
                 .flat_map(|t| t.lines())
                 .any(|line| fetch_report::parse_line(line).is_some())
         );
+
+        let c = core_ai_seeds();
+        assert_eq!(unpack_core_ai(&c[2]), Some(3));
+        assert_eq!(parse_core_ai(&c[1]), Some(3));
 
         let i = ipc_seeds();
         assert!(i.iter().any(|b| LmRequest::decode(b).is_ok()));

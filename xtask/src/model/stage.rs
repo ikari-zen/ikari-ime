@@ -154,6 +154,7 @@ mod tests {
                 ready_deadline_ms: 1000,
                 full_load_deadline_ms: 2000,
             }),
+            core_ai: &[],
         }))
     }
 

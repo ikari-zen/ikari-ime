@@ -21,8 +21,13 @@
 //! 許可を外してから起動する（許可が残ると、低い整合性の子は読めない。ADR 0072 §12.5）。開発用のビルド（`dev-knobs`）の
 //! Windows だけ、環境変数（`placement::CAGE_ENV`）で上書きできる（VM での計測。#424）。
 //!
+//! 形（ADR 0091 §3。表のモデルの子だけ）: `core-ai` か `core-ml` かは、子を起こす前に [`form`] の規則で選ぶ。`core-ai` の
+//! 子の失敗は [`HostHealth::record_core_ai_failure`] で数え、上限に達したら、諦める代わりに `core-ml` に替える。
+//!
 //! 取り消し（ADR 0074 §3.1）: 返事を待つ間に印が立ったら、`Cancel { id }` を書き込みのスレッドに渡し、子の返事を
 //! 待たずに `Cancelled` で戻る。取り消した id は覚えておき、あとで届いたその返事は読み捨てる。
+
+mod form;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -37,18 +42,23 @@ use crate::cancel::CancelToken;
 use crate::error::LmError;
 use ikari_resource::ModelSpec;
 
-use crate::host::cage::{CageRefused, CageReply, ComputeUnits, preset_child_args};
+use crate::host::cage::{
+    CageRefused, CageReply, ComputeUnits, ModelForm, ModelFormKind, arch_probe_child_args,
+    preset_child_args,
+};
 use crate::host::launch::HostLauncher;
 use crate::host::model::ModelHandle;
 use crate::host::os::{self, Cage, CageState, CageTarget, ChildProc};
 use crate::host::proto::{
-    FailKind, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request, ScoreInput, read_frame,
-    write_frame,
+    FailKind, LoadFailReason, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request, ScoreInput,
+    read_frame, write_frame,
 };
 use crate::host::{ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL};
 use crate::placement::{self, GpuState};
 use crate::prompt::tail_chars;
 use crate::scorer::{LmDevice, LmLoader, LmScorer, NormalizedRaw, RAW_UNSUPPORTED};
+
+use form::{FormFallback, FormHealth, ProbeBusy, current_macos};
 
 /// 仮置き（計測で決めた値ではない。ADR 0060 Q4 の (3)）: 起動から `Ready` までの上限。
 /// モデルの読み込みを含む。N150 の VM の Vulkan で読み込みが約 12 秒だった（ADR 0059）ので、それより十分長くする。
@@ -64,6 +74,9 @@ const DEFAULT_MAX_FAILURES: u32 = 3;
 /// 暫定（ADR 0089 §8.3 の (2)、§11。S2 の実測で改める）: 全部の形（L・XL）の読み込みの上限。reranker だけが使う
 /// （zenz の子は `Ready` の時点で読み込みが済んでいる）。S1 の参考値は全部で 80〜100 秒
 const DEFAULT_FULL_LOAD_DEADLINE: Duration = Duration::from_secs(300);
+
+/// 仮置き（計測で決めた値ではない）: 機種の語を返すだけの子（モデルを読まない）の返事を待つ上限
+const ARCH_PROBE_DEADLINE: Duration = Duration::from_secs(5);
 
 /// 檻役の口が無いときに `lm_load` のログへ足す固定の語
 const NO_CAGE_NOTE: &str = "host_no_cage=1";
@@ -192,6 +205,21 @@ pub struct HostHealth {
     full_loads: AtomicU64,
     last_full_load: AtomicU8,
     last_full_load_micros: AtomicU64,
+    /// モデルの形（ADR 0091 §3。表のモデルの子だけが使う）
+    form: FormHealth,
+}
+
+/// `core-ai` の子の失敗の種類（ADR 0091 §3 の規則の 1〜3）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CoreAiFailure {
+    /// 読めない・`Ready` の前に落ちた（1 回で替える）
+    Load(FormFallback),
+    /// 時間切れ（間隔を空ける。上限で替える）
+    Timeout,
+    /// 子を起動できない（上限で替える）
+    Spawn,
+    /// 採点の誤り、採点の間に子が落ちた・壊れた返事（上限で替える）
+    Score,
 }
 
 /// 表のモデルの子の、全部の形（L まで）の読み込みの決着（自己診断のログの `lm_full_load`。ADR 0089 §8.3 の (2)）
@@ -245,7 +273,53 @@ impl HostHealth {
             full_loads: AtomicU64::new(0),
             last_full_load: AtomicU8::new(0),
             last_full_load_micros: AtomicU64::new(0),
+            form: FormHealth::new(current_macos()),
         }
+    }
+
+    /// 今の子が読んだモデルの形（子がいない・gguf は None。ADR 0091 §10.2）
+    pub fn form(&self) -> Option<ModelFormKind> {
+        self.form.in_use()
+    }
+
+    /// `core-ai` から `core-ml` に落ちた理由の固定の語（落ちていなければ None。ADR 0091 §3）。
+    /// `unreadable`・`golden-mismatch`・`too-slow`・`child-exited`・`score-timeout`・`score-failed`
+    pub fn form_fallback(&self) -> Option<&'static str> {
+        self.form.fallback().map(FormFallback::word)
+    }
+
+    /// この機械の機種の語（検査を通ったもの。まだ調べていない・分からないときは None）
+    pub fn arch(&self) -> Option<String> {
+        self.form.arch()
+    }
+
+    /// Core AI の組が置いてあるか（まだ分からなければ None）
+    pub fn core_ai_present(&self) -> Option<bool> {
+        self.form.package_present()
+    }
+
+    /// `core-ai` の子の失敗を数える（ADR 0091 §3）。替えるときは、二つの数を戻す
+    fn record_core_ai_failure(&self, failure: CoreAiFailure) {
+        if failure == CoreAiFailure::Timeout {
+            self.form.hold_off(Instant::now());
+        }
+        let reason = match failure {
+            CoreAiFailure::Load(reason) => reason,
+            _ => {
+                let failures = self.consecutive_failures.fetch_add(1, Ordering::AcqRel) + 1;
+                if failures < self.max_failures {
+                    return;
+                }
+                match failure {
+                    CoreAiFailure::Timeout => FormFallback::ScoreTimeout,
+                    CoreAiFailure::Spawn => FormFallback::ChildExited,
+                    _ => FormFallback::ScoreFailed,
+                }
+            }
+        };
+        self.form.fall_back(reason);
+        self.consecutive_failures.store(0, Ordering::Release);
+        self.load_failures.store(0, Ordering::Release);
     }
 
     /// 表のモデルの子の、最後の全部の読み込みの決着（無ければ None。zenz の子は記録しない）
@@ -323,6 +397,7 @@ impl HostHealth {
 
     /// 数え（連続失敗、L の読み込みの失敗、モデルを用意できない）を戻して、また子を起動できるようにする。
     /// 呼ぶのはエンジン（レーン B）: ADR 0089 §8.3 の作り直しのとき、`engine.lm_compute` を切り替えたとき。
+    /// `core-ml` に落ちた理由は戻さない（ADR 0091 §3。戻すのは [`Self::core_ai_replaced`]。組が無いという答えは戻し、`core-ai` をもう一度試す）。
     /// 時間がたったら戻すか（とその間隔）は決まっていない（値は計測で決める）。CPU だけの子への切り替え
     /// （[`Self::gpu_disabled`]）と、装置に載せていない印は戻さない（装置を替えるなら、新しい `HostSpec` で
     /// `host_loader` を作り直す）
@@ -330,6 +405,13 @@ impl HostHealth {
         self.consecutive_failures.store(0, Ordering::Release);
         self.load_failures.store(0, Ordering::Release);
         self.model_unavailable.store(false, Ordering::Release);
+        self.form.reset();
+    }
+
+    /// 利用者の操作で Core AI の組を置き直せた（檻役が全ファイルを照らして置いた）: `core-ml` に落ちた理由を捨て、
+    /// 次の要求で `core-ai` を試す（ADR 0091 §3）。失敗の数えは [`Self::reset`] で戻す
+    pub fn core_ai_replaced(&self) {
+        self.form.package_replaced();
     }
 
     /// 子を起動しようとした回数（起動に失敗したものも含む）
@@ -358,6 +440,10 @@ impl HostHealth {
             self.load_failures(),
             u8::from(self.model_unavailable()),
         );
+        let note = match self.form.log_note() {
+            Some(form) => format!("{note} {form}"),
+            None => note,
+        };
         if self.no_cage() {
             format!("{note} {NO_CAGE_NOTE}")
         } else {
@@ -491,14 +577,38 @@ fn cage_missing(launcher: &HostLauncher) -> bool {
 /// 子は、loader が呼ばれたとき（最初の要求、アイドルの解放のあと、子が死んだあと）に起動する。
 pub fn host_loader(spec: HostSpec) -> (LmLoader, Arc<HostHealth>) {
     let health = Arc::new(HostHealth::new(spec.limits.max_failures, spec.cpu_retry()));
-    let loader: LmLoader = {
-        let health = Arc::clone(&health);
-        Arc::new(move || {
-            let scorer = HostScorer::start(&spec, &health)?;
-            Ok(Box::new(scorer) as Box<dyn LmScorer>)
-        })
-    };
-    (loader, health)
+    (loader_with(spec, Arc::clone(&health)), health)
+}
+
+fn loader_with(spec: HostSpec, health: Arc<HostHealth>) -> LmLoader {
+    Arc::new(move || {
+        let was_core_ml_only = health.form.core_ml_only();
+        let mut started = HostScorer::start(&spec, &health);
+        // `core-ai` の起動で `core-ml` に替わったら、その場で `core-ml` の子を起こす（次の要求まで待たせない。
+        // 時間切れで替わったときは、間隔を空けるので、ここでは起動しない）
+        if started.is_err() && !was_core_ml_only && health.form.core_ml_only() {
+            started = HostScorer::start(&spec, &health);
+        }
+        Ok(Box::new(started?) as Box<dyn LmScorer>)
+    })
+}
+
+/// 機種の語を返すだけの子を起こして、語を受ける（ADR 0091 §3。検査は受けた側の [`form`]）。分からなければ `Ok(None)`。
+/// 檻役が忙しいだけ（ほかの子がいる、組の出し入れの途中）なら `Err`
+fn probe_arch(spec: &HostSpec) -> Result<Option<String>, ProbeBusy> {
+    let live = spawn_caged(spec, CageTarget::ArchProbe, &arch_probe_child_args())
+        .map_err(SpawnFailure::of)
+        .and_then(Live::attach);
+    // 語を受けたら（受けられなくても）、`live` を捨てて子を回収する。檻役の子は、回収の返事を待ってから戻るので、
+    // このあとの起動は `busy` にならない
+    match live {
+        Ok(live) => Ok(match live.recv(ARCH_PROBE_DEADLINE) {
+            Ok(Reply::Arch { word }) => Some(word),
+            _ => None,
+        }),
+        Err(SpawnFailure::Busy) => Err(ProbeBusy),
+        Err(_) => Ok(None),
+    }
 }
 
 /// 読み取りのスレッドと、取り消しの合図から、待っている側へ
@@ -574,10 +684,15 @@ impl Live {
         args: &[OsString],
         health: &HostHealth,
     ) -> Result<Live, SpawnFailure> {
-        let (proc, mut stdin, mut stdout) =
-            spawn_caged(spec, target, args).map_err(SpawnFailure::of)?;
-        health.set_cage(proc.cage());
+        let spawned = spawn_caged(spec, target, args).map_err(SpawnFailure::of)?;
+        health.set_cage(spawned.0.cage());
+        Live::attach(spawned)
+    }
 
+    /// 起動した子のパイプに、読み書きのスレッドを付ける
+    fn attach(
+        (proc, mut stdin, mut stdout): (ChildProc, os::ToChild, os::FromChild),
+    ) -> Result<Live, SpawnFailure> {
         // パイプの読み書きには締め切りがないので、スレッドに任せて、チャネルの `recv_timeout` で待つ。
         // 書き込みが詰まっても（子が読まない）、返事が来ないので要求の締め切りで気づき、子を kill する。
         // 上限つき: 採点の無い間は誰も読まないので、上限が無いと、枠を書き続ける子が親のメモリを使い切れる。
@@ -667,6 +782,8 @@ struct HostScorer {
     /// 子が死んだ・回収したあとは None
     live: Option<Live>,
     health: Arc<HostHealth>,
+    /// 読んだモデルの形（gguf は None）
+    form: Option<ModelFormKind>,
     device: LmDevice,
     request_deadline: Duration,
     /// 全部の形の読み込み（`Reply::Loaded`）を待つ締め切り（ADR 0089 §8.3 の (2)）。届いたら None
@@ -700,11 +817,34 @@ impl HostScorer {
             return Err(LmError::Load("lm host: no cage".to_owned()));
         }
         health.no_cage.store(false, Ordering::Release);
+        // `core-ai` の時間切れのあとは、間隔を空ける（ADR 0091 §8）。子の失敗ではないので数えない
+        if health.form.holding_off(Instant::now()) {
+            return Err(LmError::Load("lm host: holding off".to_owned()));
+        }
+        let form = match &spec.model {
+            HostModel::Gguf(_) => None,
+            HostModel::Preset(model) => {
+                // 忙しいだけなら数えない。次の要求でまた調べる（`SpawnFailure::Busy` と同じ）
+                let form = health
+                    .form
+                    .pick(model, spec.compute, || probe_arch(spec))
+                    .map_err(|ProbeBusy| LmError::Load("lm host: cage busy".to_owned()))?;
+                Some(form)
+            }
+        };
+        let kind = form.map(ModelForm::kind);
+        let core_ai = kind == Some(ModelFormKind::CoreAi);
         health.spawns.fetch_add(1, Ordering::AcqRel);
-        let failed = |what: &str| {
-            health.record_failure();
+        // 失敗を数える。`core-ai` の子は、失敗の種類で数え方が違う
+        let failed_as = |what: &str, failure: CoreAiFailure| {
+            if core_ai {
+                health.record_core_ai_failure(failure);
+            } else {
+                health.record_failure();
+            }
             LmError::Load(format!("lm host: {what}"))
         };
+        let failed = |what: &str| failed_as(what, CoreAiFailure::Load(FormFallback::ChildExited));
         let use_gpu = spec.gguf_uses_gpu();
         let gpu_was_disabled = spec.cpu_retry() && health.gpu_disabled();
         let spawned = match &spec.model {
@@ -724,23 +864,39 @@ impl HostScorer {
             }
             // 表のモデル（ADR 0089 §8.1）: ID と装置だけを送る。装置は設定のまま（CPU の子に切り替えない）
             HostModel::Preset(model) => {
-                let args = preset_child_args(model, spec.compute);
-                Live::spawn(spec, CageTarget::Preset(model, spec.compute), &args, health)
+                let form = form.unwrap_or(ModelForm::CoreMl);
+                let args = preset_child_args(model, spec.compute, form);
+                Live::spawn(
+                    spec,
+                    CageTarget::Preset(model, spec.compute, form),
+                    &args,
+                    health,
+                )
             }
         };
         let live = spawned.map_err(|e| match e {
+            // `core-ai` の組が無い・照合に落ちた。`core-ml` の写しは別なので、諦めずに `core-ml` で起こす
+            SpawnFailure::ModelUnavailable if core_ai => {
+                health.form.package_missing();
+                LmError::Load("lm host: core ai package unavailable".to_owned())
+            }
             SpawnFailure::ModelUnavailable => {
                 health.record_model_unavailable();
                 LmError::Load("lm host: model unavailable".to_owned())
             }
             SpawnFailure::Busy => LmError::Load("lm host: cage busy".to_owned()),
-            SpawnFailure::Other(e) => failed(&e),
+            SpawnFailure::Other(e) => failed_as(&e, CoreAiFailure::Spawn),
         })?;
         let spawned_at = Instant::now();
         // ここから先の失敗では、`live` を捨てて子を回収する
         match live.recv(spec.limits.ready_deadline) {
             // `requested`（子が受けた装置）は読まない。画面の「要求した装置」はエンジンの設定値から入れる
             // （`proto::Reply::Ready` の説明）。子の報せと設定が食い違うかのログはレーン A が足す
+            Ok(Reply::Ready {
+                version: PROTOCOL_VERSION,
+                form: got,
+                ..
+            }) if core_ai && got != kind => Err(failed("form mismatch")),
             Ok(Reply::Ready {
                 version: PROTOCOL_VERSION,
                 device,
@@ -768,9 +924,11 @@ impl HostScorer {
                     gpu
                 });
                 health.child_id.store(live.proc.id(), Ordering::Release);
+                health.form.set_in_use(kind);
                 Ok(HostScorer {
                     live: Some(live),
                     health: Arc::clone(health),
+                    form: kind,
                     device,
                     request_deadline: spec.limits.request_deadline,
                     full_load_until: Some(spawned_at + spec.limits.full_load_deadline),
@@ -784,18 +942,45 @@ impl HostScorer {
             }
             Ok(Reply::Ready { .. }) => Err(failed("protocol version mismatch")),
             Ok(Reply::Failed {
-                kind: FailKind::Load,
+                kind: FailKind::Load(reason),
                 ..
-            }) => Err(failed("model load failed")),
+            }) => Err(failed_as(
+                "model load failed",
+                CoreAiFailure::Load(FormFallback::Load(reason)),
+            )),
             Ok(_) => Err(failed("unexpected first reply")),
+            // `Ready` が来ないのは、読み込みの確かめの採点が列で待たされている場合があるので、時間切れに数える
+            Err(e @ RecvError::Timeout) => Err(failed_as(e.word(), CoreAiFailure::Timeout)),
             Err(e) => Err(failed(e.word())),
         }
     }
 
     /// 子を回収して、連続失敗に数える
     fn fail(&mut self, what: &str) -> LmError {
+        self.fail_as(what, CoreAiFailure::Score)
+    }
+
+    /// 返事を受けられなかった失敗
+    fn fail_recv(&mut self, e: &RecvError) -> LmError {
+        let failure = match e {
+            RecvError::Timeout => CoreAiFailure::Timeout,
+            // L の読み込みの間に落ちた（M の採点が通るたびに数が戻るので、数えずに 1 回で替える）
+            RecvError::Closed if self.full_load_until.is_some() => {
+                CoreAiFailure::Load(FormFallback::ChildExited)
+            }
+            RecvError::Closed | RecvError::Malformed => CoreAiFailure::Score,
+        };
+        self.fail_as(e.word(), failure)
+    }
+
+    /// `failure` は、`core-ai` の子の数え方だけに使う
+    fn fail_as(&mut self, what: &str, failure: CoreAiFailure) -> LmError {
         self.drop_child();
-        self.health.record_failure();
+        if self.form == Some(ModelFormKind::CoreAi) {
+            self.health.record_core_ai_failure(failure);
+        } else {
+            self.health.record_failure();
+        }
         LmError::Inference(format!("lm host: {what}"))
     }
 
@@ -803,7 +988,7 @@ impl HostScorer {
     fn abandon(&mut self, id: u64) -> Result<Vec<f32>, LmError> {
         self.abandoned.insert(id);
         if self.abandoned.len() > MAX_ABANDONED {
-            return Err(self.fail("stalled"));
+            return Err(self.fail_as("stalled", CoreAiFailure::Timeout));
         }
         Err(LmError::Cancelled)
     }
@@ -813,15 +998,22 @@ impl HostScorer {
         self.silent = Duration::ZERO;
         if self.live.take().is_some() {
             self.health.child_id.store(0, Ordering::Release);
+            self.health.form.set_in_use(None);
         }
     }
 
     /// 後の形の読み込みの失敗（知らせ、または全部の読み込みの締め切りを越えた。ADR 0089 §8.3 の (2)）:
     /// 子を起こし直し、採点の成功で戻らない数に数える。この変換は LM なし
-    fn later_load_failed(&mut self, outcome: FullLoadOutcome) -> LmError {
+    /// （`core-ai` の子は、`reason` で `core-ml` に替える。ADR 0091 §3 の 1）
+    fn later_load_failed(&mut self, outcome: FullLoadOutcome, reason: LoadFailReason) -> LmError {
         self.note_full_load(outcome);
         self.drop_child();
-        self.health.record_load_failure();
+        if self.form == Some(ModelFormKind::CoreAi) {
+            self.health
+                .record_core_ai_failure(CoreAiFailure::Load(FormFallback::Load(reason)));
+        } else {
+            self.health.record_load_failure();
+        }
         LmError::Inference("lm host: later load failed".to_owned())
     }
 
@@ -851,9 +1043,9 @@ impl HostScorer {
                 }
                 Ok(Some(Reply::Failed {
                     id: 0,
-                    kind: FailKind::Load,
+                    kind: FailKind::Load(reason),
                     ..
-                })) => return Err(self.later_load_failed(FullLoadOutcome::Failed)),
+                })) => return Err(self.later_load_failed(FullLoadOutcome::Failed, reason)),
                 // 取り消した要求の返事が遅れて届いた
                 Ok(Some(
                     Reply::Scores { id: got, .. }
@@ -861,14 +1053,14 @@ impl HostScorer {
                     | Reply::NotReady { id: got, .. },
                 )) if self.abandoned.remove(&got) => self.silent = Duration::ZERO,
                 Ok(Some(_)) => return Err(self.fail("unexpected reply")),
-                Err(e) => return Err(self.fail(e.word())),
+                Err(e) => return Err(self.fail_recv(&e)),
             }
         }
         if self
             .full_load_until
             .is_some_and(|until| Instant::now() >= until)
         {
-            return Err(self.later_load_failed(FullLoadOutcome::Deadline));
+            return Err(self.later_load_failed(FullLoadOutcome::Deadline, LoadFailReason::TooSlow));
         }
         Ok(())
     }
@@ -1030,9 +1222,9 @@ impl HostScorer {
             // 後の形（L）の読み込みの失敗の知らせ（版 3。`FailKind::Load` の説明）
             Ok(Reply::Failed {
                 id: 0,
-                kind: FailKind::Load,
+                kind: FailKind::Load(reason),
                 ..
-            }) => Err(self.later_load_failed(FullLoadOutcome::Failed)),
+            }) => Err(self.later_load_failed(FullLoadOutcome::Failed, reason)),
             Ok(Reply::Scores { id: got, nll }) if got == id && nll.len() == candidates.len() => {
                 self.health.record_success();
                 Ok(nll)
@@ -1059,7 +1251,7 @@ impl HostScorer {
             Ok(_) => Err(self.fail("unexpected reply")),
             // 印が立った。子の返事は待たず、届いたら読み捨てる
             Err(None) => self.abandon(id),
-            Err(Some(e)) => Err(self.fail(e.word())),
+            Err(Some(e)) => Err(self.fail_recv(&e)),
         }
     }
 }
@@ -1302,6 +1494,7 @@ mod tests {
         HostScorer {
             live: None,
             health: Arc::new(HostHealth::new(3, true)),
+            form: None,
             device: LmDevice::Unknown,
             request_deadline: Duration::from_secs(1),
             full_load_until: None,
@@ -1492,11 +1685,10 @@ mod tests {
         assert!(health.log_note().ends_with(NO_CAGE_NOTE));
     }
 
-    /// 檻役が写しを用意できないと断った（`model-unavailable`）: 装置の試し直しに流さず、その場で諦める。
-    /// 表のモデルは、ID と装置だけを檻役に送る（fd を付けない）
+    /// 起動の要求を記録して、決まった語で断る檻役
     #[cfg(target_vendor = "apple")]
-    #[test]
-    fn a_model_unavailable_refusal_gives_up_at_once_and_busy_is_not_counted() {
+    mod refusing {
+        use super::*;
         use crate::host::cage::{
             CAGE_PROTOCOL_VERSION, CageChild, CageClient, CageLaunch, CageModel, HelloAnswer,
             PeerCheck,
@@ -1504,10 +1696,35 @@ mod tests {
         use std::sync::Mutex;
 
         #[derive(Debug)]
-        struct Refusing {
-            reply: CageReply,
-            launched: Mutex<Vec<(&'static str, ComputeUnits)>>,
+        pub(super) struct Refusing {
+            pub(super) reply: CageReply,
+            pub(super) launched: Mutex<Vec<(&'static str, ComputeUnits, ModelForm)>>,
+            /// 機種の語の子の返事（None なら `reply` で断る）
+            arch: Option<&'static str>,
+            pub(super) probes: AtomicU32,
         }
+        impl Refusing {
+            pub(super) fn new(reply: CageReply, arch: Option<&'static str>) -> Arc<Refusing> {
+                Arc::new(Refusing {
+                    reply,
+                    launched: Mutex::default(),
+                    arch,
+                    probes: AtomicU32::new(0),
+                })
+            }
+        }
+
+        #[derive(Debug)]
+        struct ProbeChild;
+        impl CageChild for ProbeChild {
+            fn pid(&self) -> u32 {
+                1
+            }
+            fn stop(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
         impl CageClient for Refusing {
             fn hello(&self) -> std::io::Result<HelloAnswer> {
                 Ok(HelloAnswer {
@@ -1516,21 +1733,63 @@ mod tests {
                     version: Some(u64::from(CAGE_PROTOCOL_VERSION)),
                 })
             }
-            fn launch(&self, launch: CageLaunch) -> std::io::Result<Box<dyn CageChild>> {
-                if let CageModel::Preset { model, compute } = launch.model {
-                    self.launched.lock().unwrap().push((model.id, compute));
+            fn launch(&self, mut launch: CageLaunch) -> std::io::Result<Box<dyn CageChild>> {
+                if matches!(launch.model, CageModel::ArchProbe) {
+                    self.probes.fetch_add(1, Ordering::AcqRel);
+                    if let Some(word) = self.arch {
+                        let reply = Reply::Arch {
+                            word: word.to_owned(),
+                        };
+                        write_frame(&mut launch.stdout, &reply.encode())?;
+                        return Ok(Box::new(ProbeChild));
+                    }
+                }
+                if let CageModel::Preset {
+                    model,
+                    compute,
+                    form,
+                } = launch.model
+                {
+                    self.launched
+                        .lock()
+                        .unwrap()
+                        .push((model.id, compute, form));
                 }
                 Err(CageRefused {
                     reply: Some(self.reply),
                 }
                 .into_io())
             }
+            fn install(
+                &self,
+                _model: &'static ModelSpec,
+                _package: &'static ikari_resource::CoreAiPackage,
+                _tar: std::fs::File,
+            ) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::Unsupported.into())
+            }
         }
 
-        let client = Arc::new(Refusing {
-            reply: CageReply::ModelUnavailable,
-            launched: Mutex::default(),
-        });
+        /// 断る檻役につないだ、表のモデルの起動のしかた
+        pub(super) fn spec(client: &Arc<Refusing>, model: &'static ModelSpec) -> HostSpec {
+            let slot = Arc::new(CageSlot::default());
+            slot.attach_unverified(client.clone()).unwrap();
+            HostSpec {
+                model: HostModel::Preset(model),
+                compute: ComputeUnits::NeuralEngine,
+                ..spec_with(HostLauncher::Cage(slot))
+            }
+        }
+    }
+
+    /// 檻役が写しを用意できないと断った（`model-unavailable`）: 装置の試し直しに流さず、その場で諦める。
+    /// 表のモデルは、ID と装置だけを檻役に送る（fd を付けない）
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_model_unavailable_refusal_gives_up_at_once_and_busy_is_not_counted() {
+        use refusing::Refusing;
+
+        let client = Refusing::new(CageReply::ModelUnavailable, None);
         let slot = Arc::new(CageSlot::default());
         slot.attach_unverified(client.clone()).unwrap();
         let model =
@@ -1552,7 +1811,7 @@ mod tests {
         assert_eq!(health.spawns(), 1);
         assert_eq!(
             *client.launched.lock().unwrap(),
-            [(model.id, ComputeUnits::NeuralEngine)]
+            [(model.id, ComputeUnits::NeuralEngine, ModelForm::CoreMl)]
         );
         // 作り直し（`reset`）で、もう一度試す
         health.reset();
@@ -1560,10 +1819,7 @@ mod tests {
         assert_eq!(health.spawns(), 2);
 
         // 檻役が `busy`（ほかの子が生きている）と答えたときは数えず、諦めない。次の要求でまた起こす
-        let busy = Arc::new(Refusing {
-            reply: CageReply::Busy,
-            launched: Mutex::default(),
-        });
+        let busy = Refusing::new(CageReply::Busy, None);
         let slot = Arc::new(CageSlot::default());
         slot.attach_unverified(busy.clone()).unwrap();
         let (loader, health) = host_loader(HostSpec {
@@ -1581,6 +1837,399 @@ mod tests {
             busy.launched.lock().unwrap().len(),
             (DEFAULT_MAX_FAILURES * 2) as usize
         );
+    }
+
+    // ---- 形の切り替え（ADR 0091 §3）
+
+    #[cfg(unix)]
+    fn frames(replies: &[Reply]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for r in replies {
+            write_frame(&mut out, &r.encode()).unwrap();
+        }
+        out
+    }
+
+    #[cfg(unix)]
+    fn ready(form: ModelFormKind) -> Reply {
+        Reply::Ready {
+            version: PROTOCOL_VERSION,
+            requested: ComputeUnits::NeuralEngine,
+            device: LmDevice::Unknown,
+            gpu: GpuState::NotBuilt,
+            devices: "unknown".to_owned(),
+            form: Some(form),
+        }
+    }
+
+    #[cfg(unix)]
+    fn load_failed(reason: LoadFailReason) -> Reply {
+        Reply::Failed {
+            id: 0,
+            kind: FailKind::Load(reason),
+            message: String::new(),
+        }
+    }
+
+    /// 決まった返事を書くだけの子（シェル）で動かす監督。`core_ai` は `core-ai` の子の返事で、書いたあと `then` をする
+    #[cfg(unix)]
+    struct FormRig {
+        _dir: tempfile::TempDir,
+        spec: HostSpec,
+        health: Arc<HostHealth>,
+    }
+
+    #[cfg(unix)]
+    impl FormRig {
+        /// 書いたあと、標準出力を開いたまま、入力が閉じるまで待つ
+        const STAY: &'static str = "cat >/dev/null";
+        const EXIT: &'static str = "exit 0";
+
+        fn new(arch: &str, core_ai: &[Reply], then: &str) -> FormRig {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let file = |name: &str, replies: &[Reply]| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, frames(replies)).unwrap();
+                path.display().to_string()
+            };
+            let arch = file(
+                "arch",
+                &[Reply::Arch {
+                    word: arch.to_owned(),
+                }],
+            );
+            let ai = file("ai", core_ai);
+            let ml = file("ml", &[ready(ModelFormKind::CoreMl), Reply::Loaded]);
+            let stay = Self::STAY;
+            let program = dir.path().join("child.sh");
+            let text = format!(
+                "#!/bin/sh\ncase \"$*\" in\n*--print-arch*) cat '{arch}';;\n\
+                 *core-ai*) cat '{ai}'; {then};;\n*) cat '{ml}'; {stay};;\nesac\n"
+            );
+            std::fs::write(&program, text).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut health = HostHealth::new(2, false);
+            health.form = FormHealth::new(Some(form::tests::V27_3));
+            FormRig {
+                _dir: dir,
+                spec: HostSpec {
+                    program,
+                    model: HostModel::Preset(form::tests::model_with_core_ai()),
+                    compute: ComputeUnits::NeuralEngine,
+                    limits: HostLimits {
+                        ready_deadline: ikari_testtime::scaled(Duration::from_secs(10)),
+                        request_deadline: ikari_testtime::ms(200),
+                        ..HostLimits::default()
+                    },
+                    cage: HostCage::Standard,
+                    launcher: HostLauncher::Direct,
+                },
+                health: Arc::new(health),
+            }
+        }
+
+        fn start(&self) -> Result<HostScorer, LmError> {
+            HostScorer::start(&self.spec, &self.health)
+        }
+
+        fn score(&self, s: &mut HostScorer) -> Result<Vec<f32>, LmError> {
+            s.request(
+                ScoreInput::Raw {
+                    left: String::new(),
+                    reading: "よみ".to_owned(),
+                },
+                &["良".to_owned()],
+                &CancelToken::new(),
+            )
+        }
+
+        /// 次に起きる子が `core-ml` で、動く
+        fn assert_core_ml_next(&self, why: &str) {
+            assert_eq!(self.health.form_fallback(), Some(why));
+            assert_eq!(self.health.form(), None);
+            let s = self.start().unwrap();
+            assert_eq!(self.health.form(), Some(ModelFormKind::CoreMl));
+            assert!(!self.health.gave_up());
+            assert_eq!(self.health.consecutive_failures(), 0);
+            drop(s);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_matching_arch_starts_the_core_ai_child() {
+        let rig = FormRig::new(
+            "h16g",
+            &[ready(ModelFormKind::CoreAi), Reply::Loaded],
+            FormRig::STAY,
+        );
+        let s = rig.start().unwrap();
+        assert_eq!(rig.health.form(), Some(ModelFormKind::CoreAi));
+        assert_eq!(rig.health.arch().as_deref(), Some("h16g"));
+        assert_eq!(rig.health.core_ai_present(), Some(true));
+        let note = rig.health.log_note();
+        assert!(
+            note.ends_with("host_form=core-ai host_form_fallback=none"),
+            "{note}"
+        );
+        drop(s);
+        assert_eq!(rig.health.form(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unknown_or_malformed_arch_starts_the_core_ml_child() {
+        for arch in ["h99", "h16g/..", ""] {
+            let rig = FormRig::new(arch, &[], FormRig::EXIT);
+            let _s = rig.start().unwrap();
+            assert_eq!(rig.health.form(), Some(ModelFormKind::CoreMl), "{arch}");
+            assert_eq!(rig.health.form_fallback(), None);
+        }
+    }
+
+    /// 規則 1: 読み込みの失敗、`Ready` の前に落ちた、形の違う `Ready` は、1 回で替える
+    #[cfg(unix)]
+    #[test]
+    fn one_load_failure_switches_to_core_ml() {
+        let cases: [(&[Reply], &str); 5] = [
+            (&[load_failed(LoadFailReason::Unreadable)], "unreadable"),
+            (
+                &[load_failed(LoadFailReason::GoldenMismatch)],
+                "golden-mismatch",
+            ),
+            (&[load_failed(LoadFailReason::TooSlow)], "too-slow"),
+            (&[], "child-exited"),
+            (&[ready(ModelFormKind::CoreMl)], "child-exited"),
+        ];
+        for (replies, why) in cases {
+            let rig = FormRig::new("h16g", replies, FormRig::EXIT);
+            assert!(rig.start().is_err());
+            assert_eq!(rig.health.spawns(), 1);
+            rig.assert_core_ml_next(why);
+            // 作り直しでも `core-ai` に戻らない
+            rig.health.reset();
+            rig.assert_core_ml_next(why);
+        }
+    }
+
+    /// 組を置き直せたら、落ちた理由を捨てて `core-ai` を試す。まだ読めなければ、また 1 回で替える
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_package_is_tried_again() {
+        let failed = [load_failed(LoadFailReason::GoldenMismatch)];
+        let rig = FormRig::new("h16g", &failed, FormRig::EXIT);
+        for _ in 0..2 {
+            assert!(rig.start().is_err());
+            rig.assert_core_ml_next("golden-mismatch");
+            rig.health.core_ai_replaced();
+            rig.health.reset();
+            assert_eq!(rig.health.form_fallback(), None);
+        }
+    }
+
+    /// 規則 1: L の読み込みの失敗と、その間に子が落ちたとき
+    #[cfg(unix)]
+    #[test]
+    fn a_later_load_failure_switches_to_core_ml() {
+        let ai = ready(ModelFormKind::CoreAi);
+        let failed = [ai.clone(), load_failed(LoadFailReason::Unreadable)];
+        for (replies, then, why) in [
+            (&failed[..], FormRig::STAY, "unreadable"),
+            (&failed[..1], "sleep 0.2; exit 0", "child-exited"),
+        ] {
+            let mut rig = FormRig::new("h16g", replies, then);
+            rig.spec.limits.request_deadline = ikari_testtime::scaled(Duration::from_secs(10));
+            let mut s = rig.start().unwrap();
+            assert!(rig.score(&mut s).is_err());
+            assert!(!s.alive());
+            assert_eq!(rig.health.load_failures(), 0);
+            rig.assert_core_ml_next(why);
+        }
+    }
+
+    /// 規則 1: 全部の読み込みの締め切りを越えた
+    #[cfg(unix)]
+    #[test]
+    fn a_later_load_past_the_deadline_switches_to_core_ml() {
+        let mut rig = FormRig::new("h16g", &[ready(ModelFormKind::CoreAi)], FormRig::STAY);
+        rig.spec.limits.full_load_deadline = Duration::ZERO;
+        let mut s = rig.start().unwrap();
+        assert!(rig.score(&mut s).is_err());
+        rig.assert_core_ml_next("too-slow");
+    }
+
+    /// 規則 2: 時間切れは 1 回では替えず、間隔の間は子を起こさない。上限で替え、`core-ml` の子も間隔のあと
+    #[cfg(unix)]
+    #[test]
+    fn score_timeouts_hold_off_and_switch_at_the_limit() {
+        let mut rig = FormRig::new(
+            "h16g",
+            &[ready(ModelFormKind::CoreAi), Reply::Loaded],
+            FormRig::STAY,
+        );
+        let expire_hold_off = |rig: &FormRig| {
+            let now = Instant::now();
+            assert!(rig.health.form.holding_off(now));
+            let spawns = rig.health.spawns();
+            assert!(rig.start().is_err());
+            assert_eq!(rig.health.spawns(), spawns);
+            rig.health
+                .form
+                .hold_off(now.checked_sub(form::TIMEOUT_RETRY_INTERVAL).unwrap());
+        };
+        let mut s = rig.start().unwrap();
+        assert!(rig.score(&mut s).is_err());
+        assert_eq!(rig.health.consecutive_failures(), 1);
+        assert_eq!(rig.health.form_fallback(), None);
+        expire_hold_off(&rig);
+        let mut s = rig.start().unwrap();
+        assert_eq!(rig.health.form(), Some(ModelFormKind::CoreAi));
+        assert!(rig.score(&mut s).is_err());
+        assert_eq!(rig.health.form_fallback(), Some("score-timeout"));
+        expire_hold_off(&rig);
+        rig.assert_core_ml_next("score-timeout");
+
+        // `core-ml` の時間切れは、今までどおり（間隔を空けず、上限で諦める）
+        rig.spec.limits.request_deadline = ikari_testtime::ms(100);
+        for _ in 0..2 {
+            let mut s = rig.start().unwrap();
+            assert!(rig.score(&mut s).is_err());
+        }
+        assert!(rig.health.gave_up());
+    }
+
+    /// 規則 2: `Ready` が来ないまま締め切りを越えたときも、時間切れとして数える
+    #[cfg(unix)]
+    #[test]
+    fn a_ready_timeout_is_counted_as_a_timeout() {
+        let mut rig = FormRig::new("h16g", &[], FormRig::STAY);
+        rig.spec.limits.ready_deadline = ikari_testtime::ms(200);
+        assert!(rig.start().is_err());
+        assert_eq!(rig.health.consecutive_failures(), 1);
+        assert_eq!(rig.health.form_fallback(), None);
+        assert!(rig.health.form.holding_off(Instant::now()));
+    }
+
+    /// 規則 3: 採点の誤りは今の数え方のまま、上限で替える
+    #[cfg(unix)]
+    #[test]
+    fn score_failures_switch_at_the_limit() {
+        let failed = Reply::Failed {
+            id: 1,
+            kind: FailKind::Inference,
+            message: String::new(),
+        };
+        let mut rig = FormRig::new(
+            "h16g",
+            &[ready(ModelFormKind::CoreAi), Reply::Loaded, failed],
+            FormRig::STAY,
+        );
+        rig.spec.limits.request_deadline = ikari_testtime::scaled(Duration::from_secs(10));
+        for n in 1..=2 {
+            assert_eq!(rig.health.form_fallback(), None);
+            let mut s = rig.start().unwrap();
+            // 偽の子は、`Loaded` と返事を先に書いてしまうので、`Loaded` の決着を済んだことにする
+            assert!(matches!(
+                s.live
+                    .as_ref()
+                    .unwrap()
+                    .recv(ikari_testtime::scaled(Duration::from_secs(10))),
+                Ok(Reply::Loaded)
+            ));
+            s.full_load_until = None;
+            assert!(rig.score(&mut s).is_err());
+            assert_eq!(rig.health.consecutive_failures(), n % 2);
+            assert!(!rig.health.form.holding_off(Instant::now()));
+        }
+        rig.assert_core_ml_next("score-failed");
+    }
+
+    /// loader は、1 回の呼び出しの中で `core-ml` の子に替える
+    #[cfg(unix)]
+    #[test]
+    fn the_loader_switches_within_one_call() {
+        let rig = FormRig::new(
+            "h16g",
+            &[load_failed(LoadFailReason::Unreadable)],
+            FormRig::EXIT,
+        );
+        let load = loader_with(rig.spec.clone(), Arc::clone(&rig.health));
+        assert!(load().unwrap().alive());
+        assert_eq!(rig.health.spawns(), 2);
+        assert_eq!(rig.health.form_fallback(), Some("unreadable"));
+    }
+
+    /// 規則 1 の外: 起動できないときは数え、上限で替える
+    #[test]
+    fn spawn_failures_of_core_ai_switch_at_the_limit() {
+        let h = HostHealth::new(2, false);
+        h.record_core_ai_failure(CoreAiFailure::Spawn);
+        assert_eq!(h.form_fallback(), None);
+        h.record_core_ai_failure(CoreAiFailure::Spawn);
+        assert_eq!(h.form_fallback(), Some("child-exited"));
+        assert_eq!(h.consecutive_failures(), 0);
+    }
+
+    /// 組が無い（檻役が断った）ときは、諦めず、落ちた理由も残さず、同じ呼び出しで `core-ml` を頼む。`reset` で戻る
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_missing_core_ai_package_is_tried_again_only_after_a_reset() {
+        let client = refusing::Refusing::new(CageReply::ModelUnavailable, Some("h16g"));
+        let spec = refusing::spec(&client, form::tests::model_with_core_ai());
+        let mut health = HostHealth::new(2, false);
+        health.form = FormHealth::new(Some(form::tests::V27_3));
+        let health = Arc::new(health);
+        let load = loader_with(spec, Arc::clone(&health));
+        let kinds = || -> Vec<ModelFormKind> {
+            let mut launched = client.launched.lock().unwrap();
+            launched.drain(..).map(|(_, _, f)| f.kind()).collect()
+        };
+        assert!(load().is_err());
+        assert_eq!(kinds(), [ModelFormKind::CoreAi, ModelFormKind::CoreMl]);
+        assert_eq!(health.arch().as_deref(), Some("h16g"));
+        assert_eq!(health.core_ai_present(), Some(false));
+        assert_eq!(health.form_fallback(), None);
+        // `core-ml` の写しも無いので諦めた（今までどおり）
+        assert!(health.gave_up());
+        health.reset();
+        assert!(load().is_err());
+        assert_eq!(kinds(), [ModelFormKind::CoreAi, ModelFormKind::CoreMl]);
+        // 機種の語は 1 回だけ調べる
+        assert_eq!(client.probes.load(Ordering::Acquire), 1);
+    }
+
+    /// 機種の語を調べるときに檻役が忙しければ、数えず、`core-ml` にもせず、次の要求でまた調べる。
+    /// ほかの断りは「分からない」なので `core-ml` を頼み、調べ直さない
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_busy_cage_is_probed_again_and_another_refusal_gets_core_ml() {
+        let start = |reply| {
+            let client = refusing::Refusing::new(reply, None);
+            let spec = refusing::spec(&client, form::tests::model_with_core_ai());
+            let mut health = HostHealth::new(9, false);
+            health.form = FormHealth::new(Some(form::tests::V27_3));
+            let health = Arc::new(health);
+            let load = loader_with(spec, Arc::clone(&health));
+            for _ in 0..3 {
+                assert!(load().is_err());
+            }
+            let forms: Vec<ModelForm> = client
+                .launched
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|l| l.2)
+                .collect();
+            (client.probes.load(Ordering::Acquire), forms, health)
+        };
+        let (probes, forms, health) = start(CageReply::Busy);
+        assert_eq!((probes, forms.len()), (3, 0));
+        assert_eq!((health.spawns(), health.consecutive_failures()), (0, 0));
+        assert_eq!(health.form_fallback(), None);
+
+        let (probes, forms, _) = start(CageReply::SpawnFailed);
+        assert_eq!((probes, forms), (1, vec![ModelForm::CoreMl; 3]));
     }
 
     #[test]

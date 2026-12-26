@@ -109,13 +109,11 @@ fn io_err(path: &Path, e: std::io::Error) -> XtaskError {
     err(format!("{}: {e}", path.display()))
 }
 
-/// 最上位のディレクトリの名前から版を取り出す（`ikari-reranker-130m-r1` → `130m-r1`）
+/// 最上位のディレクトリの名前から版を取り出す（`ikari-reranker-130m-r1` → `130m-r1`、`ikari-reranker-130m-20261231-0930` → `130m-20261231-0930`）
 fn version_of(top: &str) -> Option<&str> {
-    let v = top.strip_prefix(TOP_PREFIX)?;
-    let ok = !v.is_empty()
-        && v.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    ok.then_some(v)
+    // 名前の決まりは表と同じ検査（`<大きさ>-r<N>` か `<大きさ>-YYYYMMDD-HHMM`。ADR 0091 §0 の 6）
+    ikari_resource::models::check_reranker_id(top).ok()?;
+    top.strip_prefix(TOP_PREFIX)
 }
 
 /// `dir` の下の通常のファイルを、`/` 区切りの相対パスで集める。リンクとそのほか（ソケットなど）は誤り
@@ -470,6 +468,18 @@ mod tests {
     use std::fs;
 
     const TOP: &str = "ikari-reranker-test-r1";
+
+    #[test]
+    fn version_of_takes_both_name_forms_and_rejects_others() {
+        assert_eq!(version_of("ikari-reranker-130m-r1"), Some("130m-r1"));
+        assert_eq!(
+            version_of("ikari-reranker-130m-20261231-0930"),
+            Some("130m-20261231-0930")
+        );
+        assert_eq!(version_of("ikari-reranker-130m-20261231"), None);
+        assert_eq!(version_of("ikari-reranker-130m-2026-1231"), None);
+        assert_eq!(version_of("ikari-reranker-"), None);
+    }
 
     /// 偽の小さな書き出し（`from/<TOP>/`）を作る。`manifest` を直す口を持つ
     fn fake_export(from: &Path, precision: &str, tweak: impl Fn(&str, &mut Vec<u8>)) {

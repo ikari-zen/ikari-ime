@@ -17,7 +17,9 @@ enum RelayPolicy {
             .listUserDict, .addUserDict, .removeUserDict,
             .learningStatus, .resetLearning,
             .exportData, .importData,
-            .getProfile, .setProfile:
+            .getProfile, .setProfile,
+            // 取得した Core AI の組を置く・消す（ADR 0091 §10.2。設定画面のボタン。この 2 つだけ通す）
+            .installCoreAi, .removeCoreAi:
             return true
         case .helloReply, .beginSession, .ack, .endSession, .prefetch, .convert, .convertReply, .page, .pageReply,
             .commit, .commitText, .cancel, .shutdown, .error,

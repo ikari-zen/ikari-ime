@@ -64,6 +64,8 @@ pub(crate) fn request_kind(body: &envelope::Body) -> &'static str {
         envelope::Body::PostalLookup(_) => "postal_lookup",
         envelope::Body::Diag(_) => diag::KIND_DIAG,
         envelope::Body::RemoveSegments(_) => "remove_segments",
+        envelope::Body::InstallCoreAi(_) => "install_core_ai",
+        envelope::Body::RemoveCoreAi(_) => "remove_core_ai",
         _ => "other",
     }
 }
@@ -334,6 +336,9 @@ impl Inner {
             envelope::Body::EmojiTable(r) => Ok(self.emoji_table(r)),
             // 英語のモードの郵便番号（ADR 0032 §9.1）
             envelope::Body::PostalLookup(r) => self.postal_lookup(r),
+            // 取得した Core AI の組（ADR 0091 §10.2。`core_ai.rs`）。返事は受け付けの Ack
+            envelope::Body::InstallCoreAi(r) => self.install_core_ai(conn, &r),
+            envelope::Body::RemoveCoreAi(r) => self.remove_core_ai(conn, &r),
             // 診断ログ（ADR 0034 §2.2。`diag.rs`）。返事は常に Ack
             envelope::Body::Diag(d) => Ok(self.diag(conn, &d)),
             // 返事の種類や Error を要求として受けたとき

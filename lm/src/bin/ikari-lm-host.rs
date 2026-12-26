@@ -1,14 +1,16 @@
 //! `ikari-lm-host`: LM の推論だけをするプロセス（ADR 0060 Q4）。エンジンが起動し、標準入出力のパイプで採点を頼む。
 //!
 //!   ikari-lm-host --model <GGUF のパス> --gpu on|off|cpu                 （feature `llama`。zenz）
-//!   ikari-lm-host --preset <表の ID> --compute neural-engine|gpu|cpu   （feature `reranker`、macOS。ADR 0089 §8.1）
+//!   ikari-lm-host --preset <表の ID> --compute neural-engine|gpu|cpu --form core-ml|core-ai [--arch <機種の語>]
+//!                                                                      （feature `reranker`、macOS。ADR 0089 §8.1、ADR 0091 §10.2）
+//!   ikari-lm-host --print-arch                                         （機種の語を返すだけ。ADR 0091 §3）
 //!
 //! `on` / `off` は設定 `engine.lm_compute`（`cpu` が `off`、ほかが `on`。Metal のビルドは `off` でも GPU に載せる。同じプロセスで読むときと同じ）。
 //! `cpu` は、ビルドに関わらず CPU だけで読む（GPU の子が失敗し続けたあとの試し直し）。
 //!
 //! `--preset` の子は、檻（App Sandbox）の中なら檻役のコンテナの写し（`<Data>/Library/Caches/ikari-models/<ID>/`。檻役が
 //! 起こす前に写して照らした物）を読み、Sandbox の外（開発の直の起動）なら自分の束の `../Resources/models/<ID>/` を読む
-//! （ADR 0089 §7.2）。起動の直後、スレッドを作る前に `CFFIXED_USER_HOME` をコンテナの `Data` に置く（§8.5）。
+//! （ADR 0089 §7.2）。`--form core-ai` は、その下の `core-ai-<機種>/` を読む（ADR 0091 §5）。起動の直後、スレッドを作る前に `CFFIXED_USER_HOME` をコンテナの `Data` に置く（§8.5）。
 //!
 //! 標準入力が閉じたら終わる（エンジンが子を手放した、またはエンジンが死んだ）。ファイルはモデルを読むだけで、
 //! 通信はしない（NFR-17）。取り決めは `ikari_lm::host::proto`。
@@ -18,13 +20,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ikari_lm::LmError;
-use ikari_lm::host::cage::{CageGpu, ComputeUnits};
+use ikari_lm::host::cage::{CageGpu, ComputeUnits, ModelForm};
+use ikari_lm::host::proto::{FailKind, LoadFailReason, Reply, write_frame};
 use ikari_lm::host::{
-    ARG_COMPUTE, ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL, ARG_PRESET, ChildArgs,
-    ChildScorer, LaterLoad, ReadyInfo, container, parse_child_args, restrict_dll_search, serve,
-    serve_child,
+    ARG_ARCH, ARG_COMPUTE, ARG_FORM, ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL,
+    ARG_PRESET, ARG_PRINT_ARCH, ChildArgs, ChildScorer, LaterLoad, ReadyInfo, container,
+    parse_child_args, restrict_dll_search, serve, serve_child,
 };
-use ikari_resource::ModelSpec;
+use ikari_resource::{CoreAiPackage, ModelSpec};
 
 const EXIT_USAGE: u8 = 2;
 
@@ -34,6 +37,9 @@ const PRESET_NOT_BUILT: &str = "this build cannot load preset models";
 /// gguf（`--model`）を読めないビルドの、読み込みの失敗の文（固定）
 #[cfg(not(feature = "llama"))]
 const GGUF_NOT_BUILT: &str = "this build cannot load gguf models";
+/// Core AI の形（`--form core-ai`）を読めない・機種の語を求められないビルドの、失敗の文（固定）
+#[cfg(not(all(feature = "reranker", target_os = "macos")))]
+const CORE_AI_NOT_BUILT: &str = "this build cannot use core ai";
 
 fn main() -> ExitCode {
     // 起動の最初に DLL の探索を固定する（引数の解釈や他の DLL を読む前。ADR 0067 §4.4）
@@ -48,24 +54,44 @@ fn main() -> ExitCode {
 
     let Some(args) = parse_child_args(std::env::args_os().skip(1)) else {
         eprintln!(
-            "usage: ikari-lm-host {ARG_MODEL} <model.gguf> {ARG_GPU} {ARG_GPU_ON}|{ARG_GPU_OFF}|{ARG_GPU_CPU}\n       ikari-lm-host {ARG_PRESET} <id> {ARG_COMPUTE} <units>"
+            "usage: ikari-lm-host {ARG_MODEL} <model.gguf> {ARG_GPU} {ARG_GPU_ON}|{ARG_GPU_OFF}|{ARG_GPU_CPU}\n       ikari-lm-host {ARG_PRESET} <id> {ARG_COMPUTE} <units> {ARG_FORM} <form> [{ARG_ARCH} <arch>]\n       ikari-lm-host {ARG_PRINT_ARCH}"
         );
         return ExitCode::from(EXIT_USAGE);
     };
     // 入力が閉じたのに本体が戻らない（推論の中で固まっている）ときは、ここでプロセスを終わらせる
     let on_input_end = || std::process::exit(0);
     let input = io::stdin();
-    let output = io::stdout().lock();
+    let mut output = io::stdout().lock();
     let result = match args {
         ChildArgs::Gguf { model, gpu } => {
             serve(input, output, move || load_gguf(&model, gpu), on_input_end)
         }
-        ChildArgs::Preset { model, compute } => serve_child(
+        ChildArgs::Preset {
+            model,
+            compute,
+            form,
+        } => serve_child(
             input,
             output,
-            move |later| load_preset(model, compute, container, later),
+            move |later| match form {
+                ModelForm::CoreMl => load_preset(model, compute, container, later),
+                ModelForm::CoreAi(package) => {
+                    load_core_ai(model, package, compute, container, later)
+                }
+            },
             on_input_end,
         ),
+        ChildArgs::PrintArch => {
+            let reply = match device_arch() {
+                Ok(word) => Reply::Arch { word },
+                Err(e) => Reply::Failed {
+                    id: 0,
+                    kind: FailKind::Load(LoadFailReason::Unreadable),
+                    message: e.to_string(),
+                },
+            };
+            write_frame(&mut output, &reply.encode())
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -93,6 +119,7 @@ fn load_gguf(
         device: scorer.device(),
         gpu: ikari_lm::gpu_state(),
         devices: ikari_lm::devices().unwrap_or_default(),
+        form: None,
     };
     Ok((Box::new(scorer) as Box<dyn LmScorer>, info))
 }
@@ -152,4 +179,49 @@ fn load_preset(
 ) -> Result<(Box<dyn ChildScorer>, ReadyInfo), LmError> {
     let _ = (preset_dir(model, container), later);
     Err(LmError::Load(PRESET_NOT_BUILT.to_owned()))
+}
+
+/// 取得した Core AI の組を読む（ADR 0091 §3、§5）
+#[cfg(all(feature = "reranker", target_os = "macos"))]
+fn load_core_ai(
+    model: &'static ModelSpec,
+    package: &'static CoreAiPackage,
+    compute: ComputeUnits,
+    container: io::Result<Option<PathBuf>>,
+    later: LaterLoad,
+) -> Result<(Box<dyn ChildScorer>, ReadyInfo), LmError> {
+    // 檻の中は檻役と同じ関数で決める。外（開発の直の起動）は束の下の同じ名前
+    let dir = match &container {
+        Ok(Some(data)) => container::core_ai_dir(data, model, package),
+        _ => preset_dir(model, container)?.join(format!(
+            "{}{}",
+            container::CORE_AI_DIR_PREFIX,
+            package.arch
+        )),
+    };
+    if !dir.is_dir() {
+        return Err(LmError::Load("core ai package missing".to_owned()));
+    }
+    ikari_lm::reranker::load_core_ai_child(model, package, &dir, compute, later)
+}
+
+#[cfg(not(all(feature = "reranker", target_os = "macos")))]
+fn load_core_ai(
+    _model: &'static ModelSpec,
+    _package: &'static CoreAiPackage,
+    _compute: ComputeUnits,
+    _container: io::Result<Option<PathBuf>>,
+    _later: LaterLoad,
+) -> Result<(Box<dyn ChildScorer>, ReadyInfo), LmError> {
+    Err(LmError::Load(CORE_AI_NOT_BUILT.to_owned()))
+}
+
+#[cfg(all(feature = "reranker", target_os = "macos"))]
+fn device_arch() -> Result<String, LmError> {
+    ikari_lm::reranker::device_arch()
+}
+
+#[cfg(not(all(feature = "reranker", target_os = "macos")))]
+fn device_arch() -> Result<String, LmError> {
+    Err(LmError::Load(CORE_AI_NOT_BUILT.to_owned()))
 }

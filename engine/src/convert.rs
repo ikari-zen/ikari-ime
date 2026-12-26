@@ -114,6 +114,8 @@ pub(crate) fn build_lm_report(
         timeouts: trace.timeouts,
         late_hits: trace.late_hits,
         lm_state: lm_state as i32,
+        // 形は呼ぶ側が入れる
+        ..pb::LmReport::default()
     }
 }
 
@@ -491,15 +493,19 @@ impl Inner {
             LmDevice::Unknown => self.lm_device(),
             d => d,
         };
-        let lm_report = build_lm_report(
-            lm_verdict(lm_state, secure, outcome, lm_applied, lm_trace.calls),
-            &lm_trace,
-            lm_device,
-            self.lm_requested_compute(),
-            lm_state,
-            self.lm_budget.max,
-            self.convert_wait,
-        );
+        let lm_report = pb::LmReport {
+            lm_form: self.lm_form() as i32,
+            lm_form_fallback: self.lm_form_fallback() as i32,
+            ..build_lm_report(
+                lm_verdict(lm_state, secure, outcome, lm_applied, lm_trace.calls),
+                &lm_trace,
+                lm_device,
+                self.lm_requested_compute(),
+                lm_state,
+                self.lm_budget.max,
+                self.convert_wait,
+            )
+        };
         let lm_fields = if secure {
             None
         } else if matches!(outcome, CacheOutcome::Hit | CacheOutcome::WaitHit) {

@@ -33,6 +33,8 @@ const KIND_PANIC: &str = "panic";
 
 const KIND_LM_REJECT: &str = "lm_reject";
 const KIND_MODEL_IMPORT: &str = "model_import";
+/// 取得した Core AI の組の出し入れの結果（ADR 0091 §5.2。固定の語だけ）
+const KIND_CORE_AI: &str = "core_ai";
 
 /// `lm_load` の失敗の語
 pub(crate) const ERR_LM_LOAD_FAILED: &str = "lm_load_failed";
@@ -306,6 +308,22 @@ impl Inner {
             self.lm_state_name(),
             None,
             Some(&note),
+        );
+    }
+
+    /// `core_ai op=install|remove`。失敗なら `err` に理由の名前（`CORE_AI_FAILURE_*`）
+    pub(crate) fn record_core_ai(
+        &self,
+        op: &'static str,
+        failure: Option<pb::CoreAiFailure>,
+        elapsed: Duration,
+    ) {
+        self.log.record_note(
+            KIND_CORE_AI,
+            u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX),
+            self.lm_state_name(),
+            failure.map(|f| f.as_str_name()),
+            Some(&format!("op={op}")),
         );
     }
 

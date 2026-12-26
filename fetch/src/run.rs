@@ -80,6 +80,7 @@ fn run_parent(command: Command, out: &mut dyn Write) -> i32 {
                 dirs: &dirs,
                 fetcher: &ProductFetcher,
                 created,
+                models: ikari_resource::MODELS,
             };
             job::model_fetch(&source, &ctx, out)
         }

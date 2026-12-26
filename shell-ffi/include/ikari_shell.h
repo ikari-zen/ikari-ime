@@ -183,6 +183,12 @@ int32_t ikari_settings_fetch_start(int32_t kind,
     const uint8_t *sha256, size_t sha256_len, const uint8_t *name, size_t name_len,
     IkariSettingsFetch **out, IkariShellBuf *msg);
 
+// この機種の Core AI の組の取得（ikari-data model fetch --core-ai。ADR 0091 §5、§10.2）を始める。利用者がボタンを
+// 押したときだけ呼ぶ。id（表のモデルの ID）と arch（機種の語）は表と完全一致でなければ IKARI_SHELL_ERR_ARG（*out は書かない）。
+// オフライン版は IKARI_SHELL_ERR_FAILED と文。様子と文は poll、解放は free（取得と同じ）。
+int32_t ikari_settings_core_ai_fetch_start(const uint8_t *id, size_t id_len,
+    const uint8_t *arch, size_t arch_len, IkariSettingsFetch **out, IkariShellBuf *msg);
+
 // 版の確認（ikari-data version-check。ADR 0076 §6）を始める。様子と文は poll、解放は free（取得と同じ）。
 int32_t ikari_settings_version_check_start(IkariSettingsFetch **out, IkariShellBuf *msg);
 
@@ -213,6 +219,7 @@ typedef struct {
     int32_t edition;          // IkariEdition
     uint8_t version_check;    // 「新しい版を確認」
     uint8_t file_import;      // 「ファイルから取り込む」（両方の版で 1）
+    uint8_t core_ai_fetch;    // 「Core AI を取得」（ADR 0091 §5.1。オフライン版と、表に組が無いときは 0）
 } IkariEditionCapabilities;
 
 // *out に書く。out が NULL なら IKARI_SHELL_ERR_NULL。どのスレッドからでも呼べる。

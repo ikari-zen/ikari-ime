@@ -11,7 +11,7 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use ikari_resource::ModelSpec;
+use ikari_resource::{CoreAiPackage, ModelSpec};
 
 /// `Data` の下の、写しの置き場の親（`Library/Caches` に置く理由は ADR 0089 §7.2）
 pub const PRESET_COPY_PARENT: [&str; 3] = ["Library", "Caches", "ikari-models"];
@@ -133,6 +133,15 @@ pub fn preset_copy_dir(data: &Path, spec: &ModelSpec) -> PathBuf {
     dir
 }
 
+/// 取得した Core AI の組の置き場のディレクトリの名前の前置き（後ろに機種の語が付く。ADR 0091 §5）
+pub const CORE_AI_DIR_PREFIX: &str = "core-ai-";
+
+/// 取得した Core AI の組の置き場（`<data>/Library/Caches/ikari-models/<ID>/core-ai-<機種>/`。ADR 0091 §5、§10.2）。
+/// 檻役（置く・照らす）と子（読む）が同じ関数で決める。`data` は [`container_data_dir`] の `Ok(Some(_))` の値
+pub fn core_ai_dir(data: &Path, spec: &ModelSpec, package: &CoreAiPackage) -> PathBuf {
+    preset_copy_dir(data, spec).join(format!("{CORE_AI_DIR_PREFIX}{}", package.arch))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +175,29 @@ mod tests {
         assert_eq!(
             dir,
             Path::new("/c/Data/Library/Caches/ikari-models").join(spec.id)
+        );
+    }
+
+    #[test]
+    fn the_core_ai_dir_is_named_by_the_arch_under_the_model() {
+        let spec = &ikari_resource::MODELS[0];
+        let package = CoreAiPackage {
+            arch: "h16g",
+            source: ikari_resource::ModelSource::File { url: "", host: "" },
+            manifest: ikari_resource::ManifestPin {
+                sha256: "",
+                size: 0,
+            },
+            table: ikari_resource::EmbeddingTable {
+                path: "",
+                rows: 0,
+                dim: 0,
+            },
+        };
+        let data = Path::new("/c/Data");
+        assert_eq!(
+            core_ai_dir(data, spec, &package),
+            preset_copy_dir(data, spec).join("core-ai-h16g")
         );
     }
 }

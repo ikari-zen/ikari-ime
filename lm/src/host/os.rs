@@ -257,7 +257,7 @@ pub(super) fn spawn_via_cage(
     }
 }
 
-/// 檻役に頼む子のモデル（gguf は照合したハンドル、表のモデルは ID と装置。ADR 0089 §8.1）
+/// 檻役に頼む子のモデル（gguf は照合したハンドル、表のモデルは ID と装置と形。ADR 0089 §8.1、ADR 0091 §10.2）
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CageTarget<'a> {
     Gguf(&'a crate::host::ModelHandle),
@@ -266,7 +266,10 @@ pub(super) enum CageTarget<'a> {
     Preset(
         &'static ikari_resource::ModelSpec,
         crate::host::cage::ComputeUnits,
+        crate::host::cage::ModelForm,
     ),
+    /// 機種の語を返すだけの子（ADR 0091 §3。モデルを読まない）
+    ArchProbe,
 }
 
 /// 檻役に頼む起動（macOS）
@@ -304,8 +307,13 @@ mod apple_cage {
                 file: model.for_child()?,
                 gpu: gpu_of(args)?,
             },
-            // 引数は檻役が表の ID と装置の語から組む（ここで組んだ `args` は送らない）
-            CageTarget::Preset(model, compute) => CageModel::Preset { model, compute },
+            // 引数は檻役が表の ID と装置と形の語から組む（ここで組んだ `args` は送らない）
+            CageTarget::Preset(model, compute, form) => CageModel::Preset {
+                model,
+                compute,
+                form,
+            },
+            CageTarget::ArchProbe => CageModel::ArchProbe,
         };
         // 子が読む側（標準入力）と、子が書く側（標準出力）
         let (child_in, parent_in) = io::pipe()?;
@@ -314,6 +322,7 @@ mod apple_cage {
             stdin: child_in,
             stdout: child_out,
             model,
+            notes: std::sync::Arc::clone(slot.notes()),
         };
         // 子の側の端は `launch` の中で閉じる
         let child = cage.launch(launch)?;

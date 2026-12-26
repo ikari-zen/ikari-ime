@@ -3,6 +3,7 @@
 //! ```text
 //! ikari-data model fetch --preset <id>
 //! ikari-data model fetch --url <https の URL> --format <形式> [--sha256 <64 桁の 16 進>] [--name <表示名>]
+//! ikari-data model fetch --core-ai <id> --arch <機種の語>                    （URL は表から引く。ADR 0091 §10.2）
 //! ikari-data version-check
 //! ikari-data cleanup
 //! ikari-data transfer --url <URL> --max-size <バイト> [--expect-size <バイト>] [--box appcontainer|low] --out-handle <十進>
@@ -45,6 +46,11 @@ pub enum ModelSource {
         /// 小文字の 16 進 64 文字
         sha256: Option<String>,
         name: Option<String>,
+    },
+    /// 機種ごとの Core AI の組（ADR 0091 §10.2）。取得元は表の `CoreAiPackage::source` だけ
+    CoreAi {
+        id: String,
+        arch: String,
     },
 }
 
@@ -110,7 +116,25 @@ fn get<'a>(pairs: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
 }
 
 fn parse_model_fetch(args: &[String]) -> Result<Command, Usage> {
-    let p = pairs(args, &["preset", "url", "format", "sha256", "name"])?;
+    let p = pairs(
+        args,
+        &[
+            "preset", "url", "format", "sha256", "name", "core-ai", "arch",
+        ],
+    )?;
+    if let Some(id) = get(&p, "core-ai") {
+        // 機種の語のほかは付けない（表が決める）
+        return match (get(&p, "arch"), p.len()) {
+            (Some(arch), 2) => Ok(Command::ModelFetch(ModelSource::CoreAi {
+                id: id.to_owned(),
+                arch: arch.to_owned(),
+            })),
+            _ => Err(Usage),
+        };
+    }
+    if get(&p, "arch").is_some() {
+        return Err(Usage);
+    }
     let preset = get(&p, "preset");
     let url = get(&p, "url");
     match (preset, url) {
@@ -219,6 +243,13 @@ mod tests {
                 id: "zenz-small".into()
             }))
         );
+        assert_eq!(
+            parse_str("model fetch --core-ai m --arch h16g"),
+            Ok(Command::ModelFetch(ModelSource::CoreAi {
+                id: "m".into(),
+                arch: "h16g".into(),
+            }))
+        );
         assert_eq!(parse_str("version-check"), Ok(Command::VersionCheck));
         assert_eq!(
             parse_str("version-probe"),
@@ -292,6 +323,12 @@ mod tests {
             "model fetch --url https://e.com/ --format zenz --sha256 abc",
             "model fetch --url https://e.com/ --format zenz --url https://e.com/b",
             "model fetch preset zenz-small",
+            "model fetch --core-ai m",
+            "model fetch --arch h16g",
+            "model fetch --core-ai m --arch h16g --url https://e.com/",
+            "model fetch --core-ai m --preset a",
+            "model fetch --preset a --arch h16g",
+            "model fetch --url https://e.com/ --format zenz --arch h16g",
             "version-check --now",
             "cleanup extra",
             "transfer --url https://e.com/ --out-handle 4",

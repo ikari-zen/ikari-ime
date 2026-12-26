@@ -6,17 +6,22 @@
 //! （`stage_model_bundle`）→ rename → 作業の場所を消す → `done`。どの失敗でも、作業の場所と `.partial` を消し、
 //! 理由の語を 1 つ出して終わる（自動では取り直さない）。
 //!
+//! 機種ごとの Core AI の組（ADR 0091 §5.2）は、表の URL・大きさ・sha256 の tar を、展開せずに inbox のファイル 1 つとして
+//! 置く（[`stage_core_ai`]）。照らし直して展開するのは檻役。
+//!
 //! 取り込みの判断（束の検証、試しの採点、入れ替え）はエンジン。ここは束を inbox に置くまで。
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
+use ikari_resource::core_ai::{inbox_file_name, is_arch_word, is_inbox_file_name};
 use ikari_resource::fetch_report::{ChildBox, EXIT_ERROR, EXIT_OK, FetchErrorCode, Report};
 use ikari_resource::sha256::sha256_reader;
 use ikari_resource::{
-    ComponentKind, Created, Expected, ModelPreset, Origin, Source, StagePlan, preset_by_id,
-    stage_model_bundle,
+    ComponentKind, CoreAiPackage, Created, Expected, ModelPreset, ModelSpec, Origin,
+    PARTIAL_SUFFIX, Source, StagePlan, core_ai_package, preset_by_id, stage_model_bundle,
 };
 
 use crate::args::ModelSource;
@@ -65,6 +70,8 @@ pub struct Context<'a> {
     pub fetcher: &'a dyn Fetcher,
     /// 作る束の manifest の日時
     pub created: Created,
+    /// Core AI の組を引く表（製品は `MODELS`。試験は組のある行）
+    pub models: &'static [ModelSpec],
 }
 
 /// モデルの取得。行を `out` に出し、終了コードを返す（0 または 1）
@@ -138,9 +145,13 @@ struct Resolved<'a> {
     max_size: u64,
     expect_size: Option<u64>,
     preset: Option<&'a ModelPreset>,
+    core_ai: Option<(&'static ModelSpec, &'static CoreAiPackage)>,
 }
 
-fn resolve(source: &ModelSource) -> Result<Resolved<'static>, FetchError> {
+fn resolve(
+    source: &ModelSource,
+    models: &'static [ModelSpec],
+) -> Result<Resolved<'static>, FetchError> {
     match source {
         ModelSource::Preset { id } => {
             let preset = preset_by_id(id).ok_or(FetchErrorCode::BadUrl)?;
@@ -154,6 +165,7 @@ fn resolve(source: &ModelSource) -> Result<Resolved<'static>, FetchError> {
                 max_size: preset.size,
                 expect_size: Some(preset.size),
                 preset: Some(preset),
+                core_ai: None,
             })
         }
         ModelSource::Url { url, .. } => Ok(Resolved {
@@ -161,7 +173,31 @@ fn resolve(source: &ModelSource) -> Result<Resolved<'static>, FetchError> {
             max_size: MODEL_MAX_SIZE,
             expect_size: None,
             preset: None,
+            core_ai: None,
         }),
+        ModelSource::CoreAi { id, arch } => {
+            // 表に無い ID・機種は、知らないプリセットと同じに断る。URL は表の行からだけ取る
+            let found = models
+                .iter()
+                .find(|m| m.id == id)
+                .filter(|_| is_arch_word(arch))
+                .and_then(|spec| Some((spec, core_ai_package(spec, arch)?)));
+            let (spec, package) = found.ok_or(FetchErrorCode::BadUrl)?;
+            let ikari_resource::ModelSource::Tar { size, .. } = package.source else {
+                return Err(FetchErrorCode::BadUrl.into());
+            };
+            let url = HttpsUrl::parse(package.source.url())?;
+            if url.host() != package.source.host() {
+                return Err(FetchErrorCode::BadUrl.into());
+            }
+            Ok(Resolved {
+                url,
+                max_size: size,
+                expect_size: Some(size),
+                preset: None,
+                core_ai: Some((spec, package)),
+            })
+        }
     }
 }
 
@@ -170,12 +206,15 @@ fn try_model_fetch(
     ctx: &Context<'_>,
     out: &mut dyn Write,
 ) -> Result<Report, FetchError> {
-    let resolved = resolve(source)?;
+    let resolved = resolve(source, ctx.models)?;
     let dirs = ctx.dirs;
     let lock = dirs.lock()?;
     let result = (|| {
         dirs.cleanup(&lock)
             .map_err(|_| FetchError(FetchErrorCode::Internal))?;
+        if resolved.core_ai.is_some() {
+            remove_core_ai_tars(&dirs.inbox).map_err(|_| FetchError(FetchErrorCode::Internal))?;
+        }
         dirs.check_space(required_space(resolved.expect_size, resolved.max_size))?;
 
         let job = DownloadJob {
@@ -221,6 +260,9 @@ fn stage_downloaded(
         return Err(FetchErrorCode::TooLarge.into());
     }
     dirs.check_space(required_space_to_copy(received))?;
+    if let Some((spec, package)) = resolved.core_ai {
+        return stage_core_ai(spec, package, &dirs.inbox, download);
+    }
 
     // 名前（`user-<sha256 の先頭 12 桁>`）のために、落としたファイルの sha256 を先に数える。
     // 写すときに数え直し、食い違えば（途中で書き換えられた）捨てる
@@ -240,7 +282,9 @@ fn stage_downloaded(
             let plan = user_plan(&hash, url, format, sha256.as_deref(), name.as_deref(), ctx);
             (plan, Some(hash))
         }
-        (None, ModelSource::Preset { .. }) => return Err(FetchErrorCode::Internal.into()),
+        (None, ModelSource::Preset { .. } | ModelSource::CoreAi { .. }) => {
+            return Err(FetchErrorCode::Internal.into());
+        }
     };
 
     let staged = stage_model_bundle(&mut ReadFromStart::new(download), &dirs.inbox, &plan)?;
@@ -252,6 +296,75 @@ fn stage_downloaded(
         name: staged.name,
         sha256: staged.sha256,
     })
+}
+
+/// 前の取得の残りの Core AI の tar を消す（エンジンは、受け取るとすぐに消す）。リンクはリンクだけを消す
+fn remove_core_ai_tars(inbox: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(inbox) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let is_tar = entry.file_name().to_str().is_some_and(is_inbox_file_name);
+        if is_tar && !entry.file_type()?.is_dir() {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// 落としたファイルを、信じずに `inbox/<名前>.partial` へ写しながら表の大きさと sha256 に照らし、合えば名前を付ける。
+/// 展開しない。失敗したときの `.partial` は、呼び出し側の片づけ（`Dirs::cleanup`）が消す
+fn stage_core_ai(
+    spec: &ModelSpec,
+    package: &CoreAiPackage,
+    inbox: &Path,
+    download: &File,
+) -> Result<Report, FetchError> {
+    let internal = |_| FetchError(FetchErrorCode::Internal);
+    let ikari_resource::ModelSource::Tar { sha256, size, .. } = package.source else {
+        return Err(FetchErrorCode::Internal.into());
+    };
+    let name = inbox_file_name(spec, package);
+    let partial = inbox.join(format!("{name}{PARTIAL_SUFFIX}"));
+    fs::create_dir_all(inbox).map_err(internal)?;
+    let mut out = File::options()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .map_err(internal)?;
+    let mut copy = CopyWhileReading {
+        // 大きさを 1 バイトでも超えたら、合わないと分かる
+        input: ReadFromStart::new(download).take(size.saturating_add(1)),
+        out: &mut out,
+        copied: 0,
+    };
+    let hash = sha256_reader(&mut copy).map_err(internal)?;
+    if copy.copied != size || hash != sha256 {
+        return Err(FetchErrorCode::Checksum.into());
+    }
+    out.sync_all().map_err(internal)?;
+    drop(out);
+    fs::rename(&partial, inbox.join(&name)).map_err(internal)?;
+    Ok(Report::Done { name, sha256: hash })
+}
+
+/// 読んだ分を、そのまま書き写す
+struct CopyWhileReading<R, W> {
+    input: R,
+    out: W,
+    copied: u64,
+}
+
+impl<R: Read, W: Write> Read for CopyWhileReading<R, W> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.input.read(buf)?;
+        self.out.write_all(&buf[..n])?;
+        self.copied = self.copied.saturating_add(n as u64);
+        Ok(n)
+    }
 }
 
 /// ファイルを先頭から読む。ファイルの位置は使わない（読む場所を自分で数え、その場所を指定して読む）。
@@ -405,6 +518,7 @@ mod tests {
             dirs,
             fetcher,
             created: Created::parse("2026-11-17T00:00:00Z").unwrap(),
+            models: ikari_resource::MODELS,
         }
     }
 
@@ -565,6 +679,144 @@ mod tests {
         assert_eq!(fake.calls.get(), 0);
     }
 
+    /// 今の表には Core AI の組が無いので、どの ID・機種でも通信せずに断る（ADR 0091 §10.2）
+    #[test]
+    fn core_ai_fetch_is_refused_without_a_package_in_the_table() {
+        let (_tmp, dirs) = setup();
+        let fake = Fake::serving(b"abc");
+        for id in [
+            "nope",
+            ikari_resource::ZENZ_SMALL_ID,
+            ikari_resource::models::RERANKER_130M_R1_ID,
+        ] {
+            let mut out = Vec::new();
+            let source = ModelSource::CoreAi {
+                id: id.into(),
+                arch: "h16g".into(),
+            };
+            assert_eq!(
+                model_fetch(&source, &ctx(&dirs, &fake), &mut out),
+                EXIT_ERROR
+            );
+            assert_eq!(reports(&out), [Report::Error(FetchErrorCode::BadUrl)]);
+        }
+        assert_eq!(fake.calls.get(), 0);
+    }
+
+    const CORE_AI_NAME: &str = "core-ai.ikari-reranker-130m-r1.h16g.tar";
+
+    /// 中身が `abc`（3 バイト）の tar を持つ、試験の中だけの表
+    fn core_ai_models() -> &'static [ModelSpec] {
+        use ikari_resource::models::{EmbeddingTable, ManifestPin, RERANKER_130M_R1_ID};
+        let base = ikari_resource::model_by_id(RERANKER_130M_R1_ID).unwrap();
+        let package = CoreAiPackage {
+            arch: "h16g",
+            source: ikari_resource::ModelSource::Tar {
+                url: "https://example.com/h16g.tar",
+                host: "example.com",
+                sha256: ABC_SHA,
+                size: 3,
+            },
+            manifest: ManifestPin {
+                sha256: ABC_SHA,
+                size: 1,
+            },
+            table: EmbeddingTable {
+                path: ikari_resource::core_ai::TABLE_FILE,
+                rows: 1,
+                dim: 1,
+            },
+        };
+        vec![ModelSpec {
+            core_ai: vec![package].leak(),
+            ..*base
+        }]
+        .leak()
+    }
+
+    fn fetch_core_ai(dirs: &Dirs, fake: &Fake, arch: &str) -> (i32, Report) {
+        let source = ModelSource::CoreAi {
+            id: ikari_resource::models::RERANKER_130M_R1_ID.into(),
+            arch: arch.into(),
+        };
+        let context = Context {
+            models: core_ai_models(),
+            ..ctx(dirs, fake)
+        };
+        let mut out = Vec::new();
+        let code = model_fetch(&source, &context, &mut out);
+        (code, reports(&out).pop().unwrap())
+    }
+
+    /// 表の URL から取り、展開せずに inbox のファイル 1 つにする。前の残りは消す
+    #[test]
+    fn core_ai_tar_is_staged_as_one_file_without_unpacking() {
+        let (_tmp, dirs) = setup();
+        fs::create_dir_all(&dirs.inbox).unwrap();
+        fs::write(dirs.inbox.join("core-ai.old.h15g.tar"), "old").unwrap();
+        fs::write(dirs.inbox.join("other.tar"), "keep").unwrap();
+        let fake = Fake::serving(b"abc");
+        let (code, last) = fetch_core_ai(&dirs, &fake, "h16g");
+        assert_eq!(code, EXIT_OK);
+        assert_eq!(
+            last,
+            Report::Done {
+                name: CORE_AI_NAME.into(),
+                sha256: ABC_SHA.into()
+            }
+        );
+        assert_eq!(*fake.seen_url.borrow(), "https://example.com/h16g.tar");
+        assert_eq!(fs::read(dirs.inbox.join(CORE_AI_NAME)).unwrap(), b"abc");
+        assert!(!dirs.inbox.join("core-ai.old.h15g.tar").exists());
+        assert!(dirs.inbox.join("other.tar").exists());
+        assert!(leftovers(&dirs).is_empty());
+    }
+
+    #[test]
+    fn core_ai_tar_that_differs_from_the_table_is_discarded() {
+        for body in [&b"abd"[..], b"ab", b""] {
+            let (_tmp, dirs) = setup();
+            let (code, last) = fetch_core_ai(&dirs, &Fake::serving(body), "h16g");
+            assert_eq!(code, EXIT_ERROR);
+            assert_eq!(last, Report::Error(FetchErrorCode::Checksum));
+            assert!(!dirs.inbox.join(CORE_AI_NAME).exists());
+            assert!(leftovers(&dirs).is_empty());
+        }
+        let (_tmp, dirs) = setup();
+        let (_, last) = fetch_core_ai(&dirs, &Fake::serving(b"abcd"), "h16g");
+        assert_eq!(last, Report::Error(FetchErrorCode::TooLarge));
+        assert!(!dirs.inbox.join(CORE_AI_NAME).exists());
+    }
+
+    /// 機種の語は完全一致だけ。合わなければ通信しない
+    #[test]
+    fn core_ai_arch_must_match_the_table_exactly() {
+        let (_tmp, dirs) = setup();
+        let fake = Fake::serving(b"abc");
+        for arch in ["h16", "H16G", "h16g ", "../h16g", "", "h17g"] {
+            let (code, last) = fetch_core_ai(&dirs, &fake, arch);
+            assert_eq!(code, EXIT_ERROR, "{arch}");
+            assert_eq!(last, Report::Error(FetchErrorCode::BadUrl), "{arch}");
+        }
+        assert_eq!(fake.calls.get(), 0);
+    }
+
+    /// 前の tar の名前がリンクなら、リンクだけを消し、先には触らない
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_inbox_is_not_followed() {
+        let (tmp, dirs) = setup();
+        fs::create_dir_all(&dirs.inbox).unwrap();
+        let victim = tmp.path().join("victim");
+        fs::write(&victim, "victim").unwrap();
+        std::os::unix::fs::symlink(&victim, dirs.inbox.join(CORE_AI_NAME)).unwrap();
+        let (code, _) = fetch_core_ai(&dirs, &Fake::serving(b"abc"), "h16g");
+        assert_eq!(code, EXIT_OK);
+        assert_eq!(fs::read(&victim).unwrap(), b"victim");
+        let staged = fs::symlink_metadata(dirs.inbox.join(CORE_AI_NAME)).unwrap();
+        assert!(staged.is_file());
+    }
+
     #[test]
     fn preset_fetch_uses_the_table_url_and_rejects_wrong_content() {
         let (_tmp, dirs) = setup();
@@ -693,6 +945,7 @@ mod tests {
             url: HttpsUrl::parse("https://example.com/x").unwrap(),
             max_size: 4,
             expect_size: None,
+            core_ai: None,
             preset: None,
         };
         let lock = dirs.lock().unwrap();
@@ -731,7 +984,7 @@ mod tests {
         let fake = Fake::serving(b"");
         let ctx = ctx(&dirs, &fake);
         let source = url_source(Some(ABC_SHA));
-        let resolved = resolve(&source).unwrap();
+        let resolved = resolve(&source, ikari_resource::MODELS).unwrap();
         let done = stage_downloaded(&source, &resolved, &ctx, &download).unwrap();
         download.write_all(b"more").unwrap();
         assert_eq!(
