@@ -488,10 +488,6 @@ impl Shell {
         if matches!(input.key, KeyKind::Eisu | KeyKind::Kana) {
             return self.absorb_mode_key_now();
         }
-        // 半角/全角キーの押しっぱなしで、日本語と英語を行き来し続けない（#371）
-        if input.key == KeyKind::HankakuZenkaku && input.is_repeat {
-            return consumed(Vec::new());
-        }
         let Some(client) = &mut self.client else {
             return vec![ShellAction::PassThrough];
         };

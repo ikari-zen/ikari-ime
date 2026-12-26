@@ -738,21 +738,6 @@ mod lane_e {
     }
 
     #[test]
-    fn holding_hankaku_zenkaku_toggles_only_once() {
-        let mut shell = shell(SettingsSource::Inline(String::new()), resources());
-        activate(&mut shell);
-        shell.dispatch(key(KeyKind::HankakuZenkaku), &mut NoText);
-        assert_eq!(shell.take_mode_request(), Some(InputMode::English));
-        let repeat = ShellEvent::Key(KeyInput {
-            is_repeat: true,
-            ..KeyInput::new(KeyKind::HankakuZenkaku)
-        });
-        let actions = shell.dispatch(repeat, &mut NoText);
-        assert_eq!(actions, vec![ShellAction::Consume]);
-        assert_eq!(shell.take_mode_request(), None);
-    }
-
-    #[test]
     fn jis_keys_with_layout_text_are_read_as_characters_unless_kana_input() {
         let jis = |text: &str, command: bool| KeyInput {
             modifiers: Modifiers {
