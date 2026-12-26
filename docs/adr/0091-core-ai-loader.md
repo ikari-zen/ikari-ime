@@ -56,7 +56,7 @@ Neural Engine が冷えた最初の読み込みは、Core ML で M 約 12 秒、
 - **鍵はハッシュで、パスと inode ではない。** 別のパスへ写しても、束を作り直しても、束を動かしても当たった。Core ML（パスと inode）と逆。
 - **そのハッシュは変換元のもので、コンパイル後の中身のものではない**（#536）。キャッシュのディレクトリの名前は `main.hash` と同じで、`.aimodelc` の中の機械語を変えても変わらない。このため、**壊した `.aimodelc` でも、キャッシュが温かいと golden が壊す前と同じ結果で通った**。子の署名の識別子を変えてキャッシュを外すと、壊した M は読めずに落ちた。
 - 子の署名の識別子を替えると、(a) は当たるのに (b) が無く、`nilError` で読めない。`AIModelCache.deleteEntries` で直る。
-- `deleteEntries` だけでは (b) が残ることがある。
+- `deleteEntries` だけでは (b) が残ることがある。公開の口は `AIModelCache` の削除だけで、`/Library/Caches/com.apple.aned` は手元のシェルから一覧も拒まれた。**(b) は、消せると保証できない**（L1 の [#830](https://github.com/ikari-zen/ikari-ime/pull/830)）。
 
 ### 2.3 コードと道具を読んで確かめたこと（2026-12-26）
 
@@ -124,7 +124,7 @@ M と L は別の束で、重みを共有しない。全部を束に入れる案
 - 置き場は `ikari-reranker` の中。feature は `coreml` と別の `coreai`。
 - 口は 4 つほど: 読む（パス、関数名）、採点する（入力の配列、出力の配列）、キャッシュの項目を消す、捨てる。
 - **Swift を足す理由**: Core AI の公開の口が Swift にしか無い（§2.3）。Swift に置くのは、非同期の呼び出しを待つこと、`NDArray` への写し、誤りの固定の番号への変換だけ。入力の組み立て、表引き、ID の検査、どの形を読むか、失敗のあとどうするかは Rust。
-- macOS 26 でも同じ実行ファイルが起動するよう、macOS 26.0 向けに作り、`#available` で囲む。CI で `minos` が 26.0、Core AI が弱リンクで、**ほかの `LC_LOAD_DYLIB` も全部 macOS 26 にある**ことを見る。
+- macOS 26 でも同じ実行ファイルが起動するよう、macOS 26.0 向けに作り、`#available` で囲む。**feature `coreai` のビルドには `MACOSX_DEPLOYMENT_TARGET=26.0` が必須**（無いと 11.0 向けにリンクされ、`libswift_Concurrency` が見つからず起動で落ちた。#830）。CI で `minos` が 26.0、Core AI が弱リンクで、**ほかの `LC_LOAD_DYLIB` も全部 macOS 26 にある**ことを見る。
 - 呼び出しは同期で、呼んだスレッドで完了を待つ。採点が途中で止まらない点は Core ML と同じ（ADR 0089 §8.3）。
 
 | 案 | 採らない理由 |
@@ -196,9 +196,10 @@ M と L は別の束で、重みを共有しない。全部を束に入れる案
   - `golden.json` は susanoo が書き出し、tar に入る。5 件（M 3 件、L 2 件）で、文、候補、トークンの ID、PyTorch FP32 の点を持つ。
   - 合格（暫定。susanoo の案）: 全部の点が有限、1 位が一致、FP32 との差の最大が 0.5 以下（M4 の実測の最大は 0.102）。時間の上限は未定で、定常の速さを測ってから決める。
   - 時間は、定常の採点の値から 5 件で 0.2 秒弱と推測する。L の分は L を読むときに流す。
-- **キャッシュが温かいと、golden は壊れた物を見つけられない**（§2.2）。ファイルが壊れていないことは sha256 で見て、golden は「その機種で動くか」を見る。取得のあとの golden と、「壊して Core ML に落ちるか」の試験は、**キャッシュを消してから**行う。
-  - 製品では、置いたときに `coreai-cache` を消すので、次の読み込みが取得のあとの golden になる。aned 側（§2.2 の (b)）は檻役から消せない。`coreai-cache` だけを消せば足りるかは未確認。
-  - 試験では、`coreai-cache` を消し、子の署名の識別子も変えて、aned 側も外す。
+- **守りの順**: 第一は、檻役のファイルごとの sha256 の照合（§6.1）。壊れた物や違う物はここで止める。第二は、読み込みのときの golden で、「その機種で動き、点が合うか」を見る。**キャッシュの削除は補助**で、守りの数に入れない。
+  - キャッシュが温かいと、壊れた物でも golden が通る（§2.2）。aned 側は消せると保証できないので、`coreai-cache` を消してから golden を流しても、壊れた物を必ず見つけられるとは言えない。
+  - 削除で壊れた物をどこまで見つけられるかは、実機の手順（L1 の `reranker/coreai/README.md` の手順 3・4）で確かめる。確かめるまでは頼らない。
+  - 「壊して Core ML に落ちるか」の試験は 2 つに分ける。照合で止まることは、キャッシュに関係なく見る。読み込みの失敗から落ちることは、同じ README の手順 1 のとおり、新しい署名の識別子と新しいホームでキャッシュを外して見る。
 - 誤りで返る・落ちる・遅い・点が違う、のどれもここで止まる。使い続けるうちに起きる不具合は止められない。XL のような Neural Engine 全体の停止がほかの機種で起きるなら、**golden を流すこと自体が引き金になりうる**（#536）。
 - `.aimodelc` は `--min-deployment-version 27.0` で作ってもらう。それでも 27.0〜27.2 は、確かめるまで使わない（§3）。
 
@@ -324,7 +325,7 @@ M と L は別の束で、重みを共有しない。全部を束に入れる案
 **12-29 の昼に見る条件**
 
 1. 檻の中で M と L の golden が通る。
-2. わざと読めなくしたとき（壊した物、違う機種の語。**キャッシュを消してから**。§5.3）に `core-ml` に落ちて採点できる。
+2. わざと読めなくしたとき（壊した物、違う機種の語。照合と読み込みの失敗の両方。やり方は §5.3）に `core-ml` に落ちて採点できる。
 3. 試しの tar で、ボタンから取得、照合、配置、採点までが実機で一度通る（公開の Release が無い間は、手元の試しの取得元で見る）。
 4. `xcode-27` のランナーで配布物を作れる。
 5. macOS 26 のランナーで子が起動し、`core-ml` で採点できる。
@@ -400,7 +401,7 @@ wire: KEY_FORM, KEY_ARCH, KEY_TAR, OP_INSTALL
 | **L2** 読み手と切り替え | ids → emb の表引き、ID の検査、Core AI の記述の検査、読み込みのたびの golden と時間の確認、子の側の `deleteEntries` と読み直し、形の選び方、`core-ml` に落とす規則、ログ | `reranker/src/`（`coreai.rs` を除く）、`lm/src/reranker.rs`、`lm/src/bin/ikari-lm-host.rs`、`lm/src/host/scorer.rs`・`serve.rs`、`engine/src/lm.rs`・`model_select.rs` | Opus | golden が両方の形で通る。§3 の表と規則の全部の行に、偽の子での試験がある |
 | **L3** 取得と置き場 | ustar の読み手の移動、manifest の解釈と検査、檻役の受け取り・展開・照合・配置・削除、`prepare` の並びの改め、`coreai-cache` の片づけ（檻役の側）、機種の語の子の起動、`ikari-data` の Core AI の取得、エンジンから檻役への受け渡しと inbox の後始末 | `lm/src/host/preset_copy.rs`・`container.rs`、`lm/src/host/cage/`、`lm/src/bin/ikari-lm-cage.rs`、`fetch/`、`engine/src/lm_cage.rs`、受け渡しの新しいファイル、`resource/src/` の ustar と manifest（新規）、`xtask/src/model/ustar.rs`、`fuzz/` | Opus | 壊れた tar、表と違う manifest、manifest の悪いパス、余分なファイル、リンク、`..`、重複、prefix、終わりの印のあとの中身、大きさ違い、途中で落ちたとき、ディスク不足、子がいるときの `Busy` の試験と fuzz が通る。§5.2 の「やってはいけないこと」に当たる道が無い。取得した物が、起動のたびに消えない |
 | **L4** 画面と文書 | 取得・取り消し・削除のボタン、進み具合、取り直しが要る表示、大きさ、送り先と相手に分かること（§5.2 の 3）の表示。オフライン版では出さない。プライバシーの説明、アンインストール、待ちの案内の文 | `shell-core/src/settings/`・`edition.rs`、`shell-ffi/src/settings_fetch/`、`macos/Sources/IkariSettings/`、README、`SECURITY.md` | Sonnet | 偽のエンジンで全部の状態が出る。並びが空なら何も出ない。文はユーザーに確かめる |
-| **L5** CI とリリース | `xcode-27` の job、CMake の回避、`build.sh` の `coreai`、`scan-product`、Core AI の tar の `model pack`（平らな名前と manifest）、macOS 26 での起動とリンクの検査、**並びが空の構成を常に通す job** | `.github/workflows/`（L0 の (a) のあと）、`macos/scripts/`、`xtask/`（L0 の (b) のあと。`ustar.rs` は L3 のあと） | Sonnet、workflow はリード | 2 つの構成（Core AI あり、並びが空で `coreai` なし）が毎回通る。macOS 26 のランナーで子が起動する |
+| **L5** CI とリリース | `xcode-27` の job、CMake の回避、`build.sh` の `coreai`、`scan-product`、Core AI の tar の `model pack`（平らな名前と manifest）、**feature `coreai` を付けるビルドの全部（`macos/scripts/build.sh` の、`--stage-models` と同じ呼び出しの中、`release.yml`、CI）に `MACOSX_DEPLOYMENT_TARGET=26.0` を設定する**、macOS 26 での起動、弱リンクの検査（`reranker/coreai/check-link.sh`（L1 が作る）と `cargo xtask scan-links`（L5 が作る）の 2 つ）、**並びが空の構成を常に通す job** | `.github/workflows/`（L0 の (a) のあと）、`macos/scripts/`、`xtask/`（L0 の (b) のあと。`ustar.rs` は L3 のあと） | Sonnet、workflow はリード | 2 つの構成（Core AI あり、並びが空で `coreai` なし）が毎回通る。macOS 26 のランナーで子が起動する。弱リンクの検査が 2 つとも通る |
 | **L6** 実機の確認 | M4 で、取得から採点まで。壊した物、モデルの差し替えのあとの点（§7）、OS の再起動、ad-hoc と team の入れ替え、M・L を続けて使ったときに止まらないか。起動ごとの照合、golden、`coreai-cache` を消したときの読み込みの時間。macOS 26 の実機か、それに代わる手段 | 手順書（`docs/`）だけ | リードと Sonnet。smoke はユーザーの了解のあと | §10.1 の条件の表が埋まる |
 
 L2 と L3 の境: キャッシュの片づけは、檻役が消す側（L3）と、子が `deleteEntries` を呼ぶ側（L2）に分ける。同じファイルを触らないため。
@@ -449,7 +450,7 @@ L0(a) release.yml ─→ L5 ──────────┘
 | 確かめること | 決まること | 担当 |
 | --- | --- | --- |
 | 起動ごとの照合の時間（約 276 MB）と、golden の時間 | §6.1・§5.3 の待ち | L6 |
-| `coreai-cache` を消したあとの読み込みの時間と、それだけで golden が壊れた物を見つけられるか | §13 の A、§5.3 | L6 |
+| `coreai-cache` を消したあとの読み込みの時間と、消したあとの golden が壊れた物を見つけられるか（`reranker/coreai/README.md` の手順 3・4） | §13 の A、§5.3 | L6 |
 | OS の更新のあとも `.aimodelc` を読めるか | §9、配り直しの要否 | L6、susanoo |
 | 公開した Release に、あとから機種の tar を足せるか | §6.3 | リード |
 | `.aimodelc` の再配布の条件 | 配れるか | リード |
@@ -477,5 +478,5 @@ L0(a) release.yml ─→ L5 ──────────┘
 
 聞くこと（未回答）:
 
-- **A. `coreai-cache` を、子を起こすたびに消すか。** 消すと、子が書き換えた物が次の子に渡らず、読み込みのたびの golden も効きやすくなる。代わりに、起こすたびに冷えた読み込み（約 1〜2 秒の見込み）になる。推奨: **L6 で測ってから。安ければ消す。** 消さないなら `SECURITY.md` の限界に書く。
+- **A. `coreai-cache` を、子を起こすたびに消すか。** 消すと、子が書き換えた物が次の子に渡らない（aned 側は消せると保証できないので、補助の守り）。代わりに、起こすたびに冷えた読み込み（約 1〜2 秒の見込み）になる。推奨: **L6 で測ってから。安ければ消す。** 消さないなら `SECURITY.md` の限界に書く。
 - **B. Core AI の取得だけ、転送先の配信ホストを、手で保つ許可の一覧に縛るか。** 推奨: **0.1.0 では縛らない**（今の `ikari-data` のまま。https だけ、転送は 5 回まで）。縛る利点は、IP アドレスと機種が想定外のホストに出ないこと。中身は sha256 で守られるので、利点は小さい。GitHub が配信ホストを変えると取得できなくなる害がある。
