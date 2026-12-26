@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use ikari_core::{Candidate, CandidateOrigin, RankInput, Ranker};
+use ikari_core::{Candidate, CandidateMarks, CandidateOrigin, RankInput, Ranker};
 
 use crate::cancel::{self, CancelToken};
 use crate::config::{COST_PER_NAT, DEFAULT_MAX_TOTAL, LmRankerConfig, MaxTotal};
@@ -403,15 +403,25 @@ impl LmRanker {
                 .map(|&v| raw_delta(v))
                 .fold(DEFAULT_MAX_TOTAL, i32::max),
         };
-        let delta_of = |nll: f32| -> i32 {
-            if !nll.is_finite() {
-                return non_finite_delta;
+        // 止める印のある候補は、さらに例外の上限で止める（ADR 0090 §3.3）
+        let marked_cap = |marks: CandidateMarks, d: i32| -> i32 {
+            if marks.intersects(cfg.marked_cap_marks) {
+                d.min(cfg.marked_max_total)
+            } else {
+                d
             }
-            let d = raw_delta(nll);
-            match cfg.max_total {
-                MaxTotal::Capped(cap) => d.clamp(0, cap),
-                MaxTotal::Unlimited => d.max(0),
-            }
+        };
+        let delta_of = |nll: f32, marks: CandidateMarks| -> i32 {
+            let d = if !nll.is_finite() {
+                non_finite_delta
+            } else {
+                let d = raw_delta(nll);
+                match cfg.max_total {
+                    MaxTotal::Capped(cap) => d.clamp(0, cap),
+                    MaxTotal::Unlimited => d.max(0),
+                }
+            };
+            marked_cap(marks, d)
         };
         // 採点した候補のうち base_cost が最小のもの（Rewriter の候補の基準にする）
         let mut anchor: Option<(i32, i32)> = None; // (base_cost, delta)
@@ -421,7 +431,7 @@ impl LmRanker {
                 continue;
             }
             if let Some(&nll) = scored.get(&c.surface) {
-                let d = delta_of(nll);
+                let d = delta_of(nll, c.marks);
                 worst = worst.max(d);
                 if anchor.is_none_or(|(b, _)| c.base_cost < b) {
                     anchor = Some((c.base_cost, d));
@@ -431,11 +441,14 @@ impl LmRanker {
         let anchor_delta = anchor.map_or(0, |(_, d)| d);
         for c in cands.iter_mut() {
             let d = if matches!(c.origin, CandidateOrigin::Rewriter { .. }) {
-                // 辞書の1位と同じ扱いにして、辞書の候補との相対的な位置を保つ
-                anchor_delta
+                // 基準の候補に実際に足した減点と同じにして、辞書の候補との相対的な位置を保つ。
+                // 自身に止める印の LEARNED があれば、例外の上限でも止める
+                marked_cap(c.marks.intersection(CandidateMarks::LEARNED), anchor_delta)
             } else {
-                // 採点の対象外（上限を超えた候補）は、採点した中で最悪の加算にする
-                scored.get(&c.surface).map_or(worst, |&nll| delta_of(nll))
+                // 採点の対象外（上限を超えた候補）は、採点した中で最悪の加算にする。印があれば例外の上限で止める
+                scored
+                    .get(&c.surface)
+                    .map_or_else(|| marked_cap(c.marks, worst), |&nll| delta_of(nll, c.marks))
             };
             c.score = c.score.saturating_add(d);
         }

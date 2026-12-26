@@ -391,6 +391,140 @@ fn unlimited_max_total_passes_deltas_over_6000() {
     );
 }
 
+fn marked(mut c: Candidate, marks: CandidateMarks) -> Candidate {
+    c.marks = marks;
+    c
+}
+
+fn scores_of(cands: &[Candidate]) -> Vec<i32> {
+    cands.iter().map(|c| c.score).collect()
+}
+
+#[test]
+fn marked_candidates_stop_at_the_marked_cap_when_unlimited_and_unmarked_do_not() {
+    // 差 7000（学習）と 9000（印なし）と 8000（止めない印）。上限なしでも、LEARNED は 6000 で止まる
+    let nlls = [("a", 1.0), ("l", 8.0), ("u", 10.0), ("t", 9.0)];
+    let state = mock(&nlls);
+    let r = LmRanker::new(loader(&state), unlimited_cfg());
+    let fx = Fixture::new();
+    let mut cands = vec![
+        dict_cand("a", 0),
+        marked(dict_cand("l", 0), CandidateMarks::LEARNED),
+        dict_cand("u", 0),
+        marked(dict_cand("t", 0), CandidateMarks::TOWN),
+    ];
+    fx.rank(&r, &Context::new(), "x", &mut cands);
+    assert_eq!(scores_of(&cands), vec![0, 6000, 9000, 8000]);
+}
+
+#[test]
+fn marked_cap_value_and_mark_list_come_from_the_config() {
+    let nlls = [("a", 1.0), ("l", 8.0), ("c", 9.0)];
+    let mk = || {
+        vec![
+            dict_cand("a", 0),
+            marked(dict_cand("l", 0), CandidateMarks::LEARNED),
+            marked(dict_cand("c", 0), CandidateMarks::LEFT_COMPOUND),
+        ]
+    };
+    let fx = Fixture::new();
+    let run = |cfg: LmRankerConfig| {
+        let state = mock(&nlls);
+        let r = LmRanker::new(loader(&state), cfg);
+        let mut cands = mk();
+        fx.rank(&r, &Context::new(), "x", &mut cands);
+        scores_of(&cands)
+    };
+    let cfg = LmRankerConfig {
+        marked_max_total: 3000,
+        ..unlimited_cfg()
+    };
+    assert_eq!(run(cfg.clone()), vec![0, 3000, 3000]);
+    // 止める印から LEARNED を外すと、学習の候補は止まらない
+    let cfg = LmRankerConfig {
+        marked_cap_marks: CandidateMarks::LEFT_COMPOUND,
+        ..cfg
+    };
+    assert_eq!(run(cfg), vec![0, 7000, 3000]);
+    // 止める印が空なら、印は何も変えない
+    let cfg = LmRankerConfig {
+        marked_cap_marks: CandidateMarks::EMPTY,
+        ..unlimited_cfg()
+    };
+    assert_eq!(run(cfg), vec![0, 7000, 8000]);
+}
+
+#[test]
+fn defaults_give_the_same_result_with_and_without_marks() {
+    // 既定（max_total 6000）では、2 つの上限の小さいほうが同じ 6000 なので、印の有無で変わらない
+    let nlls = [("a", 1.0), ("l", 8.0), ("u", 10.0), ("long", f32::INFINITY)];
+    let fx = Fixture::new();
+    let run = |m: CandidateMarks| {
+        let state = mock(&nlls);
+        let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
+        let mut cands = vec![
+            dict_cand("a", 0),
+            marked(dict_cand("l", 0), m),
+            marked(dict_cand("u", 0), m),
+            marked(dict_cand("long", 0), m),
+        ];
+        fx.rank(&r, &Context::new(), "x", &mut cands);
+        scores_of(&cands)
+    };
+    let plain = run(CandidateMarks::EMPTY);
+    assert_eq!(plain, vec![0, 6000, 6000, 6000]);
+    assert_eq!(
+        run(CandidateMarks::LEARNED | CandidateMarks::LEFT_COMPOUND),
+        plain
+    );
+}
+
+#[test]
+fn marked_non_finite_and_unscored_candidates_stop_at_the_marked_cap() {
+    // 非有限の NLL は、上限なしなら有限の最大（9000）。印があれば 6000。採点の対象外も同じ（最悪 9000 → 6000）
+    let state = mock(&[
+        ("a", 1.0),
+        ("big", 10.0),
+        ("long", f32::INFINITY),
+        ("nan", f32::NAN),
+    ]);
+    let mut c = unlimited_cfg();
+    c.max_candidates = 3;
+    let r = LmRanker::new(loader(&state), c);
+    let fx = Fixture::new();
+    let mut cands = vec![
+        dict_cand("a", 0),
+        dict_cand("big", 0),
+        marked(dict_cand("long", 0), CandidateMarks::LEARNED),
+        // max_candidates を超えた分は採点されない
+        marked(dict_cand("nan", 0), CandidateMarks::LEFT_COMPOUND),
+        dict_cand("unscored", 0),
+    ];
+    fx.rank(&r, &Context::new(), "x", &mut cands);
+    assert_eq!(scores_of(&cands), vec![0, 9000, 6000, 6000, 9000]);
+}
+
+#[test]
+fn rewriter_candidates_follow_the_anchor_delta_and_stop_when_learned() {
+    let rw = || CandidateOrigin::Rewriter {
+        name: "t",
+        format: 1,
+    };
+    let state = mock(&[("a", 1.0), ("b", 10.0)]);
+    let fx = Fixture::new();
+    // 基準（base_cost が最小）は b（印なし、9000）。Rewriter は基準に足した d と同じ
+    let mut cands = vec![
+        dict_cand("a", 100),
+        dict_cand("b", 0),
+        cand("r1", 0, rw()),
+        marked(cand("r2", 0, rw()), CandidateMarks::LEARNED),
+        marked(cand("r3", 0, rw()), CandidateMarks::TOWN),
+    ];
+    let r = LmRanker::new(loader(&state), unlimited_cfg());
+    fx.rank(&r, &Context::new(), "x", &mut cands);
+    assert_eq!(scores_of(&cands), vec![100, 9000, 9000, 6000, 9000]);
+}
+
 #[test]
 fn unlimited_non_finite_nll_gets_the_largest_finite_delta() {
     let state = mock(&[
