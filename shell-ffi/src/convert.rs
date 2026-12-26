@@ -265,6 +265,8 @@ fn key_to_pb(key: &KeyInput) -> pb::KeyInput {
         KeyKind::Other => pb::KeyKind::Other,
         KeyKind::Eisu => pb::KeyKind::Eisu,
         KeyKind::Kana => pb::KeyKind::Kana,
+        // Windows だけのキーで、TIP は `shell-core` を直接呼ぶ。この口（macOS）は通らないので、proto には足さない（#371）
+        KeyKind::HankakuZenkaku => pb::KeyKind::Other,
     };
     message.kind = kind.into();
     message

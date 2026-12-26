@@ -18,6 +18,8 @@ pub mod vk {
     pub const CAPITAL: u16 = 0x14;
     /// `VK_KANA`（`VK_HANGUL` と同じ値）
     pub const KANA: u16 = 0x15;
+    /// `VK_KANJI`（`VK_HANJA` と同じ値）。半角/全角キー（配列によっては Alt + `）がこれで届くことがある
+    pub const KANJI: u16 = 0x19;
     pub const ESCAPE: u16 = 0x1B;
     pub const SPACE: u16 = 0x20;
     pub const LEFT: u16 = 0x25;
@@ -40,6 +42,10 @@ pub mod vk {
     pub const OEM_ATTN: u16 = 0xF0;
     /// JIS のひらがなキー（`VK_OEM_COPY`）
     pub const OEM_COPY: u16 = 0xF2;
+    /// JIS の半角/全角キー（`VK_OEM_AUTO`）。押すたびに `OEM_ENLW` と交互に届く
+    pub const OEM_AUTO: u16 = 0xF3;
+    /// JIS の半角/全角キー（`VK_OEM_ENLW`）
+    pub const OEM_ENLW: u16 = 0xF4;
 }
 
 /// 押されている修飾キー。
@@ -96,6 +102,7 @@ fn kind_from_vk(code: u16) -> Option<KeyKind> {
         vk::DOWN => KeyKind::Down,
         vk::OEM_ATTN => KeyKind::Eisu,
         vk::OEM_COPY | vk::KANA => KeyKind::Kana,
+        vk::OEM_AUTO | vk::OEM_ENLW | vk::KANJI => KeyKind::HankakuZenkaku,
         // shell-core の Function は F1〜F20。F21〜F24 は持たない
         vk::F1..=vk::F20 => KeyKind::Function {
             number: u8::try_from(code - vk::F1 + 1).unwrap_or(0),
@@ -174,6 +181,13 @@ mod tests {
         assert_eq!(key_of(&raw(vk::OEM_ATTN, "")), KeyKind::Eisu);
         assert_eq!(key_of(&raw(vk::OEM_COPY, "")), KeyKind::Kana);
         assert_eq!(key_of(&raw(vk::KANA, "")), KeyKind::Kana);
+        for code in [vk::OEM_AUTO, vk::OEM_ENLW, vk::KANJI] {
+            assert_eq!(
+                key_of(&raw(code, "")),
+                KeyKind::HankakuZenkaku,
+                "VK {code:#x}"
+            );
+        }
     }
 
     #[test]
