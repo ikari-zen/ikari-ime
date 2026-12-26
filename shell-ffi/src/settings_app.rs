@@ -5,6 +5,7 @@
 use ikari_proto::settings::v1 as app;
 use ikari_proto::shell::v1 as pb;
 use ikari_proto::v1 as engine;
+use ikari_shell_core::edition::Edition;
 use ikari_shell_core::menu::EngineLmState;
 use ikari_shell_core::settings::{
     self, CLAUSE_MIN_CHARS_MAX, CLAUSE_MIN_CHARS_MIN, CONVERT_WAIT_RANGE, DictionaryDraft,
@@ -12,7 +13,9 @@ use ikari_shell_core::settings::{
     KeymapRowData, LM_DEADLINE_RANGE, MAX_IMPORT_BYTES, PAGE_SIZE_MAX, PAGE_SIZE_MIN, PlanError,
     SettingsIntent, SettingsValues,
 };
-use ikari_shell_core::{KeymapPreset, LmDeviceInfo, SettingsChanges};
+use ikari_shell_core::{
+    KeymapPreset, LmDeviceInfo, LmFormFallbackInfo, LmFormInfo, SettingsChanges,
+};
 use prost::Message;
 
 use crate::convert::{
@@ -131,8 +134,85 @@ pub fn handle(body: app::app_request::Body) -> Reply {
             .unwrap_or_default()
             .to_owned(),
         ),
+        In::CoreAiPanel(request) => Out::CoreAiPanel(core_ai_panel_reply(&request)),
         In::Constants(_) => Out::Constants(constants()),
     })
+}
+
+fn core_ai_panel_reply(request: &app::CoreAiPanelRequest) -> app::CoreAiPanel {
+    use settings::{CoreAiInfo, CoreAiOperation};
+    let core_ai = match engine::CoreAiState::try_from(request.core_ai) {
+        Ok(engine::CoreAiState::NoPackage) => CoreAiInfo::NoPackage,
+        Ok(engine::CoreAiState::NotFetched) => CoreAiInfo::NotFetched,
+        Ok(engine::CoreAiState::Fetched) => CoreAiInfo::Fetched,
+        Ok(engine::CoreAiState::RefetchNeeded) => CoreAiInfo::RefetchNeeded,
+        Ok(engine::CoreAiState::Installing) => CoreAiInfo::Installing,
+        Ok(engine::CoreAiState::Removing) => CoreAiInfo::Removing,
+        Ok(engine::CoreAiState::Unspecified) | Err(_) => CoreAiInfo::Unspecified,
+    };
+    let failure = match engine::CoreAiFailure::try_from(request.core_ai_failure) {
+        Ok(engine::CoreAiFailure::NoTar) => settings::CoreAiFailureInfo::NoTar,
+        Ok(engine::CoreAiFailure::Rejected) => settings::CoreAiFailureInfo::Rejected,
+        Ok(engine::CoreAiFailure::NotStored) => settings::CoreAiFailureInfo::NotStored,
+        Ok(engine::CoreAiFailure::Busy) => settings::CoreAiFailureInfo::Busy,
+        Ok(engine::CoreAiFailure::Cage) => settings::CoreAiFailureInfo::Cage,
+        Ok(engine::CoreAiFailure::TimedOut) => settings::CoreAiFailureInfo::TimedOut,
+        Ok(engine::CoreAiFailure::Unspecified) | Err(_) => settings::CoreAiFailureInfo::None,
+    };
+    let form = match engine::LmForm::try_from(request.form) {
+        Ok(engine::LmForm::CoreMl) => LmFormInfo::CoreMl,
+        Ok(engine::LmForm::CoreAi) => LmFormInfo::CoreAi,
+        Ok(engine::LmForm::Unspecified) | Err(_) => LmFormInfo::Unspecified,
+    };
+    let form_fallback = match engine::LmFormFallback::try_from(request.form_fallback) {
+        Ok(engine::LmFormFallback::Unreadable) => LmFormFallbackInfo::Unreadable,
+        Ok(engine::LmFormFallback::GoldenMismatch) => LmFormFallbackInfo::GoldenMismatch,
+        Ok(engine::LmFormFallback::TooSlow) => LmFormFallbackInfo::TooSlow,
+        Ok(engine::LmFormFallback::ChildExited) => LmFormFallbackInfo::ChildExited,
+        Ok(engine::LmFormFallback::ScoreTimeout) => LmFormFallbackInfo::ScoreTimeout,
+        Ok(engine::LmFormFallback::ScoreFailed) => LmFormFallbackInfo::ScoreFailed,
+        Ok(engine::LmFormFallback::Unspecified) | Err(_) => LmFormFallbackInfo::Unspecified,
+    };
+    let operation = match app::CoreAiOperation::try_from(request.operation) {
+        Ok(app::CoreAiOperation::Fetching) => CoreAiOperation::Fetching,
+        Ok(app::CoreAiOperation::Installing) => CoreAiOperation::Installing,
+        Ok(app::CoreAiOperation::Removing) => CoreAiOperation::Removing,
+        Ok(app::CoreAiOperation::Failed) => CoreAiOperation::Failed,
+        Ok(app::CoreAiOperation::Idle) | Err(_) => CoreAiOperation::Idle,
+    };
+    let panel = settings::core_ai_panel(&settings::CoreAiPanelInput {
+        edition: if request.edition_offline {
+            Edition::Offline
+        } else {
+            Edition::Normal
+        },
+        core_ai_fetch: request.core_ai_fetch,
+        lm_enabled: request.lm_enabled,
+        core_ai,
+        failure,
+        cache_kept: request.core_ai_cache_kept,
+        form,
+        form_fallback,
+        arch: &request.arch,
+        operation,
+        failure_detail: &request.failure_detail,
+    });
+    let button = |b: Option<settings::CoreAiButton>| {
+        b.map(|b| app::CoreAiButton {
+            label: b.label,
+            enabled: b.enabled,
+        })
+    };
+    app::CoreAiPanel {
+        visible: panel.visible,
+        status: panel.status,
+        notice: panel.notice,
+        detail: panel.detail,
+        fetch: button(panel.fetch),
+        remove: button(panel.remove),
+        model_id: panel.model_id,
+        size_bytes: panel.size_bytes,
+    }
 }
 
 fn lm_state_from_pb(value: i32) -> EngineLmState {
@@ -463,6 +543,31 @@ mod tests {
             panic!("expected text");
         };
         text
+    }
+
+    fn core_ai_panel(offline: bool, fetch: bool, state: engine::CoreAiState) -> app::CoreAiPanel {
+        let Out::CoreAiPanel(panel) = call(In::CoreAiPanel(app::CoreAiPanelRequest {
+            edition_offline: offline,
+            core_ai_fetch: fetch,
+            lm_enabled: true,
+            core_ai: state.into(),
+            ..Default::default()
+        })) else {
+            panic!("expected a panel");
+        };
+        panel
+    }
+
+    #[test]
+    fn the_core_ai_panel_follows_the_edition_and_the_table() {
+        let offline = core_ai_panel(true, false, engine::CoreAiState::NotFetched);
+        assert!(offline.visible && offline.fetch.is_none() && offline.remove.is_none());
+        assert!(offline.status.contains("オフライン版"));
+        // 表に組が無い（契約の時点）ので、通常版でも何も出ない
+        let normal = core_ai_panel(false, false, engine::CoreAiState::NotFetched);
+        assert!(!normal.visible);
+        let no_package = core_ai_panel(false, true, engine::CoreAiState::NoPackage);
+        assert!(no_package.visible && no_package.fetch.is_none());
     }
 
     #[test]

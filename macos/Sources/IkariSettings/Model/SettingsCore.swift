@@ -130,6 +130,12 @@ enum SettingsCore {
         return text
     }
 
+    /// 設定画面の Core AI の欄（文言とボタンの出る・有効の条件は shell-core。ADR 0091 §5）
+    static func coreAiPanel(_ request: Ikari_Settings_V1_CoreAiPanelRequest) -> Ikari_Settings_V1_CoreAiPanel? {
+        guard case .coreAiPanel(let panel)? = call(.coreAiPanel(request)) else { return nil }
+        return panel
+    }
+
     /// LM が CPU で動いているときの案内の文（出さないなら nil）。出すかどうかと文は shell-core が決める（#425）。
     /// 要求した装置（`Hello` の `lmRequestedDevice`）で文が変わる（ADR 0089 §0 の 16）
     static func lmNotice(

@@ -26,7 +26,10 @@ pub fn is_allowed(body: Option<&EnvelopeBody>) -> bool {
         | EnvelopeBody::ExportData(_)
         | EnvelopeBody::ImportData(_)
         | EnvelopeBody::GetProfile(_)
-        | EnvelopeBody::SetProfile(_) => true,
+        | EnvelopeBody::SetProfile(_)
+        // 取得した Core AI の組を置く・消す（ADR 0091 §10.2。設定画面のボタン。この 2 つだけ通す）
+        | EnvelopeBody::InstallCoreAi(_)
+        | EnvelopeBody::RemoveCoreAi(_) => true,
         EnvelopeBody::HelloReply(_)
         | EnvelopeBody::BeginSession(_)
         | EnvelopeBody::Ack(_)
@@ -61,10 +64,7 @@ pub fn is_allowed(body: Option<&EnvelopeBody>) -> bool {
         | EnvelopeBody::Diag(_)
         // 英語のモードの郵便番号（ADR 0032 §9.1）は殻の入力だけが頼む
         | EnvelopeBody::PostalLookup(_)
-        | EnvelopeBody::PostalLookupReply(_)
-        // 取得した Core AI の組（ADR 0091 §10.2）。設定画面のボタンができるまで（レーン L4）中継しない
-        | EnvelopeBody::InstallCoreAi(_)
-        | EnvelopeBody::RemoveCoreAi(_) => false,
+        | EnvelopeBody::PostalLookupReply(_) => false,
     }
 }
 
@@ -140,6 +140,8 @@ mod tests {
             EnvelopeBody::ImportData(Default::default()),
             EnvelopeBody::GetProfile(Default::default()),
             EnvelopeBody::SetProfile(Default::default()),
+            EnvelopeBody::InstallCoreAi(Default::default()),
+            EnvelopeBody::RemoveCoreAi(Default::default()),
         ];
         for body in allowed {
             let frame = engine_frame(4, Some(body));
@@ -168,8 +170,6 @@ mod tests {
             EnvelopeBody::Reconvert(Default::default()),
             EnvelopeBody::PostalLookup(Default::default()),
             EnvelopeBody::PostalLookupReply(Default::default()),
-            EnvelopeBody::InstallCoreAi(Default::default()),
-            EnvelopeBody::RemoveCoreAi(Default::default()),
             EnvelopeBody::EmojiTable(Default::default()),
             EnvelopeBody::Diag(Default::default()),
         ];

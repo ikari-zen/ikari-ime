@@ -23,6 +23,7 @@ message AppRequest {
     ExportFileNameRequest export_file_name = 9;
     ikari.shell.v1.Empty constants = 10;
     LmNoticeRequest lm_notice = 11;
+    CoreAiPanelRequest core_ai_panel = 12;
   }
 }
 
@@ -39,6 +40,7 @@ message AppReply {
     ProfileSetResult profile_set = 7;
     ImportSizeVerdict import_size = 8;
     Constants constants = 9;
+    CoreAiPanel core_ai_panel = 10;
   }
 }
 
@@ -290,6 +292,51 @@ message LmNoticeRequest {
   // 要求した装置（HelloReply の lm_requested_device。ADR 0089 §8.3: 要求が Neural Engine で実際が CPU のときだけ案内する。
   // 追加だけ。古い殻は UNSPECIFIED）
   ikari.engine.v1.LmDevice requested_device = 4;
+}
+
+// 設定画面の Core AI の欄の問い合わせ（ADR 0091 §5、§10.3 の L4）。文言とボタンの出る条件は shell-core が決める。
+// edition_offline と core_ai_fetch は `ikari_settings_edition_capabilities` の値。lm 系はエンジンの HelloReply、arch は lm_arch
+message CoreAiPanelRequest {
+  bool edition_offline = 1;
+  bool core_ai_fetch = 2;
+  bool lm_enabled = 3;
+  ikari.engine.v1.CoreAiState core_ai = 4;
+  ikari.engine.v1.LmForm form = 5;
+  ikari.engine.v1.LmFormFallback form_fallback = 6;
+  string arch = 7;
+  CoreAiOperation operation = 8;
+  // operation が FAILED のときの理由の文（取得の部品の文）
+  string failure_detail = 9;
+  // HelloReply の core_ai_failure と core_ai_cache_kept（ADR 0091。置く・消すの失敗の理由）
+  ikari.engine.v1.CoreAiFailure core_ai_failure = 10;
+  bool core_ai_cache_kept = 11;
+}
+
+enum CoreAiOperation {
+  CORE_AI_OPERATION_IDLE = 0;
+  CORE_AI_OPERATION_FETCHING = 1;
+  CORE_AI_OPERATION_INSTALLING = 2;
+  CORE_AI_OPERATION_REMOVING = 3;
+  CORE_AI_OPERATION_FAILED = 4;
+}
+
+message CoreAiButton {
+  string label = 1;
+  bool enabled = 2;
+}
+
+// visible が偽なら、ほかは使わない。fetch / remove は、ボタンを出すときだけ付く
+message CoreAiPanel {
+  bool visible = 1;
+  string status = 2;
+  // 通信の説明（取得のボタンの近くに出す）
+  string notice = 3;
+  string detail = 4;
+  CoreAiButton fetch = 5;
+  CoreAiButton remove = 6;
+  // 取得と削除の頼みに使う表の ID
+  string model_id = 7;
+  uint64 size_bytes = 8;
 }
 
 message IntRange {
