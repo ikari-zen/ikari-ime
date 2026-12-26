@@ -66,6 +66,22 @@ pub unsafe extern "C" fn ikari_settings_version_check_start(
     refuse(out, msg)
 }
 
+/// オフライン版: Core AI は取らない（`ERR_FAILED` と文）。
+///
+/// # Safety
+/// `out` は null か書き込める。`msg` は null か書き込める（文字列の引数は読まない）。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ikari_settings_core_ai_fetch_start(
+    _id: *const u8,
+    _id_len: usize,
+    _arch: *const u8,
+    _arch_len: usize,
+    out: *mut *mut IkariSettingsFetch,
+    msg: *mut IkariShellBuf,
+) -> i32 {
+    refuse(out, msg)
+}
+
 /// オフライン版: ハンドルは無い（null は `ERR_NULL`、ほかは知らない値で `ERR_FAILED`。何も書かない）。
 ///
 /// # Safety

@@ -24,6 +24,8 @@ pub struct IkariEditionCapabilities {
     pub version_check: u8,
     /// 「ファイルから取り込む」
     pub file_import: u8,
+    /// 「Core AI を取得」（ADR 0091 §5.1。オフライン版と、表に組が無いときは 0）
+    pub core_ai_fetch: u8,
 }
 
 impl From<Capabilities> for IkariEditionCapabilities {
@@ -35,6 +37,7 @@ impl From<Capabilities> for IkariEditionCapabilities {
             },
             version_check: u8::from(c.version_check),
             file_import: u8::from(c.file_import),
+            core_ai_fetch: u8::from(c.core_ai_fetch),
         }
     }
 }
@@ -98,6 +101,7 @@ mod tests {
             edition: -1,
             version_check: 9,
             file_import: 9,
+            core_ai_fetch: 9,
         };
         // SAFETY: `out` は書き込める
         assert_eq!(
@@ -115,6 +119,7 @@ mod tests {
                 edition,
                 version_check: 0,
                 file_import: 1,
+                core_ai_fetch: 0,
             }
         );
     }
@@ -125,7 +130,7 @@ mod tests {
             edition: Edition::Normal,
             version_check: false,
             file_import: true,
-            core_ai_fetch: false,
+            core_ai_fetch: true,
         };
         assert_eq!(
             IkariEditionCapabilities::from(c),
@@ -133,6 +138,7 @@ mod tests {
                 edition: IKARI_EDITION_NORMAL,
                 version_check: 0,
                 file_import: 1,
+                core_ai_fetch: 1,
             }
         );
     }
