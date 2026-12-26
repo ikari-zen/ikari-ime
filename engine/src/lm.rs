@@ -1,7 +1,7 @@
 //! LM の状態の問い合わせと、モデルの暖機（別スレッド）。
 
-use ikari_stack::LmDevice;
-use ikari_stack::lm_cage::ComputeUnits;
+use ikari_stack::lm_cage::{ComputeUnits, ModelFormKind};
+use ikari_stack::{LmCoreAi, LmDevice};
 
 use super::*;
 
@@ -10,6 +10,37 @@ struct WarmingReset<'a>(&'a AtomicBool);
 impl Drop for WarmingReset<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
+    }
+}
+
+fn proto_form(form: Option<ModelFormKind>) -> pb::LmForm {
+    match form {
+        None => pb::LmForm::Unspecified,
+        Some(ModelFormKind::CoreMl) => pb::LmForm::CoreMl,
+        Some(ModelFormKind::CoreAi) => pb::LmForm::CoreAi,
+    }
+}
+
+/// 落ちた理由の語（`HostHealth::form_fallback`）を proto の値にする
+fn proto_form_fallback(word: Option<&str>) -> pb::LmFormFallback {
+    use pb::LmFormFallback as F;
+    match word {
+        Some("unreadable") => F::Unreadable,
+        Some("golden-mismatch") => F::GoldenMismatch,
+        Some("too-slow") => F::TooSlow,
+        Some("child-exited") => F::ChildExited,
+        Some("score-timeout") => F::ScoreTimeout,
+        Some("score-failed") => F::ScoreFailed,
+        _ => F::Unspecified,
+    }
+}
+
+fn proto_core_ai(state: Option<LmCoreAi>) -> pb::CoreAiState {
+    match state {
+        None => pb::CoreAiState::Unspecified,
+        Some(LmCoreAi::NoPackage) => pb::CoreAiState::NoPackage,
+        Some(LmCoreAi::NotFetched) => pb::CoreAiState::NotFetched,
+        Some(LmCoreAi::Fetched) => pb::CoreAiState::Fetched,
     }
 }
 
@@ -64,24 +95,30 @@ impl Inner {
         }
     }
 
-    /// 使っているモデルの形（`HelloReply.lm_form`。ADR 0091 §10.2）。スタブ: 値はレーン L2 が入れる
+    /// 使っているモデルの形（`HelloReply.lm_form`。ADR 0091 §10.2）。子がいない・表のモデルでなければ未指定
     pub(crate) fn lm_form(&self) -> pb::LmForm {
-        pb::LmForm::Unspecified
+        proto_form(self.stack().lm.as_ref().and_then(|lm| lm.form()))
     }
 
-    /// `core-ml` に落ちた理由（`HelloReply.lm_form_fallback`。ADR 0091 §3）。スタブ: 同上
+    /// `core-ml` に落ちた理由（`HelloReply.lm_form_fallback`。ADR 0091 §3）。落ちていなければ未指定
     pub(crate) fn lm_form_fallback(&self) -> pb::LmFormFallback {
-        pb::LmFormFallback::Unspecified
+        proto_form_fallback(self.stack().lm.as_ref().and_then(|lm| lm.form_fallback()))
     }
 
-    /// 取得した Core AI の組の様子（`HelloReply.core_ai`。ADR 0091 §5.1）。スタブ: 同上
+    /// 取得した Core AI の組の様子（`HelloReply.core_ai`。ADR 0091 §5.1）。分からなければ未指定。
+    /// 出し入れの途中と `REFETCH_NEEDED` は、`core_ai::overlay` が重ねる
     pub(crate) fn core_ai_state(&self) -> pb::CoreAiState {
-        pb::CoreAiState::Unspecified
+        proto_core_ai(self.stack().lm.as_ref().and_then(|lm| lm.core_ai()))
     }
 
-    /// この機械の機種の語（`HelloReply.lm_arch`。分からなければ空。ADR 0091 §3）。スタブ: 同上
+    /// この機械の機種の語（`HelloReply.lm_arch`。分からなければ空。ADR 0091 §3）
     pub(crate) fn lm_arch(&self) -> String {
-        String::new()
+        let stack = self.stack();
+        stack
+            .lm
+            .as_ref()
+            .and_then(|lm| lm.arch())
+            .unwrap_or_default()
     }
 
     /// 子の失敗の数えを作り直し、読み込みをもう一度始める（ADR 0089 §8.3。`engine.lm_compute` を切り替えたとき・
@@ -138,6 +175,48 @@ impl Inner {
             });
         if started.is_err() {
             self.warming.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+
+    /// `HostHealth::form_fallback` の語が、proto の名前と 1 対 1
+    #[test]
+    fn every_fallback_word_has_its_proto_value() {
+        for word in [
+            "unreadable",
+            "golden-mismatch",
+            "too-slow",
+            "child-exited",
+            "score-timeout",
+            "score-failed",
+        ] {
+            let name = word.replace('-', "_").to_uppercase();
+            assert_eq!(
+                proto_form_fallback(Some(word)).as_str_name(),
+                format!("LM_FORM_FALLBACK_{name}")
+            );
+        }
+        for none in [None, Some("other")] {
+            assert_eq!(proto_form_fallback(none), pb::LmFormFallback::Unspecified);
+        }
+    }
+
+    #[test]
+    fn the_form_and_the_package_state_keep_their_names() {
+        assert_eq!(proto_form(None), pb::LmForm::Unspecified);
+        assert_eq!(proto_form(Some(ModelFormKind::CoreMl)), pb::LmForm::CoreMl);
+        assert_eq!(proto_form(Some(ModelFormKind::CoreAi)), pb::LmForm::CoreAi);
+        for (state, want) in [
+            (None, pb::CoreAiState::Unspecified),
+            (Some(LmCoreAi::NoPackage), pb::CoreAiState::NoPackage),
+            (Some(LmCoreAi::NotFetched), pb::CoreAiState::NotFetched),
+            (Some(LmCoreAi::Fetched), pb::CoreAiState::Fetched),
+        ] {
+            assert_eq!(proto_core_ai(state), want);
         }
     }
 }

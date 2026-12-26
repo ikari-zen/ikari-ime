@@ -122,8 +122,8 @@ struct RawManifest {
     files: Vec<PackedFile>,
 }
 
-/// `27`、`27.0`、`27.3.1` の形（数字の成分が 1〜3 個）
-fn parse_macos(text: &str) -> Option<(u32, u32, u32)> {
+/// `27`、`27.0`、`27.3.1` の形（数字の成分が 1〜3 個）。[`CORE_AI_MIN_MACOS`] と比べる
+pub fn parse_macos(text: &str) -> Option<(u32, u32, u32)> {
     let mut parts = [0u32; 3];
     for (i, part) in text.split('.').enumerate() {
         let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());

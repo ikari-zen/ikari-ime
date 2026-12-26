@@ -269,8 +269,6 @@ impl Inner {
         .unwrap_or(Err(pb::CoreAiFailure::Cage));
         if running.result.is_ok() {
             self.lm_cage.notes().set_stale_package(false);
-            // 形を選び直す（`core-ml` に落ちた覚えも、組が無い覚えも捨てる。ADR 0091 §3）
-            self.reset_lm_health();
         }
         self.record_core_ai(change.word(), running.result.err(), began.elapsed());
         drop(running);
@@ -308,6 +306,14 @@ impl Inner {
                 None => cage.remove(spec, package),
             };
             let Err(e) = result else {
+                // 形を選び直す（ADR 0091 §3）。組が無い覚えを捨て、置き直せたときは `core-ml` に落ちた理由も捨てる。
+                // 読み込みを止めている間（`_held`）に行う（先に解くと、前の覚えのまま `core-ml` の子が起きうる）
+                if change == Change::Install
+                    && let Some(lm) = &self.stack().lm
+                {
+                    lm.core_ai_replaced();
+                }
+                self.reset_lm_health();
                 return Ok(());
             };
             let failure = failure_of(&e);

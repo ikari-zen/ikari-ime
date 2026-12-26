@@ -374,6 +374,8 @@ pub trait LmHandle: Send + Sync {
     }
     /// 子の失敗の数えを作り直す（`HostHealth::reset`。ADR 0089 §8.3）。子を使わない実装は何もしない
     fn reset_health(&self) {}
+    /// 利用者の操作で Core AI の組を置き直せた（`HostHealth::core_ai_replaced`。ADR 0091 §3）。子を使わない実装は何もしない
+    fn core_ai_replaced(&self) {}
     /// モデルを降ろし、`resume` まで読み込ませない（取得した組を置く・消す間。ADR 0091 §5.2）。`wait` のうちに
     /// 降ろし終えたら真。モデルを持たない実装は真
     fn hold(&self, _wait: Duration) -> bool {
@@ -385,6 +387,32 @@ pub trait LmHandle: Send + Sync {
     fn full_load(&self) -> Option<LmFullLoad> {
         None
     }
+    /// 使っているモデルの形（`HostHealth::form`。ADR 0091 §3）。子がいない・表のモデルでなければ None
+    fn form(&self) -> Option<lm_cage::ModelFormKind> {
+        None
+    }
+    /// `core-ai` から `core-ml` に落ちた理由の固定の語（`HostHealth::form_fallback`）。落ちていなければ None
+    fn form_fallback(&self) -> Option<&'static str> {
+        None
+    }
+    /// この機械の機種の語（検査を通ったもの。`HostHealth::arch`）。分からなければ None
+    fn arch(&self) -> Option<String> {
+        None
+    }
+    /// 取得した Core AI の組の様子。分からなければ None
+    fn core_ai(&self) -> Option<LmCoreAi> {
+        None
+    }
+}
+
+/// 取得した Core AI の組の様子（ADR 0091 §5.1）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LmCoreAi {
+    /// 表に、この機種の組が無い
+    NoPackage,
+    /// 表にあるが、置いてない
+    NotFetched,
+    Fetched,
 }
 
 /// 推論と読み込みの所要（`ikari_lm::LmTimings` の写し。評価が `ikari-lm` を知らずに使うため）

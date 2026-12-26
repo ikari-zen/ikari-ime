@@ -114,6 +114,11 @@ pub enum ScoreError {
         function: String,
         message: String,
     },
+    /// Core AI の推論の失敗、または表引きの失敗（範囲の外の ID を含む）。固定の語だけ
+    CoreAi {
+        function: String,
+        word: &'static str,
+    },
     /// 入力が要る段を使えない（裏で読み込み中、読まない、読み込みに失敗した）。呼ぶ側は辞書の順のまま出す
     NotReady {
         stage: &'static str,
@@ -136,6 +141,7 @@ impl fmt::Display for ScoreError {
                 NotReady::Failed(m) => write!(f, "段 {stage} の読み込みに失敗: {m}"),
             },
             Self::CoreMl { function, message } => write!(f, "Core ML（{function}）: {message}"),
+            Self::CoreAi { function, word } => write!(f, "Core AI（{function}）: {word}"),
             Self::NonFinite { function } => write!(f, "有限でない点（{function}）"),
         }
     }
@@ -148,8 +154,29 @@ pub enum LoadError {
     Manifest(String),
     Spec(String),
     Tokenizer(String),
-    CoreMl { function: String, message: String },
-    WarmUp { function: String, message: String },
+    CoreMl {
+        function: String,
+        message: String,
+    },
+    WarmUp {
+        function: String,
+        message: String,
+    },
+    /// Core AI の表を使えない（固定の語）
+    Table(&'static str),
+    /// Core AI の読み込みに失敗した（固定の語）
+    CoreAi {
+        function: String,
+        word: &'static str,
+    },
+    /// 小さな golden の点が合わない（ADR 0091 §5.3）
+    GoldenMismatch {
+        function: String,
+    },
+    /// golden の採点が、時間の上限を越えた（同上）
+    TooSlow {
+        function: String,
+    },
 }
 
 impl fmt::Display for LoadError {
@@ -160,6 +187,10 @@ impl fmt::Display for LoadError {
             Self::Tokenizer(m) => write!(f, "tokenizer: {m}"),
             Self::CoreMl { function, message } => write!(f, "Core ML（{function}）: {message}"),
             Self::WarmUp { function, message } => write!(f, "温め（{function}）: {message}"),
+            Self::Table(word) => write!(f, "表: {word}"),
+            Self::CoreAi { function, word } => write!(f, "Core AI（{function}）: {word}"),
+            Self::GoldenMismatch { function } => write!(f, "golden の点が違う（{function}）"),
+            Self::TooSlow { function } => write!(f, "golden の採点が遅い（{function}）"),
         }
     }
 }
