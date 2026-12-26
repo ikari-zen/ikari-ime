@@ -1664,6 +1664,7 @@ fn analyze_sets_carried_from_as_the_original_left_length() {
 
 fn cand(surface: &str) -> Candidate {
     Candidate {
+        marks: Default::default(),
         surface: surface.to_owned(),
         segments: Vec::new(),
         base_cost: 0,

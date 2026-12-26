@@ -76,6 +76,7 @@ impl Env {
 
 pub fn cand(segments: Vec<Segment>, cost: i32) -> Candidate {
     Candidate {
+        marks: Default::default(),
         surface: segments.iter().map(|s| s.surface.as_str()).collect(),
         segments,
         base_cost: cost,

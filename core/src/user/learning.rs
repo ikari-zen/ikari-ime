@@ -1134,6 +1134,7 @@ mod tests {
         CommitEvent {
             reading: reading.to_string(),
             candidate: Candidate {
+                marks: Default::default(),
                 surface,
                 segments: segs,
                 base_cost: 0,

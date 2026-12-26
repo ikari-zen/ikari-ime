@@ -435,6 +435,7 @@ impl Conversion {
             });
         }
         Some(Candidate {
+            marks: Default::default(),
             surface,
             segments,
             base_cost: path.cost,
@@ -452,6 +453,7 @@ impl Conversion {
     ) -> Candidate {
         let unk = self.grammar.unknown();
         Candidate {
+            marks: Default::default(),
             segments: vec![Segment {
                 reading: self.lattice.key().to_owned(),
                 surface: surface.clone(),

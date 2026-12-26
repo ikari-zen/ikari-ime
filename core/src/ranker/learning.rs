@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
-use crate::candidate::{Candidate, CandidateOrigin};
+use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin};
 use crate::pos::{is_content_word, same_word_role};
 use crate::user::features::UNCONDITIONAL_WEIGHT;
 use crate::user::{
@@ -554,6 +554,9 @@ impl Ranker for LearningRanker {
         let bonuses = self.bonuses(input, cands).total;
         for (cand, bonus) in cands.iter_mut().zip(bonuses) {
             cand.score = cand.score.saturating_sub(bonus);
+            if bonus > 0 {
+                cand.marks.insert(CandidateMarks::LEARNED);
+            }
         }
     }
 
@@ -637,6 +640,7 @@ mod tests {
 
     fn cand(segs: Vec<Segment>, base: i32) -> Candidate {
         Candidate {
+            marks: Default::default(),
             surface: segs.iter().map(|s| s.surface.as_str()).collect(),
             segments: segs,
             base_cost: base,
@@ -796,6 +800,23 @@ mod tests {
             learned_bonus(&store, &f, cfg(), &work),
             learned_bonus(&store, &f, no_backoff_cfg(), &work)
         );
+    }
+
+    #[test]
+    fn learned_candidates_get_the_learned_mark_and_others_do_not() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_work_commits(&f, &dir, 1);
+        let ranker = LearningRanker::new(Arc::clone(&store), None, cfg());
+        let r = rank(&ranker, &f, &work_context(&f), false, pool(&f));
+        let marks = |s: &str| r.iter().find(|c| c.surface == s).unwrap().marks;
+        assert!(marks("始めて知った").contains(CandidateMarks::LEARNED));
+        assert!(marks("初めて知った").is_empty());
+        // 学習の記録がなければ、だれにも付かない
+        let empty = open_store(&tempfile::tempdir().unwrap(), &f);
+        let ranker = LearningRanker::new(empty, None, cfg());
+        let r = rank(&ranker, &f, &work_context(&f), false, pool(&f));
+        assert!(r.iter().all(|c| c.marks.is_empty()));
     }
 
     #[test]
@@ -1362,6 +1383,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(&dir, &f);
         let mk = |surface: &str, format: u16| Candidate {
+            marks: Default::default(),
             surface: surface.to_string(),
             segments: vec![seg(surface, "きょう", f.noun)],
             base_cost: 1000,

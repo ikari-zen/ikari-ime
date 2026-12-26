@@ -258,6 +258,7 @@ fn dict_cand(surface: &str, base: i32) -> Candidate {
         base_cost: base,
         score: base,
         origin: CandidateOrigin::Dictionary,
+        marks: Default::default(),
     }
 }
 
