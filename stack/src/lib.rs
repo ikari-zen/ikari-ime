@@ -374,6 +374,8 @@ pub trait LmHandle: Send + Sync {
     }
     /// 子の失敗の数えを作り直す（`HostHealth::reset`。ADR 0089 §8.3）。子を使わない実装は何もしない
     fn reset_health(&self) {}
+    /// 利用者の操作で Core AI の組を置き直せた（`HostHealth::core_ai_replaced`。ADR 0091 §3）。子を使わない実装は何もしない
+    fn core_ai_replaced(&self) {}
     /// モデルを降ろし、`resume` まで読み込ませない（取得した組を置く・消す間。ADR 0091 §5.2）。`wait` のうちに
     /// 降ろし終えたら真。モデルを持たない実装は真
     fn hold(&self, _wait: Duration) -> bool {

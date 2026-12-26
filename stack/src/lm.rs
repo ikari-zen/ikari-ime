@@ -313,6 +313,12 @@ impl LmHandle for LmWorkerHandle {
         }
     }
 
+    fn core_ai_replaced(&self) {
+        if let Some(host) = &self.host {
+            host.core_ai_replaced();
+        }
+    }
+
     fn hold(&self, wait: Duration) -> bool {
         self.ranker.hold(wait)
     }

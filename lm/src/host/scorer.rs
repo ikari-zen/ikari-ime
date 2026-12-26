@@ -397,7 +397,7 @@ impl HostHealth {
 
     /// 数え（連続失敗、L の読み込みの失敗、モデルを用意できない）を戻して、また子を起動できるようにする。
     /// 呼ぶのはエンジン（レーン B）: ADR 0089 §8.3 の作り直しのとき、`engine.lm_compute` を切り替えたとき。
-    /// `core-ml` に落ちた理由は戻さない（ADR 0091 §3。組が無いという答えは戻し、`core-ai` をもう一度試す）。
+    /// `core-ml` に落ちた理由は戻さない（ADR 0091 §3。戻すのは [`Self::core_ai_replaced`]。組が無いという答えは戻し、`core-ai` をもう一度試す）。
     /// 時間がたったら戻すか（とその間隔）は決まっていない（値は計測で決める）。CPU だけの子への切り替え
     /// （[`Self::gpu_disabled`]）と、装置に載せていない印は戻さない（装置を替えるなら、新しい `HostSpec` で
     /// `host_loader` を作り直す）
@@ -406,6 +406,12 @@ impl HostHealth {
         self.load_failures.store(0, Ordering::Release);
         self.model_unavailable.store(false, Ordering::Release);
         self.form.reset();
+    }
+
+    /// 利用者の操作で Core AI の組を置き直せた（檻役が全ファイルを照らして置いた）: `core-ml` に落ちた理由を捨て、
+    /// 次の要求で `core-ai` を試す（ADR 0091 §3）。失敗の数えは [`Self::reset`] で戻す
+    pub fn core_ai_replaced(&self) {
+        self.form.package_replaced();
     }
 
     /// 子を起動しようとした回数（起動に失敗したものも含む）
@@ -2004,6 +2010,21 @@ mod tests {
             // 作り直しでも `core-ai` に戻らない
             rig.health.reset();
             rig.assert_core_ml_next(why);
+        }
+    }
+
+    /// 組を置き直せたら、落ちた理由を捨てて `core-ai` を試す。まだ読めなければ、また 1 回で替える
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_package_is_tried_again() {
+        let failed = [load_failed(LoadFailReason::GoldenMismatch)];
+        let rig = FormRig::new("h16g", &failed, FormRig::EXIT);
+        for _ in 0..2 {
+            assert!(rig.start().is_err());
+            rig.assert_core_ml_next("golden-mismatch");
+            rig.health.core_ai_replaced();
+            rig.health.reset();
+            assert_eq!(rig.health.form_fallback(), None);
         }
     }
 

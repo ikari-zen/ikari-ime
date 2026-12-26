@@ -3,7 +3,8 @@
 //! 選ぶ条件（全部を満たすときだけ `core-ai`。ほかは `core-ml`）: macOS が [`CORE_AI_MIN_MACOS`] 以上、装置の要求が
 //! Neural Engine、検査を通った機種の語が表と完全一致、組が置いてある、まだ落ちていない。
 //!
-//! 落とす規則（エンジンが終わるまで覚える。ディスクには残さない。[`super::HostHealth::reset`] でも戻さない）:
+//! 落とす規則（エンジンが終わるまで覚える。ディスクには残さない。[`super::HostHealth::reset`] でも
+//! 戻さない。利用者の操作で組を置き直せたときだけ [`FormHealth::package_replaced`] で捨てる）:
 //! 1. 読み込みの失敗（L も同じ）、`Ready` の前や L の読み込み中に子が落ちた: 1 回で `core-ml`。
 //! 2. 時間切れ: [`TIMEOUT_RETRY_INTERVAL`] 空けて試し直し、上限で `core-ml`（最初の `core-ml` の子も間隔を空ける）。
 //! 3. 採点の誤り: 今の数え方のまま、上限で `core-ml`。
@@ -228,6 +229,14 @@ impl FormHealth {
         if s.arch == Arch::Unavailable {
             s.arch = Arch::NotAsked;
         }
+    }
+
+    /// 利用者の操作で、檻役が組を照らして置き直した: 落ちた理由も忘れ、次の要求で `core-ai` を試す。
+    /// 時間切れのあとの間隔は残す（詰まりは組と関係がない）
+    pub(super) fn package_replaced(&self) {
+        let mut s = self.state();
+        s.fallback = None;
+        s.missing = false;
     }
 
     /// `lm_load` のログに足す語（形が決まる前と gguf は None）

@@ -8,7 +8,7 @@ use ikari_stack::lm_cage::{
 };
 
 use super::*;
-use crate::tests::{send, temp_engine_with_data_dir};
+use crate::tests::{send, temp_engine_with_lm};
 
 const TAR: &[u8] = b"tar bytes";
 const SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -112,9 +112,13 @@ fn install_body(id: &str, arch: &str) -> envelope::Body {
 
 impl Rig {
     fn new(with_cage: bool) -> Rig {
+        Rig::with_lm(with_cage, None)
+    }
+
+    fn with_lm(with_cage: bool, lm: Option<Arc<dyn ikari_stack::LmHandle>>) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("inbox")).unwrap();
-        let engine = temp_engine_with_data_dir(dir.path());
+        let engine = temp_engine_with_lm(dir.path(), lm);
         engine.inner.core_ai.models.set(models()).unwrap();
         let cage = Arc::new(FakeCage::default());
         if with_cage {
@@ -232,6 +236,63 @@ fn failures_are_reported_and_the_tar_is_gone() {
     std::fs::write(none.tar(), TAR).unwrap();
     assert_eq!(none.install().1, F::Cage);
     assert!(!none.tar().exists());
+}
+
+/// 呼ばれた順を覚える LM
+#[derive(Default)]
+struct CallsLm(Mutex<Vec<&'static str>>);
+
+impl ikari_stack::LmHandle for CallsLm {
+    fn warm_up(&self) {}
+    fn stats(&self) -> ikari_stack::LmStats {
+        ikari_stack::LmStats::default()
+    }
+    fn is_loaded(&self) -> bool {
+        false
+    }
+    fn hold(&self, _: Duration) -> bool {
+        self.0.lock().unwrap().push("hold");
+        true
+    }
+    fn core_ai_replaced(&self) {
+        self.0.lock().unwrap().push("replaced");
+    }
+    fn reset_health(&self) {
+        self.0.lock().unwrap().push("reset");
+    }
+    fn resume(&self) {
+        self.0.lock().unwrap().push("resume");
+    }
+}
+
+/// `core-ml` に落ちた理由を捨てるのは、檻役が置けたと答えたときだけ。読み込みを再び許す前に捨てる
+#[test]
+fn only_a_stored_package_clears_the_fallback() {
+    let lm = Arc::new(CallsLm::default());
+    let rig = Rig::with_lm(true, Some(lm.clone()));
+    let calls = || std::mem::take(&mut *lm.0.lock().unwrap());
+    let failures = [
+        vec![refused(CageReply::InstallRejected)],
+        vec![refused(CageReply::ModelUnavailable)],
+        vec![io::Error::from(io::ErrorKind::TimedOut)],
+        (0..BUSY_TRIES).map(|_| refused(CageReply::Busy)).collect(),
+    ];
+    for replies in failures {
+        std::fs::write(rig.tar(), TAR).unwrap();
+        rig.cage.replies.lock().unwrap().extend(replies);
+        assert_ne!(rig.install().1, pb::CoreAiFailure::Unspecified);
+        assert_eq!(calls(), ["hold", "resume"]);
+    }
+    // tar が無ければ、モデルも降ろさない
+    assert_eq!(rig.install().1, pb::CoreAiFailure::NoTar);
+    assert!(calls().is_empty());
+
+    std::fs::write(rig.tar(), TAR).unwrap();
+    assert_eq!(rig.install().1, pb::CoreAiFailure::Unspecified);
+    assert_eq!(calls(), ["hold", "replaced", "reset", "resume"]);
+    // 消したときは、理由は残る
+    assert_eq!(rig.remove().1, pb::CoreAiFailure::Unspecified);
+    assert_eq!(calls(), ["hold", "reset", "resume"]);
 }
 
 /// 無い、リンク、大きさ違い、パイプ、inbox ごとリンク: 檻役に渡さず、リンクの先にも触らない
