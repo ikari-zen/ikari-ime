@@ -244,8 +244,11 @@ fn run_event(
     };
     // 合成中でない非キー通知（入力モード同期やタイマー）は文書に触れない。
     // Edge 起動直後の読み取り専用コンテキスト（TS_E_READONLY）で落ちた場合も文書なしで通す（#373）
+    // `Deferred` は compartment 通知の中なので、ここで dispatch すると通知の中で compartment を書き、
+    // 再入（0x8000FFFF）に当たる。OPENCLOSE は次の打鍵で `key_down` が同期するので、外す
     let fallback =
-        (!matches!(event, ShellEvent::Key(_)) && composition_empty).then(|| event.clone());
+        (!matches!(event, ShellEvent::Key(_)) && composition_empty && mode != Mode::Deferred)
+            .then(|| event.clone());
     let outcome = Rc::new(Cell::new(None));
     let body = {
         let this = this.clone();

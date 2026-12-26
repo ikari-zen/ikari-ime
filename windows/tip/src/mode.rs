@@ -93,6 +93,10 @@ pub enum CompartmentKind {
 /// `observed_mode` と基準を揃え、`OPENCLOSE` がある側では `CONVERSION` 単体の変化でモードを反転しない
 /// （Edge 起動直後に `OPENCLOSE=1` のまま `CONVERSION=0` が書き込まれて英語モードへ誤切替するのを防ぐ）。
 /// グローバルの通知も、スレッドの `OPENCLOSE` が既にあれば無視する。
+///
+/// 意図した挙動: `OPENCLOSE` がある間は、アプリや OS が `CONVERSION` だけを変える操作（変換モードだけを
+/// 英数にする、など）には従わない。`OPENCLOSE` が日本語/英語の唯一の正で、`CONVERSION` は Edge 起動直後の
+/// 誤った初期値でも書かれるため、見分けられない（#373）。
 pub fn mode_for_compartment_change(
     global: bool,
     kind: CompartmentKind,
