@@ -132,11 +132,11 @@ pub enum ModelProfileKind {
     Reranker(RerankerProfile),
 }
 
-/// Core AI の形が使う、モデルの外に置いた埋め込みの表（ADR 0091 §6.2）。型は fp16、little endian、ヘッダなし、行は ID の順
-/// （**暫定**。学習側の書き出しの仕様が届くまで）。大きさは `rows * dim * 2` バイト（[`check_spec`] が見る）
+/// Core AI の形が使う、モデルの外に置いた埋め込みの表（ADR 0091 §6.2）。型は fp16、little endian、ヘッダなし、行は ID の順。
+/// 大きさは `rows * dim * 2` バイト（[`check_spec`] が見る）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmbeddingTable {
-    /// [`CoreAiPackage::files`] の中のパス
+    /// 展開したあとのパス（[`crate::core_ai::TABLE_FILE`]）
     pub path: &'static str,
     pub rows: usize,
     pub dim: usize,
@@ -155,6 +155,14 @@ impl EmbeddingTable {
     }
 }
 
+/// tar の中の manifest の値（ADR 0091 §6.3）。これと一致するまで、manifest の中身は解釈しない
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManifestPin {
+    pub sha256: &'static str,
+    /// 大きさ（バイト）
+    pub size: u64,
+}
+
 /// 機種 1 つ分の Core AI の組（ADR 0091 §6.3、§10.2。契約）。束には入れず、利用者が取得した物を檻役のコンテナに置く
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoreAiPackage {
@@ -162,8 +170,9 @@ pub struct CoreAiPackage {
     pub arch: &'static str,
     /// 取得元（[`ModelSource::Tar`] だけ）
     pub source: ModelSource,
-    /// 展開したあとの全ファイル（パスの昇順。この組の置き場からの相対）
-    pub files: &'static [ModelFile],
+    /// tar の最初の項目の `manifest.json`。展開先のパスとファイルごとの sha256 は、これに合った manifest が決める
+    /// （[`crate::core_ai::parse_manifest`]。檻役が検査する）
+    pub manifest: ManifestPin,
     pub table: EmbeddingTable,
 }
 
@@ -371,17 +380,19 @@ pub const CORE_AI_OFFERED: bool = {
     offered
 };
 
-/// ファイルの列の形（sha256、パス、並び）
+/// ファイルの列の形（sha256、パス、並び。パスは ASCII で、大文字と小文字を区別しない置き場でも重ならない）
 fn check_files(files: &[ModelFile]) -> Result<(), &'static str> {
     if files.is_empty() {
         return Err("no files");
     }
+    let mut folded = std::collections::BTreeSet::new();
     for (i, f) in files.iter().enumerate() {
         if !crate::sha256::is_sha256_hex(f.sha256) {
             return Err("malformed sha256");
         }
         let p = f.path;
         if p.is_empty()
+            || !p.is_ascii()
             || p.starts_with('/')
             || p.contains('\\')
             || p.split('/').any(|c| c.is_empty() || c == "." || c == "..")
@@ -390,6 +401,9 @@ fn check_files(files: &[ModelFile]) -> Result<(), &'static str> {
         }
         if i > 0 && files[i - 1].path >= p {
             return Err("paths not sorted or duplicated");
+        }
+        if !folded.insert(p.to_ascii_lowercase()) {
+            return Err("paths differ only in case");
         }
     }
     Ok(())
@@ -419,25 +433,27 @@ fn check_tar_source(src: &ModelSource) -> Result<(), &'static str> {
     }
 }
 
-/// Core AI の組 1 つの形（ADR 0091 §6）
+/// Core AI の組 1 つの形（ADR 0091 §6）。ファイルの並びは manifest を読むときに見る（[`crate::core_ai`]）
 fn check_core_ai(package: &CoreAiPackage) -> Result<(), &'static str> {
-    // 置き場のディレクトリの名前の一部になる（`host::container::core_ai_dir`）
-    if package.arch.is_empty()
-        || package.arch.contains(['/', '\\'])
-        || package.arch.chars().any(char::is_control)
-    {
+    // 置き場のディレクトリと inbox のファイルの名前の一部になる
+    if !crate::core_ai::is_arch_word(package.arch) {
         return Err("bad core ai arch");
     }
     check_tar_source(&package.source)?;
     check_source_url(&package.source)?;
-    check_files(package.files)?;
-    let table = package
-        .files
-        .iter()
-        .find(|f| f.path == package.table.path)
-        .ok_or("core ai table is not in files")?;
-    if table.size == 0 || package.table.byte_len() != Some(table.size) {
-        return Err("core ai table size differs from rows and dim");
+    if !matches!(package.source, ModelSource::Tar { size, .. } if size > 0) {
+        return Err("core ai tar is empty");
+    }
+    let manifest = &package.manifest;
+    if !crate::sha256::is_sha256_hex(manifest.sha256)
+        || !(1..=crate::core_ai::MAX_MANIFEST_BYTES).contains(&manifest.size)
+    {
+        return Err("bad core ai manifest");
+    }
+    if package.table.path != crate::core_ai::TABLE_FILE
+        || package.table.byte_len().is_none_or(|n| n == 0)
+    {
+        return Err("bad core ai table");
     }
     Ok(())
 }
@@ -487,7 +503,11 @@ pub fn check_spec(spec: &ModelSpec) -> Result<(), String> {
                 if let Err(what) = check_core_ai(package) {
                     return fail(what);
                 }
-                if spec.core_ai[..i].iter().any(|p| p.arch == package.arch) {
+                // 大文字と小文字だけの違いも、置き場の名前が重なる
+                if spec.core_ai[..i]
+                    .iter()
+                    .any(|p| p.arch.eq_ignore_ascii_case(package.arch))
+                {
                     return fail("duplicated core ai arch");
                 }
             }
@@ -801,7 +821,7 @@ mod tests {
 
     #[test]
     fn the_shape_check_rejects_parent_and_absolute_paths() {
-        for bad in ["../x", "/x", "a/../b", "a//b", "a\\b", "./a"] {
+        for bad in ["../x", "/x", "a/../b", "a//b", "a\\b", "./a", "あ"] {
             let files: &'static [ModelFile] = Box::leak(Box::new([ModelFile {
                 path: bad,
                 sha256: SHA,
@@ -810,6 +830,23 @@ mod tests {
             let spec = ModelSpec { files, ..MODELS[0] };
             assert!(check_spec(&spec).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn paths_that_differ_only_in_case_are_rejected() {
+        let file = |path| ModelFile {
+            path,
+            sha256: SHA,
+            size: 1,
+        };
+        assert!(check_files(&[file("A/x"), file("a/x")]).is_err());
+        assert_eq!(check_files(&[file("A/x"), file("a/y")]), Ok(()));
+    }
+
+    /// Core AI の組を持つ行は 1 つまで。機種の語だけから組を引く所（L4 の `core_ai_target`）が曖昧にならない
+    #[test]
+    fn at_most_one_row_offers_core_ai() {
+        assert!(MODELS.iter().filter(|m| !m.core_ai.is_empty()).count() <= 1);
     }
 
     /// 今の表は Core ML だけ（ADR 0091 §10.1 の (a)・(b)）: どの行も、どの機種の語でも Core AI の組を返さない
@@ -832,20 +869,12 @@ mod tests {
             sha256: SHA,
             size: 1,
         },
-        files: &[
-            ModelFile {
-                path: "m.aimodelc/x",
-                sha256: SHA,
-                size: 1,
-            },
-            ModelFile {
-                path: "table.bin",
-                sha256: SHA,
-                size: 12,
-            },
-        ],
+        manifest: ManifestPin {
+            sha256: SHA,
+            size: 1,
+        },
         table: EmbeddingTable {
-            path: "table.bin",
+            path: "embedding.fp16.bin",
             rows: 3,
             dim: 2,
         },
@@ -877,13 +906,37 @@ mod tests {
                 arch: "../x",
                 ..base
             },
-            CoreAiPackage { files: &[], ..base },
             CoreAiPackage {
-                table: table("other.bin", 3),
+                arch: "h16g h17g",
                 ..base
             },
             CoreAiPackage {
-                table: table("table.bin", 4),
+                manifest: ManifestPin {
+                    sha256: "x",
+                    size: 1,
+                },
+                ..base
+            },
+            CoreAiPackage {
+                manifest: ManifestPin {
+                    sha256: SHA,
+                    size: 0,
+                },
+                ..base
+            },
+            CoreAiPackage {
+                manifest: ManifestPin {
+                    sha256: SHA,
+                    size: crate::core_ai::MAX_MANIFEST_BYTES + 1,
+                },
+                ..base
+            },
+            CoreAiPackage {
+                table: table("../table.bin", 3),
+                ..base
+            },
+            CoreAiPackage {
+                table: table("embedding.fp16.bin", 0),
                 ..base
             },
             CoreAiPackage {

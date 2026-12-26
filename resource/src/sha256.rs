@@ -23,12 +23,16 @@ pub fn sha256_reader(mut reader: impl Read) -> io::Result<String> {
             Err(e) => return Err(e),
         }
     }
-    let digest = hasher.finalize();
+    Ok(to_hex(&hasher.finalize()))
+}
+
+/// 小文字 16 進
+pub(crate) fn to_hex(digest: &[u8]) -> String {
     let mut hex = String::with_capacity(SHA256_HEX_LEN);
     for byte in digest {
         let _ = write!(hex, "{byte:02x}");
     }
-    Ok(hex)
+    hex
 }
 
 /// リンクを辿らず、通常のファイルだけを読み取りで開く。

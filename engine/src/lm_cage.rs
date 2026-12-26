@@ -11,11 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ikari_proto::v1 as pb;
-use ikari_proto::v1::envelope;
 use ikari_stack::lm_cage::{CAGE_SERVICE_BUNDLE, CageClient, CageSlot, HandshakeError};
 use ikari_stack::{HostLauncher, lm_host_exe_name};
 
-use crate::{Engine, Fail, Inner};
+use crate::Engine;
 
 /// 檻役だけを使うビルドか（macOS の製品。ADR 0077 §6）。テストと開発用のビルド（`dev-knobs`）は、
 /// 自分で起動する（`lm` の `os/apple.rs` の `direct_spawn_allowed` と同じ条件。FC-4）
@@ -107,21 +106,6 @@ impl Engine {
         self.inner.reset_lm_health();
         self.inner.ensure_warm();
         Ok(())
-    }
-}
-
-/// 取得した Core AI の組の受け口が、まだ無いときの文（固定）
-const CORE_AI_NOT_IMPLEMENTED: &str = "core ai packages are not supported";
-
-impl Inner {
-    /// 取得した Core AI の組を檻役に置かせる（ADR 0091 §5.2、§10.2）。スタブ: 受け渡しはレーン L3
-    pub(crate) fn install_core_ai(&self, _r: &pb::CoreAiInstall) -> Result<envelope::Body, Fail> {
-        Err(Fail::bad(CORE_AI_NOT_IMPLEMENTED))
-    }
-
-    /// 置いた Core AI の組を消す（ADR 0091 §6.4、§10.2）。スタブ: 同上
-    pub(crate) fn remove_core_ai(&self, _r: &pb::CoreAiRemove) -> Result<envelope::Body, Fail> {
-        Err(Fail::bad(CORE_AI_NOT_IMPLEMENTED))
     }
 }
 

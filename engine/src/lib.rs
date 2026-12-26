@@ -11,7 +11,7 @@
 //! - 管理の要求（ユーザー辞書、学習、エクスポート／インポート、プロファイル。ADR 0005 §8）は `admin.rs`。
 //!
 //! 構成: 入口は `dispatch`、接続は `connection`（ADR 0064）、セッションは `session`、変換の要求は `convert`、LM の状態は `lm`、
-//! 檻役とのつなぎは `lm_cage`（ADR 0077）、データの監視と保存は `data`、データの場所は `data_location`（ADR 0080）、
+//! 檻役とのつなぎは `lm_cage`（ADR 0077）、取得した Core AI の組の出し入れは `core_ai`（ADR 0091）、データの監視と保存は `data`、データの場所は `data_location`（ADR 0080）、
 //! モデルの選択・取り込み・検査は `model_select`・`model_import`・`model_check`（ADR 0058、0060）、設定は `settings`、
 //! 裏のスレッドは `workers`、文節は `segments`。このファイルは `Engine`、`Inner`、上限の定数。
 
@@ -20,6 +20,7 @@ mod cache;
 mod connection;
 pub mod context_limits;
 mod convert;
+mod core_ai;
 mod ctx_trace;
 mod data;
 pub mod data_location;
@@ -498,7 +499,9 @@ impl Engine {
         let emoji = load_emoji_reply(emoji_choice.as_ref().map(|c| c.path.as_path()));
         let admin_dir = data_dir.clone();
         let learning_quarantined = AtomicBool::new(stack.meta.learning_quarantined.is_some());
-        let inner = Arc::new(Inner {
+        let inner = Arc::new_cyclic(|me| Inner {
+            me: me.clone(),
+            core_ai: core_ai::CoreAiWork::default(),
             stack: RwLock::new(Arc::new(stack)),
             rebuild,
             watch,
@@ -752,6 +755,10 @@ const UNKNOWN_SESSION: Fail = Fail::new(ErrorCode::UnknownSession, "unknown sess
 const UNKNOWN_CONVERSION: Fail = Fail::new(ErrorCode::UnknownConversion, "unknown conversion");
 
 struct Inner {
+    /// 自分（別スレッドの仕事が、エンジンを生かし続けずに持つ）
+    me: std::sync::Weak<Inner>,
+    /// 取得した Core AI の組の出し入れの様子（ADR 0091 §5.2）
+    core_ai: core_ai::CoreAiWork,
     stack: RwLock<Arc<Stack>>,
     rebuild: Option<StackBuilder>,
     watch: Option<Mutex<DataWatch>>,

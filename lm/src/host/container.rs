@@ -184,7 +184,10 @@ mod tests {
         let package = CoreAiPackage {
             arch: "h16g",
             source: ikari_resource::ModelSource::File { url: "", host: "" },
-            files: &[],
+            manifest: ikari_resource::ManifestPin {
+                sha256: "",
+                size: 0,
+            },
             table: ikari_resource::EmbeddingTable {
                 path: "",
                 rows: 0,
