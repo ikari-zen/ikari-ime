@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use ikari_resource::fetch_report::{ChildBox, EXIT_ERROR, EXIT_OK, FetchErrorCode, Report};
 use ikari_resource::sha256::sha256_reader;
 use ikari_resource::{
-    ComponentKind, Created, Expected, ModelPreset, Origin, Source, StagePlan, preset_by_id,
-    stage_model_bundle,
+    ComponentKind, Created, Expected, ModelPreset, Origin, Source, StagePlan, core_ai_package,
+    model_by_id, preset_by_id, stage_model_bundle,
 };
 
 use crate::args::ModelSource;
@@ -162,6 +162,14 @@ fn resolve(source: &ModelSource) -> Result<Resolved<'static>, FetchError> {
             expect_size: None,
             preset: None,
         }),
+        ModelSource::CoreAi { id, arch } => {
+            // 表に無い ID・機種は、知らないプリセットと同じに断る
+            model_by_id(id)
+                .and_then(|model| core_ai_package(model, arch))
+                .ok_or(FetchErrorCode::BadUrl)?;
+            // スタブ（ADR 0091 §10.2）: 取得と受け渡しはレーン L3。今の表には組が無いので、ここには来ない
+            Err(FetchErrorCode::Internal.into())
+        }
     }
 }
 
@@ -240,7 +248,9 @@ fn stage_downloaded(
             let plan = user_plan(&hash, url, format, sha256.as_deref(), name.as_deref(), ctx);
             (plan, Some(hash))
         }
-        (None, ModelSource::Preset { .. }) => return Err(FetchErrorCode::Internal.into()),
+        (None, ModelSource::Preset { .. } | ModelSource::CoreAi { .. }) => {
+            return Err(FetchErrorCode::Internal.into());
+        }
     };
 
     let staged = stage_model_bundle(&mut ReadFromStart::new(download), &dirs.inbox, &plan)?;
@@ -562,6 +572,30 @@ mod tests {
             model_fetch(&source, &ctx(&dirs, &fake), &mut out),
             EXIT_ERROR
         );
+        assert_eq!(fake.calls.get(), 0);
+    }
+
+    /// 今の表には Core AI の組が無いので、どの ID・機種でも通信せずに断る（ADR 0091 §10.2）
+    #[test]
+    fn core_ai_fetch_is_refused_without_a_package_in_the_table() {
+        let (_tmp, dirs) = setup();
+        let fake = Fake::serving(b"abc");
+        for id in [
+            "nope",
+            ikari_resource::ZENZ_SMALL_ID,
+            ikari_resource::models::RERANKER_130M_R1_ID,
+        ] {
+            let mut out = Vec::new();
+            let source = ModelSource::CoreAi {
+                id: id.into(),
+                arch: "h16g".into(),
+            };
+            assert_eq!(
+                model_fetch(&source, &ctx(&dirs, &fake), &mut out),
+                EXIT_ERROR
+            );
+            assert_eq!(reports(&out), [Report::Error(FetchErrorCode::BadUrl)]);
+        }
         assert_eq!(fake.calls.get(), 0);
     }
 

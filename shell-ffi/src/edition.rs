@@ -125,6 +125,7 @@ mod tests {
             edition: Edition::Normal,
             version_check: false,
             file_import: true,
+            core_ai_fetch: false,
         };
         assert_eq!(
             IkariEditionCapabilities::from(c),

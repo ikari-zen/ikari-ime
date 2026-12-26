@@ -3,16 +3,18 @@
 //! 判断の置き場所: Rust（macOS と Windows で 1 つ）。Swift と C# は [`edition_capabilities`] の値（殻の FFI を通した値）で、
 //! ボタンを出す・出さないを決めるだけ。
 //!
-//! 値は [`capabilities_for`]（入力を受ける純粋な関数）が決める。入力は 3 つ:
+//! 値は [`capabilities_for`]（入力を受ける純粋な関数）が決める。入力は 4 つ:
 //! - `cfg!(feature = "online")`（取得の核をビルドに持つか。ADR 0080 §7.1）
 //! - `ikari-data` が同梱の場所にあるか（自分の exe の場所から決める。調べるのは OS の入口を持つ `shell-ffi` と
 //!   `windows/settings`。ここでは調べない）
 //! - 自由指定のモデルを読める構成か（檻の段。自由指定は段 2 のある OS だけ。ADR 0072 Q1。決めるのはエンジン）
+//! - モデルの表に Core AI の組があるか（`ikari-resource` の表。ADR 0091 §10.2）
 //!
 //! [`edition_capabilities`]（引数なし）は、このビルドで分かる値だけで [`capabilities_for`] を呼ぶ。分からない 2 つは、
 //! 「通常版の束には `ikari-data` がある」として出す側に置く。自由指定は、エンジンと同じ値（`ikari-resource` の `platform`）を読み、
 //! 不明なときは出さない側に倒す。`ikari-data` の実際の有無で絞るのは FFI の入口（`ikari_settings_edition_capabilities`）。
 
+use ikari_resource::CORE_AI_OFFERED;
 use ikari_resource::platform::USER_MODELS_OFFERED;
 
 /// 取得の核をビルドに持つか（`online` の feature。ADR 0080 §7.1）
@@ -41,6 +43,9 @@ pub struct Capabilities {
     pub version_check: bool,
     /// 「ファイルから取り込む」（#246。両方の版で出す）
     pub file_import: bool,
+    /// Core AI の組（機種ごとの版）の取得（ADR 0091 §5.1、§10.2）。オフライン版と、表に組が無いときは偽。
+    /// この機械に合う版があるかは、エンジンの `HelloReply.core_ai` で見る（ここでは分からない）
+    pub core_ai_fetch: bool,
 }
 
 /// [`capabilities_for`] の入力
@@ -52,6 +57,8 @@ pub struct EditionInputs {
     pub data_tool_present: bool,
     /// 自由指定のモデルを読める構成か（檻の段 2 がある。ADR 0072 Q1）
     pub user_models_offered: bool,
+    /// モデルの表のどれかの行に Core AI の組があるか（`ikari_resource::CORE_AI_OFFERED`）
+    pub core_ai_offered: bool,
 }
 
 impl EditionInputs {
@@ -61,6 +68,7 @@ impl EditionInputs {
             online: ONLINE,
             data_tool_present: ONLINE,
             user_models_offered: USER_MODELS_OFFERED,
+            core_ai_offered: CORE_AI_OFFERED,
         }
     }
 }
@@ -81,6 +89,7 @@ pub const fn capabilities_for(inputs: EditionInputs) -> Capabilities {
         edition,
         version_check: can_fetch(inputs),
         file_import: true,
+        core_ai_fetch: can_fetch(inputs) && inputs.core_ai_offered,
     }
 }
 
@@ -110,6 +119,7 @@ mod tests {
             online,
             data_tool_present,
             user_models_offered,
+            core_ai_offered: false,
         }
     }
 
@@ -122,6 +132,7 @@ mod tests {
                 edition: Edition::Normal,
                 version_check: true,
                 file_import: true,
+                core_ai_fetch: false,
             }
         );
         assert!(url_model_fetch_for(inputs(true, true, true)));
@@ -138,6 +149,7 @@ mod tests {
                         edition: Edition::Offline,
                         version_check: false,
                         file_import: true,
+                        core_ai_fetch: false,
                     },
                     "data={data} user={user}"
                 );
@@ -161,6 +173,28 @@ mod tests {
         let c = capabilities_for(inputs(true, true, false));
         assert!(c.version_check && c.file_import);
         assert!(!url_model_fetch_for(inputs(true, true, false)));
+    }
+
+    /// Core AI の組の取得は、通常版で `ikari-data` があり、表に組があるときだけ（ADR 0091 §5.1、§10.2）
+    #[test]
+    fn core_ai_fetch_needs_the_network_and_a_package_in_the_table() {
+        for online in [false, true] {
+            for data in [false, true] {
+                for offered in [false, true] {
+                    let c = capabilities_for(EditionInputs {
+                        core_ai_offered: offered,
+                        ..inputs(online, data, true)
+                    });
+                    assert_eq!(
+                        c.core_ai_fetch,
+                        online && data && offered,
+                        "{online} {data} {offered}"
+                    );
+                }
+            }
+        }
+        // 今の表には組が無い
+        assert!(!edition_capabilities().core_ai_fetch);
     }
 
     /// 引数なしの関数は、ビルドの feature で版が決まる。自由指定は、エンジンと同じ値を読む
