@@ -37,7 +37,7 @@ use crate::cancel::CancelToken;
 use crate::error::LmError;
 use ikari_resource::ModelSpec;
 
-use crate::host::cage::{CageRefused, CageReply, ComputeUnits, preset_child_args};
+use crate::host::cage::{CageRefused, CageReply, ComputeUnits, ModelForm, preset_child_args};
 use crate::host::launch::HostLauncher;
 use crate::host::model::ModelHandle;
 use crate::host::os::{self, Cage, CageState, CageTarget, ChildProc};
@@ -724,8 +724,15 @@ impl HostScorer {
             }
             // 表のモデル（ADR 0089 §8.1）: ID と装置だけを送る。装置は設定のまま（CPU の子に切り替えない）
             HostModel::Preset(model) => {
-                let args = preset_child_args(model, spec.compute);
-                Live::spawn(spec, CageTarget::Preset(model, spec.compute), &args, health)
+                // 形の選び方と `core-ml` に落とす規則（ADR 0091 §3）はレーン L2。それまでは常に Core ML
+                let form = ModelForm::CoreMl;
+                let args = preset_child_args(model, spec.compute, form);
+                Live::spawn(
+                    spec,
+                    CageTarget::Preset(model, spec.compute, form),
+                    &args,
+                    health,
+                )
             }
         };
         let live = spawned.map_err(|e| match e {
@@ -784,7 +791,7 @@ impl HostScorer {
             }
             Ok(Reply::Ready { .. }) => Err(failed("protocol version mismatch")),
             Ok(Reply::Failed {
-                kind: FailKind::Load,
+                kind: FailKind::Load(_),
                 ..
             }) => Err(failed("model load failed")),
             Ok(_) => Err(failed("unexpected first reply")),
@@ -851,7 +858,7 @@ impl HostScorer {
                 }
                 Ok(Some(Reply::Failed {
                     id: 0,
-                    kind: FailKind::Load,
+                    kind: FailKind::Load(_),
                     ..
                 })) => return Err(self.later_load_failed(FullLoadOutcome::Failed)),
                 // 取り消した要求の返事が遅れて届いた
@@ -1030,7 +1037,7 @@ impl HostScorer {
             // 後の形（L）の読み込みの失敗の知らせ（版 3。`FailKind::Load` の説明）
             Ok(Reply::Failed {
                 id: 0,
-                kind: FailKind::Load,
+                kind: FailKind::Load(_),
                 ..
             }) => Err(self.later_load_failed(FullLoadOutcome::Failed)),
             Ok(Reply::Scores { id: got, nll }) if got == id && nll.len() == candidates.len() => {
@@ -1506,7 +1513,7 @@ mod tests {
         #[derive(Debug)]
         struct Refusing {
             reply: CageReply,
-            launched: Mutex<Vec<(&'static str, ComputeUnits)>>,
+            launched: Mutex<Vec<(&'static str, ComputeUnits, ModelForm)>>,
         }
         impl CageClient for Refusing {
             fn hello(&self) -> std::io::Result<HelloAnswer> {
@@ -1517,13 +1524,29 @@ mod tests {
                 })
             }
             fn launch(&self, launch: CageLaunch) -> std::io::Result<Box<dyn CageChild>> {
-                if let CageModel::Preset { model, compute } = launch.model {
-                    self.launched.lock().unwrap().push((model.id, compute));
+                if let CageModel::Preset {
+                    model,
+                    compute,
+                    form,
+                } = launch.model
+                {
+                    self.launched
+                        .lock()
+                        .unwrap()
+                        .push((model.id, compute, form));
                 }
                 Err(CageRefused {
                     reply: Some(self.reply),
                 }
                 .into_io())
+            }
+            fn install(
+                &self,
+                _model: &'static ModelSpec,
+                _package: &'static ikari_resource::CoreAiPackage,
+                _tar: std::fs::File,
+            ) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::Unsupported.into())
             }
         }
 
@@ -1552,7 +1575,7 @@ mod tests {
         assert_eq!(health.spawns(), 1);
         assert_eq!(
             *client.launched.lock().unwrap(),
-            [(model.id, ComputeUnits::NeuralEngine)]
+            [(model.id, ComputeUnits::NeuralEngine, ModelForm::CoreMl)]
         );
         // 作り直し（`reset`）で、もう一度試す
         health.reset();

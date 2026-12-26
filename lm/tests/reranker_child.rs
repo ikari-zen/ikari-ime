@@ -53,6 +53,8 @@ fn the_preset_child_reads_m_first_then_l_in_the_background() {
             RERANKER_130M_R1_ID,
             "--compute",
             "neural-engine",
+            "--form",
+            "core-ml",
         ])
         .env_clear()
         .stdin(Stdio::piped())

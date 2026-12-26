@@ -16,11 +16,12 @@ use std::time::Duration;
 
 use crate::cancel::CancelToken;
 use crate::error::LmError;
-use crate::host::cage::ComputeUnits;
 #[cfg(unix)]
 use crate::host::cage::PARENT_WATCH_INTERVAL;
+use crate::host::cage::{ComputeUnits, ModelFormKind};
 use crate::host::proto::{
-    FailKind, NotReadyReason, PROTOCOL_VERSION, Reply, Request, ScoreInput, read_frame, write_frame,
+    FailKind, LoadFailReason, NotReadyReason, PROTOCOL_VERSION, Reply, Request, ScoreInput,
+    read_frame, write_frame,
 };
 use crate::placement::GpuState;
 use crate::scorer::{LmDevice, LmScorer};
@@ -113,7 +114,7 @@ fn later_reply(result: Result<(), ()>) -> Reply {
         Ok(()) => Reply::Loaded,
         Err(()) => Reply::Failed {
             id: 0,
-            kind: FailKind::Load,
+            kind: FailKind::Load(LoadFailReason::Unreadable),
             message: LATER_LOAD_FAILED.to_owned(),
         },
     }
@@ -149,6 +150,8 @@ pub struct ReadyInfo {
     pub device: LmDevice,
     pub gpu: GpuState,
     pub devices: String,
+    /// 読んだモデルの形（gguf は None。ADR 0091 §10.2）
+    pub form: Option<ModelFormKind>,
 }
 
 /// 読み取りのスレッドと本体が共有する、取り消しの状態
@@ -343,6 +346,7 @@ where
                 device: info.device,
                 gpu: info.gpu,
                 devices: info.devices,
+                form: info.form,
             };
             write_frame(&mut output, &ready.encode())?;
             let early = {
@@ -358,7 +362,7 @@ where
         Err(e) => {
             let failed = Reply::Failed {
                 id: 0,
-                kind: FailKind::Load,
+                kind: FailKind::Load(LoadFailReason::Unreadable),
                 message: e.to_string(),
             };
             return write_frame(&mut output, &failed.encode());
@@ -451,6 +455,7 @@ mod tests {
             device: LmDevice::Cpu,
             gpu: GpuState::NotBuilt,
             devices: "cpu".to_owned(),
+            form: None,
         }
     }
 
@@ -569,7 +574,7 @@ mod tests {
             got.as_slice(),
             [Reply::Failed {
                 id: 0,
-                kind: FailKind::Load,
+                kind: FailKind::Load(LoadFailReason::Unreadable),
                 ..
             }]
         ));
@@ -736,7 +741,7 @@ mod tests {
             fails[0],
             Reply::Failed {
                 id: 0,
-                kind: FailKind::Load,
+                kind: FailKind::Load(LoadFailReason::Unreadable),
                 message
             } if message == LATER_LOAD_FAILED
         ));
@@ -768,7 +773,7 @@ mod tests {
             got[1],
             Reply::Failed {
                 id: 0,
-                kind: FailKind::Load,
+                kind: FailKind::Load(LoadFailReason::Unreadable),
                 ..
             }
         ));

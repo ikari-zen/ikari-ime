@@ -20,7 +20,7 @@ use ikari_resource::{ModelProfileKind, ModelSpec};
 
 use crate::cancel::CancelToken;
 use crate::error::LmError;
-use crate::host::cage::ComputeUnits;
+use crate::host::cage::{ComputeUnits, ModelFormKind};
 use crate::host::proto::{NotReadyReason, ScoreInput};
 use crate::host::{ChildScoreError, ChildScorer, LaterLoad, ReadyInfo};
 use crate::placement::GpuState;
@@ -126,6 +126,7 @@ pub fn load_child(
         device: LmDevice::Unknown,
         gpu: GpuState::NotBuilt,
         devices: DEVICES_UNKNOWN.to_owned(),
+        form: Some(ModelFormKind::CoreMl),
     };
     Ok((Box::new(RerankerChild { rr }), info))
 }

@@ -6,12 +6,15 @@
 //!   前に、その接続でも `hello` を送り、返事を確かめる（[`check_hello`]）。確かめるまで fd を送らない。
 
 use std::ffi::{CString, c_void};
+use std::fs::File;
 use std::io;
 use std::os::fd::AsFd;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use super::xpc::{self, Connection, Kind, Obj};
+use ikari_resource::{CoreAiPackage, ModelSpec};
+
 use super::{
     CAGE_PROTOCOL_VERSION, CageChild, CageClient, CageLaunch, CageModel, CageRefused, CageReply,
     HELLO_REPLY_DEADLINE, HelloAnswer, LAUNCH_REPLY_DEADLINE, PRESET_LAUNCH_REPLY_DEADLINE,
@@ -95,7 +98,7 @@ impl CageClient for XpcCageClient {
         message.set_u64(wire::KEY_VERSION, u64::from(CAGE_PROTOCOL_VERSION));
         message.set_fd(wire::KEY_STDIN, launch.stdin.as_fd());
         message.set_fd(wire::KEY_STDOUT, launch.stdout.as_fd());
-        // 表のモデル（版 2。ADR 0089 §8.1）は ID と装置の語だけ（fd を付けない）。檻役は子を起こす前に写しを用意して
+        // 表のモデル（版 2。ADR 0089 §8.1。形は版 3）は ID と装置と形の語だけ（fd を付けない）。檻役は子を起こす前に写しを用意して
         // 照らすので、返事の締め切りは長い（PRESET_LAUNCH_REPLY_DEADLINE。暫定）
         let deadline = match &launch.model {
             CageModel::Gguf { file, gpu } => {
@@ -103,11 +106,21 @@ impl CageClient for XpcCageClient {
                 message.set_fd(wire::KEY_MODEL, file.as_fd());
                 LAUNCH_REPLY_DEADLINE
             }
-            CageModel::Preset { model, compute } => {
+            CageModel::Preset {
+                model,
+                compute,
+                form,
+            } => {
                 message.set_str(wire::KEY_PRESET, model.id);
                 message.set_str(wire::KEY_COMPUTE, compute.word());
+                message.set_str(wire::KEY_FORM, form.kind().word());
+                if let Some(arch) = form.arch() {
+                    message.set_str(wire::KEY_ARCH, arch);
+                }
                 PRESET_LAUNCH_REPLY_DEADLINE
             }
+            // スタブ（ADR 0091 §10.2）: 機種の語を返す子の起動はレーン L3。`launch` は送らない
+            CageModel::ArchProbe => return Err(io::Error::from(io::ErrorKind::Unsupported)),
         };
         // 伝言が fd の写しを持つ。子の側の端は、ここで閉じる（閉じないと、子が終わっても読み取りが終わらない）
         drop(launch);
@@ -123,6 +136,16 @@ impl CageClient for XpcCageClient {
             }
             (reply, _) => Err(CageRefused { reply }.into_io()),
         }
+    }
+
+    /// スタブ（ADR 0091 §10.2）: 受け渡しはレーン L3。何も送らない
+    fn install(
+        &self,
+        _model: &'static ModelSpec,
+        _package: &'static CoreAiPackage,
+        _tar: File,
+    ) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 }
 

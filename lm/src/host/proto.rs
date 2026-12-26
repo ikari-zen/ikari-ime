@@ -19,15 +19,18 @@
 //!   親はこれで全部の読み込みの締め切り（`HostLimits::full_load_deadline`。ADR 0089 §8.3 の (2)）を止める。
 //!   `Ready` のあとに来るのは、`Loaded` か `Failed { id: 0, kind: Load }` のどちらか 1 枚（zenz は M・L の区別が
 //!   ないので、`Ready` の直後に `Loaded` を送る）。
+//! - 版 4（ADR 0091 §10.2）: `Ready` に、読んだモデルの形（[`ModelFormKind`]。gguf は無し）を入れた。読み込みの失敗
+//!   （[`FailKind::Load`]）に固定の語の理由（[`LoadFailReason`]）を足した。機種の語を返すだけの子（`--print-arch`）の
+//!   返事 [`Reply::Arch`] を足した（1 枚だけ書いて終わる。求められなければ `Failed { id: 0, kind: Load }`）。
 
 use std::io::{self, Read, Write};
 
-use crate::host::cage::ComputeUnits;
+use crate::host::cage::{ComputeUnits, ModelFormKind};
 use crate::placement::GpuState;
 use crate::scorer::LmDevice;
 
 /// 取り決めの版。枠や欄の意味を変えたら上げる
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 /// 枠の中身の上限（バイト）。プロンプト（左文脈 40 字ほど + 読み 256 字まで）と候補 32 個が十分に入る
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
@@ -38,6 +41,7 @@ const TAG_SCORES: u8 = 0x82;
 const TAG_FAILED: u8 = 0x83;
 const TAG_NOT_READY: u8 = 0x84;
 const TAG_LOADED: u8 = 0x85;
+const TAG_ARCH: u8 = 0x86;
 
 const INPUT_PROMPT: u8 = 0;
 const INPUT_RAW: u8 = 1;
@@ -54,6 +58,14 @@ const NOT_READY_LOAD_FAILED: u8 = 3;
 const COMPUTE_NEURAL_ENGINE: u8 = 1;
 const COMPUTE_GPU: u8 = 2;
 const COMPUTE_CPU: u8 = 3;
+
+const FORM_NONE: u8 = 0;
+const FORM_CORE_ML: u8 = 1;
+const FORM_CORE_AI: u8 = 2;
+
+const LOAD_UNREADABLE: u8 = 1;
+const LOAD_GOLDEN_MISMATCH: u8 = 2;
+const LOAD_TOO_SLOW: u8 = 3;
 
 const FAIL_LOAD: u8 = 1;
 const FAIL_INFERENCE: u8 = 2;
@@ -99,6 +111,34 @@ pub enum NotReadyReason {
     LoadFailed,
 }
 
+/// 読み込みの失敗の理由（版 4。ADR 0091 §5.3、§10.2。`core-ml` に落とした理由としてログと画面に出す固定の語）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LoadFailReason {
+    /// 読めない（ファイルが無い・壊れている、OS やビルドが読めない、装置に載らない）。`core-ml` と gguf の失敗はこれだけ
+    Unreadable,
+    /// 最初の読み込みの小さな golden の点が、許す差を外れた
+    GoldenMismatch,
+    /// 最初の読み込みの採点が、時間の上限を越えた
+    TooSlow,
+}
+
+impl LoadFailReason {
+    pub const ALL: [LoadFailReason; 3] = [
+        LoadFailReason::Unreadable,
+        LoadFailReason::GoldenMismatch,
+        LoadFailReason::TooSlow,
+    ];
+
+    /// ログの固定の語
+    pub fn word(self) -> &'static str {
+        match self {
+            LoadFailReason::Unreadable => "unreadable",
+            LoadFailReason::GoldenMismatch => "golden-mismatch",
+            LoadFailReason::TooSlow => "too-slow",
+        }
+    }
+}
+
 /// 失敗の種類
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailKind {
@@ -107,8 +147,9 @@ pub enum FailKind {
     /// 子は入力を待たずに 1 回だけ送る（[`Reply::Loaded`] の代わり）。親は全部の読み込みの締め切り（§8.3 の (2)）を
     /// 越えたときと同じに扱う: 子を起こし直し、M の採点の成功では戻らない数に数える（上限で諦める）。
     /// 理由: 失敗を成功で戻る数に入れると、次の M の成功で 0 に戻り、L の無い子を使い続ける。入力ごとの
-    /// `Failed { Inference }` にしないのは、知らせを入力に結び付けず、長い読みを打たなくても親が気づけるように
-    Load,
+    /// `Failed { Inference }` にしないのは、知らせを入力に結び付けず、長い読みを打たなくても親が気づけるように。
+    /// 版 4: 理由の固定の語を持つ
+    Load(LoadFailReason),
     /// この要求の採点に失敗した（子は生きていて、次の要求を受ける）
     Inference,
     /// この要求は取り消された（`Cancel` を受けた。失敗には数えない）
@@ -131,7 +172,13 @@ pub enum Reply {
         gpu: GpuState,
         /// 登録されたデバイスの要約（`cpu,vulkan:IntegratedGpu`）
         devices: String,
+        /// 読んだモデルの形（版 4。ADR 0091 §10.2）。gguf（zenz）は None
+        form: Option<ModelFormKind>,
     },
+    /// 機種の語（版 4。`--print-arch` の子だけ。`AIModel.deviceArchitectureName` の文字列そのまま。ADR 0091 §3）。
+    /// 子から来た文字列なので、**親が長さと文字の種類を検査してから使う**（検査の上限は未決定で、ここでは見ない。
+    /// 検査の前にログに書かない。組を引くのは [`ikari_resource::core_ai_package`] の完全一致だけ）
+    Arch { word: String },
     /// 全部の形（L まで）の読み込みが済んだ（版 3。ADR 0089 §8.3 の (2)）。`Ready` のあとに 1 回だけ、入力を待たずに来る。
     /// 入力に結び付かない知らせなので `id` を持たない（`Failed { id: 0, kind: Load }` と対になる）。
     /// 親はこれを受けたら全部の読み込みの締め切りを止める。来ないまま締め切りを越えたら、L の読み込みの失敗と同じに扱う
@@ -333,6 +380,7 @@ impl Reply {
                 device,
                 gpu,
                 devices,
+                form,
             } => {
                 out.push(TAG_READY);
                 out.extend_from_slice(&version.to_le_bytes());
@@ -340,6 +388,15 @@ impl Reply {
                 out.push(device_byte(*device));
                 put_str(&mut out, gpu.word());
                 put_str(&mut out, truncate_message(devices));
+                out.push(match form {
+                    None => FORM_NONE,
+                    Some(ModelFormKind::CoreMl) => FORM_CORE_ML,
+                    Some(ModelFormKind::CoreAi) => FORM_CORE_AI,
+                });
+            }
+            Reply::Arch { word } => {
+                out.push(TAG_ARCH);
+                put_str(&mut out, truncate_message(word));
             }
             Reply::Loaded => out.push(TAG_LOADED),
             Reply::Scores { id, nll } => {
@@ -363,10 +420,17 @@ impl Reply {
                 out.push(TAG_FAILED);
                 out.extend_from_slice(&id.to_le_bytes());
                 out.push(match kind {
-                    FailKind::Load => FAIL_LOAD,
+                    FailKind::Load(_) => FAIL_LOAD,
                     FailKind::Inference => FAIL_INFERENCE,
                     FailKind::Cancelled => FAIL_CANCELLED,
                 });
+                if let FailKind::Load(reason) = kind {
+                    out.push(match reason {
+                        LoadFailReason::Unreadable => LOAD_UNREADABLE,
+                        LoadFailReason::GoldenMismatch => LOAD_GOLDEN_MISMATCH,
+                        LoadFailReason::TooSlow => LOAD_TOO_SLOW,
+                    });
+                }
                 put_str(&mut out, truncate_message(message));
             }
         }
@@ -386,6 +450,7 @@ impl Reply {
                         device: LmDevice::Unknown,
                         gpu: GpuState::Unknown,
                         devices: String::new(),
+                        form: None,
                     });
                 }
                 let requested = match c.u8()? {
@@ -404,6 +469,12 @@ impl Reply {
                 // 版が違う相手の語は読めなくてよい（版の照合は呼び出し側がする）
                 let gpu = GpuState::parse(&c.string()?).unwrap_or(GpuState::Unknown);
                 let devices = c.string()?;
+                let form = match c.u8()? {
+                    FORM_NONE => None,
+                    FORM_CORE_ML => Some(ModelFormKind::CoreMl),
+                    FORM_CORE_AI => Some(ModelFormKind::CoreAi),
+                    _ => return Err(Malformed("unknown model form")),
+                };
                 c.end()?;
                 Ok(Reply::Ready {
                     version,
@@ -411,7 +482,13 @@ impl Reply {
                     device,
                     gpu,
                     devices,
+                    form,
                 })
+            }
+            TAG_ARCH => {
+                let word = c.string()?;
+                c.end()?;
+                Ok(Reply::Arch { word })
             }
             TAG_LOADED => {
                 c.end()?;
@@ -441,7 +518,12 @@ impl Reply {
             TAG_FAILED => {
                 let id = c.u64()?;
                 let kind = match c.u8()? {
-                    FAIL_LOAD => FailKind::Load,
+                    FAIL_LOAD => FailKind::Load(match c.u8()? {
+                        LOAD_UNREADABLE => LoadFailReason::Unreadable,
+                        LOAD_GOLDEN_MISMATCH => LoadFailReason::GoldenMismatch,
+                        LOAD_TOO_SLOW => LoadFailReason::TooSlow,
+                        _ => return Err(Malformed("unknown load failure reason")),
+                    }),
                     FAIL_INFERENCE => FailKind::Inference,
                     FAIL_CANCELLED => FailKind::Cancelled,
                     _ => return Err(Malformed("unknown failure kind")),
@@ -548,6 +630,7 @@ mod tests {
                 device: LmDevice::Gpu,
                 gpu: GpuState::FallbackLoadFailed,
                 devices: "cpu,vulkan:IntegratedGpu".to_owned(),
+                form: None,
             },
             Reply::Ready {
                 version: PROTOCOL_VERSION,
@@ -555,6 +638,18 @@ mod tests {
                 device: LmDevice::NeuralEngine,
                 gpu: GpuState::Unknown,
                 devices: String::new(),
+                form: Some(ModelFormKind::CoreMl),
+            },
+            Reply::Ready {
+                version: PROTOCOL_VERSION,
+                requested: ComputeUnits::NeuralEngine,
+                device: LmDevice::NeuralEngine,
+                gpu: GpuState::NotBuilt,
+                devices: String::new(),
+                form: Some(ModelFormKind::CoreAi),
+            },
+            Reply::Arch {
+                word: "h16g".to_owned(),
             },
             Reply::Loaded,
             Reply::NotReady {
@@ -571,8 +666,18 @@ mod tests {
             },
             Reply::Failed {
                 id: 0,
-                kind: FailKind::Load,
+                kind: FailKind::Load(LoadFailReason::Unreadable),
                 message: "読めない".to_owned(),
+            },
+            Reply::Failed {
+                id: 0,
+                kind: FailKind::Load(LoadFailReason::GoldenMismatch),
+                message: String::new(),
+            },
+            Reply::Failed {
+                id: 0,
+                kind: FailKind::Load(LoadFailReason::TooSlow),
+                message: String::new(),
             },
             Reply::Failed {
                 id: 3,
@@ -611,17 +716,49 @@ mod tests {
     #[test]
     fn a_ready_of_another_version_reports_only_the_version() {
         let mut old = vec![TAG_READY];
-        old.extend_from_slice(&2u16.to_le_bytes());
+        old.extend_from_slice(&(PROTOCOL_VERSION - 1).to_le_bytes());
         old.push(DEVICE_GPU);
         let Ok(Reply::Ready { version, .. }) = Reply::decode(&old) else {
             panic!("decode failed");
         };
-        assert_eq!(version, 2);
+        assert_eq!(version, PROTOCOL_VERSION - 1);
         // 知らない入力の種類は読めない
         let mut bad = vec![TAG_SCORE];
         bad.extend_from_slice(&1u64.to_le_bytes());
         bad.push(9);
         assert_eq!(Request::decode(&bad), Err(Malformed("unknown input kind")));
+    }
+
+    /// 形と読み込みの失敗の理由は、知らない番号を読まない。理由の語は重ならない
+    #[test]
+    fn unknown_forms_and_load_reasons_are_malformed() {
+        let mut ready = Reply::Ready {
+            version: PROTOCOL_VERSION,
+            requested: ComputeUnits::NeuralEngine,
+            device: LmDevice::Unknown,
+            gpu: GpuState::NotBuilt,
+            devices: String::new(),
+            form: Some(ModelFormKind::CoreMl),
+        }
+        .encode();
+        *ready.last_mut().unwrap() = 9;
+        assert_eq!(Reply::decode(&ready), Err(Malformed("unknown model form")));
+        let mut failed = Reply::Failed {
+            id: 0,
+            kind: FailKind::Load(LoadFailReason::Unreadable),
+            message: String::new(),
+        }
+        .encode();
+        // 種別、番号（8 バイト）、失敗の種類のあとが理由
+        failed[10] = 9;
+        assert_eq!(
+            Reply::decode(&failed),
+            Err(Malformed("unknown load failure reason"))
+        );
+        assert_eq!(
+            LoadFailReason::ALL.map(LoadFailReason::word),
+            ["unreadable", "golden-mismatch", "too-slow"]
+        );
     }
 
     #[test]

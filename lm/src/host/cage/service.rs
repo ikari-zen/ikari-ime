@@ -6,8 +6,8 @@
 //!   受けた fd は [`probe_fd`] と [`check_launch_fds`] で確かめてから起動する。子は接続ごとに 1 つ、全体で
 //!   [`MAX_CHILDREN_TOTAL`] まで。接続が無効になったら、その接続の子を止めて回収する。
 //! - 相手の確認は、口ごとの署名要件（束の Info.plist。無ければ、その口の接続をすべて断る）。
-//! - 表のモデル（版 2。ADR 0089 §7.2・§8.1）: `launch` に `preset`（表の ID）と `compute`（装置の語）が来たら、ID を表で
-//!   検査し、子を起こす前に自分の束の `Resources/models/<ID>/` から自分のコンテナの写しを用意して照らす
+//! - 表のモデル（版 2。ADR 0089 §7.2・§8.1）: `launch` に `preset`（表の ID）と `compute`（装置の語）と
+//!   `form`（形の語。版 3）が来たら、ID を表で検査し、子を起こす前に自分の束の `Resources/models/<ID>/` から自分のコンテナの写しを用意して照らす
 //!   （[`crate::host::preset_copy::prepare`]）。できなければ子を起こさず `model-unavailable`。引数は
 //!   [`super::preset_child_args`] で組む（パスは受けない・渡さない）。モデルの fd は受けない。
 //!   判断の置き場所: Rust（写しと照合は表で決まったことを行うだけ。いつ起動し・止め・諦めるかはエンジンのまま）。
@@ -24,8 +24,8 @@ use super::spawn::{self, CagedChild};
 use super::xpc::{self, Connection, Kind, Obj, RawObj};
 use super::{
     CAGE_PROTOCOL_VERSION, CageGpu, CageReply, CageSession, ComputeUnits, FdRole,
-    MAX_CHILDREN_TOTAL, check_launch_fds, child_args, fd_allowed, preset_child_args, probe_fd,
-    wire,
+    MAX_CHILDREN_TOTAL, ModelForm, check_launch_fds, child_args, fd_allowed, preset_child_args,
+    probe_fd, wire,
 };
 use crate::host::HOST_EXE_STEM;
 use crate::host::container::container_data_dir;
@@ -105,9 +105,14 @@ impl CageCore {
         match message.get_str(wire::KEY_OP).as_deref() {
             Some(wire::OP_HELLO) => {
                 // hello は fd を付けない（FC-1）。付いていれば形の違い
-                if [wire::KEY_STDIN, wire::KEY_STDOUT, wire::KEY_MODEL]
-                    .iter()
-                    .any(|k| message.has(k))
+                if [
+                    wire::KEY_STDIN,
+                    wire::KEY_STDOUT,
+                    wire::KEY_MODEL,
+                    wire::KEY_TAR,
+                ]
+                .iter()
+                .any(|k| message.has(k))
                 {
                     return Answer::of(CageReply::BadRequest);
                 }
@@ -123,6 +128,7 @@ impl CageCore {
                     Answer::of(CageReply::Ok)
                 }
             },
+            // `install`（版 3。ADR 0091 §5.2）はレーン L3 が足す。それまでは知らない語と同じに断る
             _ => Answer::of(CageReply::BadRequest),
         }
     }
@@ -174,7 +180,20 @@ impl CageCore {
         let (Some(spec), Some(compute)) = (spec, compute) else {
             return Answer::of(CageReply::BadRequest);
         };
-        if message.has(wire::KEY_MODEL) || message.has(wire::KEY_GPU) {
+        // 形の語は必ず要る（版 3）。知らない語、表に無い機種の語は断る
+        let form = message.get_str(wire::KEY_FORM).and_then(|word| {
+            let arch = message.get_str(wire::KEY_ARCH);
+            // 機種の語が文字列でない伝言を、語が無いものとして通さない
+            if arch.is_none() && message.has(wire::KEY_ARCH) {
+                return None;
+            }
+            ModelForm::from_words(spec, &word, arch.as_deref())
+        });
+        let Some(form) = form else {
+            return Answer::of(CageReply::BadRequest);
+        };
+        if message.has(wire::KEY_MODEL) || message.has(wire::KEY_GPU) || message.has(wire::KEY_TAR)
+        {
             return Answer::of(CageReply::BadRequest);
         }
         let fds = (
@@ -194,12 +213,17 @@ impl CageCore {
         if self.live_children() > 0 {
             return Answer::of(CageReply::Busy);
         }
-        if let Err(reply) = self.prepare_copy(spec) {
+        let prepared = match form {
+            ModelForm::CoreMl => self.prepare_copy(spec),
+            // スタブ（ADR 0091 §10.2）: 取得した組の照合はレーン L3。照らさずに子を起こさない
+            ModelForm::CoreAi(_) => Err(CageReply::ModelUnavailable),
+        };
+        if let Err(reply) = prepared {
             return Answer::of(reply);
         }
         self.start(
             state,
-            &preset_child_args(spec, compute),
+            &preset_child_args(spec, compute, form),
             &stdin,
             &stdout,
             None,

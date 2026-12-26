@@ -1,7 +1,9 @@
 //! `ikari-lm-host`: LM の推論だけをするプロセス（ADR 0060 Q4）。エンジンが起動し、標準入出力のパイプで採点を頼む。
 //!
 //!   ikari-lm-host --model <GGUF のパス> --gpu on|off|cpu                 （feature `llama`。zenz）
-//!   ikari-lm-host --preset <表の ID> --compute neural-engine|gpu|cpu   （feature `reranker`、macOS。ADR 0089 §8.1）
+//!   ikari-lm-host --preset <表の ID> --compute neural-engine|gpu|cpu --form core-ml|core-ai [--arch <機種の語>]
+//!                                                                      （feature `reranker`、macOS。ADR 0089 §8.1、ADR 0091 §10.2）
+//!   ikari-lm-host --print-arch                                         （機種の語を返すだけ。ADR 0091 §3）
 //!
 //! `on` / `off` は設定 `engine.lm_compute`（`cpu` が `off`、ほかが `on`。Metal のビルドは `off` でも GPU に載せる。同じプロセスで読むときと同じ）。
 //! `cpu` は、ビルドに関わらず CPU だけで読む（GPU の子が失敗し続けたあとの試し直し）。
@@ -18,11 +20,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ikari_lm::LmError;
-use ikari_lm::host::cage::{CageGpu, ComputeUnits};
+use ikari_lm::host::cage::{CageGpu, ComputeUnits, ModelForm};
+use ikari_lm::host::proto::{FailKind, LoadFailReason, Reply, write_frame};
 use ikari_lm::host::{
-    ARG_COMPUTE, ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL, ARG_PRESET, ChildArgs,
-    ChildScorer, LaterLoad, ReadyInfo, container, parse_child_args, restrict_dll_search, serve,
-    serve_child,
+    ARG_ARCH, ARG_COMPUTE, ARG_FORM, ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL,
+    ARG_PRESET, ARG_PRINT_ARCH, ChildArgs, ChildScorer, LaterLoad, ReadyInfo, container,
+    parse_child_args, restrict_dll_search, serve, serve_child,
 };
 use ikari_resource::ModelSpec;
 
@@ -34,6 +37,8 @@ const PRESET_NOT_BUILT: &str = "this build cannot load preset models";
 /// gguf（`--model`）を読めないビルドの、読み込みの失敗の文（固定）
 #[cfg(not(feature = "llama"))]
 const GGUF_NOT_BUILT: &str = "this build cannot load gguf models";
+/// Core AI の形（`--form core-ai`）を読めない・機種の語を求められないときの、失敗の文（固定。ADR 0091 §10.2 のスタブ）
+const CORE_AI_NOT_BUILT: &str = "this build cannot use core ai";
 
 fn main() -> ExitCode {
     // 起動の最初に DLL の探索を固定する（引数の解釈や他の DLL を読む前。ADR 0067 §4.4）
@@ -48,23 +53,41 @@ fn main() -> ExitCode {
 
     let Some(args) = parse_child_args(std::env::args_os().skip(1)) else {
         eprintln!(
-            "usage: ikari-lm-host {ARG_MODEL} <model.gguf> {ARG_GPU} {ARG_GPU_ON}|{ARG_GPU_OFF}|{ARG_GPU_CPU}\n       ikari-lm-host {ARG_PRESET} <id> {ARG_COMPUTE} <units>"
+            "usage: ikari-lm-host {ARG_MODEL} <model.gguf> {ARG_GPU} {ARG_GPU_ON}|{ARG_GPU_OFF}|{ARG_GPU_CPU}\n       ikari-lm-host {ARG_PRESET} <id> {ARG_COMPUTE} <units> {ARG_FORM} <form> [{ARG_ARCH} <arch>]\n       ikari-lm-host {ARG_PRINT_ARCH}"
         );
         return ExitCode::from(EXIT_USAGE);
     };
     // 入力が閉じたのに本体が戻らない（推論の中で固まっている）ときは、ここでプロセスを終わらせる
     let on_input_end = || std::process::exit(0);
     let input = io::stdin();
-    let output = io::stdout().lock();
+    let mut output = io::stdout().lock();
     let result = match args {
         ChildArgs::Gguf { model, gpu } => {
             serve(input, output, move || load_gguf(&model, gpu), on_input_end)
         }
-        ChildArgs::Preset { model, compute } => serve_child(
+        ChildArgs::Preset {
+            model,
+            compute,
+            form,
+        } => serve_child(
             input,
             output,
-            move |later| load_preset(model, compute, container, later),
+            move |later| match form {
+                ModelForm::CoreMl => load_preset(model, compute, container, later),
+                // スタブ（ADR 0091 §10.2）: Core AI の読み込みはレーン L2。今の表には組が無いので、ここには来ない
+                ModelForm::CoreAi(_) => Err(LmError::Load(CORE_AI_NOT_BUILT.to_owned())),
+            },
             on_input_end,
+        ),
+        // スタブ（ADR 0091 §10.2）: 機種の語はレーン L2 が `ikari_reranker::coreai::device_arch` につなぐ
+        ChildArgs::PrintArch => write_frame(
+            &mut output,
+            &Reply::Failed {
+                id: 0,
+                kind: FailKind::Load(LoadFailReason::Unreadable),
+                message: CORE_AI_NOT_BUILT.to_owned(),
+            }
+            .encode(),
         ),
     };
     match result {
@@ -93,6 +116,7 @@ fn load_gguf(
         device: scorer.device(),
         gpu: ikari_lm::gpu_state(),
         devices: ikari_lm::devices().unwrap_or_default(),
+        form: None,
     };
     Ok((Box::new(scorer) as Box<dyn LmScorer>, info))
 }

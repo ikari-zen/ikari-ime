@@ -245,6 +245,7 @@ fn a_preset_launch_is_busy_while_another_child_lives() {
             ikari_resource::models::RERANKER_130M_R1_ID,
         );
         m.set_str(wire::KEY_COMPUTE, ComputeUnits::Cpu.word());
+        m.set_str(wire::KEY_FORM, ModelFormKind::CoreMl.word());
         m.set_fd(wire::KEY_STDIN, child_in.as_fd());
         m.set_fd(wire::KEY_STDOUT, child_out.as_fd());
         (ask(conn, &m), to_child, from_child)
@@ -409,6 +410,86 @@ fn unknown_words_are_bad_requests() {
         ask(&conn, &message(wire::OP_ENDPOINT, V)),
         Some(CageReply::BadRequest)
     );
+}
+
+/// 表のモデルの `launch`（版 3）: 形の語が無い（前の版の形）・知らない・表に無い機種なら断り、`core-ml` なら子を起こす。
+/// テストは Sandbox の外なので、写しは用意しない
+#[test]
+fn a_preset_launch_needs_a_known_form() {
+    let rig = Rig::new("echo \"$@\"; exec /bin/cat");
+    let id = ikari_resource::models::RERANKER_130M_R1_ID;
+    let preset = |form: Option<&str>, arch: Option<&str>| {
+        let (child_in, to_child) = io::pipe().unwrap();
+        let (from_child, child_out) = io::pipe().unwrap();
+        let m = message(wire::OP_LAUNCH, V);
+        m.set_str(wire::KEY_PRESET, id);
+        m.set_str(wire::KEY_COMPUTE, ComputeUnits::NeuralEngine.word());
+        if let Some(form) = form {
+            m.set_str(wire::KEY_FORM, form);
+        }
+        if let Some(arch) = arch {
+            m.set_str(wire::KEY_ARCH, arch);
+        }
+        m.set_fd(wire::KEY_STDIN, child_in.as_fd());
+        m.set_fd(wire::KEY_STDOUT, child_out.as_fd());
+        (m, to_child, from_child)
+    };
+    let conn = rig.raw();
+    assert_eq!(ask(&conn, &message(wire::OP_HELLO, V)), Some(CageReply::Ok));
+    for (form, arch) in [
+        (None, None),
+        (Some("coreml"), None),
+        (Some("core-ai"), None),
+        (Some("core-ai"), Some("h16g")),
+        (Some("core-ml"), Some("h16g")),
+    ] {
+        let (m, _in, _out) = preset(form, arch);
+        assert_eq!(
+            ask(&conn, &m),
+            Some(CageReply::BadRequest),
+            "{form:?} {arch:?}"
+        );
+    }
+    assert_eq!(rig.core.live_children(), 0);
+    let (m, to_child, mut from_child) = preset(Some("core-ml"), None);
+    assert_eq!(ask(&conn, &m), Some(CageReply::Ok));
+    drop((m, to_child));
+    let mut out = String::new();
+    from_child.read_to_string(&mut out).unwrap();
+    assert_eq!(
+        out.trim(),
+        format!("--preset {id} --compute neural-engine --form core-ml")
+    );
+}
+
+/// スタブ（ADR 0091 §10.2）: `install` は、檻役が断り、エンジンの側の口も送らない。前の版の `hello` は断る
+#[test]
+fn install_is_refused_until_it_is_implemented() {
+    let rig = Rig::new(CAT_SCRIPT);
+    let conn = rig.raw();
+    let old = Some(u64::from(CAGE_PROTOCOL_VERSION) - 1);
+    assert_eq!(
+        ask(&conn, &message(wire::OP_HELLO, old)),
+        Some(CageReply::VersionMismatch)
+    );
+    assert_eq!(ask(&conn, &message(wire::OP_HELLO, V)), Some(CageReply::Ok));
+    assert_eq!(
+        ask(&conn, &message(wire::OP_INSTALL, V)),
+        Some(CageReply::BadRequest)
+    );
+    let (child_in, _to_child) = io::pipe().unwrap();
+    let (_from_child, child_out) = io::pipe().unwrap();
+    let err = rig
+        .client()
+        .launch(CageLaunch {
+            stdin: child_in,
+            stdout: child_out,
+            model: CageModel::ArchProbe,
+        })
+        .err()
+        .unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(rig.core.live_children(), 0);
 }
 
 #[test]

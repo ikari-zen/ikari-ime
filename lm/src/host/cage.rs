@@ -36,11 +36,12 @@ use std::os::fd::BorrowedFd;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use ikari_resource::ModelSpec;
+use ikari_resource::{CoreAiPackage, ModelSpec, core_ai_package};
 
 use crate::host::{
-    ARG_COMPUTE, ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL, ARG_PRESET, COMPUTE_CPU,
-    COMPUTE_GPU, COMPUTE_NEURAL_ENGINE,
+    ARG_ARCH, ARG_COMPUTE, ARG_FORM, ARG_GPU, ARG_GPU_CPU, ARG_GPU_OFF, ARG_GPU_ON, ARG_MODEL,
+    ARG_PRESET, ARG_PRINT_ARCH, COMPUTE_CPU, COMPUTE_GPU, COMPUTE_NEURAL_ENGINE, FORM_CORE_AI,
+    FORM_CORE_ML,
 };
 
 // 実装（D-3-mac）: libxpc の呼び出し、檻役の側、エンジンの側。macOS だけ
@@ -71,8 +72,10 @@ pub const INFO_KEY_CAGE_PEER_REQUIREMENT: &str = "IkariCagePeerRequirement";
 
 /// エンジンと檻役の取り決めの版。辞書のキーや語を変えたら上げる。
 /// 版 2（ADR 0089 §8.1）: `launch` に表のモデルの ID（[`wire::KEY_PRESET`]）と計算の装置（[`wire::KEY_COMPUTE`]）の形を足した。
+/// 版 3（ADR 0091 §10.2）: `launch` の表のモデルに形の語（[`wire::KEY_FORM`]）と機種の語（[`wire::KEY_ARCH`]）を足し、
+/// 取得した Core AI の tar を置く要求（[`wire::OP_INSTALL`]）を足した。
 /// 殻（`macos/Sources/IkariXPC/LMCageBroker.swift` の `protocolVersion`）も同じ値を送る
-pub const CAGE_PROTOCOL_VERSION: u32 = 2;
+pub const CAGE_PROTOCOL_VERSION: u32 = 3;
 
 /// 檻役の XPC サービスの束の名前（`ikari.app/Contents/XPCServices/` の下。ADR 0077 §3.4）
 pub const CAGE_SERVICE_BUNDLE: &str = "IkariLMCage.xpc";
@@ -113,8 +116,11 @@ pub const PARENT_WATCH_INTERVAL: Duration = Duration::from_secs(1);
 ///   `KEY_VERSION`。口ごとに最初の伝言で、エンジンはこの返事を確かめるまで、ほかの伝言を送らない。
 /// - `launch`: `KEY_OP`、`KEY_VERSION`、`KEY_STDIN`、`KEY_STDOUT` と、モデルの形の 2 つのどちらか:
 ///   gguf（`lm-zenz`）は `KEY_GPU` と `KEY_MODEL`（fd）、表のモデル（版 2。ADR 0089 §8.1）は `KEY_PRESET` と
-///   `KEY_COMPUTE`（fd を付けない）。返事は `KEY_REPLY` と `KEY_PID`。`hello` の返事が `ok` だった接続でだけ受ける。
+///   `KEY_COMPUTE` と `KEY_FORM`（版 3。`core-ai` のときだけ `KEY_ARCH` も。fd を付けない）。返事は `KEY_REPLY` と `KEY_PID`。`hello` の返事が `ok` だった接続でだけ受ける。
 /// - `stop`: `KEY_OP` と `KEY_VERSION`。返事は `KEY_REPLY`。
+/// - `install`（版 3。ADR 0091 §5.2）: `KEY_OP`、`KEY_VERSION`、`KEY_PRESET`（表の ID）、`KEY_FORM`（`core-ai` だけ）、
+///   `KEY_ARCH`、`KEY_TAR`（照合済みの tar の fd）。返事は `KEY_REPLY`。檻役はパスと URL を受けない。
+///   **檻役の実装はレーン L3**（それまでは `bad-request`）。
 pub mod wire {
     /// 取り決めの版（u64）
     pub const KEY_VERSION: &str = "v";
@@ -132,6 +138,12 @@ pub mod wire {
     pub const KEY_PRESET: &str = "preset";
     /// 計算の装置の語（版 2。[`super::ComputeUnits::word`]）
     pub const KEY_COMPUTE: &str = "compute";
+    /// モデルの形の語（版 3。[`super::ModelFormKind::word`]。ADR 0091 §10.2）
+    pub const KEY_FORM: &str = "form";
+    /// Core AI の組の機種の語（版 3。形が `core-ai` のときだけ。檻役は表と完全一致で引く）
+    pub const KEY_ARCH: &str = "arch";
+    /// 取得した Core AI の tar（版 3。[`OP_INSTALL`] だけ。fd。読み取りで開いたふつうのファイル）
+    pub const KEY_TAR: &str = "tar";
     /// 返事の語（[`super::CageReply::word`]）
     pub const KEY_REPLY: &str = "reply";
     /// 起動した子の pid（u64。ログと様子の表示にだけ使う。エンジンからは signal を送れない）
@@ -141,6 +153,8 @@ pub mod wire {
     pub const OP_HELLO: &str = "hello";
     pub const OP_LAUNCH: &str = "launch";
     pub const OP_STOP: &str = "stop";
+    /// 取得した Core AI の tar を照らして置く（版 3。ADR 0091 §5.2）
+    pub const OP_INSTALL: &str = "install";
 
     /// 名前の口（殻 → 檻役）: 匿名の口をもらう。`KEY_OP` と `KEY_VERSION` だけ。返事は `KEY_REPLY`、
     /// `KEY_VERSION`、`ok` のときだけ `KEY_ENDPOINT`（`xpc_endpoint`）
@@ -211,6 +225,69 @@ impl ComputeUnits {
     }
 }
 
+/// モデルの形の種類（語だけ。ADR 0091 §3）。どの組かまで要るときは [`ModelForm`]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModelFormKind {
+    /// 束に入れた ids 入力の `.mlmodelc`
+    CoreMl,
+    /// 利用者が取得した emb 入力の `.aimodelc` と表
+    CoreAi,
+}
+
+impl ModelFormKind {
+    pub const ALL: [ModelFormKind; 2] = [ModelFormKind::CoreMl, ModelFormKind::CoreAi];
+
+    /// 取り決めの語（= `--form` の値）
+    pub fn word(self) -> &'static str {
+        match self {
+            ModelFormKind::CoreMl => FORM_CORE_ML,
+            ModelFormKind::CoreAi => FORM_CORE_AI,
+        }
+    }
+
+    /// 知らない語は None（檻役も子も起動を断る）
+    pub fn from_word(word: &str) -> Option<ModelFormKind> {
+        ModelFormKind::ALL.into_iter().find(|f| f.word() == word)
+    }
+}
+
+/// 起動の要求のモデルの形（ADR 0091 §3、§10.2）。子 1 つに形 1 つ。決めるのはエンジンで、檻役と子はその形だけを
+/// 用意し、読む。`CoreAi` の中身は、表（[`ModelSpec::core_ai`]）から機種の語の完全一致で引いた組
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelForm {
+    CoreMl,
+    CoreAi(&'static CoreAiPackage),
+}
+
+impl ModelForm {
+    pub fn kind(self) -> ModelFormKind {
+        match self {
+            ModelForm::CoreMl => ModelFormKind::CoreMl,
+            ModelForm::CoreAi(_) => ModelFormKind::CoreAi,
+        }
+    }
+
+    /// 機種の語（`core-ai` だけ）
+    pub fn arch(self) -> Option<&'static str> {
+        match self {
+            ModelForm::CoreMl => None,
+            ModelForm::CoreAi(package) => Some(package.arch),
+        }
+    }
+
+    /// 受けた語から形を引く（檻役の `KEY_FORM`・`KEY_ARCH` と、子の `--form`・`--arch` が同じ規則を使う）。
+    /// 知らない形の語、`core-ml` に付いた機種の語、`core-ai` で機種の語が無い・表に無いときは None（断る）
+    pub fn from_words(model: &ModelSpec, form: &str, arch: Option<&str>) -> Option<ModelForm> {
+        match (ModelFormKind::from_word(form)?, arch) {
+            (ModelFormKind::CoreMl, None) => Some(ModelForm::CoreMl),
+            (ModelFormKind::CoreAi, Some(arch)) => {
+                core_ai_package(model, arch).map(ModelForm::CoreAi)
+            }
+            (ModelFormKind::CoreMl, Some(_)) | (ModelFormKind::CoreAi, None) => None,
+        }
+    }
+}
+
 /// 檻役が子に渡す引数（gguf。モデルは常に fd 3）。檻役はこれ以外の引数を付けない
 pub fn child_args(gpu: CageGpu) -> Vec<OsString> {
     vec![
@@ -221,17 +298,33 @@ pub fn child_args(gpu: CageGpu) -> Vec<OsString> {
     ]
 }
 
-/// 檻役が子に渡す引数（表のモデル。版 2。ADR 0089 §8.1）。ID は表の行から取る（受けた文字列を渡さない）。
+/// 檻役が子に渡す引数（表のモデル。版 2。ADR 0089 §8.1。形は版 3、ADR 0091 §10.2）。ID と機種の語は表の行から取る
+/// （受けた文字列を渡さない）。
 /// 子は ID から、檻役のコンテナの写し（[`crate::host::container::preset_copy_dir`]。檻役が子を起こす前に束から写して
 /// 照らした物）を読む。自分の束の `../Resources/models/<ID>/` を直に読むのは、Sandbox の外の開発の起動
 /// （[`crate::host::container::container_data_dir`] が `Ok(None)`）のときだけ（ADR 0089 §7.2）
-pub fn preset_child_args(model: &'static ModelSpec, compute: ComputeUnits) -> Vec<OsString> {
-    vec![
+pub fn preset_child_args(
+    model: &'static ModelSpec,
+    compute: ComputeUnits,
+    form: ModelForm,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
         ARG_PRESET.into(),
         model.id.into(),
         ARG_COMPUTE.into(),
         compute.word().into(),
-    ]
+        ARG_FORM.into(),
+        form.kind().word().into(),
+    ];
+    if let Some(arch) = form.arch() {
+        args.extend([ARG_ARCH.into(), arch.into()]);
+    }
+    args
+}
+
+/// 檻役が子に渡す引数（機種の語を返すだけの子。[`CageModel::ArchProbe`]。版 3）
+pub fn arch_probe_child_args() -> Vec<OsString> {
+    vec![ARG_PRINT_ARCH.into()]
 }
 
 /// 檻役の返事の固定の語（檻役 → エンジン）
@@ -252,16 +345,20 @@ pub enum CageReply {
     /// 装置を替えても写しは直らないので、装置の試し直し（neural-engine・gpu → cpu）に流さず、その場で諦める
     /// （`HostHealth::gave_up`。§8.3 の作り直しの時まで。エンジンは [`CageRefused`] で見分ける）
     ModelUnavailable,
+    /// 版 3（ADR 0091 §5.2）: [`wire::OP_INSTALL`] の tar が表と合わない、または展開を断った（余分なファイル、リンク、`..`）。
+    /// 何も置いていない
+    InstallRejected,
 }
 
 impl CageReply {
-    pub const ALL: [CageReply; 6] = [
+    pub const ALL: [CageReply; 7] = [
         CageReply::Ok,
         CageReply::Busy,
         CageReply::VersionMismatch,
         CageReply::BadRequest,
         CageReply::SpawnFailed,
         CageReply::ModelUnavailable,
+        CageReply::InstallRejected,
     ];
 
     pub fn word(self) -> &'static str {
@@ -272,6 +369,7 @@ impl CageReply {
             CageReply::BadRequest => "bad-request",
             CageReply::SpawnFailed => "spawn-failed",
             CageReply::ModelUnavailable => "model-unavailable",
+            CageReply::InstallRejected => "install-rejected",
         }
     }
 
@@ -322,7 +420,12 @@ pub enum CageModel {
     Preset {
         model: &'static ModelSpec,
         compute: ComputeUnits,
+        /// 用意して読む形（版 3。ADR 0091 §10.2）
+        form: ModelForm,
     },
+    /// 機種の語を返すだけの子（版 3。ADR 0091 §3。モデルを読まない。引数は [`arch_probe_child_args`]）。
+    /// 起動はレーン L3（それまでは [`XpcCageClient`] が `Unsupported` を返す）
+    ArchProbe,
 }
 
 /// 檻役に頼む起動 1 回分（エンジンの側で作る。パイプと gguf のモデルはエンジンが開く。ADR 0072 §6）
@@ -352,6 +455,15 @@ pub trait CageClient: Send + Sync + fmt::Debug {
     /// 子を 1 つ起動してもらう。呼ぶのは [`VerifiedCage::launch`] だけ（確かめる前の口に fd を送らない）。
     /// 檻役が断った（`ok` でない返事）ときは、`io::Error` の中身を [`CageRefused`] にする
     fn launch(&self, launch: CageLaunch) -> io::Result<Box<dyn CageChild>>;
+    /// 取得した Core AI の tar（表の sha256 と照合済みのもの。fd で渡す）を、檻役に照らし直させて置かせる（版 3。
+    /// ADR 0091 §5.2）。呼ぶのは [`VerifiedCage::install`] だけ。檻役が断ったら、`io::Error` の中身を [`CageRefused`] に
+    /// する（表と合わなければ [`CageReply::InstallRejected`]、子が動いていれば [`CageReply::Busy`]）
+    fn install(
+        &self,
+        model: &'static ModelSpec,
+        package: &'static CoreAiPackage,
+        tar: File,
+    ) -> io::Result<()>;
 }
 
 /// 返事の送り手の確かめの結果
@@ -423,6 +535,16 @@ impl VerifiedCage {
     /// 子を 1 つ起動してもらう
     pub fn launch(&self, launch: CageLaunch) -> io::Result<Box<dyn CageChild>> {
         self.client.launch(launch)
+    }
+
+    /// 取得した Core AI の tar を置いてもらう（[`CageClient::install`]）
+    pub fn install(
+        &self,
+        model: &'static ModelSpec,
+        package: &'static CoreAiPackage,
+        tar: File,
+    ) -> io::Result<()> {
+        self.client.install(model, package, tar)
     }
 }
 
@@ -648,8 +770,86 @@ mod tests {
     #[test]
     fn preset_child_args_carry_only_the_table_id_and_the_compute_word() {
         let model = &ikari_resource::MODELS[0];
-        let args = preset_child_args(model, ComputeUnits::Gpu);
-        assert_eq!(args, ["--preset", model.id, "--compute", "gpu"]);
+        let args = preset_child_args(model, ComputeUnits::Gpu, ModelForm::CoreMl);
+        assert_eq!(
+            args,
+            [
+                "--preset",
+                model.id,
+                "--compute",
+                "gpu",
+                "--form",
+                "core-ml"
+            ]
+        );
+        let args = preset_child_args(
+            model,
+            ComputeUnits::NeuralEngine,
+            ModelForm::CoreAi(&SAMPLE_PACKAGE),
+        );
+        assert_eq!(args[4..], ["--form", "core-ai", "--arch", "h16g"]);
+        assert_eq!(arch_probe_child_args(), ["--print-arch"]);
+    }
+
+    /// 試験の中だけの組（製品の表には入らない）
+    const SAMPLE_PACKAGE: CoreAiPackage = CoreAiPackage {
+        arch: "h16g",
+        source: ikari_resource::ModelSource::Tar {
+            url: "https://github.com/example/example/releases/download/x/x.tar",
+            host: ikari_resource::RERANKER_SOURCE_HOST,
+            sha256: ikari_resource::models::PROVISIONAL_SHA256,
+            size: 1,
+        },
+        files: &[],
+        table: ikari_resource::EmbeddingTable {
+            path: "table.bin",
+            rows: 1,
+            dim: 1,
+        },
+    };
+
+    #[test]
+    fn form_words_are_fixed_and_round_trip() {
+        for f in ModelFormKind::ALL {
+            assert_eq!(ModelFormKind::from_word(f.word()), Some(f));
+        }
+        assert_eq!(
+            ModelFormKind::ALL.map(ModelFormKind::word),
+            ["core-ml", "core-ai"]
+        );
+        assert_eq!(ModelFormKind::from_word("coreml"), None);
+    }
+
+    /// 組の並びが空なら（今の表）、どの機種の語でも `core-ai` の形は作れない（ADR 0091 §10.2 のスタブの試験）
+    #[test]
+    fn an_empty_core_ai_list_leaves_only_core_ml() {
+        for m in ikari_resource::MODELS {
+            assert_eq!(
+                ModelForm::from_words(m, "core-ml", None),
+                Some(ModelForm::CoreMl)
+            );
+            for arch in [None, Some("h16g"), Some("")] {
+                assert_eq!(ModelForm::from_words(m, "core-ai", arch), None, "{}", m.id);
+            }
+        }
+    }
+
+    #[test]
+    fn forms_are_looked_up_by_the_exact_words() {
+        let spec = ModelSpec {
+            core_ai: &[SAMPLE_PACKAGE],
+            ..ikari_resource::MODELS[0]
+        };
+        let form = ModelForm::from_words(&spec, "core-ai", Some("h16g")).unwrap();
+        assert_eq!(form, ModelForm::CoreAi(&SAMPLE_PACKAGE));
+        for (form, arch) in [
+            ("core-ai", None),
+            ("core-ai", Some("h16")),
+            ("core-ml", Some("h16g")),
+            ("", None),
+        ] {
+            assert_eq!(ModelForm::from_words(&spec, form, arch), None, "{form}");
+        }
     }
 
     #[test]
@@ -688,6 +888,16 @@ mod tests {
 
         fn launch(&self, _launch: CageLaunch) -> io::Result<Box<dyn CageChild>> {
             self.calls.lock().unwrap().push(wire::OP_LAUNCH);
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+
+        fn install(
+            &self,
+            _model: &'static ModelSpec,
+            _package: &'static CoreAiPackage,
+            _tar: File,
+        ) -> io::Result<()> {
+            self.calls.lock().unwrap().push(wire::OP_INSTALL);
             Err(io::Error::from(io::ErrorKind::Unsupported))
         }
     }
