@@ -55,6 +55,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_start(
     out: *mut *mut SettingsFetch,
     msg: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     refuse(out, msg)
 }
 
@@ -67,6 +68,7 @@ pub unsafe extern "C" fn ikari_settings_version_check_start(
     out: *mut *mut SettingsFetch,
     msg: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     refuse(out, msg)
 }
 
@@ -80,6 +82,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_poll(
     _status: *mut IkariSettingsFetchStatus,
     _text: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     unknown_handle(fetch)
 }
 
@@ -92,6 +95,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_sha256(
     fetch: *const SettingsFetch,
     _out: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     unknown_handle(fetch)
 }
 
@@ -101,6 +105,7 @@ pub unsafe extern "C" fn ikari_settings_fetch_sha256(
 /// 引数を読み書きしない。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ikari_settings_fetch_cancel(fetch: *const SettingsFetch) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     unknown_handle(fetch)
 }
 

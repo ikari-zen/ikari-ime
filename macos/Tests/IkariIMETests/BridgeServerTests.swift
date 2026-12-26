@@ -506,6 +506,8 @@ final class LockedBox<T: Sendable>: @unchecked Sendable {
     }
 }
 
+#if IKARI_HAS_SHELL_FFI
+
 @Suite struct BridgeOwnershipTests {
     /// ソケットのパスには長さの上限があるので、短い名前にする
     private func makeTemp() throws -> URL {
@@ -620,3 +622,5 @@ final class LockedBox<T: Sendable>: @unchecked Sendable {
         server.stop()
     }
 }
+
+#endif

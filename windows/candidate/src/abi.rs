@@ -60,6 +60,7 @@ impl Callback {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ikari_candidate_abi_version() -> u32 {
+    ikari_runmark::install_panic_hook_once();
     ABI_VERSION
 }
 
@@ -69,6 +70,7 @@ pub extern "C" fn ikari_candidate_start(
     callback: RenderStateCallback,
     user_data: *mut c_void,
 ) -> *mut CandidateCore {
+    ikari_runmark::install_panic_hook_once();
     let callback = Callback {
         f: callback,
         user_data,
@@ -107,6 +109,7 @@ fn start_platform(_sink: RenderSink) -> Option<Running> {
 /// `core` は null か、`ikari_candidate_start` が返してまだ止めていないもの。同じ値を 2 回渡さない。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ikari_candidate_stop(core: *mut CandidateCore) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     if core.is_null() {
         return IKARI_CANDIDATE_OK;
     }
@@ -125,6 +128,7 @@ pub extern "C" fn ikari_candidate_panel_height_dip(
     has_annotation: bool,
     has_developer_note: bool,
 ) -> f64 {
+    ikari_runmark::install_panic_hook_once();
     panel_height_dip(PanelRows {
         candidate_rows,
         has_annotation,
@@ -140,6 +144,7 @@ pub extern "C" fn ikari_candidate_horizontal_origin(
     work_x: f64,
     work_width: f64,
 ) -> f64 {
+    ikari_runmark::install_panic_hook_once();
     let anchor = Rect::new(anchor_x, 0.0, 0.0, 0.0);
     let work_area = Rect::new(work_x, 0.0, work_width, 0.0);
     horizontal_origin(&anchor, panel_width, &work_area)
@@ -156,6 +161,7 @@ pub extern "C" fn ikari_candidate_vertical_origin(
     work_y: f64,
     work_height: f64,
 ) -> f64 {
+    ikari_runmark::install_panic_hook_once();
     let anchor = Rect::new(0.0, anchor_y, 0.0, anchor_height);
     let work_area = Rect::new(0.0, work_y, 0.0, work_height);
     let side = if side == IKARI_CANDIDATE_SIDE_ABOVE {

@@ -41,6 +41,9 @@ fn windows_main() -> u8 {
 
     // 起動の最初に DLL の探索を固定する（ADR 0067 §4.4）
     restrict_dll_search();
+    // 続けて、panic の hook と未処理の例外・コンソールの通知の処理を入れる（panic のメッセージを標準エラーに出さない。
+    // 記録は場所とスレッドの語だけ。ADR 0051 §5.3、#807）。エンジンを開く前
+    ikari_engine::install_crash_handlers();
 
     // 最初に確かめる（高い権限なら、引数もデータの場所も見ずに終わる。理由の語だけを出す。ADR 0067 §4.3）
     if let Err(reason) = check_launch(ikari_pipe::os::windows::current_integrity_rid()) {

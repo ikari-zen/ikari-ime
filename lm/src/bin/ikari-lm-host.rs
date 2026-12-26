@@ -38,6 +38,9 @@ const GGUF_NOT_BUILT: &str = "this build cannot load gguf models";
 fn main() -> ExitCode {
     // 起動の最初に DLL の探索を固定する（引数の解釈や他の DLL を読む前。ADR 0067 §4.4）
     restrict_dll_search();
+    // panic の hook を入れる（読みや文脈が入りうる panic のメッセージを標準エラーに出さない。ADR 0051 §5.3、#807）。
+    // 例外やシグナルの処理は入れない（印を持たない子。終わり方は親のエンジンが見る）
+    ikari_runmark::install_panic_hook_once();
     // ほかのスレッドを作る前、Core ML と CF を呼ぶ前に、コンパイルの結果の置き場を檻役のコンテナに向ける（ADR 0089 §8.5）。
     // 値はログに書かない
     // SAFETY: まだスレッドを作っていない（serve より前）

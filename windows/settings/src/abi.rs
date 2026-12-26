@@ -53,12 +53,14 @@ pub(crate) fn guarded(f: impl FnOnce() -> i32 + UnwindSafe) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ikari_settings_core_abi_version() -> u32 {
+    ikari_runmark::install_panic_hook_once();
     ABI_VERSION
 }
 
 /// 画面を続けてよいか（高い権限では動かない）。Windows 以外は常に `IKARI_SETTINGS_CORE_OK`（確かめる手段がないため）。
 #[unsafe(no_mangle)]
 pub extern "C" fn ikari_settings_core_check_self() -> i32 {
+    ikari_runmark::install_panic_hook_once();
     guarded(|| {
         if self_allowed() {
             IKARI_SETTINGS_CORE_OK
@@ -87,6 +89,7 @@ pub(crate) fn self_allowed() -> bool {
 /// `out` は null か、書き込める `IkariSettingsBuf` を指すこと。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ikari_settings_core_specs(out: *mut IkariSettingsBuf) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     if out.is_null() {
         return IKARI_SETTINGS_CORE_ERR_NULL;
     }
@@ -105,6 +108,7 @@ pub unsafe extern "C" fn ikari_settings_core_specs(out: *mut IkariSettingsBuf) -
 /// `buf` は核が返したものを 1 回だけ渡すこと。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ikari_settings_core_buf_free(buf: IkariSettingsBuf) {
+    ikari_runmark::install_panic_hook_once();
     if buf.ptr.is_null() {
         return;
     }
