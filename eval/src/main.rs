@@ -724,6 +724,10 @@ fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
         print!("{}", render_cost(&by_order, &cfg));
         print!(
             "{}",
+            ikari_eval::reading_rows::render_reading_rows(&by_order)
+        );
+        print!(
+            "{}",
             render_pair_regressions(&by_order, &pairs, args.list_limit)
         );
     }
