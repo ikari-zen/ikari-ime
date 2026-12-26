@@ -106,7 +106,7 @@ impl Inner {
     }
 
     /// 取得した Core AI の組の様子（`HelloReply.core_ai`。ADR 0091 §5.1）。分からなければ未指定。
-    /// `REFETCH_NEEDED` は出さない（前のモデルの物があるかを、檻役がまだ知らせない）
+    /// 出し入れの途中と `REFETCH_NEEDED` は、`core_ai::overlay` が重ねる
     pub(crate) fn core_ai_state(&self) -> pb::CoreAiState {
         proto_core_ai(self.stack().lm.as_ref().and_then(|lm| lm.core_ai()))
     }

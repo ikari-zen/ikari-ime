@@ -14,75 +14,43 @@
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use ikari_resource::core_ai::{CORE_AI_MIN_MACOS, is_arch_word, parse_macos};
 use ikari_resource::{ModelSpec, core_ai_package};
 
 use crate::host::cage::{ComputeUnits, ModelForm, ModelFormKind};
 use crate::host::proto::LoadFailReason;
 
-/// `core-ai` を使う macOS の下限（ADR 0091 §3。これより前の 27.x は読めると確かめるまで使わない）
-const CORE_AI_MIN_MACOS: MacOsVersion = MacOsVersion {
-    major: 27,
-    minor: 3,
-};
 /// 暫定（計測で決めた値ではない。ADR 0091 §8 は「測ってから決める」）: `core-ai` の時間切れのあと、次の子を起こすまでの
 /// 間隔。詰まった要求をドライバが打ち切るまでの時間（§8 の 100 秒）に合わせた。それより早いと、列の後ろに並ぶだけになる
 pub(super) const TIMEOUT_RETRY_INTERVAL: Duration = Duration::from_secs(100);
-/// 機種の語の長さの上限（契約の補足決定 3）
-const MAX_ARCH_BYTES: usize = 32;
+/// macOS の版（主、副、修正。[`parse_macos`]）
+pub(super) type MacOsVersion = (u32, u32, u32);
 
-/// macOS の版（形を選ぶのに要る所まで）
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct MacOsVersion {
-    major: u32,
-    minor: u32,
+/// 今の macOS の版。macOS でない・取れないときは None（`core-ml` になる）
+#[cfg(target_os = "macos")]
+pub(super) fn current_macos() -> Option<MacOsVersion> {
+    let mut buf = [0u8; 32];
+    let mut len = buf.len();
+    // SAFETY: 名前は NUL で終わる定数。長さを渡した領域に書くだけで、書かれた長さが `len` に返る
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let text = std::str::from_utf8(buf.get(..len)?).ok()?;
+    parse_macos(text.trim_end_matches('\0'))
 }
 
-impl MacOsVersion {
-    /// `27.3`・`27.3.1` の形を読む（2 つめが無ければ 0）。違えば None
-    pub(super) fn parse(text: &str) -> Option<MacOsVersion> {
-        let mut parts = text.split('.').map(|p| p.parse::<u32>().ok());
-        let major = parts.next()??;
-        let minor = parts.next().unwrap_or(Some(0))?;
-        parts
-            .all(|p| p.is_some())
-            .then_some(MacOsVersion { major, minor })
-    }
-
-    /// 今の macOS の版。macOS でない・取れないときは None（`core-ml` になる）
-    #[cfg(target_os = "macos")]
-    pub(super) fn current() -> Option<MacOsVersion> {
-        let mut buf = [0u8; 32];
-        let mut len = buf.len();
-        // SAFETY: 名前は NUL で終わる定数。長さを渡した領域に書くだけで、書かれた長さが `len` に返る
-        let rc = unsafe {
-            libc::sysctlbyname(
-                c"kern.osproductversion".as_ptr(),
-                buf.as_mut_ptr().cast(),
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if rc != 0 {
-            return None;
-        }
-        let text = std::str::from_utf8(buf.get(..len)?).ok()?;
-        MacOsVersion::parse(text.trim_end_matches('\0'))
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn current() -> Option<MacOsVersion> {
-        None
-    }
-}
-
-/// 機種の語の検査（契約の補足決定 3）: 英数字と `-` `_` だけ、長さ 1〜32。外れたら None（使わず、ログにも書かない）
-pub(super) fn checked_arch(word: &str) -> Option<&str> {
-    let ok = (1..=MAX_ARCH_BYTES).contains(&word.len())
-        && word
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
-    ok.then_some(word)
+#[cfg(not(target_os = "macos"))]
+pub(super) fn current_macos() -> Option<MacOsVersion> {
+    None
 }
 
 /// 機種の語を調べる前に分かる条件（偽なら、調べる子を起こさずに `core-ml`）
@@ -106,7 +74,7 @@ pub(super) fn choose_form(
     if !core_ai_possible(model, compute, os) {
         return ModelForm::CoreMl;
     }
-    arch.and_then(checked_arch)
+    arch.filter(|a| is_arch_word(a))
         .and_then(|a| core_ai_package(model, a))
         .map_or(ModelForm::CoreMl, ModelForm::CoreAi)
 }
@@ -132,6 +100,10 @@ impl FormFallback {
         }
     }
 }
+
+/// 今は機種の語を調べられない（檻役が `busy`）。次の要求でまた調べる
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ProbeBusy;
 
 /// 機種の語を調べた結果
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -174,22 +146,23 @@ impl FormHealth {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 次に起こす子の形。要るときだけ `probe` で機種の語を調べる（結果は覚える）
+    /// 次に起こす子の形。要るときだけ `probe` で機種の語を調べる（結果は覚える）。
+    /// `Err` は覚えず、どの形も選ばない（ここで `core-ml` にすると、たまたま忙しかっただけで `core-ml` の子が居続ける）
     pub(super) fn pick(
         &self,
         model: &ModelSpec,
         compute: ComputeUnits,
-        probe: impl FnOnce() -> Option<String>,
-    ) -> ModelForm {
+        probe: impl FnOnce() -> Result<Option<String>, ProbeBusy>,
+    ) -> Result<ModelForm, ProbeBusy> {
         if self.core_ml_only() || !core_ai_possible(model, compute, self.os) {
-            return ModelForm::CoreMl;
+            return Ok(ModelForm::CoreMl);
         }
         // 調べる間（子の起動と返事）は錠を持たない。呼ぶのは LM のワーカーのスレッドだけ
         if self.state().arch == Arch::NotAsked {
-            let word = probe().filter(|w| checked_arch(w).is_some());
+            let word = probe()?.filter(|w| is_arch_word(w));
             self.state().arch = word.map_or(Arch::Unavailable, Arch::Known);
         }
-        choose_form(model, compute, self.os, self.arch().as_deref())
+        Ok(choose_form(model, compute, self.os, self.arch().as_deref()))
     }
 
     /// もう `core-ai` を選ばないか（落ちた、または組が置いてない）
@@ -275,7 +248,7 @@ impl FormHealth {
 pub(super) mod tests {
     use super::*;
     use ikari_resource::models::{RERANKER_130M_R1_ID, model_by_id};
-    use ikari_resource::{CoreAiPackage, EmbeddingTable, ModelSource};
+    use ikari_resource::{CoreAiPackage, EmbeddingTable, ManifestPin, ModelSource};
 
     pub(in crate::host::scorer) const V27_3: MacOsVersion = CORE_AI_MIN_MACOS;
 
@@ -284,7 +257,10 @@ pub(super) mod tests {
         const PACKAGE: CoreAiPackage = CoreAiPackage {
             arch: "h16g",
             source: ModelSource::File { url: "", host: "" },
-            files: &[],
+            manifest: ManifestPin {
+                sha256: "",
+                size: 0,
+            },
             table: EmbeddingTable {
                 path: "t",
                 rows: 1,
@@ -297,30 +273,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn versions_are_parsed_and_compared() {
-        let v = |t| MacOsVersion::parse(t);
-        assert_eq!(v("27.3"), Some(V27_3));
-        assert_eq!(v("27.3.1"), Some(V27_3));
-        assert!(v("28").unwrap() > V27_3 && v("27.10").unwrap() > V27_3);
-        assert!(v("27").unwrap() < V27_3 && v("26.7.3").unwrap() < V27_3);
-        for bad in ["", "x", "27.", "27.x", "27.3.x", "-1.0"] {
-            assert_eq!(v(bad), None, "{bad}");
-        }
-        assert_eq!(MacOsVersion::current().is_some(), cfg!(target_os = "macos"));
-    }
-
-    #[test]
-    fn the_arch_word_is_checked() {
-        let longest = "a".repeat(32);
-        for ok in ["h16g", "a-B_9", &longest] {
-            assert_eq!(checked_arch(ok), Some(ok));
-        }
-        let too_long = "a".repeat(33);
-        for bad in [
-            "", "h16g ", "h/16", "..", "h.16", "ｈ16", "h\n", "h\0", &too_long,
-        ] {
-            assert_eq!(checked_arch(bad), None, "{bad:?}");
-        }
+    fn the_running_macos_has_a_version() {
+        assert_eq!(current_macos().is_some(), cfg!(target_os = "macos"));
     }
 
     /// ADR 0091 §3 の表の全部の行
@@ -329,7 +283,7 @@ pub(super) mod tests {
         use ComputeUnits::{Cpu, Gpu, NeuralEngine as Ne};
         let model = model_with_core_ai();
         let kind = |compute, os: Option<&str>, arch| {
-            choose_form(model, compute, os.and_then(MacOsVersion::parse), arch).kind()
+            choose_form(model, compute, os.and_then(parse_macos), arch).kind()
         };
         for os in ["27.3", "27.4", "28.0"] {
             assert_eq!(kind(Ne, Some(os), Some("h16g")), ModelFormKind::CoreAi);
@@ -358,7 +312,7 @@ pub(super) mod tests {
         let model = model_by_id(RERANKER_130M_R1_ID).unwrap();
         let form = FormHealth::new(Some(V27_3));
         let got = form.pick(model, ComputeUnits::NeuralEngine, || panic!("probed"));
-        assert_eq!(got, ModelForm::CoreMl);
+        assert_eq!(got, Ok(ModelForm::CoreMl));
     }
 
     #[test]
@@ -366,8 +320,9 @@ pub(super) mod tests {
         let model = model_with_core_ai();
         let pick = |form: &FormHealth, word: Option<&str>| {
             form.pick(model, ComputeUnits::NeuralEngine, || {
-                word.map(str::to_owned)
+                Ok(word.map(str::to_owned))
             })
+            .unwrap()
             .kind()
         };
         let form = FormHealth::new(Some(V27_3));
@@ -381,6 +336,18 @@ pub(super) mod tests {
         assert_eq!(pick(&form, Some("h16g")), ModelFormKind::CoreMl);
         form.reset();
         assert_eq!(pick(&form, Some("h16g")), ModelFormKind::CoreAi);
+    }
+
+    /// 檻役が忙しくて調べられなかったことは覚えない（次にまた調べる）
+    #[test]
+    fn a_busy_probe_is_not_remembered() {
+        let model = model_with_core_ai();
+        let form = FormHealth::new(Some(V27_3));
+        let pick = |answer| form.pick(model, ComputeUnits::NeuralEngine, || answer);
+        assert_eq!(pick(Err(ProbeBusy)), Err(ProbeBusy));
+        assert!(!form.core_ml_only());
+        let got = pick(Ok(Some("h16g".to_owned()))).unwrap();
+        assert_eq!(got.kind(), ModelFormKind::CoreAi);
     }
 
     /// 落ちた理由は最初のものが残り、作り直しでも戻らない。組が無いという答えは戻る

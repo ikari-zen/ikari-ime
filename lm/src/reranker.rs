@@ -393,9 +393,12 @@ mod tests {
     const PACKAGE: CoreAiPackage = CoreAiPackage {
         arch: "h16g",
         source: ikari_resource::ModelSource::File { url: "", host: "" },
-        files: &[],
+        manifest: ikari_resource::ManifestPin {
+            sha256: "",
+            size: 0,
+        },
         table: ikari_resource::EmbeddingTable {
-            path: "embedding.fp16.bin",
+            path: ikari_resource::core_ai::TABLE_FILE,
             rows: 7,
             dim: 5,
         },
@@ -407,7 +410,7 @@ mod tests {
             ikari_resource::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID).unwrap();
         let o = core_ai_options(spec, &PACKAGE, ComputeUnits::NeuralEngine).unwrap();
         assert_eq!((o.rows, o.dim), (7, 5));
-        assert_eq!(o.table_path, "embedding.fp16.bin");
+        assert_eq!(o.table_path, ikari_resource::core_ai::TABLE_FILE);
         for other in [ComputeUnits::Gpu, ComputeUnits::Cpu] {
             assert!(core_ai_options(spec, &PACKAGE, other).is_err());
         }

@@ -415,11 +415,14 @@ mod preset_tests {
 
     #[test]
     fn the_core_ai_state_follows_the_table_the_arch_and_the_answer() {
-        use ikari_resource::{CoreAiPackage, EmbeddingTable, ModelSource};
+        use ikari_resource::{CoreAiPackage, EmbeddingTable, ManifestPin, ModelSource};
         const PACKAGE: CoreAiPackage = CoreAiPackage {
             arch: "h16g",
             source: ModelSource::File { url: "", host: "" },
-            files: &[],
+            manifest: ManifestPin {
+                sha256: "",
+                size: 0,
+            },
             table: EmbeddingTable {
                 path: "t",
                 rows: 1,

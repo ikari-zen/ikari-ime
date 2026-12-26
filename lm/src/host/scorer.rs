@@ -58,7 +58,7 @@ use crate::placement::{self, GpuState};
 use crate::prompt::tail_chars;
 use crate::scorer::{LmDevice, LmLoader, LmScorer, NormalizedRaw, RAW_UNSUPPORTED};
 
-use form::{FormFallback, FormHealth, MacOsVersion};
+use form::{FormFallback, FormHealth, ProbeBusy, current_macos};
 
 /// 仮置き（計測で決めた値ではない。ADR 0060 Q4 の (3)）: 起動から `Ready` までの上限。
 /// モデルの読み込みを含む。N150 の VM の Vulkan で読み込みが約 12 秒だった（ADR 0059）ので、それより十分長くする。
@@ -273,7 +273,7 @@ impl HostHealth {
             full_loads: AtomicU64::new(0),
             last_full_load: AtomicU8::new(0),
             last_full_load_micros: AtomicU64::new(0),
-            form: FormHealth::new(MacOsVersion::current()),
+            form: FormHealth::new(current_macos()),
         }
     }
 
@@ -587,18 +587,21 @@ fn loader_with(spec: HostSpec, health: Arc<HostHealth>) -> LmLoader {
     })
 }
 
-/// 機種の語を返すだけの子を起こして、語を受ける（ADR 0091 §3。検査は受けた側の [`form`]）。分からなければ None。
-/// 檻役を通した起動（`CageModel::ArchProbe`）はまだ無いので、檻役の口では None（`core-ml` になる）
-fn probe_arch(spec: &HostSpec) -> Option<String> {
-    if matches!(spec.launcher, HostLauncher::Cage(_)) {
-        return None;
-    }
-    let spawned = os::spawn(&spec.program, &arch_probe_child_args(), Cage::Standard).ok()?;
-    // 語を受けたら（受けられなくても）、`live` を捨てて子を回収する
-    let live = Live::attach(spawned).ok()?;
-    match live.recv(ARCH_PROBE_DEADLINE) {
-        Ok(Reply::Arch { word }) => Some(word),
-        _ => None,
+/// 機種の語を返すだけの子を起こして、語を受ける（ADR 0091 §3。検査は受けた側の [`form`]）。分からなければ `Ok(None)`。
+/// 檻役が忙しいだけ（ほかの子がいる、組の出し入れの途中）なら `Err`
+fn probe_arch(spec: &HostSpec) -> Result<Option<String>, ProbeBusy> {
+    let live = spawn_caged(spec, CageTarget::ArchProbe, &arch_probe_child_args())
+        .map_err(SpawnFailure::of)
+        .and_then(Live::attach);
+    // 語を受けたら（受けられなくても）、`live` を捨てて子を回収する。檻役の子は、回収の返事を待ってから戻るので、
+    // このあとの起動は `busy` にならない
+    match live {
+        Ok(live) => Ok(match live.recv(ARCH_PROBE_DEADLINE) {
+            Ok(Reply::Arch { word }) => Some(word),
+            _ => None,
+        }),
+        Err(SpawnFailure::Busy) => Err(ProbeBusy),
+        Err(_) => Ok(None),
     }
 }
 
@@ -815,7 +818,12 @@ impl HostScorer {
         let form = match &spec.model {
             HostModel::Gguf(_) => None,
             HostModel::Preset(model) => {
-                Some(health.form.pick(model, spec.compute, || probe_arch(spec)))
+                // 忙しいだけなら数えない。次の要求でまた調べる（`SpawnFailure::Busy` と同じ）
+                let form = health
+                    .form
+                    .pick(model, spec.compute, || probe_arch(spec))
+                    .map_err(|ProbeBusy| LmError::Load("lm host: cage busy".to_owned()))?;
+                Some(form)
             }
         };
         let kind = form.map(ModelForm::kind);
@@ -1685,7 +1693,32 @@ mod tests {
         pub(super) struct Refusing {
             pub(super) reply: CageReply,
             pub(super) launched: Mutex<Vec<(&'static str, ComputeUnits, ModelForm)>>,
+            /// 機種の語の子の返事（None なら `reply` で断る）
+            arch: Option<&'static str>,
+            pub(super) probes: AtomicU32,
         }
+        impl Refusing {
+            pub(super) fn new(reply: CageReply, arch: Option<&'static str>) -> Arc<Refusing> {
+                Arc::new(Refusing {
+                    reply,
+                    launched: Mutex::default(),
+                    arch,
+                    probes: AtomicU32::new(0),
+                })
+            }
+        }
+
+        #[derive(Debug)]
+        struct ProbeChild;
+        impl CageChild for ProbeChild {
+            fn pid(&self) -> u32 {
+                1
+            }
+            fn stop(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
         impl CageClient for Refusing {
             fn hello(&self) -> std::io::Result<HelloAnswer> {
                 Ok(HelloAnswer {
@@ -1694,7 +1727,17 @@ mod tests {
                     version: Some(u64::from(CAGE_PROTOCOL_VERSION)),
                 })
             }
-            fn launch(&self, launch: CageLaunch) -> std::io::Result<Box<dyn CageChild>> {
+            fn launch(&self, mut launch: CageLaunch) -> std::io::Result<Box<dyn CageChild>> {
+                if matches!(launch.model, CageModel::ArchProbe) {
+                    self.probes.fetch_add(1, Ordering::AcqRel);
+                    if let Some(word) = self.arch {
+                        let reply = Reply::Arch {
+                            word: word.to_owned(),
+                        };
+                        write_frame(&mut launch.stdout, &reply.encode())?;
+                        return Ok(Box::new(ProbeChild));
+                    }
+                }
                 if let CageModel::Preset {
                     model,
                     compute,
@@ -1739,12 +1782,8 @@ mod tests {
     #[test]
     fn a_model_unavailable_refusal_gives_up_at_once_and_busy_is_not_counted() {
         use refusing::Refusing;
-        use std::sync::Mutex;
 
-        let client = Arc::new(Refusing {
-            reply: CageReply::ModelUnavailable,
-            launched: Mutex::default(),
-        });
+        let client = Refusing::new(CageReply::ModelUnavailable, None);
         let slot = Arc::new(CageSlot::default());
         slot.attach_unverified(client.clone()).unwrap();
         let model =
@@ -1774,10 +1813,7 @@ mod tests {
         assert_eq!(health.spawns(), 2);
 
         // 檻役が `busy`（ほかの子が生きている）と答えたときは数えず、諦めない。次の要求でまた起こす
-        let busy = Arc::new(Refusing {
-            reply: CageReply::Busy,
-            launched: Mutex::default(),
-        });
+        let busy = Refusing::new(CageReply::Busy, None);
         let slot = Arc::new(CageSlot::default());
         slot.attach_unverified(busy.clone()).unwrap();
         let (loader, health) = host_loader(HostSpec {
@@ -2118,20 +2154,11 @@ mod tests {
     #[cfg(target_vendor = "apple")]
     #[test]
     fn a_missing_core_ai_package_is_tried_again_only_after_a_reset() {
-        let client = Arc::new(refusing::Refusing {
-            reply: CageReply::ModelUnavailable,
-            launched: std::sync::Mutex::default(),
-        });
+        let client = refusing::Refusing::new(CageReply::ModelUnavailable, Some("h16g"));
         let spec = refusing::spec(&client, form::tests::model_with_core_ai());
         let mut health = HostHealth::new(2, false);
         health.form = FormHealth::new(Some(form::tests::V27_3));
         let health = Arc::new(health);
-        let HostModel::Preset(model) = spec.model else {
-            unreachable!()
-        };
-        // 檻役を通した機種の語の問い合わせはまだ無いので、先に覚えさせる
-        let known = || Some("h16g".to_owned());
-        health.form.pick(model, ComputeUnits::NeuralEngine, known);
         let load = loader_with(spec, Arc::clone(&health));
         let kinds = || -> Vec<ModelFormKind> {
             let mut launched = client.launched.lock().unwrap();
@@ -2139,6 +2166,7 @@ mod tests {
         };
         assert!(load().is_err());
         assert_eq!(kinds(), [ModelFormKind::CoreAi, ModelFormKind::CoreMl]);
+        assert_eq!(health.arch().as_deref(), Some("h16g"));
         assert_eq!(health.core_ai_present(), Some(false));
         assert_eq!(health.form_fallback(), None);
         // `core-ml` の写しも無いので諦めた（今までどおり）
@@ -2146,23 +2174,41 @@ mod tests {
         health.reset();
         assert!(load().is_err());
         assert_eq!(kinds(), [ModelFormKind::CoreAi, ModelFormKind::CoreMl]);
+        // 機種の語は 1 回だけ調べる
+        assert_eq!(client.probes.load(Ordering::Acquire), 1);
     }
 
-    /// 檻役を通した機種の語の問い合わせはまだ無いので、`core-ml` を頼む
+    /// 機種の語を調べるときに檻役が忙しければ、数えず、`core-ml` にもせず、次の要求でまた調べる。
+    /// ほかの断りは「分からない」なので `core-ml` を頼み、調べ直さない
     #[cfg(target_vendor = "apple")]
     #[test]
-    fn a_cage_without_the_arch_probe_gets_core_ml() {
-        let client = Arc::new(refusing::Refusing {
-            reply: CageReply::Busy,
-            launched: std::sync::Mutex::default(),
-        });
-        let spec = refusing::spec(&client, form::tests::model_with_core_ai());
-        let mut health = HostHealth::new(2, false);
-        health.form = FormHealth::new(Some(form::tests::V27_3));
-        assert!(loader_with(spec, Arc::new(health))().is_err());
-        let launched = client.launched.lock().unwrap();
-        assert_eq!(launched.len(), 1);
-        assert_eq!(launched[0].2, ModelForm::CoreMl);
+    fn a_busy_cage_is_probed_again_and_another_refusal_gets_core_ml() {
+        let start = |reply| {
+            let client = refusing::Refusing::new(reply, None);
+            let spec = refusing::spec(&client, form::tests::model_with_core_ai());
+            let mut health = HostHealth::new(9, false);
+            health.form = FormHealth::new(Some(form::tests::V27_3));
+            let health = Arc::new(health);
+            let load = loader_with(spec, Arc::clone(&health));
+            for _ in 0..3 {
+                assert!(load().is_err());
+            }
+            let forms: Vec<ModelForm> = client
+                .launched
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|l| l.2)
+                .collect();
+            (client.probes.load(Ordering::Acquire), forms, health)
+        };
+        let (probes, forms, health) = start(CageReply::Busy);
+        assert_eq!((probes, forms.len()), (3, 0));
+        assert_eq!((health.spawns(), health.consecutive_failures()), (0, 0));
+        assert_eq!(health.form_fallback(), None);
+
+        let (probes, forms, _) = start(CageReply::SpawnFailed);
+        assert_eq!((probes, forms), (1, vec![ModelForm::CoreMl; 3]));
     }
 
     #[test]

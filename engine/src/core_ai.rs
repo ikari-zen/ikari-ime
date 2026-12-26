@@ -269,7 +269,7 @@ impl Inner {
         .unwrap_or(Err(pb::CoreAiFailure::Cage));
         if running.result.is_ok() {
             self.lm_cage.notes().set_stale_package(false);
-            // 形を選び直す（`core-ml` に落ちた覚えも、組が無い覚えも捨てる。ADR 0091 §3）
+            // 形を選び直す（組が無い覚えを捨てる。`core-ml` に落ちた理由は、エンジンが終わるまで残る。ADR 0091 §3）
             self.reset_lm_health();
         }
         self.record_core_ai(change.word(), running.result.err(), began.elapsed());

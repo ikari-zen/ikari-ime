@@ -269,7 +269,6 @@ pub(super) enum CageTarget<'a> {
         crate::host::cage::ModelForm,
     ),
     /// 機種の語を返すだけの子（ADR 0091 §3。モデルを読まない）
-    #[allow(dead_code)] // 使うのは `scorer` の機種の語の調べ（レーン L2）
     ArchProbe,
 }
 
