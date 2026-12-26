@@ -127,6 +127,9 @@ impl Config {
     }
 }
 
+/// `lm.max_total` の「上限なし」の文字（`ikari_lm` の `MAX_TOTAL_UNLIMITED` と同じ）
+const MAX_TOTAL_UNLIMITED: &str = "unlimited";
+
 /// `a=2.0,t=6000;a=3.0,t=12000` を読む。`a=2` と `a=2.0` は同じ構成（alpha は小数の書式に、t は整数に正規化する）。
 fn parse_configs(text: &str) -> Result<Vec<Config>, XtaskError> {
     let mut configs: Vec<Config> = Vec::new();
@@ -150,9 +153,15 @@ fn parse_configs(text: &str) -> Result<Vec<Config>, XtaskError> {
                     alpha = Some(format!("{v:?}"));
                 }
                 "t" => {
+                    if value == MAX_TOTAL_UNLIMITED {
+                        max_total = Some(MAX_TOTAL_UNLIMITED.to_owned());
+                        continue;
+                    }
                     let v = value.parse::<u64>().ok().filter(|v| *v > 0);
                     let v = v.ok_or_else(|| {
-                        XtaskError(format!("t は 1 以上の整数でなければなりません: {pair}"))
+                        XtaskError(format!(
+                            "t は 1 以上の整数か {MAX_TOTAL_UNLIMITED} でなければなりません: {pair}"
+                        ))
                     })?;
                     max_total = Some(v.to_string());
                 }
@@ -1434,6 +1443,11 @@ mod tests {
         assert!(parse_configs("a=2,t=6000;a=2.0,t=6000").is_err());
         assert_eq!(parse_configs("a=2,t=6000").unwrap()[0].name(), "a2.0_t6000");
         assert_eq!(parse_configs(" a=1 , t=2 ; ").unwrap().len(), 1);
+        // t=unlimited は上限なし。名前と ranker-config に出る
+        let c = &parse_configs("a=2,t=unlimited").unwrap()[0];
+        assert_eq!(c.name(), "a2.0_tunlimited");
+        assert_eq!(c.ranker_config(), "lm.alpha=2.0\nlm.max_total=unlimited\n");
+        assert!(parse_configs("a=2,t=Unlimited").is_err());
     }
 
     fn t(top1: u32, dev_top1: u32) -> Tally {

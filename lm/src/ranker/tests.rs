@@ -414,8 +414,8 @@ fn unlimited_non_finite_nll_gets_the_largest_finite_delta() {
 }
 
 #[test]
-fn unlimited_non_finite_nll_without_a_wide_gap_is_not_below_finite_ones() {
-    // 有限の最大の差が小さいときは、非有限もその値（既定の 6000 までは上げない）
+fn unlimited_non_finite_nll_is_at_least_the_default_cap() {
+    // 有限の最大の差が小さいときも、非有限は既定の上限（6000）未満にしない
     let state = mock(&[("a", 1.0), ("b", 2.0), ("long", f32::INFINITY)]);
     let r = LmRanker::new(loader(&state), unlimited_cfg());
     let fx = Fixture::new();
@@ -423,7 +423,20 @@ fn unlimited_non_finite_nll_without_a_wide_gap_is_not_below_finite_ones() {
     fx.rank(&r, &Context::new(), "x", &mut cands);
     assert_eq!(
         cands.iter().map(|c| c.score).collect::<Vec<_>>(),
-        vec![0, 1000, 1000]
+        vec![0, 1000, 6000]
+    );
+}
+
+#[test]
+fn unlimited_non_finite_nll_with_a_single_finite_candidate() {
+    let state = mock(&[("a", 1.0), ("long", f32::INFINITY)]);
+    let r = LmRanker::new(loader(&state), unlimited_cfg());
+    let fx = Fixture::new();
+    let mut cands = vec![dict_cand("a", 0), dict_cand("long", 0)];
+    fx.rank(&r, &Context::new(), "x", &mut cands);
+    assert_eq!(
+        cands.iter().map(|c| c.score).collect::<Vec<_>>(),
+        vec![0, 6000]
     );
 }
 
