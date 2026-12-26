@@ -536,7 +536,7 @@ impl Step {
 /// `press` の書式を読む。`修飾+…+キー`。
 ///
 /// - 修飾: `shift`、`ctrl`（`control`）、`option`（`alt`）、`cmd`（`command`）
-/// - キー: `space`、`enter`、`escape`、`backspace`、`left`、`right`、`up`、`down`、`other`、`f1`〜`f20`、
+/// - キー: `space`、`enter`、`escape`、`backspace`、`left`、`right`、`up`、`down`、`other`、`hankaku_zenkaku`、`f1`〜`f20`、
 ///   `jis:<番号>`、それ以外は 1 文字の `character`（`+` そのものは `+` か `shift++` のように最後に書く）
 pub fn parse_press(spec: &str) -> Result<KeyInput, ScenarioError> {
     let (prefix, key) = match spec.strip_suffix("++") {
@@ -571,6 +571,7 @@ pub fn parse_press(spec: &str) -> Result<KeyInput, ScenarioError> {
         "up" => KeyKind::Up,
         "down" => KeyKind::Down,
         "other" => KeyKind::Other,
+        "hankaku_zenkaku" => KeyKind::HankakuZenkaku,
         _ => {
             if let Some(code) = key.strip_prefix("jis:") {
                 let code = code

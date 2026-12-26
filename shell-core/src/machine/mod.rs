@@ -726,7 +726,8 @@ impl InputStateMachine {
             | KeyKind::Function { .. }
             | KeyKind::Other
             | KeyKind::Eisu
-            | KeyKind::Kana => vec![ShellAction::PassThrough],
+            | KeyKind::Kana
+            | KeyKind::HankakuZenkaku => vec![ShellAction::PassThrough],
         }
     }
 
@@ -814,7 +815,8 @@ impl InputStateMachine {
             | KeyKind::Function { .. }
             | KeyKind::Other
             | KeyKind::Eisu
-            | KeyKind::Kana => vec![ShellAction::Consume],
+            | KeyKind::Kana
+            | KeyKind::HankakuZenkaku => vec![ShellAction::Consume],
         }
     }
 
@@ -929,7 +931,8 @@ impl InputStateMachine {
             | KeyKind::Function { .. }
             | KeyKind::Other
             | KeyKind::Eisu
-            | KeyKind::Kana => vec![ShellAction::Consume],
+            | KeyKind::Kana
+            | KeyKind::HankakuZenkaku => vec![ShellAction::Consume],
         }
     }
 
@@ -1022,7 +1025,8 @@ impl InputStateMachine {
             | KeyKind::Function { .. }
             | KeyKind::Other
             | KeyKind::Eisu
-            | KeyKind::Kana => vec![ShellAction::Consume],
+            | KeyKind::Kana
+            | KeyKind::HankakuZenkaku => vec![ShellAction::Consume],
         }
     }
 

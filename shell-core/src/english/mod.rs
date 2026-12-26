@@ -209,12 +209,18 @@ impl EnglishMode {
         }
     }
 
-    /// キー割り当ての `mode.*` に当たるキーなら、行き先のモード。日本語・英語のどちらのモードでも使う。
+    /// 半角/全角キーか、キー割り当ての `mode.*` に当たるキーなら、行き先のモード。日本語・英語のどちらのモードでも使う。
+    ///
+    /// 半角/全角キーは、キー割り当てに入れず、いつも切り替え（`mode.toggle` と同じ）にする（#371。2026-12-26 ユーザー決定）。
+    /// プリセットに入れると、`keymap.mode.toggle` をほかのキーに変えたときに外れてしまう
     pub fn mode_switch_target(
         input: &KeyInput,
         keymap: &Keymap,
         current: InputMode,
     ) -> Option<InputMode> {
+        if input.key == KeyKind::HankakuZenkaku {
+            return Some(current.toggled());
+        }
         let chord = Self::chord(input)?;
         match keymap.action(&chord)? {
             KeymapAction::ModeToggle => Some(current.toggled()),
@@ -251,7 +257,11 @@ impl EnglishMode {
             KeyKind::Right => named("right"),
             KeyKind::Up => named("up"),
             KeyKind::Down => named("down"),
-            KeyKind::Jis { .. } | KeyKind::Other | KeyKind::Eisu | KeyKind::Kana => None,
+            KeyKind::Jis { .. }
+            | KeyKind::Other
+            | KeyKind::Eisu
+            | KeyKind::Kana
+            | KeyKind::HankakuZenkaku => None,
         }
     }
 
@@ -293,7 +303,8 @@ impl EnglishMode {
             | KeyKind::Jis { .. }
             | KeyKind::Other
             | KeyKind::Eisu
-            | KeyKind::Kana => self.flush(),
+            | KeyKind::Kana
+            | KeyKind::HankakuZenkaku => self.flush(),
         }
     }
 
