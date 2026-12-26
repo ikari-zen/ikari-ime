@@ -15,7 +15,9 @@
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use ikari_resource::core_ai::{CORE_AI_MIN_MACOS, is_arch_word, parse_macos};
+#[cfg(target_os = "macos")]
+use ikari_resource::core_ai::parse_macos;
+use ikari_resource::core_ai::{CORE_AI_MIN_MACOS, is_arch_word};
 use ikari_resource::{ModelSpec, core_ai_package};
 
 use crate::host::cage::{ComputeUnits, ModelForm, ModelFormKind};
@@ -24,7 +26,7 @@ use crate::host::proto::LoadFailReason;
 /// 暫定（計測で決めた値ではない。ADR 0091 §8 は「測ってから決める」）: `core-ai` の時間切れのあと、次の子を起こすまでの
 /// 間隔。詰まった要求をドライバが打ち切るまでの時間（§8 の 100 秒）に合わせた。それより早いと、列の後ろに並ぶだけになる
 pub(super) const TIMEOUT_RETRY_INTERVAL: Duration = Duration::from_secs(100);
-/// macOS の版（主、副、修正。[`parse_macos`]）
+/// macOS の版（主、副、修正。[`ikari_resource::core_ai::parse_macos`]）
 pub(super) type MacOsVersion = (u32, u32, u32);
 
 /// 今の macOS の版。macOS でない・取れないときは None（`core-ml` になる）
@@ -256,6 +258,7 @@ impl FormHealth {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use ikari_resource::core_ai::parse_macos;
     use ikari_resource::models::{RERANKER_130M_R1_ID, model_by_id};
     use ikari_resource::{CoreAiPackage, EmbeddingTable, ManifestPin, ModelSource};
 

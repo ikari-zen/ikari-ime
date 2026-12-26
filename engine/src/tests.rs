@@ -324,6 +324,7 @@ fn engine_with(mock: &Arc<MockLm>, learning_path: Option<&Path>) -> Engine {
 
 /// データの場所を持つ、モックの LM のエンジン。
 /// `lm` が Some なら、LM の口を差し替える
+#[cfg(unix)] // 使うのは `core_ai` の試験だけ
 pub(crate) fn temp_engine_with_lm(dir: &Path, lm: Option<Arc<dyn LmHandle>>) -> Engine {
     let mut stack = mock_stack(&MockLm::new(Duration::ZERO), None);
     if lm.is_some() {

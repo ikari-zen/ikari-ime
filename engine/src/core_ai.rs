@@ -17,8 +17,12 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use ikari_resource::core_ai::{inbox_file_name, is_arch_word};
-use ikari_resource::{CoreAiPackage, MODELS, ModelSource, ModelSpec, core_ai_package};
+#[cfg(unix)]
+use ikari_resource::ModelSource;
+#[cfg(unix)]
+use ikari_resource::core_ai::inbox_file_name;
+use ikari_resource::core_ai::is_arch_word;
+use ikari_resource::{CoreAiPackage, MODELS, ModelSpec, core_ai_package};
 use ikari_stack::lm_cage::{CageRefused, CageReply};
 
 use super::*;
