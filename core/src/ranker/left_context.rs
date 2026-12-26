@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use super::config::ScopedKv;
 use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
-use crate::candidate::{Candidate, CandidateOrigin, Segment};
+use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin, Segment};
 use crate::dict::{Dictionary, Grammar, IME_EXCLUDED, SYSTEM_SLOT, WordEntry, WordId};
 use crate::pos::pos1;
 
@@ -353,7 +353,11 @@ impl Ranker for LeftContextRanker {
                 continue;
             };
             let conn = self.connection_delta(input, first);
-            let delta = if hits.get(i).copied().unwrap_or(false) {
+            let compound_hit = hits.get(i).copied().unwrap_or(false);
+            if compound_hit {
+                cand.marks.insert(CandidateMarks::LEFT_COMPOUND);
+            }
+            let delta = if compound_hit {
                 // 複合語が当たった候補は、品詞による連接の差（接尾辞は上限、名詞は 0）をなくしてから加点する（ADR 0007 §3.3）
                 conn.min(-self.cfg.max_total)
                     .saturating_sub(self.cfg.compound_bonus)
@@ -780,6 +784,15 @@ mod compound_tests {
         ];
         let d = env.run("自動", COMMON_NOUN, &mut cands);
         assert_eq!(d, vec![-CAP, -CAP - BONUS]);
+    }
+
+    #[test]
+    fn only_compound_hits_get_the_left_compound_mark() {
+        // 器 は連接の差分だけ（印なし）、機 は 洗濯機 の複合語が当たる（印あり）
+        let (env, mut cands) = washing_machine();
+        env.run("洗濯", COMMON_NOUN, &mut cands);
+        assert!(cands[0].marks.is_empty());
+        assert!(cands[1].marks.contains(CandidateMarks::LEFT_COMPOUND));
     }
 
     #[test]
