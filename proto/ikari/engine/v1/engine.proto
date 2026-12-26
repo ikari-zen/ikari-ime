@@ -51,7 +51,8 @@ message Envelope {
     RemoveSegments remove_segments = 54;   // 返事は SegmentLayout
 
     // ---- 取得した Core AI の組（ADR 0091 §5.2、§10.2。追加だけなので schema_version は 1 のまま）----
-    // 設定画面が送る。契約の時点では受け口だけ（BAD_REQUEST）。成功の返事の種類と、終わりを待つかは未決定（レーン L3 の前に決める）
+    // 設定画面が送る。受けたら、終わりを待たずに Ack を返す。進み具合と結果は HelloReply の core_ai と core_ai_failure で見る。
+    // 表に無い ID・機種の語は BAD_REQUEST。前の頼みが終わっていなければ ENGINE_NOT_READY
     CoreAiInstall install_core_ai = 55;    // 取得した物（inbox の照合済みの tar）を置く
     CoreAiRemove remove_core_ai = 56;      // 置いた物を消す
   }
@@ -79,7 +80,12 @@ message HelloReply { string engine_version = 1; string dict_label = 2; LmState l
                      // ここから ADR 0091 §10.2（追加だけ。古いエンジンと、まだ値を入れないエンジンは UNSPECIFIED・空）。
                      // 使っているモデルの形、`core-ml` に落ちた理由、取得した Core AI の組の様子、この機械の機種の語
                      LmForm lm_form = 11; LmFormFallback lm_form_fallback = 12;
-                     CoreAiState core_ai = 13; string lm_arch = 14; }
+                     CoreAiState core_ai = 13; string lm_arch = 14;
+                     // 最後の install_core_ai・remove_core_ai が失敗した理由（次の頼みを受けるか、成功したら UNSPECIFIED。
+                     // エンジンのメモリだけで、再起動で忘れる）
+                     CoreAiFailure core_ai_failure = 15;
+                     // 檻役が、Core AI の実行用のキャッシュを消せなかった（置く・消すのは済んでいる。次の要求でもう一度消す）
+                     bool core_ai_cache_kept = 16; }
 // 使っているモデルの形（ADR 0091 §3）。CORE_ML: 束に入れた ids 入力の形。CORE_AI: 取得した機種ごとの形
 enum LmForm { LM_FORM_UNSPECIFIED = 0; LM_FORM_CORE_ML = 1; LM_FORM_CORE_AI = 2; }
 // `core-ai` を使っていて `core-ml` に落ちた理由（ADR 0091 §3 の規則）。落ちていなければ UNSPECIFIED。
@@ -89,9 +95,16 @@ enum LmFormFallback { LM_FORM_FALLBACK_UNSPECIFIED = 0; LM_FORM_FALLBACK_UNREADA
                       LM_FORM_FALLBACK_TOO_SLOW = 3; LM_FORM_FALLBACK_CHILD_EXITED = 4; LM_FORM_FALLBACK_SCORE_TIMEOUT = 5;
                       LM_FORM_FALLBACK_SCORE_FAILED = 6; }
 // NO_PACKAGE: 表に、この機種の組が無い。NOT_FETCHED: あるが、まだ取っていない。FETCHED: 取って置いてある。
-// REFETCH_NEEDED: 前のモデルの物しか無い（取り直しが要る。ADR 0091 §5.1）
+// REFETCH_NEEDED: 前のモデルの物しか無い（取り直しが要る。ADR 0091 §5.1）。INSTALLING・REMOVING: 檻役が置いている・消している
 enum CoreAiState { CORE_AI_STATE_UNSPECIFIED = 0; CORE_AI_STATE_NO_PACKAGE = 1; CORE_AI_STATE_NOT_FETCHED = 2;
-                   CORE_AI_STATE_FETCHED = 3; CORE_AI_STATE_REFETCH_NEEDED = 4; }
+                   CORE_AI_STATE_FETCHED = 3; CORE_AI_STATE_REFETCH_NEEDED = 4;
+                   CORE_AI_STATE_INSTALLING = 5; CORE_AI_STATE_REMOVING = 6; }
+// NO_TAR: inbox に、大きさの合うふつうのファイルの tar が無い。REJECTED: 檻役が、表と合わないと断った。
+// NOT_STORED: 檻役が書けなかった（ディスクが足りない、時間が足りないなど）。BUSY: モデルの子がいて始められなかった。
+// CAGE: 檻役の口が無い・切れた・版が違う。TIMED_OUT: 檻役の返事が来なかった
+enum CoreAiFailure { CORE_AI_FAILURE_UNSPECIFIED = 0; CORE_AI_FAILURE_NO_TAR = 1; CORE_AI_FAILURE_REJECTED = 2;
+                     CORE_AI_FAILURE_NOT_STORED = 3; CORE_AI_FAILURE_BUSY = 4; CORE_AI_FAILURE_CAGE = 5;
+                     CORE_AI_FAILURE_TIMED_OUT = 6; }
 // id は表の ID、arch は機種の語。どちらもエンジンが自分の表と完全一致で照らす。パスと URL は受けない（ADR 0091 §10.2）
 message CoreAiInstall { string id = 1; string arch = 2; }
 message CoreAiRemove { string id = 1; string arch = 2; }

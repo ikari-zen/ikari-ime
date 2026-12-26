@@ -14,6 +14,7 @@
 | `user-data` | `UserDictionary::parse` / `parse_mozc`、`LearningStore::validate_text`、`Profile::parse_settings`、`IngestSources::parse`、`VocabularyPack::parse`、`validate_export` / `check_export` |
 | `dict-format` | `parse_dict_layout`、`parse_grammar_layout`、`parse_vectors_layout` |
 | `resource` | `Manifest::from_json`、`fetch_report::parse_line` |
+| `core-ai` | `ustar`（取得した Core AI の tar）、`core_ai::parse_manifest`、`core_ai::unpack_with` |
 | `ipc` | `read_frame_limited`、`bridge::frame_codec::{decode_body, FrameDecoder::feed}`、`lm::host::proto::{Request::decode, Reply::decode}` |
 | `input-tables` | `RomajiTable::parse`、`PostalTable::from_tsv_str`、`EmojiTable::from_tsv`、`SymbolRewriter::from_tsv` |
 
@@ -23,7 +24,7 @@
 # ターゲット一覧の表示
 cargo run --release -p ikari-fuzz -- --list
 
-# 版を出す前の標準実行（全 6 ターゲットを各 60 秒）
+# 版を出す前の標準実行（全 7 ターゲットを各 60 秒）
 cargo run --release -p ikari-fuzz -- --seconds 60
 
 # 特定のターゲットだけ実行

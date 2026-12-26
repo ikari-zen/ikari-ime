@@ -15,7 +15,14 @@
 //!    OS を更新したあとの古い結果）。名前がビルド番号の形（[`looks_like_os_build`]）に合わない物は触らない（形は Apple の
 //!    内部で、変わりうる。S5 で OS の更新のあとの形を確かめる）。消せなくても子は起こす（片づけなので）。
 //!
+//! 7. `<ID>/` の下の、取得した Core AI の組（`core-ai-<機種>/`。ADR 0091 §6.1）: Core ML の写し直しでは消さない。機種の語が
+//!    分からないので、表にある名前の本物のディレクトリが 1 つだけなら、照らさずに残す。2 つ以上なら全部、表に無い名前と
+//!    リンクはそれ自体を消す。置く・照らす・消すのは [`core_ai`]。
+//!
 //! 誤りの文は固定の語（パスを含めない。NFR-19）。
+
+#[cfg(unix)]
+pub mod core_ai;
 
 use std::fs;
 use std::io;
@@ -27,23 +34,30 @@ use ikari_resource::models::RERANKER_MODEL_FILES;
 use ikari_resource::sha256::sha256_file;
 use ikari_resource::{ModelFormat, ModelSpec};
 
-use crate::host::container::{PRESET_COPY_PARENT, preset_copy_dir};
+use crate::host::container::{CORE_AI_DIR_PREFIX, PRESET_COPY_PARENT, preset_copy_dir};
 
 /// Core ML のコンパイルの結果の置き場（`<Data>/Library/Caches/<檻役の ID>/` の下。ADR 0089 §7.3。S1 で確かめた名前）
 pub const COMPILE_CACHE_DIR: &str = "com.apple.e5rt.e5bundlecache";
+/// Core AI のキャッシュの置き場（`<Data>/Library/Caches/` の下。`<OS のビルド>/<檻役の ID>/<鍵>/`。モデルの写しを含む。
+/// ADR 0091 §7）
+pub const CORE_AI_CACHE_DIR: &str = "coreai-cache";
 
 /// [`prepare`] を、プロセスの中で 1 つずつにする
 static PREPARE_LOCK: Mutex<()> = Mutex::new(());
 /// 一時の名前の通し番号（同じ檻役の中で、前の呼び出しの一時の名前と重ねない）
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// 写しの用意の結果（試験とログの数だけ）
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 写しの用意の結果（試験と、エンジンに知らせる様子）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Prepared {
     /// 束から写し直した
     pub copied: bool,
     /// コンパイルの結果を消した
     pub cache_cleared: bool,
+    /// Core AI のキャッシュを消せなかった（補助なので止めない。呼ぶ側が次にもう一度消す）
+    pub core_ai_cache_kept: bool,
+    /// 前のモデルの、取得した Core AI の組を消した（取り直しが要ることを画面に出すためだけ）
+    pub stale_package: bool,
 }
 
 /// 写しを用意できなかった理由（固定の語）
@@ -83,15 +97,26 @@ fn model_files(spec: &ModelSpec) -> Result<Vec<&'static ikari_resource::ModelFil
         .collect()
 }
 
-/// `dir` の下のふつうのファイルの相対パス（`/` 区切り、昇順）。シンボリックリンクと、ふつうでない物があれば None
-fn listing(dir: &Path) -> io::Result<Option<Vec<String>>> {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> io::Result<bool> {
+/// `dir` の下のふつうのファイルの相対パス（`/` 区切り、昇順）。シンボリックリンク、ふつうでない物、空のディレクトリが
+/// あれば None。`dir` の直下の `skip` は見ない
+fn listing(dir: &Path, skip: Option<&str>) -> io::Result<Option<Vec<String>>> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        skip: Option<&str>,
+        out: &mut Vec<String>,
+    ) -> io::Result<bool> {
+        let mut empty = true;
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
+            empty = false;
+            if skip.is_some_and(|s| entry.file_name() == s) {
+                continue;
+            }
             let kind = entry.file_type()?;
             let path = entry.path();
             if kind.is_dir() {
-                if !walk(root, &path, out)? {
+                if !walk(root, &path, None, out)? {
                     return Ok(false);
                 }
             } else if kind.is_file() {
@@ -106,10 +131,10 @@ fn listing(dir: &Path) -> io::Result<Option<Vec<String>>> {
                 return Ok(false);
             }
         }
-        Ok(true)
+        Ok(!empty)
     }
     let mut out = Vec::new();
-    if !walk(dir, dir, &mut out)? {
+    if !walk(dir, dir, skip, &mut out)? {
         return Ok(None);
     }
     out.sort();
@@ -117,21 +142,24 @@ fn listing(dir: &Path) -> io::Result<Option<Vec<String>>> {
 }
 
 /// 写しが表のとおりか（中身の並びが同じで、どのファイルも大きさと sha256 が合う）。読むだけ
-fn copy_matches(dir: &Path, files: &[&ikari_resource::ModelFile]) -> bool {
+/// （`kept` は残す Core AI の組の名前。見ない）
+fn copy_matches(dir: &Path, files: &[&ikari_resource::ModelFile], kept: Option<&str>) -> bool {
     let want: Vec<&str> = files.iter().map(|f| f.path).collect();
-    match listing(dir) {
+    match listing(dir, kept) {
         Ok(Some(got)) if got == want => {}
         _ => return false,
     }
-    files.iter().all(|f| file_matches(&dir.join(f.path), f))
+    files
+        .iter()
+        .all(|f| file_matches(&dir.join(f.path), f.size, f.sha256))
 }
 
-fn file_matches(path: &Path, f: &ikari_resource::ModelFile) -> bool {
+fn file_matches(path: &Path, size: u64, sha256: &str) -> bool {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => m,
         _ => return false,
     };
-    meta.len() == f.size && sha256_file(path).is_ok_and(|h| h == f.sha256)
+    meta.len() == size && sha256_file(path).is_ok_and(|h| h == sha256)
 }
 
 /// `path` がリンクかディレクトリでない物なら、それ自体を消す（リンクの先はたどらない。無いのはよい）
@@ -174,19 +202,122 @@ pub fn compile_cache_dir(data: &Path) -> Option<PathBuf> {
     )
 }
 
-/// 束（`bundle_models` = 檻役の束の `Resources/models`）から、コンテナ（`data`）の写しを用意する（モジュールの説明）
-pub fn prepare(bundle_models: &Path, data: &Path, spec: &ModelSpec) -> Result<Prepared, CopyError> {
-    let _serial = PREPARE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let files = model_files(spec)?;
-    let dst = preset_copy_dir(data, spec);
-    let parent = dst.parent().ok_or(CopyError::Io)?.to_path_buf();
-    // 置き場の途中と写しの場所は、本物のディレクトリだけを扱う。リンクやふつうのファイルは、それ自体を消して作り直す
-    // （リンクの先はたどらない。消せないときだけ誤り）
+/// Core AI のキャッシュの置き場（[`CORE_AI_CACHE_DIR`]）
+fn core_ai_cache_dir(data: &Path) -> PathBuf {
+    data.join("Library").join("Caches").join(CORE_AI_CACHE_DIR)
+}
+
+/// 置き場の途中を本物のディレクトリにする。リンクやふつうのファイルは、それ自体を消して作り直す（リンクの先は
+/// たどらない。消せないときだけ誤り）。`ikari-models/` を返す
+fn ensure_parents(data: &Path) -> Result<PathBuf, CopyError> {
     let mut dir = data.to_path_buf();
     for name in PRESET_COPY_PARENT {
         dir.push(name);
         ensure_real_dir(&dir).map_err(|_| CopyError::Io)?;
     }
+    Ok(dir)
+}
+
+/// 新しい一時の場所の名前（`ikari-models/` の下。次の用意が、残っていれば消す）
+fn temp_dir(parent: &Path, spec: &ModelSpec) -> PathBuf {
+    parent.join(format!(
+        ".{}.tmp-{}-{}",
+        spec.id,
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Core AI のキャッシュを消す（リンクなら、それ自体）。**消せたら真**。`ensure_parents` のあとに呼ぶ
+fn clear_core_ai_cache(data: &Path) -> bool {
+    remove_any(&core_ai_cache_dir(data)).is_ok()
+}
+
+/// 前のモデルの写しに、取得した Core AI の組があるか
+fn has_core_ai(dir: &Path) -> bool {
+    fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+        && fs::read_dir(dir)
+            .is_ok_and(|entries| entries.flatten().any(|e| is_core_ai_name(&e.file_name())))
+}
+
+fn is_core_ai_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|n| n.starts_with(CORE_AI_DIR_PREFIX))
+}
+
+/// `ikari-models/` の下の、今の ID でない物（前のモデルの写し、残った一時の場所）を消す。前のモデルがあったので、
+/// 両方のキャッシュも消す
+fn drop_others(
+    data: &Path,
+    parent: &Path,
+    spec: &ModelSpec,
+    prepared: &mut Prepared,
+) -> Result<(), CopyError> {
+    let others = other_entries(parent, spec.id).map_err(|_| CopyError::Io)?;
+    if others.is_empty() {
+        return Ok(());
+    }
+    // コンパイルの結果は、ほかの物を消す前に消す（消せなければ、手を付けずに失敗する。先に消すと、次の呼び出しで
+    // 古い結果を消す機会がなくなる）
+    if let Some(cache) = compile_cache_dir(data) {
+        remove_any(&cache).map_err(|_| CopyError::Io)?;
+    }
+    prepared.cache_cleared = true;
+    prepared.core_ai_cache_kept |= !clear_core_ai_cache(data);
+    for other in &others {
+        prepared.stale_package |= has_core_ai(other);
+        remove_any(other).map_err(|_| CopyError::Io)?;
+    }
+    Ok(())
+}
+
+/// `<ID>/`（本物のディレクトリか、無い）の下の Core AI の組のうち、残す名前を決めて、ほかを消す（モジュールの説明の 7）
+fn keep_one_core_ai(dst: &Path, spec: &ModelSpec) -> io::Result<(Option<String>, bool)> {
+    let entries = match fs::read_dir(dst) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((None, false)),
+        Err(e) => return Err(e),
+    };
+    let mut known = Vec::new();
+    let mut drop = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !is_core_ai_name(&name) {
+            continue;
+        }
+        let arch = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(CORE_AI_DIR_PREFIX));
+        match arch {
+            Some(arch)
+                if entry.file_type()?.is_dir()
+                    && ikari_resource::core_ai_package(spec, arch).is_some() =>
+            {
+                known.push(entry.path());
+            }
+            _ => drop.push(entry.path()),
+        }
+    }
+    let kept = match known.as_slice() {
+        [one] => one.file_name().and_then(|n| n.to_str()).map(str::to_owned),
+        _ => None,
+    };
+    if kept.is_none() {
+        drop.append(&mut known);
+    }
+    for path in &drop {
+        remove_any(path)?;
+    }
+    Ok((kept, !drop.is_empty()))
+}
+
+/// 束（`bundle_models` = 檻役の束の `Resources/models`）から、コンテナ（`data`）の写しを用意する（モジュールの説明）
+pub fn prepare(bundle_models: &Path, data: &Path, spec: &ModelSpec) -> Result<Prepared, CopyError> {
+    let _serial = PREPARE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let files = model_files(spec)?;
+    let dst = preset_copy_dir(data, spec);
+    let parent = ensure_parents(data)?;
     drop_unless_real_dir(&dst).map_err(|_| CopyError::Io)?;
     if let Some(cache) = compile_cache_dir(data) {
         if let Some(owner) = cache.parent() {
@@ -194,46 +325,69 @@ pub fn prepare(bundle_models: &Path, data: &Path, spec: &ModelSpec) -> Result<Pr
         }
         drop_unless_real_dir(&cache).map_err(|_| CopyError::Io)?;
     }
-    let mut prepared = Prepared {
-        copied: false,
-        cache_cleared: false,
-    };
-    let matches = copy_matches(&dst, &files);
-    let others = other_entries(&parent, spec.id).map_err(|_| CopyError::Io)?;
-    // コンパイルの結果は、写しを書き直す・ほかの物を消す前に消す（消せなければ、写しに手を付けずに失敗する。
-    // 先に写しを替えると、次の呼び出しでは写しが合って、古い結果を消す機会がなくなる）
-    if !matches || !others.is_empty() {
+    let mut prepared = Prepared::default();
+    drop_others(data, &parent, spec, &mut prepared)?;
+    let (kept, dropped) = keep_one_core_ai(&dst, spec).map_err(|_| CopyError::Io)?;
+    if dropped {
+        prepared.core_ai_cache_kept |= !clear_core_ai_cache(data);
+    }
+    if !copy_matches(&dst, &files, kept.as_deref()) {
+        // コンパイルの結果は、写しを書き直す前に消す（消せなければ、写しに手を付けずに失敗する。先に写しを替えると、
+        // 次の呼び出しでは写しが合って、古い結果を消す機会がなくなる）
         if let Some(cache) = compile_cache_dir(data) {
             remove_any(&cache).map_err(|_| CopyError::Io)?;
         }
         prepared.cache_cleared = true;
-    }
-    for other in &others {
-        remove_any(other).map_err(|_| CopyError::Io)?;
-    }
-    if !matches {
-        remove_any(&dst).map_err(|_| CopyError::Io)?;
-        fs::create_dir_all(&parent).map_err(|_| CopyError::Io)?;
-        let tmp = parent.join(format!(
-            ".{}.tmp-{}-{}",
-            spec.id,
-            std::process::id(),
-            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        // 取得した組が無ければ、写しの場所を丸ごと作り直す。あれば、組のほかの物だけを消す
+        if kept.is_none() {
+            remove_any(&dst).map_err(|_| CopyError::Io)?;
+        } else {
+            for old in other_entries(&dst, kept.as_deref().unwrap_or_default())
+                .map_err(|_| CopyError::Io)?
+            {
+                remove_any(&old).map_err(|_| CopyError::Io)?;
+            }
+        }
+        let tmp = temp_dir(&parent, spec);
         remove_any(&tmp).map_err(|_| CopyError::Io)?;
         let src = bundle_models.join(spec.id);
         let result = copy_into(&src, &tmp, &files)
-            .and_then(|()| fs::rename(&tmp, &dst).map_err(|_| CopyError::Io));
+            .and_then(|()| place_copy(&tmp, &dst, kept.is_some()).map_err(|_| CopyError::Io));
         if result.is_err() {
             let _ = remove_any(&tmp);
         }
         result?;
         prepared.copied = true;
     }
-    if let (Some(cache), Some(build)) = (compile_cache_dir(data), current_os_build()) {
+    prune_caches(data);
+    Ok(prepared)
+}
+
+/// 照らした一時の場所を、写しの場所にする。`into_existing` なら（取得した組が残っている）、最上位の物を 1 つずつ移す。
+/// 途中で落ちても、次の用意が並びの違いに気づいて写し直す
+fn place_copy(tmp: &Path, dst: &Path, into_existing: bool) -> io::Result<()> {
+    if !into_existing {
+        return fs::rename(tmp, dst);
+    }
+    for entry in fs::read_dir(tmp)? {
+        let entry = entry?;
+        fs::rename(entry.path(), dst.join(entry.file_name()))?;
+    }
+    fs::remove_dir(tmp)
+}
+
+/// 両方のキャッシュの、古い OS のビルドのフォルダを消す（消せなくてもよい）
+fn prune_caches(data: &Path) {
+    let Some(build) = current_os_build() else {
+        return;
+    };
+    if let Some(cache) = compile_cache_dir(data) {
         let _ = prune_old_os_builds(&cache, &build);
     }
-    Ok(prepared)
+    let cache = core_ai_cache_dir(data);
+    if drop_unless_real_dir(&cache).is_ok() {
+        let _ = prune_old_os_builds(&cache, &build);
+    }
 }
 
 /// macOS のビルド番号の形か（例 `25C56`、`27D5038e`: 数字 2 桁、英大文字 1 つ、数字 1〜5 桁、英小文字 0〜1 つ）
@@ -318,7 +472,7 @@ fn copy_into(
             fs::create_dir_all(dir).map_err(|_| CopyError::Io)?;
         }
         fs::copy(&from, &to).map_err(|_| CopyError::Io)?;
-        if !file_matches(&to, f) {
+        if !file_matches(&to, f.size, f.sha256) {
             return Err(CopyError::SourceMismatch);
         }
     }
@@ -346,12 +500,12 @@ fn other_entries(parent: &Path, keep: &str) -> io::Result<Vec<PathBuf>> {
 const _: () = assert!(PRESET_COPY_PARENT.len() == 3);
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ikari_resource::{ModelFile, ModelProfileKind, ModelSpec};
 
     /// 偽の表の行（子が読む 7 ファイル）と、それに合う束を作る
-    fn fixture(root: &Path) -> (&'static ModelSpec, PathBuf, PathBuf) {
+    pub(crate) fn fixture(root: &Path) -> (&'static ModelSpec, PathBuf, PathBuf) {
         let bundle = root.join("bundle/Resources/models");
         let id = "ikari-reranker-test";
         let mut files = Vec::new();
@@ -381,6 +535,7 @@ mod tests {
             core_ai: &[],
         }));
         let data = root.join("Containers/io.example.cage/Data");
+        let _ = fs::remove_dir_all(&data);
         fs::create_dir_all(&data).unwrap();
         (spec, bundle, data)
     }
@@ -405,13 +560,14 @@ mod tests {
             got,
             Prepared {
                 copied: true,
-                cache_cleared: true
+                cache_cleared: true,
+                ..Prepared::default()
             }
         );
         assert!(!cache(&data).exists(), "写し直したらコンパイルの結果を消す");
         let dst = preset_copy_dir(&data, spec);
         assert_eq!(
-            listing(&dst).unwrap().unwrap(),
+            listing(&dst, None).unwrap().unwrap(),
             RERANKER_MODEL_FILES.to_vec()
         );
         #[cfg(unix)]
@@ -419,13 +575,7 @@ mod tests {
         // 2 回目: 照らすだけ。写さず、コンパイルの結果も消さない
         fs::create_dir_all(cache(&data)).unwrap();
         let got = prepare(&bundle, &data, spec).unwrap();
-        assert_eq!(
-            got,
-            Prepared {
-                copied: false,
-                cache_cleared: false
-            }
-        );
+        assert_eq!(got, Prepared::default());
         assert!(cache(&data).exists());
         #[cfg(unix)]
         assert_eq!(inode(&dst.join(RERANKER_MODEL_FILES[3])), before);
@@ -449,7 +599,7 @@ mod tests {
         // 1 つ消す
         fs::remove_file(dst.join(RERANKER_MODEL_FILES[6])).unwrap();
         assert!(prepare(&bundle, &data, spec).unwrap().copied);
-        assert!(copy_matches(&dst, &model_files(spec).unwrap()));
+        assert!(copy_matches(&dst, &model_files(spec).unwrap(), None));
     }
 
     #[test]
@@ -509,7 +659,7 @@ mod tests {
         // 写したのは最初の 1 回だけ
         assert_eq!(results.iter().filter(|r| r.unwrap().copied).count(), 1);
         let dst = preset_copy_dir(&data, spec);
-        assert!(copy_matches(&dst, &model_files(spec).unwrap()));
+        assert!(copy_matches(&dst, &model_files(spec).unwrap(), None));
         assert_eq!(fs::read_dir(dst.parent().unwrap()).unwrap().count(), 1);
     }
 
@@ -563,7 +713,10 @@ mod tests {
         let owner = cache(&data).parent().unwrap().to_path_buf();
         let ok = |what: &str| {
             assert!(prepare(&bundle, &data, spec).is_ok(), "{what}");
-            assert!(copy_matches(&dst, &model_files(spec).unwrap()), "{what}");
+            assert!(
+                copy_matches(&dst, &model_files(spec).unwrap(), None),
+                "{what}"
+            );
             untouched(what);
         };
         // `Library/Caches` がリンク
