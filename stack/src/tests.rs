@@ -704,7 +704,7 @@ mod parts_from_scorer {
     fn config() -> LmRankerConfig {
         LmRankerConfig {
             alpha: 1.0,
-            max_total: 1_000_000,
+            max_total: ikari_lm::MaxTotal::Capped(1_000_000),
             budget: Duration::from_secs(10),
             ..LmRankerConfig::default()
         }

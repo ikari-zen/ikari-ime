@@ -15,12 +15,42 @@ pub const LEGACY_CONFIG_PREFIX: &str = "zenz.";
 /// 待ちの上限。実際の待ちは変換1回の締め切り（ADR 0004 §3.4。30ms〜300ms）が決める
 const DEFAULT_BUDGET_MS: u64 = 300;
 const DEFAULT_IDLE_UNLOAD_SECS: u64 = 300; // NFR-11
-const DEFAULT_MAX_TOTAL: i32 = 6000;
+/// 既定の上限。無制限のとき、NLL が非有限の候補の加算の最後の拠り所にも使う
+pub const DEFAULT_MAX_TOTAL: i32 = 6000;
 const DEFAULT_TOPIC_WORDS: usize = 3;
 const DEFAULT_MAX_CANDIDATES: usize = 32;
 const DEFAULT_LOAD_RETRY_SECS: u64 = 10;
 /// GPU を使う既定（2026-11-14 ユーザー決定。使えない機械では自動で CPU）
 const DEFAULT_GPU: bool = true;
+/// 設定で `lm.max_total` に書く「上限なし」の文字
+pub const MAX_TOTAL_UNLIMITED: &str = "unlimited";
+
+/// 1候補あたりの LM の加算（コスト）の上限
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaxTotal {
+    /// この値で頭打ちにする（0 は「加点 0」＝ LM を実質使わない）
+    Capped(i32),
+    /// 頭打ちにしない（下限 0 は残る）。既定は未決（alpha 未定）で、いまの既定は `Capped(6000)`
+    Unlimited,
+}
+
+impl MaxTotal {
+    /// 設定の値を読む。`unlimited` か、0 以上の整数
+    fn parse(value: &str) -> Result<Self, &'static str> {
+        let v = value.trim();
+        if v == MAX_TOTAL_UNLIMITED {
+            return Ok(Self::Unlimited);
+        }
+        let n: i32 = v
+            .parse()
+            .map_err(|_| "expected a non-negative integer or `unlimited`")?;
+        if n < 0 {
+            return Err("must be non-negative");
+        }
+        Ok(Self::Capped(n))
+    }
+}
+
 /// NLL（nat）の差 1 あたりのコスト（ADR 0002 §13.2 の `× 1000`）
 pub const COST_PER_NAT: f32 = 1000.0;
 
@@ -37,8 +67,8 @@ pub struct LmRankerConfig {
     pub idle_unload_gpu: Option<Duration>,
     /// 加点は `alpha * (NLL - min NLL) * 1000`（dev 分割で調整する）
     pub alpha: f32,
-    /// 1候補あたりの加算の上限（コスト）
-    pub max_total: i32,
+    /// 1候補あたりの加算の上限（コスト）。`unlimited` で上限なし
+    pub max_total: MaxTotal,
     /// プロンプトに入れる左文脈の末尾の文字数
     pub context_chars: usize,
     /// プロンプトに入れる右文脈の先頭の文字数（0 = 渡さない。#270）
@@ -80,7 +110,7 @@ impl LmRankerConfig {
             idle_unload: Duration::from_secs(DEFAULT_IDLE_UNLOAD_SECS),
             idle_unload_gpu: None,
             alpha: profile.alpha,
-            max_total: DEFAULT_MAX_TOTAL,
+            max_total: MaxTotal::Capped(DEFAULT_MAX_TOTAL),
             context_chars: profile.limits.context_chars,
             right_context_chars: profile.limits.right_context_chars,
             topic_words: DEFAULT_TOPIC_WORDS,
@@ -99,7 +129,7 @@ impl LmRankerConfig {
     /// `lm.` で始まるキーだけを読む（ほかのキーは他の Ranker のものとして無視する）。
     /// 未知の `lm.*` キーと、読めない値はエラー。古い `zenz.*` は、別名で受けずに「`lm.*` に改めた」と言って止める。
     ///
-    /// キー: `lm.alpha`、`lm.max_total`、`lm.budget_ms`、`lm.idle_unload_secs`、
+    /// キー: `lm.alpha`、`lm.max_total`（整数、または `unlimited` で上限なし。0 は加点 0）、`lm.budget_ms`、`lm.idle_unload_secs`、
     /// `lm.context_chars`、`lm.right_context_chars`、`lm.topic_words`、`lm.max_candidates`、`lm.load_retry_secs`、
     /// `lm.compute`（`neural-engine` / `gpu` / `cpu`。この経路（zenz）では `cpu` だけが GPU を使わない）、
     /// `lm.host_ready_ms`、`lm.host_request_ms`、`lm.host_max_failures`（別プロセスのとき。掃引用）
@@ -134,11 +164,7 @@ impl LmRankerConfig {
                     cfg.alpha = v;
                 }
                 "max_total" => {
-                    let v: i32 = value.trim().parse().map_err(|_| bad("not an integer"))?;
-                    if v < 0 {
-                        return Err(bad("must be non-negative"));
-                    }
-                    cfg.max_total = v;
+                    cfg.max_total = MaxTotal::parse(value).map_err(bad)?;
                 }
                 "budget_ms" => {
                     cfg.budget = Duration::from_millis(
@@ -256,6 +282,22 @@ mod tests {
     }
 
     #[test]
+    fn max_total_reads_integer_unlimited_and_keeps_zero_as_a_cap() {
+        let get =
+            |v: &str| LmRankerConfig::from_kv(&kv(&[("lm.max_total", v)])).map(|c| c.max_total);
+        assert_eq!(
+            LmRankerConfig::default().max_total,
+            MaxTotal::Capped(DEFAULT_MAX_TOTAL)
+        );
+        assert_eq!(get("1500").unwrap(), MaxTotal::Capped(1500));
+        assert_eq!(get(" 12000 ").unwrap(), MaxTotal::Capped(12000));
+        // 0 は今までどおり「加点 0」。無制限ではない
+        assert_eq!(get("0").unwrap(), MaxTotal::Capped(0));
+        assert_eq!(get("unlimited").unwrap(), MaxTotal::Unlimited);
+        assert_eq!(get(" unlimited ").unwrap(), MaxTotal::Unlimited);
+    }
+
+    #[test]
     fn idle_unload_gpu_is_unset_by_default_and_read_from_kv() {
         assert_eq!(LmRankerConfig::default().idle_unload_gpu, None);
         let c = LmRankerConfig::from_kv(&kv(&[("lm.idle_unload_gpu_secs", "1800")])).unwrap();
@@ -357,6 +399,9 @@ mod tests {
             ("lm.alpha", "inf"),
             ("lm.alpha", "NaN"),
             ("lm.max_total", "-5"),
+            ("lm.max_total", "Unlimited"),
+            ("lm.max_total", "1.5"),
+            ("lm.max_total", ""),
             ("lm.budget_ms", "-1"),
             ("lm.max_candidates", "0"),
             ("lm.nonexistent", "1"),
