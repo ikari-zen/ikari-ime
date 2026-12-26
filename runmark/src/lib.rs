@@ -878,7 +878,10 @@ mod tests {
         let output = child.output();
         let stderr = String::from_utf8_lossy(&output.stderr);
         #[cfg(not(feature = "dev-knobs"))]
-        assert!(!stderr.contains("secret"), "stderr に文面が出ている: {stderr}");
+        assert!(
+            !stderr.contains("secret"),
+            "stderr に文面が出ている: {stderr}"
+        );
         assert!(
             stderr
                 .lines()
@@ -887,7 +890,10 @@ mod tests {
         );
         // 2 回目の呼び出しは hook を重ねない（行は 1 つ）
         assert_eq!(
-            stderr.lines().filter(|l| l.starts_with("ikari: panic ")).count(),
+            stderr
+                .lines()
+                .filter(|l| l.starts_with("ikari: panic "))
+                .count(),
             1,
             "{stderr}"
         );

@@ -30,6 +30,17 @@ static LIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
 /// `IClassFactory::LockServer(TRUE)` の数
 static SERVER_LOCKS: AtomicUsize = AtomicUsize::new(0);
 
+/// この DLL の中の panic の hook を入れる（最初の入口で 1 回。2 回目からは何もしない）。
+///
+/// 入れる理由: 既定の hook は panic のメッセージ（読みや候補が入りうる）を、入った先のアプリの標準エラーに書く
+/// （ADR 0051 §5.3、NFR-19）。`ikari_runmark` の hook は場所とスレッドの語だけを書く。
+/// DLL は自分の標準ライブラリのコピーを持つので、この hook はこの DLL の中の panic にだけ効き、アプリ側の
+/// Rust の hook は変わらない。例外やシグナルの処理は入れない（他のアプリの処理を変えない。#807）。
+/// ローダーの錠の中（`DllMain`）では入れない（`COM` の入口が最初に呼ばれたときに入れる）。
+fn install_panic_hook() {
+    ikari_runmark::install_panic_hook_once();
+}
+
 /// 自分のモジュールのハンドル。`DllMain` の前（ありえない）は `None`。
 pub fn module() -> Option<HMODULE> {
     match MODULE.load(Ordering::Acquire) {
@@ -93,6 +104,7 @@ pub unsafe extern "system" fn DllGetClassObject(
     riid: *const GUID,
     ppv: *mut *mut c_void,
 ) -> HRESULT {
+    install_panic_hook();
     guard("panic in DllGetClassObject", E_UNEXPECTED, || {
         if ppv.is_null() || rclsid.is_null() || riid.is_null() {
             return E_POINTER;
@@ -120,6 +132,7 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn DllRegisterServer() -> HRESULT {
+    install_panic_hook();
     guard(
         "panic in DllRegisterServer",
         E_UNEXPECTED,
@@ -136,6 +149,7 @@ pub extern "system" fn DllRegisterServer() -> HRESULT {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn DllUnregisterServer() -> HRESULT {
+    install_panic_hook();
     guard(
         "panic in DllUnregisterServer",
         E_UNEXPECTED,

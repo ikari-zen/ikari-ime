@@ -79,6 +79,7 @@ pub(crate) fn current() -> Capabilities {
 pub unsafe extern "C" fn ikari_settings_edition_capabilities(
     out: *mut IkariEditionCapabilities,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     if out.is_null() {
         return IKARI_SETTINGS_CORE_ERR_NULL;
     }
