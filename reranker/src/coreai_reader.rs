@@ -1,0 +1,758 @@
+//! Core AI の形の読み手（ADR 0091 §3、§5.3、§6.2）。モデルを呼ぶ口（[`crate::coreai`]）の上で、入力の組み立て、表引き、
+//! ID の検査、読み直し、読み込みの確かめをする。判断は全部ここ（Rust）で、Swift には無い。
+//!
+//! 読み込みの順は Core ML の読み手（`reranker`）と同じ: M をその場で、L を別のスレッドで読む（XL は読まない）。
+//! 段ごとに、端末のキャッシュの項目を消す → 読む（失敗したら、もう一度消して 1 回だけ読み直す。§7）→ 温め →
+//! golden の確かめ。
+//!
+//! **golden は第二の守り**: 壊れたファイルを見つけるのは、檻役の sha256 の照合。キャッシュが温かいと、壊れた `.aimodelc` でも
+//! 前の正しい結果が出て golden を通りうる。先に項目を消すのはそれを減らすためで、消し切れる保証は無い（OS の側の
+//! キャッシュが残ることがある）。golden が見つけるのは、この機種で点が合わない・遅い・推論できないこと。
+//!
+//! 採点の口を [`Runner`] に分けてあるので、組み立てと確かめは Core AI なしで試験できる。
+
+use std::time::{Duration, Instant};
+
+use crate::api::{LoadError, ScoreError};
+use crate::build::{Built, Encoder, build};
+use crate::call::all_finite;
+use crate::coreai::{CoreAiError, CoreAiInput, CoreAiModel, CoreAiOutput};
+use crate::emb::{CoreAiSource, EmbTable, ReadAt, core_ai_inputs};
+use crate::feeds::{DType, Dst, FeedError, InputDesc, ModelDims, Tables, f16_to_f64};
+use crate::spec::{self, Stage};
+
+/// 暫定（学習側の案。ユーザーの決定ではない。ADR 0091 §5.3）: golden の点（PyTorch FP32）との差の絶対値の上限
+pub const GOLDEN_MAX_DIFF: f32 = 0.5;
+
+/// 読んだ関数 1 つの採点
+pub trait Runner {
+    fn score(
+        &self,
+        inputs: &[CoreAiInput<'_>],
+        outputs: &mut [CoreAiOutput<'_>],
+    ) -> Result<(), CoreAiError>;
+}
+
+impl Runner for CoreAiModel {
+    fn score(
+        &self,
+        inputs: &[CoreAiInput<'_>],
+        outputs: &mut [CoreAiOutput<'_>],
+    ) -> Result<(), CoreAiError> {
+        CoreAiModel::score(self, inputs, outputs)
+    }
+}
+
+/// 読み込みの確かめ（ADR 0091 §5.3）。合格は、点が全部有限、1 位が同じ、差が `max_diff` 以下、時間が上限の中
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadCheck {
+    pub cases: Vec<GoldenCase>,
+    pub max_diff: f32,
+    /// 1 回の採点（表引きを含む。温めのあと）の時間の上限。None なら見ない（値は測ってから決める）
+    pub max_time: Option<Duration>,
+}
+
+/// 小さな golden の 1 件（左文脈と読みは整えたあとの値）
+#[derive(Debug, Clone, PartialEq)]
+pub struct GoldenCase {
+    pub left: String,
+    pub reading: String,
+    pub candidates: Vec<String>,
+    pub scores: Vec<f32>,
+}
+
+/// 点が golden と合うか。NaN はどの比較も通らない
+fn golden_agrees(got: &[f32], want: &[f32], max_diff: f32) -> bool {
+    // 点は小さいほど上。同点は前の候補
+    let top = |s: &[f32]| {
+        s.iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(i, _)| i)
+    };
+    got.len() == want.len()
+        && all_finite(got)
+        && got.iter().zip(want).all(|(g, w)| (g - w).abs() <= max_diff)
+        && top(got) == top(want)
+}
+
+/// 読んだ段 1 つ
+pub(crate) struct StageRunner<F> {
+    pub(crate) stage: Stage,
+    inputs: Vec<CoreAiSource>,
+    output: InputDesc,
+    func: F,
+}
+
+fn le_bytes(v: &[u16]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+impl<F: Runner> StageRunner<F> {
+    pub(crate) fn new(stage: Stage, dims: &ModelDims, func: F) -> Self {
+        StageRunner {
+            stage,
+            inputs: core_ai_inputs(&stage, dims),
+            output: InputDesc {
+                name: spec::OUTPUT,
+                shape: vec![spec::K],
+                dtype: DType::F16,
+            },
+            func,
+        }
+    }
+
+    /// 1 回採点する（先頭の `n` 個の点）。返す時間は [入力の用意と表引き, 推論, 取り出し]
+    pub(crate) fn run<R: ReadAt>(
+        &self,
+        tables: &Tables,
+        table: &EmbTable<R>,
+        b: &Built,
+        n: usize,
+    ) -> Result<(Vec<f32>, [Duration; 3]), ScoreError> {
+        let name = self.stage.name;
+        let core = |word: &'static str| ScoreError::CoreAi {
+            function: name.to_owned(),
+            word,
+        };
+        let feed = |e: FeedError| ScoreError::Input(format!("feeds（{name}）: {e}"));
+        let t0 = Instant::now();
+        let data = self
+            .inputs
+            .iter()
+            .map(|src| match src {
+                CoreAiSource::Feed(d) => {
+                    let mut v = vec![0u16; d.len()];
+                    tables
+                        .write(b, &self.stage, d, Dst::F16(&mut v))
+                        .map_err(feed)?;
+                    Ok(le_bytes(&v))
+                }
+                CoreAiSource::Emb { ids, emb } => {
+                    let mut v = vec![0i32; ids.len()];
+                    tables
+                        .write(b, &self.stage, ids, Dst::I32(&mut v))
+                        .map_err(feed)?;
+                    let mut rows = vec![0u8; emb.len() * 2];
+                    table.look_up(&v, &mut rows).map_err(|e| core(e.word()))?;
+                    Ok(rows)
+                }
+            })
+            .collect::<Result<Vec<_>, ScoreError>>()?;
+        let inputs: Vec<CoreAiInput<'_>> = self
+            .inputs
+            .iter()
+            .zip(&data)
+            .map(|(src, data)| CoreAiInput {
+                desc: src.desc(),
+                data,
+            })
+            .collect();
+        let t1 = Instant::now();
+        let mut out = vec![0u8; self.output.len() * 2];
+        self.func
+            .score(
+                &inputs,
+                &mut [CoreAiOutput {
+                    desc: &self.output,
+                    data: &mut out,
+                }],
+            )
+            .map_err(|e| core(e.word()))?;
+        let t2 = Instant::now();
+        let scores = out
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take(n)
+            .map(|c| f16_to_f64(u16::from_le_bytes(*c)) as f32)
+            .collect();
+        Ok((scores, [t1 - t0, t2 - t1, t2.elapsed()]))
+    }
+
+    /// 決まった短い入力（`warm_up`）を 1 回流してから、この段の golden を確かめる。この段の golden が 1 件も無ければ
+    /// 確かめられないので誤り
+    pub(crate) fn verify<R: ReadAt, E: Encoder + ?Sized>(
+        &self,
+        tables: &Tables,
+        table: &EmbTable<R>,
+        enc: &E,
+        stages: &[Stage],
+        warm_up: &Built,
+        check: &LoadCheck,
+    ) -> Result<(), LoadError> {
+        let function = || self.stage.name.to_owned();
+        let failed = |message: String| LoadError::WarmUp {
+            function: function(),
+            message,
+        };
+        let score = |b: &Built| {
+            self.run(tables, table, b, b.cands.len())
+                .map_err(|e| failed(e.to_string()))
+        };
+        if !all_finite(&score(warm_up)?.0) {
+            return Err(failed("non-finite score".to_owned()));
+        }
+        let mut checked = 0;
+        for case in &check.cases {
+            let cands: Vec<&str> = case.candidates.iter().map(String::as_str).collect();
+            let b = build(&case.left, &case.reading, &cands, enc, stages)
+                .map_err(|e| failed(format!("build: {e}")))?;
+            if b.stage != Some(self.stage) {
+                continue;
+            }
+            checked += 1;
+            let (scores, phases) = score(&b)?;
+            if !golden_agrees(&scores, &case.scores, check.max_diff) {
+                return Err(LoadError::GoldenMismatch {
+                    function: function(),
+                });
+            }
+            if check
+                .max_time
+                .is_some_and(|max| phases.iter().sum::<Duration>() > max)
+            {
+                return Err(LoadError::TooSlow {
+                    function: function(),
+                });
+            }
+        }
+        if checked == 0 {
+            return Err(LoadError::Manifest(format!(
+                "{}: no case for {}",
+                spec::CORE_AI_GOLDEN_FILE,
+                self.stage.name
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// 端末のキャッシュの項目を消してから読む。読めなければ、もう一度消して 1 回だけ読み直す（ADR 0091 §7）。
+/// 消せなくても読む（golden は第二の守りなので、キャッシュが残っても読み込みは止めない）。使えない OS・ビルドと
+/// 引数の誤りは、読み直しても同じなのでそのまま返す
+fn load_cold<F>(
+    load: impl Fn() -> Result<F, CoreAiError>,
+    delete: impl Fn() -> Result<(), CoreAiError>,
+) -> Result<F, CoreAiError> {
+    let _ = delete();
+    match load() {
+        Err(CoreAiError::LoadFailed) => {
+            let _ = delete();
+            load()
+        }
+        other => other,
+    }
+}
+
+#[cfg(all(feature = "coreml", target_os = "macos"))]
+mod reader {
+    use std::marker::PhantomData;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, mpsc};
+
+    use ikari_reranker_spm::Processor;
+    use objc2::rc::autoreleasepool;
+    use serde_json::Value;
+
+    use super::*;
+    use crate::api::{BackgroundDone, Scored};
+    use crate::call::{Pending, build_call, check_cands, finish};
+    use crate::coreai;
+    use crate::reranker::{
+        LOAD_THREAD_NAME, WARM_UP_CANDS, WARM_UP_LEFT, WARM_UP_READING, check_model, sha256_hex,
+        spec_err, str_field,
+    };
+
+    /// Core AI の組の読み込みの指定
+    #[derive(Debug, Clone)]
+    pub struct CoreAiLoadOptions {
+        /// 表（組の置き場からの相対）と、行数、列数
+        pub table_path: String,
+        pub rows: usize,
+        pub dim: usize,
+        /// 呼ぶ側が知っている入力の仕様の版（`LoadOptions::inputs_version` と同じ）
+        pub inputs_version: u32,
+        /// golden の採点 1 回の時間の上限（[`LoadCheck::max_time`]）
+        pub golden_max_time: Option<Duration>,
+    }
+
+    /// 段をまたいで使う物（M の採点と、L の読み込みのスレッドで共有する）
+    struct Shared {
+        tables: Tables,
+        table: EmbTable,
+        dims: ModelDims,
+        stages: &'static [Stage],
+        warm_up: Built,
+        check: LoadCheck,
+    }
+
+    /// 読んだ Core AI の組。受け取ったスレッドだけで使う（`!Send`）
+    pub struct CoreAiReranker {
+        spm: Processor,
+        shared: Arc<Shared>,
+        funcs: Vec<StageRunner<CoreAiModel>>,
+        pending: Pending<StageRunner<CoreAiModel>>,
+        _not_send: PhantomData<*const ()>,
+    }
+
+    /// `golden.json` を読む。欄は学習側の見本（`tests/golden.rs`）と同じ形: `cases[]` の `left`・`reading`・`candidates`・
+    /// `scores[]`（数、または `{"f32_hex": …}`）。**暫定**（書き出しの実物はまだ無い。ほかの欄は読まない）
+    pub(super) fn parse_golden(json: &[u8]) -> Option<Vec<GoldenCase>> {
+        let v: Value = serde_json::from_slice(json).ok()?;
+        let score = |v: &Value| match v.get("f32_hex") {
+            Some(hex) => u32::from_str_radix(hex.as_str()?, 16)
+                .ok()
+                .map(f32::from_bits),
+            None => v.as_f64().map(|x| x as f32),
+        };
+        v.get("cases")?
+            .as_array()?
+            .iter()
+            .map(|c| {
+                let text = |key: &str| c.get(key)?.as_str().map(str::to_owned);
+                let list = |key: &str| c.get(key)?.as_array();
+                Some(GoldenCase {
+                    left: text("left")?,
+                    reading: text("reading")?,
+                    candidates: list("candidates")?
+                        .iter()
+                        .map(|s| s.as_str().map(str::to_owned))
+                        .collect::<Option<_>>()?,
+                    scores: list("scores")?.iter().map(score).collect::<Option<_>>()?,
+                })
+            })
+            .collect()
+    }
+
+    fn load_stage(
+        dir: &Path,
+        stage: Stage,
+        shared: &Shared,
+        spm: &Processor,
+    ) -> Result<StageRunner<CoreAiModel>, LoadError> {
+        let path = dir.join(spec::core_ai_bundle(&stage));
+        let func = load_cold(
+            || CoreAiModel::load(&path, spec::CORE_AI_FUNCTION),
+            || coreai::delete_cache_entries(&path),
+        )
+        .map_err(|e| LoadError::CoreAi {
+            function: stage.name.to_owned(),
+            word: e.word(),
+        })?;
+        let runner = StageRunner::new(stage, &shared.dims, func);
+        runner.verify(
+            &shared.tables,
+            &shared.table,
+            spm,
+            shared.stages,
+            &shared.warm_up,
+            &shared.check,
+        )?;
+        Ok(runner)
+    }
+
+    fn open_spm(path: &Path) -> Result<Processor, LoadError> {
+        Processor::open(path).map_err(|e| LoadError::Tokenizer(e.to_string()))
+    }
+
+    impl CoreAiReranker {
+        /// `dir` は組の置き場（表、段ごとの `.aimodelc`、モデルの記述、`tokenizer.model`、`golden.json`）。M だけを読んで
+        /// 返し、L は別のスレッドで読んで、済んだら（失敗したら）`done` を 1 回呼ぶ。照合と M の失敗は `LoadError`
+        /// （`done` は呼ばない）
+        pub fn load(
+            dir: &Path,
+            o: &CoreAiLoadOptions,
+            done: BackgroundDone,
+        ) -> Result<Self, LoadError> {
+            let (mo, go) = (spec::MODEL_FILE, spec::CORE_AI_GOLDEN_FILE);
+            let read = |name: &str| {
+                std::fs::read(dir.join(name))
+                    .map_err(|e| LoadError::Manifest(format!("cannot read {name}: {}", e.kind())))
+            };
+            let model: Value = serde_json::from_slice(&read(mo)?)
+                .map_err(|_| LoadError::Manifest(format!("{mo}: not json")))?;
+            let raw_spec = str_field(&model, "inputs_spec", mo)?;
+            let (inputs_spec, stages) =
+                spec::KNOWN
+                    .iter()
+                    .find(|(s, _)| *s == raw_spec)
+                    .copied()
+                    .ok_or_else(|| spec_err(format!("{mo}: unknown inputs_spec")))?;
+            if spec::inputs_version(inputs_spec) != Some(o.inputs_version) {
+                return Err(spec_err(format!("{mo}: inputs_spec version differs")));
+            }
+            let tokenizer = read(spec::TOKENIZER_FILE)?;
+            let (dims, _) = check_model(&model, inputs_spec, stages, &sha256_hex(&tokenizer))?;
+            if o.rows != spec::VOCAB_SIZE || o.dim != dims.hidden_size {
+                return Err(LoadError::Table("table shape"));
+            }
+            let table = EmbTable::open(&dir.join(&o.table_path), o.rows, o.dim)
+                .map_err(|e| LoadError::Table(e.word()))?;
+            let cases = parse_golden(&read(go)?)
+                .ok_or_else(|| LoadError::Manifest(format!("{go}: unknown shape")))?;
+            let tok_path = dir.join(spec::TOKENIZER_FILE);
+            let spm = open_spm(&tok_path)?;
+            let warm_up = build(WARM_UP_LEFT, WARM_UP_READING, WARM_UP_CANDS, &spm, stages)
+                .map_err(|e| LoadError::WarmUp {
+                    function: String::new(),
+                    message: format!("build: {e}"),
+                })?;
+            let shared = Arc::new(Shared {
+                tables: Tables::new(&dims, stages),
+                table,
+                dims,
+                stages,
+                warm_up,
+                check: LoadCheck {
+                    cases,
+                    max_diff: GOLDEN_MAX_DIFF,
+                    max_time: o.golden_max_time,
+                },
+            });
+            let (first, later) = stages.split_first().ok_or_else(|| spec_err("no stages"))?;
+            let m = autoreleasepool(|_| load_stage(dir, *first, &shared, &spm))?;
+            let later: Vec<Stage> = later.iter().filter(|s| **s != spec::XL).copied().collect();
+            let pending = spawn_loader(dir.to_path_buf(), tok_path, later, &shared, done)?;
+            Ok(CoreAiReranker {
+                spm,
+                shared,
+                funcs: vec![m],
+                pending,
+                _not_send: PhantomData,
+            })
+        }
+
+        /// `left` と `reading` は整えたあとの値。返す点は候補と同じ数で、小さいほど上（`Reranker::score` と同じ約束）
+        pub fn score(
+            &mut self,
+            left: &str,
+            reading: &str,
+            cands: &[&str],
+        ) -> Result<Scored, ScoreError> {
+            if let Some(empty) = check_cands(cands)? {
+                return Ok(empty);
+            }
+            let funcs = &mut self.funcs;
+            self.pending.receive(false, |f| funcs.push(f));
+            autoreleasepool(|_| {
+                let t0 = Instant::now();
+                let sh = &self.shared;
+                let (b, st) = build_call(left, reading, cands, &self.spm, sh.stages)?;
+                let f = self.funcs.iter().find(|f| f.stage == st).ok_or_else(|| {
+                    ScoreError::NotReady {
+                        stage: st.name,
+                        reason: self.pending.not_ready(st.name),
+                    }
+                })?;
+                let t_build = t0.elapsed();
+                let (scores, [feeds, predict, read]) =
+                    f.run(&sh.tables, &sh.table, &b, cands.len())?;
+                finish(&b, &st, scores, [t_build, feeds, predict, read])
+            })
+        }
+    }
+
+    /// `later` の段を順に読むスレッドを起こす（Core ML の読み手と同じ約束）。読んだ `CoreAiModel` は所有権ごと渡す
+    /// （`CoreAiModel` は `Send` であること。口の実装が満たさなければ、ここでコンパイルが止まる）
+    fn spawn_loader(
+        dir: PathBuf,
+        tok_path: PathBuf,
+        later: Vec<Stage>,
+        shared: &Arc<Shared>,
+        done: BackgroundDone,
+    ) -> Result<Pending<StageRunner<CoreAiModel>>, LoadError> {
+        let names: Vec<&'static str> = later.iter().map(|s| s.name).collect();
+        let shared = Arc::clone(shared);
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name(LOAD_THREAD_NAME.into())
+            .spawn(move || {
+                let mut first_failure = None;
+                // トークナイザはスレッドをまたいで共有しない
+                let spm = open_spm(&tok_path);
+                for st in later {
+                    let r = match &spm {
+                        Ok(spm) => autoreleasepool(|_| load_stage(&dir, st, &shared, spm)),
+                        Err(e) => Err(e.clone()),
+                    };
+                    let r = r.map_err(|e| {
+                        let m = e.to_string();
+                        first_failure.get_or_insert(e);
+                        m
+                    });
+                    // 受け手が捨てられていたら、残りは読まない
+                    if tx.send((st.name, r)).is_err() {
+                        return;
+                    }
+                }
+                done(first_failure.map_or(Ok(()), Err));
+            })
+            .map_err(|_| LoadError::CoreAi {
+                function: names.join(","),
+                word: "load thread",
+            })?;
+        Ok(Pending::new(rx, names))
+    }
+}
+
+#[cfg(all(feature = "coreml", target_os = "macos"))]
+pub use reader::{CoreAiLoadOptions, CoreAiReranker};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::EncodeError;
+    use crate::emb::tests::Mem;
+    use crate::feeds::f16_bits;
+    use crate::spec::{L, M};
+    use std::cell::{Cell, RefCell};
+
+    const DIMS: ModelDims = ModelDims {
+        hidden_size: 4,
+        num_attention_heads: 2,
+        global_rope_theta: 1e4,
+        local_rope_theta: 1e4,
+    };
+    const ROWS: usize = 300;
+
+    /// 1 文字 1 トークン（ID は 10 + コードポイントの下位）
+    struct Chars;
+    impl Encoder for Chars {
+        fn encode(&self, text: &str) -> Result<Vec<u32>, EncodeError> {
+            Ok(text.chars().map(|c| 10 + c as u32 % 200).collect())
+        }
+    }
+
+    /// 入力 1 つの名前、形、中身
+    type Seen = (&'static str, Vec<usize>, Vec<u8>);
+
+    /// 渡された入力を覚え、`j` 番目の候補に `base + j` の点を返す
+    struct Fake {
+        base: f64,
+        delay: Duration,
+        fail: Option<CoreAiError>,
+        seen: RefCell<Vec<Seen>>,
+    }
+
+    impl Fake {
+        fn new(base: f64) -> Fake {
+            Fake {
+                base,
+                delay: Duration::ZERO,
+                fail: None,
+                seen: RefCell::default(),
+            }
+        }
+    }
+
+    impl Runner for Fake {
+        fn score(
+            &self,
+            inputs: &[CoreAiInput<'_>],
+            outputs: &mut [CoreAiOutput<'_>],
+        ) -> Result<(), CoreAiError> {
+            std::thread::sleep(self.delay);
+            if let Some(e) = self.fail {
+                return Err(e);
+            }
+            *self.seen.borrow_mut() = inputs
+                .iter()
+                .map(|i| (i.desc.name, i.desc.shape.clone(), i.data.to_vec()))
+                .collect();
+            for (j, c) in outputs[0]
+                .data
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                c.copy_from_slice(&f16_bits(self.base + j as f64).to_le_bytes());
+            }
+            Ok(())
+        }
+    }
+
+    /// どの行も、行の番号を並べた表
+    fn table(rows: usize) -> EmbTable<Mem> {
+        let bytes: Vec<u8> = (0..rows)
+            .flat_map(|r| (r as u16).to_le_bytes().repeat(DIMS.hidden_size))
+            .collect();
+        let len = bytes.len() as u64;
+        EmbTable::new(Mem(bytes, Cell::new(0)), len, rows, DIMS.hidden_size).unwrap()
+    }
+
+    fn built(reading: &str) -> Built {
+        build("左", reading, &["あ", "い"], &Chars, &[M, L]).unwrap()
+    }
+
+    #[test]
+    fn the_ids_are_replaced_by_their_rows_and_the_scores_come_back() {
+        let tables = Tables::new(&DIMS, &[M, L]);
+        let long = "よ".repeat(100);
+        for (reading, stage, names) in
+            [("よみ", M, &["emb"][..]), (&long, L, &["pemb", "cemb"][..])]
+        {
+            let b = built(reading);
+            assert_eq!(b.stage, Some(stage));
+            let f = StageRunner::new(stage, &DIMS, Fake::new(2.0));
+            let (scores, _) = f.run(&tables, &table(ROWS), &b, 2).unwrap();
+            assert_eq!(scores, [2.0, 3.0]);
+            let seen = f.func.seen.borrow();
+            for (name, shape, data) in seen.iter() {
+                assert_eq!(data.len(), shape.iter().product::<usize>() * 2, "{name}");
+            }
+            let got: Vec<&str> = seen.iter().take(names.len()).map(|s| s.0).collect();
+            assert_eq!(got, names);
+            // 共有部分の ID のあとは、ゼロではなく `<pad>` の行
+            let ids: Vec<u32> = seen[0]
+                .2
+                .as_chunks::<{ DIMS.hidden_size * 2 }>()
+                .0
+                .iter()
+                .map(|row| u32::from(u16::from_le_bytes([row[0], row[1]])))
+                .collect();
+            assert_eq!(ids[..b.p()], b.shared);
+            assert!(ids[b.p()..stage.p].iter().all(|id| *id == spec::PAD));
+        }
+    }
+
+    /// 表より大きい ID は、推論を呼ばずに失敗（panic しない）
+    #[test]
+    fn an_id_outside_the_table_is_a_failure_without_a_call() {
+        let tables = Tables::new(&DIMS, &[M, L]);
+        let f = StageRunner::new(M, &DIMS, Fake::new(0.0));
+        let got = f.run(&tables, &table(8), &built("よみ"), 2);
+        assert_eq!(
+            got.unwrap_err(),
+            ScoreError::CoreAi {
+                function: "M".to_owned(),
+                word: "id out of range"
+            }
+        );
+        assert!(f.func.seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_golden_needs_finite_scores_the_same_top_and_a_small_difference() {
+        let ok = |got: &[f32], want: &[f32]| golden_agrees(got, want, GOLDEN_MAX_DIFF);
+        assert!(ok(&[1.0, 2.5], &[1.0, 3.0]));
+        assert!(!ok(&[1.0, 2.4], &[1.0, 3.0]));
+        // 差は小さいが 1 位が違う
+        assert!(!ok(&[1.1, 1.0], &[1.0, 1.1]));
+        assert!(!ok(&[1.0], &[1.0, 3.0]));
+        assert!(!ok(&[f32::NAN, 3.0], &[1.0, 3.0]));
+        assert!(!ok(&[1.0, f32::INFINITY], &[1.0, f32::INFINITY]));
+        assert!(!ok(&[1.0, 3.0], &[1.0, f32::NAN]));
+    }
+
+    fn check(scores: &[f32], max_time: Option<Duration>) -> LoadCheck {
+        LoadCheck {
+            cases: vec![GoldenCase {
+                left: "左".to_owned(),
+                reading: "よみ".to_owned(),
+                candidates: vec!["あ".to_owned(), "い".to_owned()],
+                scores: scores.to_vec(),
+            }],
+            max_diff: GOLDEN_MAX_DIFF,
+            max_time,
+        }
+    }
+
+    #[test]
+    fn the_load_check_tells_mismatch_slowness_and_failure_apart() {
+        let tables = Tables::new(&DIMS, &[M, L]);
+        let verify = |stage: Stage, func: Fake, check: &LoadCheck| {
+            StageRunner::new(stage, &DIMS, func).verify(
+                &tables,
+                &table(ROWS),
+                &Chars,
+                &[M, L],
+                &built("よみ"),
+                check,
+            )
+        };
+        let good = check(&[2.0, 3.0], None);
+        assert_eq!(verify(M, Fake::new(2.0), &good), Ok(()));
+        assert_eq!(
+            verify(M, Fake::new(4.0), &good),
+            Err(LoadError::GoldenMismatch {
+                function: "M".to_owned()
+            })
+        );
+        let slow = Fake {
+            delay: Duration::from_millis(5),
+            ..Fake::new(2.0)
+        };
+        let limited = check(&[2.0, 3.0], Some(Duration::from_millis(1)));
+        assert_eq!(
+            verify(M, slow, &limited),
+            Err(LoadError::TooSlow {
+                function: "M".to_owned()
+            })
+        );
+        // この段の golden が無ければ、確かめられないので通さない
+        let none = verify(L, Fake::new(2.0), &good);
+        assert!(matches!(none, Err(LoadError::Manifest(_))), "{none:?}");
+        for broken in [
+            Fake::new(f64::NAN),
+            Fake {
+                fail: Some(CoreAiError::ScoreFailed),
+                ..Fake::new(2.0)
+            },
+        ] {
+            let got = verify(M, broken, &good);
+            assert!(matches!(got, Err(LoadError::WarmUp { .. })), "{got:?}");
+        }
+    }
+
+    #[cfg(all(feature = "coreml", target_os = "macos"))]
+    #[test]
+    fn the_golden_file_is_read_in_both_score_forms_and_refused_when_broken() {
+        let parse = |s: &str| reader::parse_golden(s.as_bytes());
+        let case = |scores: &str| {
+            format!(
+                r#"{{"cases":[{{"id":"m03","left":"左","reading":"よみ","candidates":["あ","い"],"scores":[{scores}]}}]}}"#
+            )
+        };
+        let want = check(&[1.0, 2.5], None).cases;
+        assert_eq!(parse(&case("1.0, 2.5")), Some(want.clone()));
+        assert_eq!(
+            parse(&case(r#"{"f32_hex":"3f800000"}, {"f32_hex":"40200000"}"#)),
+            Some(want)
+        );
+        for bad in ["", "{}", r#"{"cases":[{}]}"#, &case(r#""x""#)] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+    }
+
+    /// 読む前にキャッシュを消し、読めなければ、もう一度消して 1 回だけ読み直す。消せなくても読む
+    #[test]
+    fn every_load_deletes_the_cache_first_and_is_retried_once() {
+        let run = |results: &[Result<u8, CoreAiError>], deleted: Result<(), CoreAiError>| {
+            let calls = RefCell::new(String::new());
+            let loads = Cell::new(0);
+            let got = load_cold(
+                || {
+                    calls.borrow_mut().push('L');
+                    loads.set(loads.get() + 1);
+                    results[loads.get() - 1]
+                },
+                || {
+                    calls.borrow_mut().push('D');
+                    deleted
+                },
+            );
+            (got, calls.into_inner())
+        };
+        let failed = Err(CoreAiError::LoadFailed);
+        for deleted in [Ok(()), Err(CoreAiError::CacheFailed)] {
+            assert_eq!(run(&[Ok(1)], deleted), (Ok(1), "DL".to_owned()));
+            assert_eq!(run(&[failed, Ok(2)], deleted), (Ok(2), "DLDL".to_owned()));
+            assert_eq!(run(&[failed, failed], deleted), (failed, "DLDL".to_owned()));
+        }
+        for e in [CoreAiError::Unavailable, CoreAiError::BadArgument] {
+            assert_eq!(run(&[Err(e)], Ok(())), (Err(e), "DL".to_owned()));
+        }
+    }
+}

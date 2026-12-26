@@ -16,7 +16,7 @@
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use objc2::rc::autoreleasepool;
@@ -25,10 +25,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::api::{
-    BackgroundDone, CallReport, LoadError, LoadOptions, LoadReport, NotReady, ScoreError, Scored,
-    StageState, Units,
+    BackgroundDone, LoadError, LoadOptions, LoadReport, ScoreError, Scored, StageState, Units,
 };
-use crate::build::{BuildError, Built, EncodeError, Encoder, build};
+use crate::build::{Built, EncodeError, Encoder, build};
+use crate::call::{Pending, all_finite, build_call, check_cands, finish};
 use crate::coreml::{self, Function, PrepareError};
 use crate::feeds::{self, DType, Form, InputDesc, ModelDims, Tables};
 use crate::spec::{self, Stage};
@@ -40,14 +40,14 @@ impl Encoder for ikari_reranker_spm::Processor {
 }
 
 /// 温めの入力。どの段にも入る短いもの。全部の段に同じ `Built` を流す
-const WARM_UP_LEFT: &str = "";
-const WARM_UP_READING: &str = "かな";
-const WARM_UP_CANDS: &[&str] = &["かな", "仮名"];
+pub(crate) const WARM_UP_LEFT: &str = "";
+pub(crate) const WARM_UP_READING: &str = "かな";
+pub(crate) const WARM_UP_CANDS: &[&str] = &["かな", "仮名"];
 
 /// 裏の読み込みのスレッドの名前
-const LOAD_THREAD_NAME: &str = "ikari-reranker-load";
+pub(crate) const LOAD_THREAD_NAME: &str = "ikari-reranker-load";
 
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -71,75 +71,6 @@ struct Handoff {
 // 読み込みと温めを終えてから所有権ごと送り、そのあと一切触らない。`Function` は `Sync` でないままで、受け取った
 // `Reranker` は `!Send` なので、以後は受け取ったスレッドだけが使う。チャネルの送受信が前後の順序を保証する
 unsafe impl Send for Handoff {}
-
-/// 裏で読んでいる段の受け口。どの呼び出しも待たない（`wait` を除く）。Core ML なしで試験できるように型を分ける。
-struct Pending<T> {
-    rx: Option<Receiver<(&'static str, Result<T, String>)>>,
-    /// まだ届いていない段（読む順）
-    waiting: Vec<&'static str>,
-    failed: Vec<(&'static str, String)>,
-}
-
-impl<T> Pending<T> {
-    fn none() -> Self {
-        Self {
-            rx: None,
-            waiting: Vec::new(),
-            failed: Vec::new(),
-        }
-    }
-
-    fn new(rx: Receiver<(&'static str, Result<T, String>)>, waiting: Vec<&'static str>) -> Self {
-        Self {
-            rx: Some(rx),
-            waiting,
-            failed: Vec::new(),
-        }
-    }
-
-    /// 届いた分を `done` に渡す。`block` なら全部の段が届くまで待つ。
-    fn receive(&mut self, block: bool, mut done: impl FnMut(T)) {
-        while let Some(rx) = &self.rx {
-            if self.waiting.is_empty() {
-                self.rx = None;
-                break;
-            }
-            let msg = if block {
-                rx.recv().map_err(|_| TryRecvError::Disconnected)
-            } else {
-                rx.try_recv()
-            };
-            match msg {
-                Ok((name, r)) => {
-                    self.waiting.retain(|w| *w != name);
-                    match r {
-                        Ok(t) => done(t),
-                        Err(m) => self.failed.push((name, m)),
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                // 読み込みのスレッドが panic などで止まった
-                Err(TryRecvError::Disconnected) => {
-                    for name in self.waiting.drain(..) {
-                        self.failed.push((name, "load thread stopped".to_string()));
-                    }
-                    self.rx = None;
-                }
-            }
-        }
-    }
-
-    /// まだ使えない段の理由。
-    fn not_ready(&self, name: &str) -> NotReady {
-        if self.waiting.contains(&name) {
-            NotReady::Loading
-        } else if let Some((_, m)) = self.failed.iter().find(|(n, _)| *n == name) {
-            NotReady::Failed(m.clone())
-        } else {
-            NotReady::NotRequested
-        }
-    }
-}
 
 /// 1 つの段を読む（温めは別）。
 fn load_stage(
@@ -210,16 +141,16 @@ pub(crate) struct Checked {
     pub weight_bin_bytes: u64,
 }
 
-fn spec_err(m: impl Into<String>) -> LoadError {
+pub(crate) fn spec_err(m: impl Into<String>) -> LoadError {
     LoadError::Spec(m.into())
 }
 
-fn field<'a>(v: &'a Value, key: &str, file: &str) -> Result<&'a Value, LoadError> {
+pub(crate) fn field<'a>(v: &'a Value, key: &str, file: &str) -> Result<&'a Value, LoadError> {
     v.get(key)
         .ok_or_else(|| LoadError::Manifest(format!("{file}: no {key}")))
 }
 
-fn str_field<'a>(v: &'a Value, key: &str, file: &str) -> Result<&'a str, LoadError> {
+pub(crate) fn str_field<'a>(v: &'a Value, key: &str, file: &str) -> Result<&'a str, LoadError> {
     field(v, key, file)?
         .as_str()
         .ok_or_else(|| LoadError::Manifest(format!("{file}: {key} is not a string")))
@@ -237,6 +168,86 @@ fn stages_equal(v: &Value, want: &[Stage]) -> bool {
         }
         Err(_) => false,
     }
+}
+
+/// 入出力の記述とモデルの記述の両方にある欄
+fn common_fields() -> [(&'static str, Value); 3] {
+    [
+        ("k", json!(spec::K)),
+        ("window", json!(spec::WINDOW)),
+        ("score_order", json!(spec::SCORE_ORDER)),
+    ]
+}
+
+/// モデルの記述と tokenizer.model の sha256 を照らす（Core ML と Core AI で同じ）。返すのは形と、記述の重みの sha256
+pub(crate) fn check_model<'a>(
+    model: &'a Value,
+    inputs_spec: &str,
+    stages: &[Stage],
+    tokenizer_sha256: &str,
+) -> Result<(ModelDims, Option<&'a str>), LoadError> {
+    let mo = spec::MODEL_FILE;
+    if str_field(model, "format", mo)? != spec::MODEL_FORMAT {
+        return Err(LoadError::Manifest(format!("{mo}: unknown format")));
+    }
+    if str_field(model, "inputs_spec", mo)? != inputs_spec {
+        return Err(spec_err(format!("{mo}: inputs_spec differs")));
+    }
+    if !stages_equal(field(model, "stages", mo)?, stages) {
+        return Err(spec_err(format!("{mo}: stages differ")));
+    }
+    for (key, want) in &common_fields() {
+        if field(model, key, mo)? != want {
+            return Err(spec_err(format!("{mo}: {key} is not {want}")));
+        }
+    }
+    let special = json!({"unk": spec::UNK, "bos": spec::BOS, "eos": spec::EOS, "pad": spec::PAD, "sep": spec::SEP});
+    if field(model, "special", mo)? != &special {
+        return Err(spec_err(format!("{mo}: special differs")));
+    }
+    let tok = field(model, "tokenizer", mo)?;
+    if tok.get("file").and_then(Value::as_str) != Some(spec::TOKENIZER_FILE)
+        || tok.get("sha256").and_then(Value::as_str) != Some(spec::TOKENIZER_SHA256)
+    {
+        return Err(LoadError::Tokenizer(format!("{mo}: tokenizer differs")));
+    }
+    if tokenizer_sha256 != spec::TOKENIZER_SHA256 {
+        return Err(LoadError::Tokenizer("tokenizer sha256 differs".to_owned()));
+    }
+    let cfg = field(model, "config", mo)?;
+    let int = |k: &str| -> Result<usize, LoadError> {
+        cfg.get(k)
+            .and_then(Value::as_u64)
+            .map(|x| x as usize)
+            .ok_or_else(|| LoadError::Manifest(format!("{mo}: no config.{k}")))
+    };
+    let float = |k: &str| -> Result<f64, LoadError> {
+        cfg.get(k)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| LoadError::Manifest(format!("{mo}: no config.{k}")))
+    };
+    let dims = ModelDims {
+        hidden_size: int("hidden_size")?,
+        num_attention_heads: int("num_attention_heads")?,
+        global_rope_theta: float("global_rope_theta")?,
+        local_rope_theta: float("local_rope_theta")?,
+    };
+    if int("vocab_size")? != spec::VOCAB_SIZE {
+        return Err(spec_err("config.vocab_size differs"));
+    }
+    if int("local_attention")? / 2 != spec::WINDOW {
+        return Err(spec_err("half of config.local_attention is not the window"));
+    }
+    if dims.num_attention_heads == 0
+        || !dims.hidden_size.is_multiple_of(dims.num_attention_heads)
+        || !(dims.hidden_size / dims.num_attention_heads).is_multiple_of(2)
+    {
+        return Err(spec_err("bad head dimension"));
+    }
+    let weights = field(model, "weights", mo)?
+        .get("sha256")
+        .and_then(Value::as_str);
+    Ok((dims, weights))
 }
 
 /// 入出力の記述、モデルの記述、tokenizer.model の sha256 を照らす（読み込みの 2）。`io` は段ごとに返す
@@ -284,12 +295,7 @@ pub(crate) fn check_manifest(
     if functions.as_deref() != Some(&names[..]) {
         return Err(spec_err(format!("{mf}: functions differ from stages")));
     }
-    let common = [
-        ("k", json!(spec::K)),
-        ("window", json!(spec::WINDOW)),
-        ("score_order", json!(spec::SCORE_ORDER)),
-    ];
-    for (key, want) in &common {
+    for (key, want) in &common_fields() {
         if field(&man, key, mf)? != want {
             return Err(spec_err(format!("{mf}: {key} is not {want}")));
         }
@@ -315,71 +321,11 @@ pub(crate) fn check_manifest(
         LoadError::Manifest(format!("{mf}: packages.{pk}.weight_bin is not one size"))
     })?;
 
-    // モデルの記述
-    if str_field(&model, "format", mo)? != spec::MODEL_FORMAT {
-        return Err(LoadError::Manifest(format!("{mo}: unknown format")));
-    }
-    if str_field(&model, "inputs_spec", mo)? != inputs_spec {
-        return Err(spec_err(format!("{mo}: inputs_spec differs from {mf}")));
-    }
-    if !stages_equal(field(&model, "stages", mo)?, stages) {
-        return Err(spec_err(format!("{mo}: stages differ")));
-    }
-    for (key, want) in &common {
-        if field(&model, key, mo)? != want {
-            return Err(spec_err(format!("{mo}: {key} is not {want}")));
-        }
-    }
-    let special = json!({"unk": spec::UNK, "bos": spec::BOS, "eos": spec::EOS, "pad": spec::PAD, "sep": spec::SEP});
-    if field(&model, "special", mo)? != &special {
-        return Err(spec_err(format!("{mo}: special differs")));
-    }
-    let tok = field(&model, "tokenizer", mo)?;
-    if tok.get("file").and_then(Value::as_str) != Some(spec::TOKENIZER_FILE)
-        || tok.get("sha256").and_then(Value::as_str) != Some(spec::TOKENIZER_SHA256)
-    {
-        return Err(LoadError::Tokenizer(format!("{mo}: tokenizer differs")));
-    }
-    if tokenizer_sha256 != spec::TOKENIZER_SHA256 {
-        return Err(LoadError::Tokenizer("tokenizer sha256 differs".to_owned()));
-    }
-    let wsha = field(&model, "weights", mo)?
-        .get("sha256")
-        .and_then(Value::as_str);
+    let (dims, wsha) = check_model(&model, inputs_spec, stages, tokenizer_sha256)?;
     if wsha.is_none() || wsha != man.get("weights_sha256").and_then(Value::as_str) {
         return Err(LoadError::Manifest(format!(
             "{mf}: weights_sha256 differs from {mo}"
         )));
-    }
-    let cfg = field(&model, "config", mo)?;
-    let int = |k: &str| -> Result<usize, LoadError> {
-        cfg.get(k)
-            .and_then(Value::as_u64)
-            .map(|x| x as usize)
-            .ok_or_else(|| LoadError::Manifest(format!("{mo}: no config.{k}")))
-    };
-    let float = |k: &str| -> Result<f64, LoadError> {
-        cfg.get(k)
-            .and_then(Value::as_f64)
-            .ok_or_else(|| LoadError::Manifest(format!("{mo}: no config.{k}")))
-    };
-    let dims = ModelDims {
-        hidden_size: int("hidden_size")?,
-        num_attention_heads: int("num_attention_heads")?,
-        global_rope_theta: float("global_rope_theta")?,
-        local_rope_theta: float("local_rope_theta")?,
-    };
-    if int("vocab_size")? != spec::VOCAB_SIZE {
-        return Err(spec_err("config.vocab_size differs"));
-    }
-    if int("local_attention")? / 2 != spec::WINDOW {
-        return Err(spec_err("half of config.local_attention is not the window"));
-    }
-    if dims.num_attention_heads == 0
-        || !dims.hidden_size.is_multiple_of(dims.num_attention_heads)
-        || !(dims.hidden_size / dims.num_attention_heads).is_multiple_of(2)
-    {
-        return Err(spec_err("bad head dimension"));
     }
 
     let io = field(&man, "io", mf)?;
@@ -468,11 +414,6 @@ pub(crate) fn check_weight_bin(compiled: &Path, want: u64) -> Result<(), LoadErr
         )));
     }
     Ok(())
-}
-
-/// 点に有限でない値があるか。
-pub(crate) fn all_finite(s: &[f32]) -> bool {
-    s.iter().all(|x| x.is_finite())
 }
 
 /// 1 回の predict（入力の用意、predict、取り出し）。返す時間は [feeds, predict, 取り出し]。
@@ -688,29 +629,8 @@ impl Reranker {
         reading: &str,
         cands: &[&str],
     ) -> Result<Scored, ScoreError> {
-        let n = cands.len();
-        if n == 0 {
-            return Ok(Scored {
-                scores: Vec::new(),
-                report: CallReport {
-                    stage: "",
-                    n: 0,
-                    shared_tokens: 0,
-                    longest_cand_tokens: 0,
-                    truncated: 0,
-                    left_dropped: 0,
-                    phases: [Duration::ZERO; 4],
-                },
-            });
-        }
-        if n > spec::K {
-            return Err(ScoreError::Input(format!(
-                "{n} candidates exceed {}",
-                spec::K
-            )));
-        }
-        if cands.iter().any(|c| c.is_empty()) {
-            return Err(ScoreError::Input("empty candidate".into()));
+        if let Some(empty) = check_cands(cands)? {
+            return Ok(empty);
         }
         self.receive(false);
         autoreleasepool(|_| self.score_in_pool(left, reading, cands))
@@ -724,16 +644,7 @@ impl Reranker {
     ) -> Result<Scored, ScoreError> {
         let n = cands.len();
         let t0 = Instant::now();
-        let b = build(left, reading, cands, &self.spm, self.stages).map_err(|e| match e {
-            BuildError::Encode(e) => ScoreError::Input(format!("encode: {e}")),
-            BuildError::Input(m) => ScoreError::Input(m),
-        })?;
-        if let Some(r) = b.fallback {
-            return Err(ScoreError::Fallback(r));
-        }
-        let st = b
-            .stage
-            .ok_or_else(|| ScoreError::Input("no stage from build".into()))?;
+        let (b, st) = build_call(left, reading, cands, &self.spm, self.stages)?;
         let f = self
             .funcs
             .iter()
@@ -747,22 +658,6 @@ impl Reranker {
         }
         let t_build = t0.elapsed();
         let (scores, [t_feeds, t_pred, t_read]) = run(f, &self.tables, &b, n)?;
-        if !all_finite(&scores) {
-            return Err(ScoreError::NonFinite {
-                function: st.name.to_string(),
-            });
-        }
-        Ok(Scored {
-            scores,
-            report: CallReport {
-                stage: st.name,
-                n,
-                shared_tokens: b.p(),
-                longest_cand_tokens: b.cand_tokens.iter().copied().max().unwrap_or(0),
-                truncated: b.truncated.iter().filter(|t| **t).count(),
-                left_dropped: b.left_dropped,
-                phases: [t_build, t_feeds, t_pred, t_read],
-            },
-        })
+        finish(&b, &st, scores, [t_build, t_feeds, t_pred, t_read])
     }
 }
