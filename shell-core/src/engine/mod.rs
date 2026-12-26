@@ -122,6 +122,8 @@ struct LinkState {
     observed_engine_version: Option<String>,
     /// 前回の `sh_engine` を送ってからの事象の数（ADR 0034 §4.2）
     counts: EngineCounts,
+    /// 休止に入った・出た事象で、まだ送っていないもの（`SUSPEND_EVENTS_MAX` まで。#808）
+    suspend_events: Vec<counts::SuspendEvent>,
 }
 
 /// 殻とエンジンの版の違い（診断に出す版の文字列の組）
@@ -160,9 +162,24 @@ impl LinkState {
                 return Err(EngineError::Unavailable);
             }
             self.suspended_until = None;
+            // 出た時刻は、気づいた時刻ではなく休止の期限
+            self.note_suspend(counts::SuspendPhase::Exit, until);
             self.clear_failures();
         }
         Ok(())
+    }
+
+    /// 休止の出入りを覚える。多すぎたら古いものから捨てる
+    fn note_suspend(&mut self, phase: counts::SuspendPhase, at: Duration) {
+        if self.suspend_events.len() >= counts::SUSPEND_EVENTS_MAX {
+            self.suspend_events.remove(0);
+        }
+        self.suspend_events.push(counts::SuspendEvent { phase, at });
+    }
+
+    /// `now` に休んでいるか（`admit` と同じ判定。状態は変えない）
+    fn is_suspended_at(&self, now: Duration) -> bool {
+        self.suspended_until.is_some_and(|until| now < until)
     }
 
     fn clear_failures(&mut self) {
@@ -211,6 +228,7 @@ impl LinkState {
         self.availability = EngineAvailability::Unreachable;
         self.clear_failures();
         self.counts.breaker_open += 1;
+        self.note_suspend(counts::SuspendPhase::Enter, now);
     }
 }
 
@@ -318,10 +336,14 @@ impl EngineLink {
         request: v1::Convert,
         timeout: Duration,
     ) -> Result<v1::ConvertReply, EngineError> {
+        // 休止中かは呼ぶ前に決める。この呼び出しの中で休止に入っても、その変換は休止のせいではない
+        let was_suspended = lock(&self.state).is_suspended_at(self.clock.now());
         let result = self.convert_once(request, timeout);
-        if result.is_err() {
-            // 殻は、失敗した変換をエンジンなしの候補で補う
-            lock(&self.state).counts.fallback_convs += 1;
+        if let Err(error) = result {
+            // 殻は、失敗した変換をエンジンなしの候補で補う。理由と待ちの上限も数える（#808）
+            lock(&self.state)
+                .counts
+                .note_fallback(error, was_suspended, timeout);
         }
         result
     }
@@ -491,6 +513,7 @@ impl EngineLink {
     /// 診断ログの事象（ADR 0034 §2.2）。返事を待たない。secure のセッションでは呼ばない。
     pub fn diag(&self, mut event: v1::DiagEvent) {
         self.post_engine_counts_if_any(event.session_id);
+        self.post_suspend_events_if_any(event.session_id);
         self.post_crash_record_if_any(event.session_id);
         // キーを並べ替えて、同じ入力から同じバイト列にする
         event.nums.sort_by(|a, b| a.key.cmp(&b.key));
@@ -661,6 +684,25 @@ impl EngineLink {
         }
         if self.post(Body::Diag(counts.event(session_id))) {
             lock(&self.state).counts.subtract(&counts);
+        }
+    }
+
+    /// 休止の出入りがあれば `sh_suspend` を 1 事象 1 行で送る（#808）。送れなかったら持ち越す
+    fn post_suspend_events_if_any(&self, session_id: u64) {
+        let pending = lock(&self.state).suspend_events.clone();
+        let mut sent = 0;
+        for event in &pending {
+            let body = Body::Diag(event.event(session_id, self.clock.now()));
+            if !self.post(body) {
+                break;
+            }
+            sent += 1;
+        }
+        if sent > 0 {
+            // 送っている間に足された分は後ろに残る。古いものを捨てて短くなっていても、送った数だけ前から引く
+            let mut state = lock(&self.state);
+            let drain = sent.min(state.suspend_events.len());
+            state.suspend_events.drain(..drain);
         }
     }
 
