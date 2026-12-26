@@ -149,6 +149,33 @@ d(s)   = min(raw(s), lm.max_total, 例外の上限)          止める印のあ�
   - 版 2 の辞書は読まない（併存を持たない。CLAUDE.md の方針）。
 - 2b で決めること: 複数の語でできた候補に、辞書の印をどう付けるか（1 語だけの候補に限るか、どれか 1 語が当たればよいか）。後者は、長い読みで新語を 1 つ含むだけの経路まで減点を免れるので、両方を測る。
 
+### 7.1 段 2b の道具（使い方。2026-12-26 追記。本文の決定は変えない）
+
+捨てる道具。製品のビルドには入らず、辞書の形式（`system.dict`）も変えない。
+
+1. 当たった語の一覧を書く（辞書は書き出しの有無でバイト単位で同じ）:
+   `cargo xtask dict --mark-list-out <TSV>`（`scripts/build-dict.sh` も同じ引数。dict-builder を `--features dev-knobs` でビルドし、辞書が最新でも作り直す。`--total-overrides` とは同時に使えない）。dict-builder を直接使うときは `--mark-list-out <TSV>`（`dev-knobs` のビルドだけ）。
+2. 一覧の列は `reading, surface, left_id, right_id, pos_id, origin`（先頭に `#` のヘッダ行）。`origin` は、追加の入力のファイル名から決める。
+
+   | origin | 由来 | 評価側で付ける印 |
+   | --- | --- | --- |
+   | `new_word` | Sudachi の notcore | `NEW_WORD` |
+   | `webwords` | 外来語の一覧（ADR 0055） | `NEW_WORD` |
+   | `town` | ABR の大字・町名（ADR 0030） | `TOWN` |
+   | `chain` | 住所の連なり | `TOWN` |
+   | `frequent_compound` | ポリシーの `frequent_compound` に当たった行（Core でもよい） | `FREQUENT_COMPOUND` |
+
+   同じ語が複数の由来を持つときは、由来ごとに行を分ける。IT の語彙集（ADR 0012）は辞書の入力ではなく別の辞書なので、この一覧には出ない（§11 の「新語の辞書」の範囲を測るときは別に扱う）。
+3. 評価で読む: `ikari-eval --mark-list <TSV> --mark-mode single|any`（既定は `single`）。
+   - `single`: 候補が辞書の 1 語だけのとき、その語が一覧に当たれば印を付ける。
+   - `any`: どれか 1 語が当たれば印を付ける。**`TOWN` は `any` でも 1 語の候補にしか付けない**（町名を含むだけの長い経路を、減点の例外にしない）。
+   - 一覧にある語は、システム辞書の語（slot 0）だけに当たる。未知語、ユーザー辞書、Rewriter の候補には付かない。
+   - 印は内側の Ranker（学習、文脈、LM）が動く前に付ける。順位は変えない。`--mark-list` を付けなければ結果は今と同じ。
+4. 印を見て止めるかは、これまでどおり `--ranker-config` の `lm.marked_cap_marks`（`new_word,town,frequent_compound` も書ける）と `lm.marked_max_total` で決める。
+5. レポートに「候補の印」の節が付く（生成した候補のうち印つきの数と割合、1 位が印つきのケースの数と割合）。
+
+測っていないこと: 辞書を実際に作り直した一覧での印の件数、`any` と `single` の差、§13 の「悪化した件ごとに加点が効いていたか」の表（これは測定側で `compare` と `marked` の列を突き合わせて出す）。
+
 ## 8. 測定の計画
 
 LM を使う測定は、**susanoo の学習が終わるまで流さない**。それまでにできるのは、単体の試験と、LM なし・既定の設定での一致の確認だけ。

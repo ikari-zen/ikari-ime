@@ -65,6 +65,11 @@ pub struct Args {
     /// `--features dev-knobs` でビルドする。表の先頭に `#! base_system_dict_id=0x…` の行が要る
     #[arg(long, value_name = "TSV")]
     total_overrides: Option<PathBuf>,
+    /// 当たった語の一覧（`NEW_WORD`・`TOWN`・`FREQUENT_COMPOUND` の候補。TSV）の書き出し先（開発用。ADR 0090 段 2b）。
+    /// 指定したときだけ dict-builder を `--features dev-knobs` でビルドし、辞書が最新でも作り直す。辞書の出力は変わらない。
+    /// `--total-overrides` とは同時に指定できない
+    #[arg(long, value_name = "TSV", conflicts_with = "total_overrides")]
+    mark_list_out: Option<PathBuf>,
 }
 
 impl Args {
@@ -457,7 +462,7 @@ impl<'a> Builder<'a> {
         let mut build = cargo(self.root);
         build.args(["build", "--release", "--locked", "-p", BUILDER_PACKAGE]);
         // 開発用の口は、上書き表を指定したときだけ入れる（指定がなければ今と同じ feature なしのビルド。ADR 0087 §3.1）
-        if self.total_overrides.is_some() {
+        if self.total_overrides.is_some() || self.args.mark_list_out.is_some() {
             build.args(["--features", TOTAL_OVERRIDES_FEATURE]);
         }
         exec(&mut build)?;
@@ -562,7 +567,8 @@ impl<'a> Builder<'a> {
         log("入力を確かめる（sha256）");
         let new_input_info = self.input_info()?;
 
-        if !self.args.rebuild && info_file.is_file() {
+        // 一覧は辞書を作るときにしか出ないので、書き出しを頼まれたら最新でも作り直す
+        if !self.args.rebuild && self.args.mark_list_out.is_none() && info_file.is_file() {
             let complete = dict_files.iter().all(|f| dict.join(f).is_file());
             let current = std::fs::read_to_string(&info_file).unwrap_or_default();
             let current_inputs = current
@@ -676,6 +682,9 @@ impl<'a> Builder<'a> {
             .arg(self.build.join("dict-policy-report.md"));
         if let Some(total) = &self.total_overrides {
             command.arg("--total-overrides").arg(&total.path);
+        }
+        if let Some(path) = &self.args.mark_list_out {
+            command.arg("--mark-list-out").arg(path);
         }
         exec(&mut command)?;
 

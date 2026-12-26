@@ -347,3 +347,67 @@ fn bos_from_a_lattice_analyzer_is_unchanged_by_overrides() {
     }
     assert!(checked > 0);
 }
+
+// ---- with_mark_list（ADR 0090 段 2b） ----
+
+use crate::candidate::CandidateMarks;
+use crate::ranker::{MarkList, MarkMode};
+
+/// 「そうじき」の候補ごとの (表記, 印)
+fn marks_of(conv: &Converter, reading: &str) -> Vec<(String, CandidateMarks)> {
+    let mut c = conv.convert(reading, &Context::new());
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(page) = c.page(i) {
+        out.extend(page.candidates.iter().map(|c| (c.surface.clone(), c.marks)));
+        i += 1;
+    }
+    out
+}
+
+/// 掃除機（1 語）と、そう + 時期（2 語）の両方を一覧に入れる。由来は 掃除機=new_word、時期=frequent_compound
+fn mark_list_for(conv: &Converter) -> MarkList {
+    let row = |reading: &str, gold: &str, word: usize, origin: &str| {
+        let k = key_of(conv, reading, gold, word);
+        format!(
+            "{}\t{}\t{}\t{}\t{}\t{origin}\n",
+            k.reading, k.surface, k.left_id, k.right_id, k.pos_id
+        )
+    };
+    let text = row("そうじき", "掃除機", 0, "new_word") + &row("そうじき", "そう時期", 1, "town");
+    MarkList::parse(&text).unwrap()
+}
+
+#[test]
+fn without_a_mark_list_no_candidate_has_marks_and_an_empty_list_changes_nothing() {
+    let conv = base();
+    let plain = marks_of(&conv, "そうじき");
+    assert!(plain.iter().all(|(_, m)| m.is_empty()));
+    let empty = conv.with_mark_list(MarkList::default(), MarkMode::Any);
+    assert_eq!(marks_of(&empty, "そうじき"), plain);
+}
+
+#[test]
+fn single_marks_the_one_word_candidate_only() {
+    let conv = base();
+    let marked = conv.with_mark_list(mark_list_for(&conv), MarkMode::Single);
+    let got = marks_of(&marked, "そうじき");
+    let marks = |s: &str| got.iter().find(|(x, _)| x == s).unwrap().1;
+    assert_eq!(marks("掃除機"), CandidateMarks::NEW_WORD);
+    assert!(marks("そう時期").is_empty());
+    // 順位（表記の並び）は変わらない
+    let order =
+        |v: &[(String, CandidateMarks)]| v.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>();
+    assert_eq!(order(&got), order(&marks_of(&conv, "そうじき")));
+}
+
+#[test]
+fn any_marks_a_multi_word_candidate_but_never_with_town() {
+    let conv = base();
+    let marked = conv.with_mark_list(mark_list_for(&conv), MarkMode::Any);
+    let got = marks_of(&marked, "そうじき");
+    let marks = |s: &str| got.iter().find(|(x, _)| x == s).unwrap().1;
+    assert_eq!(marks("掃除機"), CandidateMarks::NEW_WORD);
+    // 時期は town の由来なので、2 語の候補には付かない
+    assert!(marks("そう時期").is_empty());
+}

@@ -83,6 +83,8 @@ pub struct ReportMeta {
     pub lm: Option<LmReport>,
     /// 確信ありの判定のしきい値（1位と2位の score の差。#787）。None なら確信の節を出さない
     pub confident_gap: Option<i32>,
+    /// 辞書の語の一覧で印を付けた評価の説明（`--mark-list`。ADR 0090 段 2b）。None なら印の節を出さない
+    pub mark_list: Option<String>,
 }
 
 /// 確信あり（1位と2位の差がしきい値以上）の件数と、そのうち1位が正解でなかった件数（#787）
@@ -108,6 +110,25 @@ impl ConfidentStats {
 
 fn ratio(a: usize, b: usize) -> f64 {
     if b == 0 { 0.0 } else { a as f64 / b as f64 }
+}
+
+/// 印の集計（全ケースの合計。ADR 0090 段 2b）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MarkSummary {
+    pub cases: usize,
+    pub generated: usize,
+    pub marked: usize,
+    pub top1_marked: usize,
+}
+
+pub fn mark_summary(results: &[CaseResult]) -> MarkSummary {
+    results.iter().fold(MarkSummary::default(), |mut s, r| {
+        s.cases += 1;
+        s.generated += r.marks.generated;
+        s.marked += r.marks.marked;
+        s.top1_marked += usize::from(r.marks.top1_marked);
+        s
+    })
 }
 
 /// `threshold` 以上の差を確信ありとして数える（候補が 1 件だけの変換は確信あり。エンジンと同じ）
@@ -300,6 +321,24 @@ pub fn render_markdown(summary: &Summary, results: &[CaseResult], meta: &ReportM
         );
     }
 
+    if let Some(desc) = &meta.mark_list {
+        let m = mark_summary(results);
+        let _ = writeln!(out, "\n## 候補の印（{desc}）");
+        out.push_str(
+            "| 生成した候補 | 印つき | 印つきの割合 | ケース | 1位が印つき | 1位が印つきの割合 |\n|---|---|---|---|---|---|\n",
+        );
+        let _ = writeln!(
+            out,
+            "| {} | {} | {:.1}% | {} | {} | {:.1}% |",
+            m.generated,
+            m.marked,
+            ratio(m.marked, m.generated) * 100.0,
+            m.cases,
+            m.top1_marked,
+            ratio(m.top1_marked, m.cases) * 100.0
+        );
+    }
+
     out.push_str("\n## 応答時間（convert〜1ページ目, ms）\n");
     out.push_str("| 対象 | サンプル数 | p50 | p99 | 最悪 |\n|---|---|---|---|---|\n");
     out.push_str(&latency_row("warm", &summary.warm));
@@ -456,6 +495,24 @@ mod tests {
             max_rank: 50,
             ..ReportMeta::default()
         }
+    }
+
+    #[test]
+    fn mark_section_appears_only_with_a_mark_list() {
+        let mut results = vec![result("a", "k", &[], Some(1)), result("b", "k", &[], None)];
+        results[0].marks = crate::MarkStats {
+            generated: 4,
+            marked: 1,
+            top1_marked: true,
+        };
+        results[1].marks.generated = 6;
+        let summary = summarize(&results);
+        assert!(!render_markdown(&summary, &results, &meta()).contains("候補の印"));
+        let mut m = meta();
+        m.mark_list = Some("marks.tsv mode=single".into());
+        let md = render_markdown(&summary, &results, &m);
+        assert!(md.contains("## 候補の印（marks.tsv mode=single）"), "{md}");
+        assert!(md.contains("| 10 | 1 | 10.0% | 2 | 1 | 50.0% |"), "{md}");
     }
 
     #[test]

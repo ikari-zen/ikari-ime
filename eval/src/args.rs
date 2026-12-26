@@ -378,6 +378,14 @@ pub(crate) struct RunArgs {
     /// 取り込んだ文章の評価用 2 割から作ったケースを評価する（ユーザーディレクトリ）。--set の代わりになる
     #[arg(long)]
     pub(crate) ingest_holdout: Option<PathBuf>,
+    /// 辞書の語の一覧（dict-builder の `--mark-list-out` が書く TSV）。候補に NEW_WORD・TOWN・FREQUENT_COMPOUND の印を付ける
+    /// （開発用。ADR 0090 段 2b）。印を見て動くのは LM（`--ranker-config` の `lm.marked_cap_marks`）。付けなければ今と同じ
+    #[arg(long)]
+    pub(crate) mark_list: Option<PathBuf>,
+    /// `--mark-list` の印の付け方。single = 候補が辞書の 1 語だけのとき、any = どれか 1 語が当たれば
+    /// （TOWN は any でも 1 語の候補にだけ付ける）
+    #[arg(long, value_parser = ["single", "any"], default_value = "single", requires = "mark_list")]
+    pub(crate) mark_mode: String,
 
     // --- 構成を変えるフラグ（ikari と同じ意味）
     /// cost = 単語と連接のコストだけ（フェーズ0の構成 R0）、analyzer = R1（解析器と Rewriter）、doc = R2、topic = R3（vectors が要る）、

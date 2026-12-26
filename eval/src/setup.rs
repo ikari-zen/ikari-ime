@@ -69,6 +69,11 @@ pub struct SetupOptions {
     /// 住所 ↔ 郵便番号の表（postal.tsv。ADR 0032）。None なら表なし（郵便番号の候補は出ない）。
     /// `ikari-eval` の実行は `--postal` か `<dict>/postal.tsv`
     pub postal_tsv: Option<PathBuf>,
+    /// 辞書の語の一覧（dict-builder の `--mark-list-out`）で、候補に `NEW_WORD`・`TOWN`・`FREQUENT_COMPOUND` の印を付ける
+    /// （ADR 0090 段 2b）。None なら印を付けない（結果は今と同じ）
+    pub mark_list: Option<ikari_core::MarkList>,
+    /// 印の付け方（`mark_list` があるときだけ効く）
+    pub mark_mode: ikari_core::MarkMode,
 }
 
 #[derive(Debug)]
@@ -281,11 +286,15 @@ pub fn build(
     if layered_has_user_dict {
         dict_sources.push((dict_sources.len() as u8, "user".to_owned()));
     }
+    let converter = match &opts.mark_list {
+        Some(list) => Arc::new(stack.converter.with_mark_list(list.clone(), opts.mark_mode)),
+        None => stack.converter,
+    };
     Ok(Setup {
         dict_sources,
         system_dict_id,
         grammar_id,
-        converter: stack.converter,
+        converter,
         description: stack.meta.description,
         ranker_name: ranker_name.into(),
         store: stack.learning,
@@ -346,6 +355,46 @@ mod tests {
             ProfileChoice::Named("it".into())
         );
         assert_eq!(ProfileChoice::default(), ProfileChoice::PerCase);
+    }
+
+    #[test]
+    fn mark_list_marks_candidates_without_changing_the_order() {
+        use crate::{EvalConfig, mock_cases_for_marks, render_markdown, run, summarize};
+        let cfg = EvalConfig {
+            max_rank: 5,
+            repeat: 0,
+        };
+        let cases = mock_cases_for_marks();
+        let plain = build(mock().0, mock().1, &SetupOptions::default()).unwrap();
+        let plain_results = run(&plain.converter, &cases, &cfg);
+        assert!(plain_results.iter().all(|r| r.marks.marked == 0));
+
+        let opts = SetupOptions {
+            mark_list: Some(
+                ikari_core::MarkList::parse("ひんし\t品詞\t1\t1\t0\tnew_word\n").unwrap(),
+            ),
+            ..Default::default()
+        };
+        let (d, g) = mock();
+        let marked = build(d, g, &opts).unwrap();
+        let results = run(&marked.converter, &cases, &cfg);
+        let ranks = |v: &[crate::CaseResult]| {
+            v.iter()
+                .map(|r| (r.rank, r.top1.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ranks(&results), ranks(&plain_results));
+        // 品詞（1 位）だけが印つき。瀕死・かなは印なし
+        assert!(results[0].marks.generated >= 2);
+        assert_eq!(results[0].marks.marked, 1);
+        assert!(results[0].marks.top1_marked);
+
+        let meta = crate::ReportMeta {
+            mark_list: Some("marks.tsv mode=single".into()),
+            ..Default::default()
+        };
+        let md = render_markdown(&summarize(&results), &results, &meta);
+        assert!(md.contains("## 候補の印（marks.tsv mode=single）"), "{md}");
     }
 
     #[test]

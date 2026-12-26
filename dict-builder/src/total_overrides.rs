@@ -391,7 +391,7 @@ pub fn build_with_total_overrides(
     opts: &BuildOptions,
     table: &TotalOverrideTable,
 ) -> Result<TotalOverridesBuild, BuildError> {
-    let (report, overrides) = build_impl(cfg, opts, Some(table))?;
+    let (report, overrides) = build_impl(cfg, opts, Some(table), crate::NO_MARK_LIST)?;
     let overrides = overrides.ok_or_else(|| {
         BuildError::Config("internal error: total overrides were not applied".into())
     })?;
@@ -625,6 +625,7 @@ mod tests {
             notcore: false,
             priority: false,
             replaced_core_cost: None,
+            source: None,
         }
     }
 
