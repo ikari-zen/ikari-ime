@@ -50,7 +50,8 @@ pub struct RankInput<'a> {
 pub trait Ranker: Send + Sync {
     /// cands の score を調整する。並べ替えは Converter が score の安定ソートで行う。
     /// 呼ばれるのは「まだ表示していない候補の塊」だけ（表示済みのページは固定する。NFR-05）。
-    /// 各 Ranker は score に差分を足すだけにする（負の値が加点）。
+    /// 各 Ranker は `score` に差分を足し、自分の印（`Candidate::marks`。ADR 0090）を付けるだけにする
+    /// （負の値が加点）。印は事実だけを表し、どう扱うかは読む側（LM の設定）が決める。
     fn rank(&self, input: &RankInput<'_>, cands: &mut [Candidate]);
     fn name(&self) -> &str;
 

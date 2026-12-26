@@ -350,6 +350,7 @@ fn rank_with_left(ranker: &LmRanker, reading: &str, left: &str) -> String {
     let analysis = AnalyzedContext::default();
     let ctx = Context::new().with_left_text(left);
     let cand = |surface: &str, base: i32| Candidate {
+        marks: Default::default(),
         surface: surface.to_owned(),
         segments: Vec::new(),
         base_cost: base,

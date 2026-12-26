@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use ikari_core::CandidateMarks;
+
 use crate::error::LmError;
 use crate::host::HostLimits;
 use crate::host::cage::ComputeUnits;
@@ -17,6 +19,11 @@ const DEFAULT_BUDGET_MS: u64 = 300;
 const DEFAULT_IDLE_UNLOAD_SECS: u64 = 300; // NFR-11
 /// 既定の上限。無制限のとき、NLL が非有限の候補の加算の最後の拠り所にも使う
 pub const DEFAULT_MAX_TOTAL: i32 = 6000;
+/// 例外の上限の既定。`lm.max_total` と同じ 6000 なので、2 つの上限の小さいほうは今と変わらない（ADR 0090 §3.4）
+pub const DEFAULT_MARKED_MAX_TOTAL: i32 = 6000;
+/// 止める印の既定（ADR 0090 §3.3）
+pub const DEFAULT_MARKED_CAP_MARKS: CandidateMarks =
+    CandidateMarks::LEARNED.union(CandidateMarks::LEFT_COMPOUND);
 const DEFAULT_TOPIC_WORDS: usize = 3;
 const DEFAULT_MAX_CANDIDATES: usize = 32;
 const DEFAULT_LOAD_RETRY_SECS: u64 = 10;
@@ -69,6 +76,11 @@ pub struct LmRankerConfig {
     pub alpha: f32,
     /// 1候補あたりの加算の上限（コスト）。`unlimited` で上限なし
     pub max_total: MaxTotal,
+    /// 例外の上限（コスト）。`marked_cap_marks` の印のある候補は、`max_total` にかかわらずここで止める
+    /// （`min(raw, max_total, marked_max_total)`。ADR 0090 §3.3）
+    pub marked_max_total: i32,
+    /// 例外の上限で止める印（`lm.marked_cap_marks` にカンマ区切りの名前で書く。評価で 1 つずつ外して比べる）
+    pub marked_cap_marks: CandidateMarks,
     /// プロンプトに入れる左文脈の末尾の文字数
     pub context_chars: usize,
     /// プロンプトに入れる右文脈の先頭の文字数（0 = 渡さない。#270）
@@ -111,6 +123,8 @@ impl LmRankerConfig {
             idle_unload_gpu: None,
             alpha: profile.alpha,
             max_total: MaxTotal::Capped(DEFAULT_MAX_TOTAL),
+            marked_max_total: DEFAULT_MARKED_MAX_TOTAL,
+            marked_cap_marks: DEFAULT_MARKED_CAP_MARKS,
             context_chars: profile.limits.context_chars,
             right_context_chars: profile.limits.right_context_chars,
             topic_words: DEFAULT_TOPIC_WORDS,
@@ -129,7 +143,8 @@ impl LmRankerConfig {
     /// `lm.` で始まるキーだけを読む（ほかのキーは他の Ranker のものとして無視する）。
     /// 未知の `lm.*` キーと、読めない値はエラー。古い `zenz.*` は、別名で受けずに「`lm.*` に改めた」と言って止める。
     ///
-    /// キー: `lm.alpha`、`lm.max_total`（整数、または `unlimited` で上限なし。0 は加点 0）、`lm.budget_ms`、`lm.idle_unload_secs`、
+    /// キー: `lm.alpha`、`lm.max_total`（整数、または `unlimited` で上限なし。0 は加点 0）、
+    /// `lm.marked_max_total`（例外の上限。整数）、`lm.marked_cap_marks`（止める印の名前のカンマ区切り。空は止める印なし）、`lm.budget_ms`、`lm.idle_unload_secs`、
     /// `lm.context_chars`、`lm.right_context_chars`、`lm.topic_words`、`lm.max_candidates`、`lm.load_retry_secs`、
     /// `lm.compute`（`neural-engine` / `gpu` / `cpu`。この経路（zenz）では `cpu` だけが GPU を使わない）、
     /// `lm.host_ready_ms`、`lm.host_request_ms`、`lm.host_max_failures`（別プロセスのとき。掃引用）
@@ -165,6 +180,19 @@ impl LmRankerConfig {
                 }
                 "max_total" => {
                     cfg.max_total = MaxTotal::parse(value).map_err(bad)?;
+                }
+                "marked_max_total" => {
+                    let v: i32 = value
+                        .trim()
+                        .parse()
+                        .map_err(|_| bad("expected a non-negative integer"))?;
+                    if v < 0 {
+                        return Err(bad("must be non-negative"));
+                    }
+                    cfg.marked_max_total = v;
+                }
+                "marked_cap_marks" => {
+                    cfg.marked_cap_marks = parse_marks(value).map_err(bad)?;
                 }
                 "budget_ms" => {
                     cfg.budget = Duration::from_millis(
@@ -250,6 +278,22 @@ impl LmRankerConfig {
         }
         Ok(cfg)
     }
+}
+
+/// 印の名前のカンマ区切り（`learned,left_compound`）を読む。空の値は「止める印なし」。未知の名前と空の要素は誤り
+fn parse_marks(value: &str) -> Result<CandidateMarks, &'static str> {
+    let v = value.trim();
+    if v.is_empty() {
+        return Ok(CandidateMarks::EMPTY);
+    }
+    let mut marks = CandidateMarks::EMPTY;
+    for name in v.split(',') {
+        let mark = CandidateMarks::from_name(name.trim()).ok_or(
+            "expected comma-separated names from learned, left_compound, new_word, town, frequent_compound",
+        )?;
+        marks.insert(mark);
+    }
+    Ok(marks)
 }
 
 fn parse_u64(s: &str) -> Option<u64> {
@@ -386,6 +430,62 @@ mod tests {
             ("lm.debug_infer_scale", "inf"),
             ("lm.debug_infer_scale", "x"),
             ("lm.debug_infer_extra_ms", "-1"),
+        ] {
+            assert!(LmRankerConfig::from_kv(&kv(&[(k, v)])).is_err(), "{k}={v}");
+        }
+    }
+
+    #[test]
+    fn marked_cap_defaults_to_the_current_cap_and_learned_and_left_compound() {
+        let c = LmRankerConfig::default();
+        assert_eq!(c.marked_max_total, 6000);
+        assert_eq!(c.marked_max_total, DEFAULT_MAX_TOTAL);
+        assert_eq!(
+            c.marked_cap_marks,
+            CandidateMarks::LEARNED | CandidateMarks::LEFT_COMPOUND
+        );
+    }
+
+    #[test]
+    fn marked_cap_keys_are_read() {
+        let c = LmRankerConfig::from_kv(&kv(&[
+            ("lm.marked_max_total", " 9000 "),
+            ("lm.marked_cap_marks", "learned, town"),
+        ]))
+        .unwrap();
+        assert_eq!(c.marked_max_total, 9000);
+        assert_eq!(
+            c.marked_cap_marks,
+            CandidateMarks::LEARNED | CandidateMarks::TOWN
+        );
+        let get = |v: &str| {
+            LmRankerConfig::from_kv(&kv(&[("lm.marked_cap_marks", v)])).map(|c| c.marked_cap_marks)
+        };
+        assert_eq!(get("").unwrap(), CandidateMarks::EMPTY);
+        assert_eq!(get("left_compound").unwrap(), CandidateMarks::LEFT_COMPOUND);
+        assert_eq!(
+            get("new_word,frequent_compound").unwrap(),
+            CandidateMarks::NEW_WORD | CandidateMarks::FREQUENT_COMPOUND
+        );
+        assert_eq!(
+            LmRankerConfig::from_kv(&kv(&[("lm.marked_max_total", "0")]))
+                .unwrap()
+                .marked_max_total,
+            0
+        );
+    }
+
+    #[test]
+    fn from_kv_rejects_bad_marked_cap_values() {
+        for (k, v) in [
+            ("lm.marked_max_total", "-1"),
+            ("lm.marked_max_total", "unlimited"),
+            ("lm.marked_max_total", "1.5"),
+            ("lm.marked_max_total", ""),
+            ("lm.marked_cap_marks", "Learned"),
+            ("lm.marked_cap_marks", "learned,"),
+            ("lm.marked_cap_marks", "learned;town"),
+            ("lm.marked_cap_marks", "unknown"),
         ] {
             assert!(LmRankerConfig::from_kv(&kv(&[(k, v)])).is_err(), "{k}={v}");
         }

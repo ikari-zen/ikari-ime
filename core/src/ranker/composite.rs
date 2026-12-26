@@ -725,6 +725,7 @@ mod english_first_tests {
             }
         });
         Candidate {
+            marks: Default::default(),
             surface: surface.to_owned(),
             segments: vec![Segment {
                 reading: READING.to_owned(),

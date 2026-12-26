@@ -134,6 +134,7 @@ pub(super) fn group_words(words: &[Segment], grammar: &dyn Grammar) -> Vec<Range
 /// 語の並びを 0 番の候補にする。`score` は 0（先頭に固定した候補は最も小さい）
 pub(super) fn head_of(words: &[Segment], origin: CandidateOrigin) -> Candidate {
     Candidate {
+        marks: Default::default(),
         surface: words.iter().map(|w| w.surface.as_str()).collect(),
         segments: words.to_vec(),
         base_cost: 0,
@@ -146,6 +147,7 @@ pub(super) fn head_of(words: &[Segment], origin: CandidateOrigin) -> Candidate {
 pub(super) fn literal_candidate(text: &str, grammar: &dyn Grammar) -> Candidate {
     let unk = grammar.unknown();
     Candidate {
+        marks: Default::default(),
         surface: text.to_owned(),
         segments: vec![Segment {
             reading: String::new(),

@@ -108,6 +108,7 @@ impl Rig {
         let analysis = AnalyzedContext::default();
         let ctx = Context::new().with_left_text("文脈");
         let cand = |surface: &str, base: i32| Candidate {
+            marks: Default::default(),
             surface: surface.to_owned(),
             segments: Vec::new(),
             base_cost: base,

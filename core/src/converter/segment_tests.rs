@@ -703,6 +703,7 @@ fn head_is_pinned_even_when_the_pool_does_not_contain_it() {
     // 表示中の表記を、辞書の候補にない語に差し替える（読みは同じ）
     let unk = grammar().unknown();
     seg.heads[1] = Candidate {
+        marks: Default::default(),
         surface: "シッタ?".to_owned(),
         segments: vec![Segment {
             reading: "しった".to_owned(),
