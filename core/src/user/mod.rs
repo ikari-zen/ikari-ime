@@ -46,4 +46,6 @@ pub use util::{
 pub use crate::ranker::LearningRanker;
 
 #[cfg(feature = "dev-knobs")]
+pub use learning::SyntheticCommit;
+#[cfg(feature = "dev-knobs")]
 pub use learning::{prune_order_unconditional_last, prune_order_unconditional_last_by_count};

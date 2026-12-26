@@ -9,6 +9,8 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "dev-knobs")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ikari_dict_format::MAX_READING_CHARS;
 use ikari_dict_format::reading::normalize_key;
 
-use super::features::extract_named;
+use super::features::{FeatureKind, extract_named};
 use super::util::{
     MAX_USER_FILE_BYTES, check_schema, fnv1a64, fnv1a64_continue, has_cell_breaker, parse_error,
     parse_header, read_optional, write_atomic,
@@ -209,6 +211,22 @@ struct Ranked {
     bytes: usize,
 }
 
+/// 評価用の人工の 1 確定（`LearningStore::record_synthetic_for_eval`）。
+#[cfg(feature = "dev-knobs")]
+#[derive(Clone, Debug)]
+pub struct SyntheticCommit {
+    pub reading: String,
+    pub surface: String,
+    /// `phrase` 行の `segments` 列
+    pub segments: String,
+    /// `word` 行を作るセグメント（内容語）
+    pub words: Vec<SegmentKey>,
+    /// 特徴量（種類と、ハッシュの代わりの数。`Unconditional` は 0）
+    pub features: Vec<(FeatureKind, u64)>,
+    /// 1 位以外を選んだ確定（`record` の `ev.explicit`）
+    pub explicit: bool,
+}
+
 /// 保存の上限（行数とバイト数）と、超えたときに刈る先。
 #[derive(Clone, Copy, Debug)]
 struct SaveLimits {
@@ -281,6 +299,9 @@ pub struct LearningStore {
     prune_floor_percent: AtomicUsize,
     /// 上限を超えて刈り込みが走った回数（評価用の計数）
     prune_events: AtomicUsize,
+    /// 評価用の案 D: 1 位のままの確定では `Bag` の行を作らない（既定は false。変えられるのは `dev-knobs` だけ）
+    #[cfg(feature = "dev-knobs")]
+    skip_bag_on_top: AtomicBool,
     /// 同じ読みで直前に選んだ表記（保存しない。ADR 0045）
     recent: RecentChoices,
 }
@@ -309,6 +330,8 @@ impl LearningStore {
             prune_order: RwLock::new(default_prune_order),
             prune_floor_percent: AtomicUsize::new(PRUNE_FLOOR_PERCENT),
             prune_events: AtomicUsize::new(0),
+            #[cfg(feature = "dev-knobs")]
+            skip_bag_on_top: AtomicBool::new(false),
             recent: RecentChoices::new(clock),
         })
     }
@@ -430,7 +453,11 @@ impl LearningStore {
         }
         if reading.chars().count() <= MAX_READING_CHARS {
             self.recent.note(&reading, &surface_key);
-            for f in &feats.features {
+            for f in feats
+                .features
+                .iter()
+                .filter(|f| self.keeps_feature(f.kind, ev.explicit))
+            {
                 bump(
                     &mut rows,
                     Key {
@@ -463,7 +490,11 @@ impl LearningStore {
                 {
                     continue;
                 }
-                for f in &feats.features {
+                for f in feats
+                    .features
+                    .iter()
+                    .filter(|f| self.keeps_feature(f.kind, ev.explicit))
+                {
                     bump(
                         &mut rows,
                         Key {
@@ -482,6 +513,17 @@ impl LearningStore {
                 }
             }
         }
+    }
+
+    /// この特徴量の行を記録するか。製品は常に true（評価の案 D だけが、1 位のままの確定の `Bag` を止める）。
+    #[cfg(not(feature = "dev-knobs"))]
+    fn keeps_feature(&self, _kind: FeatureKind, _explicit: bool) -> bool {
+        true
+    }
+
+    #[cfg(feature = "dev-knobs")]
+    fn keeps_feature(&self, kind: FeatureKind, explicit: bool) -> bool {
+        explicit || kind != FeatureKind::Bag || !self.skip_bag_on_top.load(Ordering::Relaxed)
     }
 
     /// 取り込みなどからの `initial` 層の記録。`segs` が 1 つなら `word`、複数なら連結した `phrase`。
@@ -649,6 +691,89 @@ impl LearningStore {
     pub fn set_prune_floor_percent_for_eval(&self, percent: usize) {
         self.prune_floor_percent
             .store(percent.clamp(1, PERCENT_FULL), Ordering::Relaxed);
+    }
+
+    /// 評価用: 保存時の大きさの上限（バイト）を替える（製品は `MAX_LEARNING_BYTES` 固定）。
+    #[cfg(feature = "dev-knobs")]
+    pub fn set_max_bytes_for_eval(&self, max: usize) {
+        self.max_bytes.store(max, Ordering::Relaxed);
+    }
+
+    /// 評価用の案 D: 1 位のままの確定では `Bag` の行を作らない（製品は常にオフ）。
+    #[cfg(feature = "dev-knobs")]
+    pub fn set_skip_bag_on_top_for_eval(&self, skip: bool) {
+        self.skip_bag_on_top.store(skip, Ordering::Relaxed);
+    }
+
+    /// 評価用: 全行の、ファイルでの大きさ（改行を含むバイト数）。分布を見るために使う。
+    #[cfg(feature = "dev-knobs")]
+    pub fn row_bytes_for_eval(&self) -> Vec<usize> {
+        let mut out = Vec::with_capacity(self.len());
+        let mut line = String::new();
+        self.for_each_in_chunks(|k, v| {
+            line.clear();
+            serialize_row(&mut line, k, v);
+            out.push(line.len());
+        });
+        out
+    }
+
+    /// 評価用: 人工の 1 確定を `usage` 層に記録する（`record` と同じ行の作り方。分析・辞書は使わない）。
+    /// 特徴量は呼び出し側が作る（種類と、ハッシュの代わりの数）。案 D のときは `Bag` を止める。
+    #[cfg(feature = "dev-knobs")]
+    pub fn record_synthetic_for_eval(&self, c: &SyntheticCommit, today: u32) {
+        let policy = self.record_policy();
+        let (weight, refresh) = if c.explicit {
+            (policy.explicit_weight, false)
+        } else {
+            (policy.top_weight, policy.top_refresh)
+        };
+        if weight == 0 && !refresh {
+            return;
+        }
+        let mut rows = self.write();
+        let feats = || {
+            c.features
+                .iter()
+                .filter(|(kind, _)| self.keeps_feature(*kind, c.explicit))
+        };
+        for (_, hash) in feats() {
+            bump(
+                &mut rows,
+                Key {
+                    reading: c.reading.clone(),
+                    unit: Unit::Phrase,
+                    feature: *hash,
+                    layer: Layer::Usage,
+                    source: USAGE_SOURCE,
+                    surface: c.surface.clone(),
+                },
+                &c.segments,
+                today,
+                weight,
+                refresh,
+            );
+        }
+        for seg in &c.words {
+            let text = segment_text(seg);
+            for (_, hash) in feats() {
+                bump(
+                    &mut rows,
+                    Key {
+                        reading: seg.reading.clone(),
+                        unit: Unit::Word,
+                        feature: *hash,
+                        layer: Layer::Usage,
+                        source: USAGE_SOURCE,
+                        surface: seg.surface.clone(),
+                    },
+                    &text,
+                    today,
+                    weight,
+                    refresh,
+                );
+            }
+        }
     }
 
     /// 評価用: 上限を超えて刈り込みが走った回数。
