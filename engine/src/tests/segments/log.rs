@@ -65,9 +65,9 @@ fn segment_log_lines_have_counts_and_directions_but_never_text() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// secure のセッションの変換は、番号だけで来る要求の行にも文節の数を書かない
+/// secure のセッションの変換は、番号だけで来る文節の要求の行も書かない（成功も失敗も）
 #[test]
-fn secure_segment_requests_do_not_log_the_segment_count() {
+fn secure_segment_requests_write_no_lines() {
     let dir = temp_dir("seg-log-secure");
     let mock = MockLm::new(Duration::ZERO);
     let stack = mock_stack(&mock, None);
@@ -85,16 +85,28 @@ fn secure_segment_requests_do_not_log_the_segment_count() {
         Some(seam.clone()),
     );
     let id = two_segments_without_lookahead(&e, &seam).conversion_id;
-    let _ = send(&e, resize_body(id, 0, 0, -1, vec![]));
+    let _ = seg_page(&e, id, 1, 0);
+    let resized = send(&e, resize_body(id, 0, 0, -1, vec![]));
+    assert!(matches!(resized, envelope::Body::SegmentLayout(_)));
+    let stale = send(&e, resize_body(id, 0, 0, -1, vec![]));
+    assert_eq!(error_code(&stale), ErrorCode::StaleLayout);
     let _ = send(&e, remove_body(id, 1, 0, 1));
+    // 数の合わない選択は断られ、変換は残る
+    let bad = send(&e, commit_body(id, 0, vec![]));
+    assert!(matches!(bad, envelope::Body::Error(_)), "{bad:?}");
+    let id = convert(&e, 1, READING, 0).conversion_id;
+    let done = send(&e, commit_body(id, 0, vec![choice(0), choice(0)]));
+    assert!(matches!(done, envelope::Body::Ack(_)), "{done:?}");
     drop(e);
-    let log = std::fs::read_to_string(dir.join("logs").join("engine.log")).unwrap();
-    for kind in ["resize_segment", "remove_segments"] {
-        let line = log
-            .lines()
-            .find(|l| l.contains(&format!(" {kind} ")))
-            .unwrap_or_else(|| panic!("no {kind} line in {log}"));
-        assert!(!line.contains("segments="), "{line}");
+    let log = std::fs::read_to_string(dir.join("logs").join("engine.log")).unwrap_or_default();
+    for kind in [
+        "convert",
+        "segment_page",
+        "resize_segment",
+        "remove_segments",
+        "commit_segments",
+    ] {
+        assert!(!log.contains(&format!(" {kind} ")), "{kind}: {log}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

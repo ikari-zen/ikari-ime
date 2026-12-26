@@ -1,12 +1,13 @@
 //! 変換の要求（先行計算、変換、ページ、確定、取り消し、終了）。
 
 use ikari_stack::lm_cage::ComputeUnits;
-use ikari_stack::{CancelToken, LmDevice, LmTrace};
+use ikari_stack::{CancelToken, LmDevice, LmTrace, lm_trace};
 
 use super::*;
+use crate::fallback::FallbackJob;
 use crate::rss::Usage;
 
-/// Space（Convert）で、計算中の先行計算を待つ最大の時間の既定（NFR-04。Space から数える。ADR 0021 L1）。
+/// Space（Convert）で、計算中の先行計算の結果だけを待つ時間の既定（NFR-04。Space から数える。ADR 0021 L1、#808）。
 /// `engine.convert_wait_ms` で変えられる
 #[cfg(test)]
 pub(crate) const DEFAULT_CONVERT_WAIT: Duration =
@@ -338,7 +339,7 @@ impl Inner {
     ) -> Result<(envelope::Body, Option<String>), Fail> {
         let session = SessionKey::new(conn, c.session_id);
         let started = Instant::now();
-        let usage = Usage::now();
+        let mut usage = Usage::now();
         // 変換の時点で終わっていない先行計算の数（数だけ。#159）
         let qlen = self.queue.pending();
         check_reading(&c.reading)?;
@@ -364,8 +365,15 @@ impl Inner {
 
         let mut by_content = false;
         let mut fill_note = None;
-        let (cached, outcome) = if secure {
-            (None, CacheOutcome::Miss(MissReason::None))
+        let fallback_job = || FallbackJob {
+            stack: Arc::clone(&stack),
+            seam: self.seam(&stack),
+            reading: c.reading.clone(),
+            context: self.context_for(&stack, secure, history.clone(), c.context.as_ref()),
+        };
+        // 使う先行計算（`Ok`）か、できているその場の変換（`Err(Some)`）。どちらもなければ `Err(None)`
+        let (made, outcome) = if secure {
+            (Err(None), CacheOutcome::Miss(MissReason::None))
         } else {
             let key = CacheKey {
                 session,
@@ -391,40 +399,34 @@ impl Inner {
                 }
             };
             match entry {
-                None => (None, CacheOutcome::Miss(reason)),
-                Some(e) => {
-                    // 計算中なら、Space から `convert_wait` まで待つ
-                    let computing = e.is_computing();
-                    let hit = e.wait_ready(Instant::now() + self.convert_wait);
-                    let outcome = match (computing, hit.is_some()) {
-                        (false, true) => CacheOutcome::Hit,
-                        (true, true) => CacheOutcome::WaitHit,
-                        (true, false) => CacheOutcome::WaitMiss,
-                        // 計算に失敗した、または捨てられたもの
-                        (false, false) => CacheOutcome::Miss(MissReason::None),
-                    };
-                    (hit, outcome)
+                None => (Err(None), CacheOutcome::Miss(reason)),
+                // 計算中なら、Space から `convert_wait` まで先行計算だけを待つ。過ぎたら、待つ間に進めて
+                // おいた LM なしの変換と、先行計算の、先にできたほうを使う（#808）
+                Some(e) if e.is_computing() => {
+                    match fallback::race(&e, fallback_job(), Instant::now() + self.convert_wait) {
+                        Ok(ready) => (Ok(ready), CacheOutcome::WaitHit),
+                        Err(made) => (Err(Some(made)), CacheOutcome::WaitMiss),
+                    }
                 }
+                Some(e) => match e.wait_ready(Instant::now()) {
+                    Some(ready) => (Ok(ready), CacheOutcome::Hit),
+                    // 計算に失敗した、または捨てられたもの
+                    None => (Err(None), CacheOutcome::Miss(MissReason::None)),
+                },
             }
         };
-        let mut fallback_started = None;
-        let (conv, lm_applied, lm_trace) = match cached {
-            Some(hit) => hit,
-            None => {
-                fallback_started = Some(Instant::now());
-                // 先行計算がない、または間に合わなかった。LM を使わずにその場で変換する
-                let ctx = self.context_for(&stack, secure, history, c.context.as_ref());
-                let conv = stack
-                    .converter
-                    .convert_until(&c.reading, &ctx, Some(Instant::now()));
-                let seg = self.seam(&stack).segment(conv);
-                (
-                    Arc::new(Mutex::new(SegEntry::new(seg))),
-                    false,
-                    LmTrace::default(),
-                )
+        let mut fallback_took = None;
+        let (conv, lm_applied, lm_trace) = match made {
+            Ok(ready) => ready,
+            Err(made) => {
+                // 先行計算がない、または間に合わなかった。LM を使わないその場の変換を使う
+                let made = made.unwrap_or_else(|| fallback_job().run());
+                fallback_took = Some(made.took);
+                usage.add_cpu(made.helper_cpu_us.unwrap_or(0));
+                (Arc::new(Mutex::new(made.entry)), false, LmTrace::default())
             }
         };
+        let pages_started = Instant::now();
 
         // 前の変換の先読みと、先行計算が Ready にしたあとに文節 0 を作っている先読みを止める（#753。
         // 文節 0 はこの下で LM なしで作る。ADR 0006 §3.4）。このあとに来る文節 0 の依頼が割り込んで
@@ -448,10 +450,10 @@ impl Inner {
             } else {
                 // 文節 0 の列は読み全体とは別に作るので、LM が効いたかも別に見る（先読みが作ったか、
                 // 届いていた LM の結果でここで作ったか。#753）
-                let before = self.lm_stats();
+                lm_trace::begin();
                 let (page, next) =
                     entry.segment_page(0, 0, page_size, &[], Some(Instant::now()))?;
-                let applied = entry.list_lm_applied(0) || self.lm_applied_since(before);
+                let applied = entry.list_lm_applied(0) || lm_trace::take().applied();
                 (page, next, applied)
             };
             layout_reply(
@@ -471,7 +473,8 @@ impl Inner {
         };
         drop(entry);
         // その場の変換だけの所要（先行計算を待った時間を除く。候補と文節 0 の 1 ページ目まで）
-        let fallback_us = fallback_started.map(micros_u64);
+        let fallback_us = fallback_took
+            .map(|took| micros_u64(pages_started).saturating_add(u64::from(micros_of(took))));
         // 2 文節以上なら、返事のあとに文節 1 以降の 1 ページ目を裏で作る（秘密の入力は先読みしない。
         // ADR 0006 §3.4、§5.3）
         if !secure && layout.segments.len() >= 2 {
@@ -581,21 +584,21 @@ impl Inner {
             .ok_or(UNKNOWN_CONVERSION)?;
         // 文節の先読みがロックを持っていれば止める（#751）
         let goes_on = AfterRequest::GoesOn;
-        let (layout, before, (candidates, has_next)) =
+        let (layout, lm_applied, (candidates, has_next)) =
             self.with_conversion(session, &conv, page_size, None, goes_on, |entry| {
                 let budget = self.lm_budget.for_reading(entry.whole().reading());
-                let before = self.lm_stats();
+                lm_trace::begin();
                 // 次のページの生成には、そのときまでに届いた LM の結果を使ってよい
                 let deadline = Some(Instant::now() + budget);
                 let page = page_candidates(entry, index, page_size, deadline)?;
-                Ok((entry.layout().clone(), before, page))
+                Ok((entry.layout().clone(), lm_trace::take().applied(), page))
             })?;
         Ok(envelope::Body::PageReply(pb::ConvertReply {
             conversion_id: p.conversion_id,
             page_index: p.index,
             candidates,
             has_next,
-            lm_applied: self.lm_applied_since(before),
+            lm_applied,
             confident: false,
             engine_micros: micros_u32(started),
             lm_report: None, // Page の返事には入れない（ADR 0061 D7）

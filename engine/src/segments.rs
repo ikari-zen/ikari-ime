@@ -16,7 +16,7 @@ use ikari_core::{
 };
 use ikari_proto::v1 as pb;
 use ikari_proto::v1::{ErrorCode, envelope};
-use ikari_stack::{CancelToken, lm_cancel};
+use ikari_stack::{CancelToken, lm_cancel, lm_trace};
 
 use crate::cache::{SharedConversion, lock as lock_mutex};
 use crate::connection::{ConnectionId, SessionKey};
@@ -697,14 +697,14 @@ impl crate::Inner {
             let left = vec![ikari_core::SegmentChoice::Candidate(0); seg];
             let deadline = Instant::now() + self.lm_budget.max;
             let unmade = entry.is_unmade(seg);
-            let before = self.lm_stats();
+            lm_trace::begin();
             let built = entry.segment_page(seg, 0, job.page_size, &left, Some(deadline));
             // 作っている途中で止められた列は、LM なしの順のことがある。ここで作り始めた（まだ誰にも返して
             // いない）ものは捨てて、次に開くときか、出し直した先読みで作り直す
             if unmade && job.ctl.is_cancelled() {
                 entry.discard_list(seg);
             } else if unmade && let Some(list) = entry.lists.get_mut(seg) {
-                list.lm_applied = self.lm_applied_since(before);
+                list.lm_applied = lm_trace::take().applied();
             }
             // 捨てるかを決めてから印を戻す（先に戻すと、その間に来たこの文節の要求が先読みを止め、できた列を捨てる）
             job.ctl.building.store(NOT_BUILDING, Ordering::Release);
@@ -785,7 +785,7 @@ impl crate::Inner {
         history.reverse();
         let stack = self.stack();
         let ctx = self.context_for(&stack, false, Vec::new(), r.context.as_ref());
-        let before = self.lm_stats();
+        lm_trace::begin();
         let seg = self
             .seam(&stack)
             .reconvert(&r.surface, &ctx, &history, Some(Instant::now()))
@@ -799,7 +799,7 @@ impl crate::Inner {
             page_index: 0,
             candidates,
             has_next,
-            lm_applied: self.lm_applied_since(before),
+            lm_applied: lm_trace::take().applied(),
             engine_micros: crate::micros_u32(started),
         };
         let reply = layout_reply(
@@ -924,7 +924,7 @@ impl crate::Inner {
         let (conv, page_size, session) = crate::lock_mutex(&self.conversions)
             .get(conn, r.conversion_id)
             .ok_or(crate::UNKNOWN_CONVERSION)?;
-        let before = self.lm_stats();
+        lm_trace::begin();
         // 区切り直しは LM を待たない（ADR 0006 §3.4）。先読みがロックを持っていれば止める。
         // 動かせずに何も変わらなかったときは、先読みを出し直す
         let goes_on = AfterRequest::GoesOn;
@@ -944,7 +944,7 @@ impl crate::Inner {
             page_index: 0,
             candidates,
             has_next,
-            lm_applied: self.lm_applied_since(before),
+            lm_applied: lm_trace::take().applied(),
             engine_micros: crate::micros_u32(started),
         };
         Ok(envelope::Body::SegmentLayout(layout_reply(
@@ -1038,7 +1038,7 @@ impl crate::Inner {
         let (conv, page_size, session) = crate::lock_mutex(&self.conversions)
             .get(conn, r.conversion_id)
             .ok_or(crate::UNKNOWN_CONVERSION)?;
-        let before = self.lm_stats();
+        lm_trace::begin();
         // ほかの文節を作っている先読みは止める。この文節を作っている最中なら待つ（ADR 0006 §3.4）
         let (goes_on, wanted) = (AfterRequest::GoesOn, Some(segment));
         let (candidates, has_next) =
@@ -1050,7 +1050,7 @@ impl crate::Inner {
             page_index: r.index,
             candidates,
             has_next,
-            lm_applied: self.lm_applied_since(before),
+            lm_applied: lm_trace::take().applied(),
             engine_micros: crate::micros_u32(started),
         }))
     }

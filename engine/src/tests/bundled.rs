@@ -172,7 +172,10 @@ fn tables_fall_back_to_the_bundled_location() {
     )
     .unwrap();
     let e = l.open().expect("open");
-    let emoji = match send(&e, envelope::Body::EmojiTable(pb::EmojiTableRequest {})) {
+    let emoji = match send(
+        &e,
+        envelope::Body::EmojiTable(pb::EmojiTableRequest::default()),
+    ) {
         envelope::Body::EmojiTableReply(r) => r,
         other => panic!("unexpected reply: {other:?}"),
     };

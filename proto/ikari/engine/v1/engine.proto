@@ -181,9 +181,13 @@ message ProfileReply { repeated ProfileDomainState domains = 1; }   // 同梱の
 message ProfileSet { repeated ProfileDomainState domains = 1; }     // 全体を置き換える。OFF は書かない
 
 // ---- 絵文字のショートコード（ADR 0027 §9.2）----
-message EmojiTableRequest {}   // 殻がセッションの開始時と、データの版が変わったときに頼む（非同期）
+// 殻がセッションの開始時と、データの版が変わったときに頼む（非同期）。
+// known_data_label: 殻が持っている表の data_label（空は「持っていない」）。エンジンの今の版と同じなら、表を送らず unchanged を返す
+// （入力先が替わるたびに全件を送らないため。#796。追加だけ）
+message EmojiTableRequest { string known_data_label = 1; }
 message EmojiEntry { string name = 1; string emoji = 2; }
-message EmojiTableReply { repeated EmojiEntry entries = 1; string data_label = 2; }   // 名前の昇順。データがなければ空
+// 名前の昇順。データがなければ空。unchanged が true のとき entries は空で、殻の表（known_data_label の版）をそのまま使う
+message EmojiTableReply { repeated EmojiEntry entries = 1; string data_label = 2; bool unchanged = 3; }
 
 // ---- 診断ログ（ADR 0034 §2.2、§4.2）。値は数と固定の語だけ。許可リストは engine/src/diag_schema.rs ----
 message DiagEvent {

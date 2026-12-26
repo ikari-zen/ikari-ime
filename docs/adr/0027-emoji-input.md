@@ -325,9 +325,9 @@ t	目	👀            ← 段階2: CLDR の tts（辞書の候補の表記と突
 
 ### 9.2 proto（追加だけ。`schema_version` は 1 のまま）
 ```proto
-message EmojiTableRequest {}                       // 殻がセッションの開始時と、データの版が変わったときに頼む（非同期）
+message EmojiTableRequest { string known_data_label = 1; }   // 殻がセッションの開始時と、データの版が変わったときに頼む（非同期）。known_data_label は殻が持つ版（空は無し）。同じ版なら表を送らず unchanged（#796）
 message EmojiEntry { string name = 1; string emoji = 2; }
-message EmojiTableReply { repeated EmojiEntry entries = 1; string data_label = 2; }   // 名前の昇順。データがなければ空
+message EmojiTableReply { repeated EmojiEntry entries = 1; string data_label = 2; bool unchanged = 3; }   // 名前の昇順。データがなければ空。unchanged のとき entries は空で殻の表をそのまま使う（#796）
 // Envelope の oneof に emoji_table = 31、emoji_table_reply = 32 を足す（31〜39 は空いている。0026 は 54 から）
 ```
 - 前の版の `ConvertMode`（ショートコードの変換）と `CandidateKind.EMOJI` は、段階1 では要らない（候補を殻で作るので）。

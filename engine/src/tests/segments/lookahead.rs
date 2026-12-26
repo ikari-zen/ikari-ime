@@ -442,8 +442,8 @@ fn segment_zero_reports_its_own_lm_use_not_the_one_of_the_whole() {
         begin(&e, 1, false);
         prefetch(&e, 1, READING, 0);
         wait_for_lookahead_on(&seam, 0);
-        // seam のモックは LM を呼ばないので、文節 0 を作っている間に採点が 1 回済んだことにする
-        mock.calls.fetch_add(1, Ordering::Relaxed);
+        // ほかのスレッドの LM の時間切れは、文節 0 の印に混ざらない（#808）
+        mock.timeouts.fetch_add(1, Ordering::Relaxed);
         if finish {
             wait_until(|| e.inner.lookahead.is_idle(sk(1)));
         }

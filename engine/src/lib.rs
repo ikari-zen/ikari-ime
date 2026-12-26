@@ -26,6 +26,7 @@ pub mod data_location;
 mod diag;
 mod diag_schema;
 mod dispatch;
+mod fallback;
 mod lm;
 mod lm_cage;
 mod lock;
@@ -41,6 +42,7 @@ mod session;
 #[cfg(test)]
 use crate::convert::DEFAULT_CONVERT_WAIT;
 mod settings;
+mod thread_qos;
 mod workers;
 
 use std::collections::HashMap;
@@ -62,8 +64,8 @@ use ikari_proto::v1::{Envelope, ErrorCode, ErrorReply, LmState, envelope};
 use ikari_runmark::RunMark;
 use ikari_stack::lm_cage::{CageSlot, ComputeUnits};
 use ikari_stack::{
-    DictSetReject, LmIsolation, LmOverrides, LmStats, ProfileSel, RankerSet, Reuse, Stack,
-    StackError, StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
+    DictSetReject, LmIsolation, LmOverrides, ProfileSel, RankerSet, Reuse, Stack, StackError,
+    StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
     lm_host_exe_name,
 };
 use prost::Message;
@@ -118,6 +120,9 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const JANITOR_TICK: Duration = Duration::from_secs(1);
 /// ユーザー辞書とプロファイルの更新を見る間隔
 const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// 読み直しの失敗が続くときの、再試行の間隔の倍率と上限（暫定。`docs/unmeasured-values.md`。#801）
+const RELOAD_RETRY_FACTOR: u32 = 2;
+const RELOAD_RETRY_MAX: Duration = Duration::from_secs(10);
 /// `idle_unload_secs == 0`（解放しない）を LM の設定に渡すときの値（10 年）
 const NEVER_UNLOAD_SECS: u64 = 315_360_000;
 /// どの場所の辞書とモデルを使っているかの行（`data_location dict=<語> model=<語>`。ADR 0080 §3.2）
@@ -177,7 +182,7 @@ pub struct EngineParts {
     /// LM を使うはずか（使えなければ `LM_FAILED`、使わない設定なら `LM_DISABLED`）
     pub lm_requested: bool,
     pub lm_budget: LmBudget,
-    /// Space で計算中の先行計算を待つ上限（`engine.convert_wait_ms`。既定は `DEFAULT_CONVERT_WAIT`）
+    /// Space で計算中の先行計算の結果だけを待つ時間（`engine.convert_wait_ms`。既定は `DEFAULT_CONVERT_WAIT`）
     pub convert_wait: Duration,
     pub lock: Option<EngineLock>,
 }
@@ -507,6 +512,7 @@ impl Engine {
             save: Mutex::new(SaveState {
                 dirty: false,
                 last_save: Instant::now(),
+                stale: false,
             }),
             janitor: (Mutex::new(JanitorSignal::default()), Condvar::new()),
             next_conversion: AtomicU64::new(1),
@@ -520,6 +526,16 @@ impl Engine {
             data_dir: admin_dir,
             admin: Mutex::new(()),
             save_io: Mutex::new(()),
+            #[cfg(test)]
+            after_import_backup: Mutex::new(None),
+            #[cfg(test)]
+            after_reset_backup: Mutex::new(None),
+            #[cfg(test)]
+            fail_next_rebuild: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_all_rebuilds: AtomicBool::new(false),
+            #[cfg(test)]
+            rebuild_attempts: std::sync::atomic::AtomicUsize::new(0),
             learning_quarantined,
             seam_override,
             lm_cage,
@@ -759,7 +775,7 @@ struct Inner {
     connections: ConnectionIds,
     lm_requested: bool,
     lm_budget: LmBudget,
-    /// Space で計算中の先行計算を待つ上限
+    /// Space で計算中の先行計算の結果だけを待つ時間
     convert_wait: Duration,
     warming: Arc<AtomicBool>,
     log: Arc<EngineLog>,
@@ -770,6 +786,21 @@ struct Inner {
     admin: Mutex<()>,
     /// 学習ファイルの書き込みを 1 つずつにする（`save` の状態とは別。書き込みの間、状態を持たない）
     save_io: Mutex<()>,
+    /// テストだけ: インポートのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。保存との重なりを作る（#783）
+    #[cfg(test)]
+    after_import_backup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// テストだけ: リセットのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。Stack の差し替えを作る（#798）
+    #[cfg(test)]
+    after_reset_backup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// テストだけ: 次の Stack の組み立て直しを 1 回失敗させる（#799）
+    #[cfg(test)]
+    fail_next_rebuild: AtomicBool,
+    /// テストだけ: 組み立て直しを、外されるまで失敗させ続ける（#801）
+    #[cfg(test)]
+    fail_all_rebuilds: AtomicBool,
+    /// テストだけ: 組み立て直しの試みの回数
+    #[cfg(test)]
+    rebuild_attempts: std::sync::atomic::AtomicUsize,
     /// 起動時に不正な学習ファイルを退避した記録。Hello の返事に入れたら下ろして、1 回だけ伝える（#271）
     learning_quarantined: AtomicBool,
     /// 文節の区切りをコアに頼む口。None なら本番（`RealSeam`）。テストだけがモックを入れる

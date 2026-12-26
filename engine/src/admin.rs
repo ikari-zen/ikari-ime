@@ -41,6 +41,7 @@ const KEPT_BACKUPS: usize = 3;
 const DETAIL_RELOAD_FAILED: &str = "saved, but reloading the dictionary failed";
 
 /// バックアップを取れなかったとき（取れなければ、消す操作もしない）
+const LEARNING_STALE: Fail = Fail::new(ErrorCode::Internal, "learning not reloaded");
 const BACKUP_FAILED: Fail = Fail::new(ErrorCode::Internal, "backup failed");
 /// 学習は消したが、退避したファイル（`.bad`）を消せなかったとき（もう一度リセットすれば、また試す）
 const QUARANTINE_NOT_REMOVED: Fail = Fail::new(
@@ -333,7 +334,7 @@ impl Inner {
 
     fn add_user_dict(&self, dir: &UserDir, add: pb::UserDictAdd) -> Result<envelope::Body, Fail> {
         let entry = core_entry(add.entry.ok_or(Fail::bad("entry required"))?);
-        let mut watch = self.lock_watch();
+        let mut watch = self.lockwatch_guard();
         let mut dict = match UserDictionary::open(&dir.user_dict_tsv()) {
             Ok(dict) => dict,
             Err(e) => return Ok(self.user_dict_unreadable(&e)),
@@ -354,7 +355,7 @@ impl Inner {
     }
 
     fn remove_user_dict(&self, dir: &UserDir, remove: &pb::UserDictRemove) -> envelope::Body {
-        let mut watch = self.lock_watch();
+        let mut watch = self.lockwatch_guard();
         let mut dict = match UserDictionary::open(&dir.user_dict_tsv()) {
             Ok(dict) => dict,
             Err(e) => return self.user_dict_unreadable(&e),
@@ -420,18 +421,41 @@ impl Inner {
             Ok(pb::LearningLayer::All) => LayerSel::All,
             _ => return Err(Fail::bad("learning layer required")),
         };
-        let stack = self.stack();
-        let Some(store) = &stack.learning else {
+        if self.stack().learning.is_none() {
             return Ok(self.learning_status(dir, None));
-        };
+        }
+        // インポートと同じく、先に `watch` を取る（順は watch → save_io → save）。
+        // 読み直しに失敗して食い違ったメモリ（stale）のままリセットして書くと、取り込んだファイルを上書きする。
+        // ディスクから開き直せなければ、消さずに断る（#799）
+        let mut watch_guard = self.lockwatch_guard();
+        if lock_mutex(&self.save).stale
+            && let Some(rebuild) = &self.rebuild
+            && self.reopen_stale_learning(rebuild, false)
+            && let Some(w) = watch_guard.as_mut()
+        {
+            w.reload_succeeded();
+        }
+        if lock_mutex(&self.save).stale {
+            return Err(LEARNING_STALE);
+        }
         let backup = self
             .write_backup(dir, BackupKind::Reset)
             .map_err(|_| BACKUP_FAILED)?;
+        #[cfg(test)]
+        if let Some(hook) = lock_mutex(&self.after_reset_backup).take() {
+            hook();
+        }
         {
             // 保存の Mutex を持ったまま消して書く（タイマーの保存と重ならない）。
             // ロックの順は `save_now` と同じ `save_io` → `save`（逆にするとデッドロックする）。
             // `save_io` を持たないと、保存中の別の `save_now` と `store.save()` が同時に走り、古い書き込みが後から勝つ
             let _io = lock_mutex(&self.save_io);
+            // Stack は `save_io` を取ってから取る（待っている間に差し替わった古い学習を消して書かない。#798）。
+            // 今の製品では、管理の要求が直列なので差し替わらない。将来、別の store への差し替えが増えたときの予防
+            let stack = self.stack();
+            let Some(store) = &stack.learning else {
+                return Ok(self.learning_status(dir, backup.as_deref()));
+            };
             let mut save = lock_mutex(&self.save);
             store.reset(layer);
             match store.save() {
@@ -446,6 +470,10 @@ impl Inner {
         // リセット前の学習で並べた先行計算は使わない
         self.discard_prefetched();
         if layer == LayerSel::All {
+            let stack = self.stack();
+            let Some(store) = &stack.learning else {
+                return Ok(self.learning_status(dir, backup.as_deref()));
+            };
             store
                 .remove_quarantined()
                 .map_err(|_| QUARANTINE_NOT_REMOVED)?;
@@ -503,7 +531,7 @@ impl Inner {
             });
         }
 
-        let mut watch = self.lock_watch();
+        let mut watch = self.lockwatch_guard();
         // 戻せるように、先に今の状態を書く。書けなければ上書きしない
         let backup = match self.write_backup(dir, BackupKind::Import) {
             Ok(path) => path,
@@ -511,8 +539,16 @@ impl Inner {
         };
         // 取らなかったとき（空、または直前と同じ）は空の文字列（画面は保存先を出さない）
         let backup_file = backup.map_or_else(String::new, |p| p.to_string_lossy().into_owned());
+        #[cfg(test)]
+        if let Some(hook) = lock_mutex(&self.after_import_backup).take() {
+            hook();
+        }
         // 保存の Mutex を持ったまま、ファイルの差し替えから学習の読み直しまでを行う。
-        // 古いメモリが、差し替えたファイルを保存で上書きしないようにするため
+        // 古いメモリが、差し替えたファイルを保存で上書きしないようにするため。
+        // ロックの順は `save_now`・リセットと同じ `save_io` → `save`（`watch` はその前。逆にするとデッドロックする。
+        // バックアップの `save_now` が `save_io` を取って放すので、その後に取る）。`save_io` を持たないと、
+        // バックアップのあとに始まった保存が古い学習を書き、取り込んだファイルを上書きする（#783）
+        let _io = lock_mutex(&self.save_io);
         let mut save = lock_mutex(&self.save);
         if let Err(e) = import_text(dir, text) {
             return rejected(data_issue(ExportIssue::from_error(None, &e)));
@@ -521,6 +557,8 @@ impl Inner {
         let reloaded = self.reload_after_write(watch.as_deref_mut(), &reuse);
         save.dirty = false;
         save.last_save = Instant::now();
+        // 読み直しに失敗したら、メモリの古い学習は保存しない。`refresh_data` が開き直す（#799）
+        save.stale = !reloaded;
         drop(save);
         // 読み直し前に始めた変換の確定は、学習されない（UNKNOWN_CONVERSION）
         *lock_mutex(&self.conversions) = ConversionTable::default();
@@ -574,7 +612,7 @@ impl Inner {
         }
         // 未知の分野は、ここで断る（書かない）
         let profile = Profile::from_settings(&settings).map_err(|_| Fail::bad("unknown domain"))?;
-        let mut watch = self.lock_watch();
+        let mut watch = self.lockwatch_guard();
         profile.save(dir).map_err(|_| PROFILE_WRITE_FAILED)?;
         let reuse = Reuse::from_stack(&self.stack());
         // 組み立て直しに失敗しても、書いたものは残る（次の `refresh_data` がもう一度試す）
@@ -622,7 +660,7 @@ impl Inner {
 
     /// `DataWatch` を持つ。組み立て直しの確認（`refresh_data`）は待たずに諦めるが、管理の要求は待つ。
     /// 持っている間は、`refresh_data` が同じ変更で二重に組み立て直さない。
-    fn lock_watch(&self) -> Option<MutexGuard<'_, DataWatch>> {
+    fn lockwatch_guard(&self) -> Option<MutexGuard<'_, DataWatch>> {
         self.watch.as_ref().map(lock_mutex)
     }
 
@@ -636,6 +674,7 @@ impl Inner {
         let ok = self.rebuild_stack(rebuild, reuse);
         if ok && let Some(watch) = watch {
             watch.resync();
+            watch.reload_succeeded();
         }
         ok
     }

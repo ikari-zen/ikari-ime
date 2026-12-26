@@ -24,7 +24,7 @@ use ikari_shell_core::{
 
 use ikari_runmark::{PanicSink, RunMark};
 
-use crate::{IkariShellBuf, IkariStr, bytes, convert, guard, write_error};
+use crate::{IkariShellBuf, IkariStr, bytes, catch, convert, guard, write_error};
 
 // ---------------------------------------------------------------- 戻り値（ヘッダの IkariShellStatus と一致）
 
@@ -280,7 +280,7 @@ const RUN_MARK_FILE: &str = "shell.run";
 
 /// panic の hook の送り先（今の殻のエンジンの口）。hook はプロセスで 1 回だけ入れ、送り先はここで差し替える
 static PANIC_TARGET: Mutex<Weak<EngineLink>> = Mutex::new(Weak::new());
-static INSTALL_PROCESS_HOOKS: Once = Once::new();
+static INSTALL_PANIC_HOOK: Once = Once::new();
 
 fn panic_sink() -> PanicSink {
     Box::new(|thread, loc| {
@@ -294,7 +294,12 @@ fn panic_sink() -> PanicSink {
     })
 }
 
-/// 印を作り、前回の判定をエンジンの口に渡し、シグナルの処理と panic の hook を入れる（ADR 0051 §3.4）。
+/// panic の hook をプロセスで 1 回だけ入れる。送り先（`PANIC_TARGET`）がなければ、記録は標準エラーの 1 行だけ
+pub(crate) fn install_panic_hook() {
+    INSTALL_PANIC_HOOK.call_once(|| ikari_runmark::install_panic_hook(panic_sink()));
+}
+
+/// 印を作り、前回の判定をエンジンの口に渡し、シグナルの処理を入れる（ADR 0051 §3.4）。
 /// 診断ログのディレクトリが空なら何もしない（設定アプリなど）。
 fn start_run_mark(diag_dir: &str, engine: &Arc<EngineLink>) -> Option<RunMark> {
     if diag_dir.is_empty() {
@@ -305,10 +310,8 @@ fn start_run_mark(diag_dir: &str, engine: &Arc<EngineLink>) -> Option<RunMark> {
         engine.set_prev_exit(prev);
     }
     *PANIC_TARGET.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(engine);
-    INSTALL_PROCESS_HOOKS.call_once(|| {
-        ikari_runmark::install_signal_handlers();
-        ikari_runmark::install_panic_hook(panic_sink());
-    });
+    // 2 回目からは何もしない
+    ikari_runmark::install_signal_handlers();
     Some(mark)
 }
 
@@ -386,7 +389,7 @@ pub unsafe extern "C" fn ikari_shell_new(
     host: IkariShellHost,
     err: *mut IkariShellBuf,
 ) -> *mut IkariShell {
-    match catch_unwind(AssertUnwindSafe(|| new_shell(config, host))) {
+    match catch(|| new_shell(config, host)) {
         // 指す先のない番号（provenance を持たない）
         Ok(Ok(id)) => ptr::without_provenance_mut(id as usize),
         Ok(Err(message)) => {

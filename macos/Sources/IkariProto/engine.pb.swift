@@ -1920,10 +1920,15 @@ public nonisolated struct Ikari_Engine_V1_ProfileSet: Sendable {
 }
 
 /// ---- 絵文字のショートコード（ADR 0027 §9.2）----
+/// 殻がセッションの開始時と、データの版が変わったときに頼む（非同期）。
+/// known_data_label: 殻が持っている表の data_label（空は「持っていない」）。エンジンの今の版と同じなら、表を送らず unchanged を返す
+/// （入力先が替わるたびに全件を送らないため。#796。追加だけ）
 public nonisolated struct Ikari_Engine_V1_EmojiTableRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
+
+  public var knownDataLabel: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1944,6 +1949,7 @@ public nonisolated struct Ikari_Engine_V1_EmojiEntry: Sendable {
   public init() {}
 }
 
+/// 名前の昇順。データがなければ空。unchanged が true のとき entries は空で、殻の表（known_data_label の版）をそのまま使う
 public nonisolated struct Ikari_Engine_V1_EmojiTableReply: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1952,6 +1958,8 @@ public nonisolated struct Ikari_Engine_V1_EmojiTableReply: Sendable {
   public var entries: [Ikari_Engine_V1_EmojiEntry] = []
 
   public var dataLabel: String = String()
+
+  public var unchanged: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -4785,18 +4793,29 @@ nonisolated extension Ikari_Engine_V1_ProfileSet: SwiftProtobuf.Message, SwiftPr
 
 nonisolated extension Ikari_Engine_V1_EmojiTableRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EmojiTableRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}known_data_label\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    // Load everything into unknown fields
-    while try decoder.nextFieldNumber() != nil {}
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.knownDataLabel) }()
+      default: break
+      }
+    }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.knownDataLabel.isEmpty {
+      try visitor.visitSingularStringField(value: self.knownDataLabel, fieldNumber: 1)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Ikari_Engine_V1_EmojiTableRequest, rhs: Ikari_Engine_V1_EmojiTableRequest) -> Bool {
+    if lhs.knownDataLabel != rhs.knownDataLabel {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -4839,7 +4858,7 @@ nonisolated extension Ikari_Engine_V1_EmojiEntry: SwiftProtobuf.Message, SwiftPr
 
 nonisolated extension Ikari_Engine_V1_EmojiTableReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EmojiTableReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}entries\0\u{3}data_label\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}entries\0\u{3}data_label\0\u{1}unchanged\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4849,6 +4868,7 @@ nonisolated extension Ikari_Engine_V1_EmojiTableReply: SwiftProtobuf.Message, Sw
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.entries) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.dataLabel) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.unchanged) }()
       default: break
       }
     }
@@ -4861,12 +4881,16 @@ nonisolated extension Ikari_Engine_V1_EmojiTableReply: SwiftProtobuf.Message, Sw
     if !self.dataLabel.isEmpty {
       try visitor.visitSingularStringField(value: self.dataLabel, fieldNumber: 2)
     }
+    if self.unchanged != false {
+      try visitor.visitSingularBoolField(value: self.unchanged, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Ikari_Engine_V1_EmojiTableReply, rhs: Ikari_Engine_V1_EmojiTableReply) -> Bool {
     if lhs.entries != rhs.entries {return false}
     if lhs.dataLabel != rhs.dataLabel {return false}
+    if lhs.unchanged != rhs.unchanged {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

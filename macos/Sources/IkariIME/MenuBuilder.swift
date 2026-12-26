@@ -53,8 +53,15 @@ final class MenuCache {
         let menu = NSMenu(title: "ikari")
         menu.autoenablesItems = false
         for item in model.items {
-            guard item.kind != .separator, item.hasCommand else {
+            if item.kind == .separator {
                 menu.addItem(.separator())
+                continue
+            }
+            // コマンドの無い項目は、押せない案内の 1 行（エンジンが使えないとき。#769）。出すかどうかと文面は Rust が決める
+            guard item.hasCommand else {
+                let note = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
+                note.isEnabled = item.enabled
+                menu.addItem(note)
                 continue
             }
             // 「環境設定…」（前回のタブを開く）は IMK の標準のセレクタにする

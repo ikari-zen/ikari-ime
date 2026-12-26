@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use ikari_dict_format::reading::normalize_key;
 
-use super::conversion::adds_uninput_small_kana;
+use super::conversion::excludes_uninput_small_kana;
 use super::{Converter, sanitize_context};
 use crate::candidate::CandidateOrigin;
 use crate::context::Context;
@@ -305,7 +305,7 @@ impl Converter {
             Some(word) => self.dict.entry(word)?.surface,
             None => reading,
         };
-        (!adds_uninput_small_kana(surface, reading)).then_some(surface)
+        (!excludes_uninput_small_kana(node.word, surface, reading)).then_some(surface)
     }
 
     /// 先頭のノード（左ID `left`）への BOS の選び方。連接 + 追加コストが最小のもの（同点は先の方）

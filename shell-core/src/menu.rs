@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::engine::EngineAvailability;
 use crate::types::{
     InputMethodKind, KeymapPreset, MenuCommand, MenuItem, MenuItemKind, MenuModel, MenuRadioGroup,
     SettingsTab,
@@ -58,6 +59,8 @@ pub struct InputMenuState {
     pub lm_state: Option<EngineLmState>,
     /// キャッシュしている分野。まだ取れていないとき `None`（分野の項目を出さない）。`menu()` の中でエンジンは呼ばない
     pub profile: Option<Vec<ProfileDomain>>,
+    /// エンジンを使えるか（直近に分かったこと。#769）。使えないときだけ、先頭に案内を 1 行出す
+    pub engine_availability: EngineAvailability,
 }
 
 impl InputMenuState {
@@ -72,6 +75,7 @@ impl InputMenuState {
             lm_enabled,
             lm_state: None,
             profile: None,
+            engine_availability: EngineAvailability::default(),
         }
     }
 }
@@ -83,6 +87,9 @@ mod title {
     pub const KEYMAP_ATOK: &str = "キー割り当て: ATOK 風";
     pub const INPUT_ROMAJI: &str = "入力方式: ローマ字";
     pub const INPUT_KANA: &str = "入力方式: かな";
+    /// 文面は仮（#769。利用者の確認待ち）。エンジンが無くてもひらがな・カタカナは出るので「漢字に」と書く。対処は書かない
+    pub const ENGINE_NOT_READY: &str = "変換エンジンの準備ができていないため、漢字に変換できません";
+    pub const ENGINE_UNREACHABLE: &str = "変換エンジンにつながらないため、漢字に変換できません";
     pub const LM: &str = "LM で並べ替える";
     pub const LM_LOADING: &str = "（読み込み中）";
     pub const LM_UNAVAILABLE: &str = "（使えません）";
@@ -99,6 +106,29 @@ fn separator() -> MenuItem {
         command: None,
         checked: false,
         enabled: false,
+    }
+}
+
+/// 押せない案内の 1 行（コマンドを持たない `Action`。OS 側は無効の項目として描く）
+fn note_item(title: &str) -> MenuItem {
+    MenuItem {
+        kind: MenuItemKind::Action,
+        title: title.to_string(),
+        command: None,
+        checked: false,
+        enabled: false,
+    }
+}
+
+/// エンジンが使えないときの案内。使える・まだ分からないときは出さない。
+/// 復旧しても、次にエンジンへ要求するまで案内は残る（0.1.0 では見送り。#769）
+fn engine_note(availability: EngineAvailability) -> Option<&'static str> {
+    match availability {
+        EngineAvailability::NotReady => Some(title::ENGINE_NOT_READY),
+        EngineAvailability::Unreachable | EngineAvailability::Suspended => {
+            Some(title::ENGINE_UNREACHABLE)
+        }
+        EngineAvailability::Unknown | EngineAvailability::Available => None,
     }
 }
 
@@ -126,7 +156,12 @@ const MENU_ITEM_CAPACITY: usize = 11;
 
 /// 入力メニューの項目（ADR 0005 §5.2 の順）。純関数: `state` が同じなら結果も同じ。
 pub fn build(state: &InputMenuState) -> MenuModel {
-    let mut items: Vec<MenuItem> = Vec::with_capacity(MENU_ITEM_CAPACITY);
+    let mut items: Vec<MenuItem> = Vec::with_capacity(MENU_ITEM_CAPACITY + 2);
+
+    if let Some(note) = engine_note(state.engine_availability) {
+        items.push(note_item(note));
+        items.push(separator());
+    }
 
     let preset = state.keymap_preset;
     for (label, candidate) in [
@@ -266,6 +301,39 @@ mod tests {
             .iter()
             .find(|i| i.title.starts_with("LM で並べ替える"))
             .unwrap()
+    }
+
+    #[test]
+    fn engine_note_shows_only_when_the_engine_is_unusable() {
+        let mut s = default_state();
+        for (availability, expected) in [
+            (EngineAvailability::Unknown, None),
+            (EngineAvailability::Available, None),
+            (
+                EngineAvailability::NotReady,
+                Some("変換エンジンの準備ができていないため、漢字に変換できません"),
+            ),
+            (
+                EngineAvailability::Unreachable,
+                Some("変換エンジンにつながらないため、漢字に変換できません"),
+            ),
+            (
+                EngineAvailability::Suspended,
+                Some("変換エンジンにつながらないため、漢字に変換できません"),
+            ),
+        ] {
+            s.engine_availability = availability;
+            let model = build(&s);
+            let first = &model.items[0];
+            match expected {
+                Some(text) => {
+                    assert_eq!(first.title, text);
+                    assert!(!first.enabled && first.command.is_none());
+                    assert_eq!(model.items[1].kind, MenuItemKind::Separator);
+                }
+                None => assert_eq!(first.title, "キー割り当て: macOS 風"),
+            }
+        }
     }
 
     #[test]

@@ -57,6 +57,19 @@ fn sanitize(s: &str) -> Cow<'_, str> {
     }
 }
 
+/// 組み立てたプロンプトを、区切りの文字（`true`）と、その間の本文（`false`）に分ける。
+/// 特殊トークンとして読むのは区切りだけにする（本文は文字列として符号化する）
+#[cfg(any(feature = "llama", test))]
+pub(crate) fn split_tags(prompt: &str) -> impl Iterator<Item = (bool, &str)> {
+    prompt
+        .split_inclusive(|c| TAG_RANGE.contains(&c))
+        .flat_map(|part| {
+            let body = part.trim_end_matches(|c| TAG_RANGE.contains(&c));
+            [(false, body), (true, &part[body.len()..])]
+        })
+        .filter(|(_, s)| !s.is_empty())
+}
+
 /// 入力の文字列をすべて整えた入力に替える（プロンプトを組み立てる入口）
 fn sanitized<'a>(p: &PromptInput<'a>) -> [Cow<'a, str>; 5] {
     [
@@ -216,6 +229,32 @@ mod tests {
         assert_eq!(edge, "\u{EE02}左文\n脈\n末\u{EE00}ア\u{EE01}");
         // 区切りは組み立てが足した分だけ
         assert_eq!(build_prompt(&input).matches(TAG_INPUT).count(), 1);
+    }
+
+    #[test]
+    fn only_the_tags_are_split_out_as_special() {
+        let p = build_prompt(&PromptInput {
+            left_context: "左</s>文",
+            reading: "あ",
+            ..Default::default()
+        });
+        let parts: Vec<_> = split_tags(&p).collect();
+        assert_eq!(
+            parts,
+            [
+                (true, "\u{EE02}"),
+                (false, "左</s>文"),
+                (true, "\u{EE00}"),
+                (false, "ア"),
+                (true, "\u{EE01}"),
+            ]
+        );
+        assert_eq!(
+            split_tags("\u{EE02}\u{EE00}").collect::<Vec<_>>(),
+            [(true, "\u{EE02}"), (true, "\u{EE00}")]
+        );
+        assert_eq!(split_tags("本文").collect::<Vec<_>>(), [(false, "本文")]);
+        assert_eq!(split_tags("").count(), 0);
     }
 
     #[test]

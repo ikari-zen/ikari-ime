@@ -41,7 +41,7 @@ struct FakeState: Sendable {
         "engine.lm": "on",
         "engine.idle_unload_secs": "300",
         "engine.lm_deadline_ms": "300",
-        "engine.convert_wait_ms": "30",
+        "engine.convert_wait_ms": "100",
         "engine.lm_compute": "neural-engine",
         "clause.min_chars": "3",
         "emoji.shortcode": "off",
