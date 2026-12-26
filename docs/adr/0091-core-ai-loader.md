@@ -1,6 +1,6 @@
 # ADR 0091: Core AI の読み込みと、Core ML との切り替え、機種ごとの取得
 
-- 状態: 提案（§0 は 2026-12-26 ユーザー決定。同日夜に §13 の Q1・Q2 の回答を受けて決定に直した（§0 の 7・8）。Q3 も回答を受けた（2026-12-26 夜）。確かめていない点は §11）
+- 状態: 提案（2026-12-27 ユーザー決定: 毎回は消さない。実測（M4 h16g）: 消すと Loaded 13〜21 秒、消さないと 0.3〜0.55 秒。§0 は 2026-12-26 ユーザー決定。同日夜に §13 の Q1・Q2 の回答を受けて決定に直した（§0 の 7・8）。Q3 も回答を受けた（2026-12-26 夜）。確かめていない点は §11）
 - 日付: 2026-12-26
 - 対象: `ikari-reranker`（Core AI の読み手、表引き、Swift の薄い層）、`ikari-lm`（子、檻役、監督）、`ikari-resource`（モデルの表）、`engine`（形の選択、ログ）、`xtask`（`model pack`・`stage`、`data fetch`、`scan-product`）、`fetch`（`ikari-data`）、`shell-core` と設定画面（取得のボタン）、`macos/scripts/build.sh`、`.github/workflows/release.yml`、文書。この ADR ではコードを変えない
 - 前提: [ADR 0089](0089-ikari-reranker-product-model.md)（製品の LM、檻、写し、取り決め）、[ADR 0077](0077-macos-lm-cage.md)（檻役）、[ADR 0072](0072-lm-cage-levels.md)、[ADR 0076](0076-ikari-data-contract.md)・[ADR 0079](0079-macos-ikari-data-sandbox.md)（取得の部品）、[ADR 0080](0080-bundle-model-and-dictionary.md)（同梱とオフライン版）
@@ -227,7 +227,7 @@ M と L は別の束で、重みを共有しない。Core AI の 1 機種分は�
 
 - 今の `preset_copy.rs` が消すのは Core ML の `com.apple.e5rt.e5bundlecache` だけ。`coreai-cache` を足す。
 - **檻役**は、子を起こす前（子がいない間）に、前に使ったモデルの印（ID と、`core-ai` の組の sha256 をまとめた値）をコンテナの小さなファイルと比べる。違うとき、または**前の子が異常に終わったとき**は、`coreai-cache` を消してから起こす。古い OS のビルドのフォルダも、Core ML と同じ規則で消す。
-- **子**は、読み込みに失敗したら `deleteEntries` を呼んで 1 回だけ読み直す（`nilError` の回復）。それでも失敗なら読み込みの失敗を返し、`core-ml` に落ちる。
+- **子**は、毎回は消さずに読み、読み込みに失敗したら `deleteEntries` を呼んで 1 回だけ読み直す（`nilError` の回復）。それでも失敗なら読み込みの失敗を返し、`core-ml` に落ちる。読めても golden の確かめが `GoldenMismatch`・`WarmUp` で失敗したときは、項目を消して、読み直さずに失敗を返す（子は正常終了で檻役は消さないため。`TooSlow` では消さない。次の起動は冷えた読み込み）。
 - 署名が替わると (b) が外れる。子の識別子（`macos/scripts/lib.sh` の `LM_HOST_ID`）は変えない。開発用の team 署名と配布の ad-hoc 署名の入れ替え、将来の Developer ID への切り替えが当たるので、上の読み直しで直ることを確かめる。ad-hoc で作ったコンテナを team 署名の束で開くと、OS が確認の窓を出して止まる（#812）。開発機での入れ替えの手順に書く。
 - **重みを替えたのに古い重みで動く危険**: 第三者の報告があるだけで未確認。(b) は檻役からは消せない。当たるのは、開発機での r2 の Core AI の試用版 → 12-31 の書き出しと、公開後のモデルの差し替え（0.1.x）。受け方は次の 3 つ。
   1. ID を必ず変える（日時の名前なので重ならない。置き場のパスも変わる）。

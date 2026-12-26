@@ -2,12 +2,12 @@
 //! ID の検査、読み直し、読み込みの確かめをする。判断は全部ここ（Rust）で、Swift には無い。
 //!
 //! 読み込みの順は Core ML の読み手（`reranker`）と同じ: M をその場で、L を別のスレッドで読む（XL は読まない）。
-//! 段ごとに、端末のキャッシュの項目を消す → 読む（失敗したら、もう一度消して 1 回だけ読み直す。§7）→ 温め →
-//! golden の確かめ。
+//! 段ごとに、端末のキャッシュは消さずに読む（`LoadFailed` のときだけ、項目を消して 1 回だけ読み直す。§7）→ 温め →
+//! golden の確かめ（`GoldenMismatch`・`WarmUp` のときは、項目を消して、読み直さずに失敗を返す。次の起動は冷えた読み込み）。
 //!
 //! **golden は第二の守り**: 壊れたファイルを見つけるのは、檻役の sha256 の照合。キャッシュが温かいと、壊れた `.aimodelc` でも
-//! 前の正しい結果が出て golden を通りうる。先に項目を消すのはそれを減らすためで、消し切れる保証は無い（OS の側の
-//! キャッシュが残ることがある）。golden が見つけるのは、この機種で点が合わない・遅い・推論できないこと。
+//! 前の正しい結果が出て golden を通りうる。毎回は消さないので、その守りは檻役の照合と、確かめの失敗のときに消すことに
+//! 任せる。消し切れる保証は無い（OS の側のキャッシュが残ることがある）。golden が見つけるのは、この機種で点が合わない・遅い・推論できないこと。
 //!
 //! 採点の口を [`Runner`] に分けてあるので、組み立てと確かめは Core AI なしで試験できる。
 
@@ -228,14 +228,14 @@ impl<F: Runner> StageRunner<F> {
     }
 }
 
-/// 端末のキャッシュの項目を消してから読む。読めなければ、もう一度消して 1 回だけ読み直す（ADR 0091 §7）。
-/// 消せなくても読む（golden は第二の守りなので、キャッシュが残っても読み込みは止めない）。使えない OS・ビルドと
+/// 端末のキャッシュは消さずに読む（温かければ 0.3〜0.55 秒、毎回消すと 13〜21 秒。2026-12-27 ユーザー決定）。
+/// 読めなければ（`LoadFailed`）、そのときだけ項目を消して 1 回だけ読み直す（ADR 0091 §7）。
+/// 消せなくても読み直す（golden は第二の守りなので、キャッシュが残っても読み込みは止めない）。使えない OS・ビルドと
 /// 引数の誤りは、読み直しても同じなのでそのまま返す
 fn load_cold<F>(
     load: impl Fn() -> Result<F, CoreAiError>,
     delete: impl Fn() -> Result<(), CoreAiError>,
 ) -> Result<F, CoreAiError> {
-    let _ = delete();
     match load() {
         Err(CoreAiError::LoadFailed) => {
             let _ = delete();
@@ -243,6 +243,21 @@ fn load_cold<F>(
         }
         other => other,
     }
+}
+
+/// 確かめが、キャッシュの中身が不正なことを示す失敗（`GoldenMismatch`・`WarmUp`）なら、項目を消す。読み直しはしない
+/// （次の起動が冷えた読み込みになる）。`TooSlow` などは、キャッシュのせいとは限らないので消さない。消せなくても失敗を返す
+fn clear_cache_on_bad_result<T>(
+    result: Result<T, LoadError>,
+    delete: impl Fn() -> Result<(), CoreAiError>,
+) -> Result<T, LoadError> {
+    if matches!(
+        result,
+        Err(LoadError::GoldenMismatch { .. } | LoadError::WarmUp { .. })
+    ) {
+        let _ = delete();
+    }
+    result
 }
 
 #[cfg(all(feature = "coreml", target_os = "macos"))]
@@ -341,13 +356,16 @@ mod reader {
             word: e.word(),
         })?;
         let runner = StageRunner::new(stage, &shared.dims, func);
-        runner.verify(
-            &shared.tables,
-            &shared.table,
-            spm,
-            shared.stages,
-            &shared.warm_up,
-            &shared.check,
+        clear_cache_on_bad_result(
+            runner.verify(
+                &shared.tables,
+                &shared.table,
+                spm,
+                shared.stages,
+                &shared.warm_up,
+                &shared.check,
+            ),
+            || coreai::delete_cache_entries(&path),
         )?;
         Ok(runner)
     }
@@ -726,9 +744,9 @@ mod tests {
         }
     }
 
-    /// 読む前にキャッシュを消し、読めなければ、もう一度消して 1 回だけ読み直す。消せなくても読む
+    /// 消さずに読み、`LoadFailed` のときだけ 1 回消して読み直す。消せなくても読み直す
     #[test]
-    fn every_load_deletes_the_cache_first_and_is_retried_once() {
+    fn load_keeps_the_cache_and_deletes_only_after_a_load_failure() {
         let run = |results: &[Result<u8, CoreAiError>], deleted: Result<(), CoreAiError>| {
             let calls = RefCell::new(String::new());
             let loads = Cell::new(0);
@@ -747,12 +765,39 @@ mod tests {
         };
         let failed = Err(CoreAiError::LoadFailed);
         for deleted in [Ok(()), Err(CoreAiError::CacheFailed)] {
-            assert_eq!(run(&[Ok(1)], deleted), (Ok(1), "DL".to_owned()));
-            assert_eq!(run(&[failed, Ok(2)], deleted), (Ok(2), "DLDL".to_owned()));
-            assert_eq!(run(&[failed, failed], deleted), (failed, "DLDL".to_owned()));
+            assert_eq!(run(&[Ok(1)], deleted), (Ok(1), "L".to_owned()));
+            assert_eq!(run(&[failed, Ok(2)], deleted), (Ok(2), "LDL".to_owned()));
+            assert_eq!(run(&[failed, failed], deleted), (failed, "LDL".to_owned()));
         }
         for e in [CoreAiError::Unavailable, CoreAiError::BadArgument] {
-            assert_eq!(run(&[Err(e)], Ok(())), (Err(e), "DL".to_owned()));
+            assert_eq!(run(&[Err(e)], Ok(())), (Err(e), "L".to_owned()));
         }
+    }
+
+    /// 確かめの失敗のうち、中身の不正（`GoldenMismatch`・`WarmUp`）のときだけ 1 回消す。読み直しはしない
+    #[test]
+    fn only_a_bad_cache_result_clears_the_cache() {
+        let run = |r: Result<(), LoadError>| {
+            let deleted = Cell::new(0);
+            let _ = clear_cache_on_bad_result(r, || {
+                deleted.set(deleted.get() + 1);
+                Err(CoreAiError::CacheFailed)
+            });
+            deleted.get()
+        };
+        assert_eq!(run(Ok(())), 0);
+        let warm = LoadError::WarmUp {
+            function: "m".into(),
+            message: "x".into(),
+        };
+        assert_eq!(run(Err(warm)), 1);
+        let golden = LoadError::GoldenMismatch {
+            function: "m".into(),
+        };
+        assert_eq!(run(Err(golden)), 1);
+        let slow = LoadError::TooSlow {
+            function: "m".into(),
+        };
+        assert_eq!(run(Err(slow)), 0);
     }
 }
