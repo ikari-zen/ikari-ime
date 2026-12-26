@@ -378,6 +378,32 @@ pub trait LmHandle: Send + Sync {
     fn full_load(&self) -> Option<LmFullLoad> {
         None
     }
+    /// 使っているモデルの形（`HostHealth::form`。ADR 0091 §3）。子がいない・表のモデルでなければ None
+    fn form(&self) -> Option<lm_cage::ModelFormKind> {
+        None
+    }
+    /// `core-ai` から `core-ml` に落ちた理由の固定の語（`HostHealth::form_fallback`）。落ちていなければ None
+    fn form_fallback(&self) -> Option<&'static str> {
+        None
+    }
+    /// この機械の機種の語（検査を通ったもの。`HostHealth::arch`）。分からなければ None
+    fn arch(&self) -> Option<String> {
+        None
+    }
+    /// 取得した Core AI の組の様子。分からなければ None
+    fn core_ai(&self) -> Option<LmCoreAi> {
+        None
+    }
+}
+
+/// 取得した Core AI の組の様子（ADR 0091 §5.1）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LmCoreAi {
+    /// 表に、この機種の組が無い
+    NoPackage,
+    /// 表にあるが、置いてない
+    NotFetched,
+    Fetched,
 }
 
 /// 推論と読み込みの所要（`ikari_lm::LmTimings` の写し。評価が `ikari-lm` を知らずに使うため）
