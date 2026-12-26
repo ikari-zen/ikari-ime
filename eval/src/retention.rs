@@ -626,3 +626,79 @@ pub fn render_cost(by_order: &[(String, Vec<CapResult>)], cfg: &RetentionConfig)
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_days_stops_before_the_origin_passes_today() {
+        // 起点は 60 日前。確定 i 回目（0 始まり）の日は 起点 + 1 + i / 1 日の回数
+        assert!(check_days(3000, 50).is_ok());
+        let err = check_days(3001, 50).unwrap_err();
+        assert!(
+            err.contains("51 以上") && err.contains("3000 以下"),
+            "{err}"
+        );
+        assert!(check_days(0, 50).is_ok());
+        assert!(check_days(60, 1).is_ok());
+        assert!(check_days(61, 1).is_err());
+    }
+
+    #[test]
+    fn render_cost_lists_harm_and_costs() {
+        let cfg = RetentionConfig {
+            targets: 1,
+            caps: vec![100],
+            ks: vec![10],
+            commits_per_day: 10,
+            save_every: 5,
+            max_rank: 10,
+            pairs: 0,
+            floor_percent: 95,
+            max_bytes: None,
+        };
+        let r = CapResult {
+            cap: 100,
+            learned: 1,
+            points: vec![Point {
+                k: 10,
+                single: 1,
+                pair_states: vec![],
+                rows: 90,
+                harm: 3,
+            }],
+            rows_added_per_commit: 2.0,
+            skipped_fillers: 0,
+            prune_events: 2,
+            probes: 20,
+            commits_to_cap: Some(7),
+            commit_rows: Stats {
+                mean: 2.0,
+                p50: 1,
+                p95: 9,
+                max: 12,
+            },
+            row_bytes: Stats {
+                mean: 200.0,
+                p50: 190,
+                p95: 300,
+                max: 400,
+            },
+            row_bytes_total: 2 * 1024 * 1024,
+            saves: 3,
+            save_ms_max: 12.0,
+            save_ms_mean: 6.0,
+            bytes_written: 1024 * 1024,
+        };
+        let text = render_cost(&[("c@95%".to_owned(), vec![r])], &cfg);
+        assert!(text.contains("| c@95% | 100 | 7 | 3 |"), "{text}");
+        assert!(text.contains("20 件"));
+        assert!(
+            text.contains(
+                "| 2.0 | 1 | 9 | 12 | 200 | 190 | 300 | 400 | 2.0 | 3 | 12 | 6 | 1 | 2 | 0 |"
+            ),
+            "{text}"
+        );
+    }
+}
