@@ -322,6 +322,19 @@ fn engine_with(mock: &Arc<MockLm>, learning_path: Option<&Path>) -> Engine {
     })
 }
 
+/// データの場所を持つ、モックの LM のエンジン
+pub(crate) fn temp_engine_with_data_dir(dir: &Path) -> Engine {
+    Engine::from_parts(EngineParts {
+        stack: mock_stack(&MockLm::new(Duration::ZERO), None),
+        rebuild: None,
+        data_dir: Some(dir.to_path_buf()),
+        lm_requested: true,
+        lm_budget: test_budget(),
+        convert_wait: test_wait(),
+        lock: None,
+    })
+}
+
 /// `delay_ms` は倍率を掛けて使う
 fn engine(delay_ms: u64) -> (Engine, Arc<MockLm>) {
     let mock = MockLm::new(ikari_testtime::ms(delay_ms));
@@ -353,7 +366,7 @@ fn segment_replies_sent_as_requests_are_bad_requests() {
     }
 }
 
-fn send(e: &Engine, body: envelope::Body) -> envelope::Body {
+pub(crate) fn send(e: &Engine, body: envelope::Body) -> envelope::Body {
     send_raw(e, SCHEMA_VERSION, 1, body)
         .body
         .expect("reply body")
