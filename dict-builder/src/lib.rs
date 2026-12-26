@@ -21,6 +21,8 @@ mod decompose;
 mod emoji;
 mod kun;
 mod lex;
+#[cfg(feature = "dev-knobs")]
+mod mark_list;
 mod matrix;
 mod numeral;
 mod policy;
@@ -35,6 +37,8 @@ pub use conj::{ConjStats, MIN_SUPPORT};
 pub use connection::{ConnectionReport, SideReport};
 pub use emoji::{EmojiError, EmojiReport, build_emoji_file, build_emoji_table};
 pub use kun::{KUN_TABLE_TEXT, KunInfo, KunNotation, KunTable};
+#[cfg(feature = "dev-knobs")]
+pub use mark_list::build_with_mark_list;
 pub use policy::{
     ChiveVocab, ConnectionDeltas, DEFAULT_POLICY_TEXT, HomophoneInfo, NotcoreInfo, PREDICATES,
     Policy, PolicyRow, PolicyStats, Verdict, is_homophone_peer, is_kanji_peer, is_kanji_place_peer,
@@ -658,7 +662,7 @@ pub fn build(cfg: &BuildConfig) -> Result<BuildReport, BuildError> {
 }
 
 pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport, BuildError> {
-    build_impl(cfg, opts, NO_TOTAL_OVERRIDES).map(|(report, _)| report)
+    build_impl(cfg, opts, NO_TOTAL_OVERRIDES, NO_MARK_LIST).map(|(report, _)| report)
 }
 
 /// 総額の上書きの入力。feature `dev-knobs` がないときは型だけ空にして、`build_impl` の形は変えない（ADR 0087 §3.1）
@@ -676,6 +680,17 @@ type TotalOverridesOut = ();
 const NO_TOTAL_OVERRIDES: TotalOverridesArg<'static> = None;
 #[cfg(not(feature = "dev-knobs"))]
 const NO_TOTAL_OVERRIDES: TotalOverridesArg<'static> = ();
+
+/// 当たった語の一覧の書き出し先（開発用。feature `dev-knobs` がないときは空の型）
+#[cfg(feature = "dev-knobs")]
+type MarkListArg<'a> = mark_list::MarkListOut<'a>;
+#[cfg(not(feature = "dev-knobs"))]
+type MarkListArg<'a> = ();
+
+#[cfg(feature = "dev-knobs")]
+const NO_MARK_LIST: MarkListArg<'static> = None;
+#[cfg(not(feature = "dev-knobs"))]
+const NO_MARK_LIST: MarkListArg<'static> = ();
 
 /// `lexicon.rows` と `penalties`（同じ並び）から、辞書のエントリを作る
 fn dict_entries<'a>(lexicon: &'a lex::Lexicon, penalties: &[i16]) -> Vec<DictEntryInput<'a>> {
@@ -700,6 +715,7 @@ fn build_impl(
     cfg: &BuildConfig,
     opts: &BuildOptions,
     total_overrides: TotalOverridesArg<'_>,
+    #[allow(unused_variables)] mark_list: MarkListArg<'_>,
 ) -> Result<(BuildReport, TotalOverridesOut), BuildError> {
     if cfg.lex.is_empty() {
         return Err(BuildError::Config(
@@ -720,12 +736,15 @@ fn build_impl(
     for path in &cfg.lex {
         acc.add_file(path)?;
     }
-    for path in &opts.notcore_lex {
+    for (i, path) in opts.notcore_lex.iter().enumerate() {
+        acc.set_source(u16::try_from(i).ok());
         acc.add_notcore_file(path)?;
     }
-    for path in &opts.chain_lex {
+    for (i, path) in opts.chain_lex.iter().enumerate() {
+        acc.set_source(u16::try_from(opts.notcore_lex.len() + i).ok());
         acc.add_priority_notcore_file(path)?;
     }
+    acc.set_source(None);
     let mut lexicon = acc.finish();
 
     // 未知語のパラメータ: 指定した品詞とその代表左右ID
@@ -804,11 +823,35 @@ fn build_impl(
     } else {
         vec![None; lexicon.rows.len()]
     };
+    #[cfg(feature = "dev-knobs")]
+    let mark_origins = mark_list::source_origins(opts);
+    #[cfg(feature = "dev-knobs")]
+    let mut mark_rows: Vec<mark_list::MarkRow> = Vec::new();
     for (i, (row, pos_id)) in lexicon.rows.iter().enumerate() {
         let pos = &lexicon.pos[usize::from(*pos_id)];
         let policy_row = make_row(i, place_totals[i], homophone_totals[i]);
         let verdict = opts.policy.evaluate(&policy_row, opts.chive_vocab.as_ref());
         policy_stats.record(&policy_row, verdict);
+        #[cfg(feature = "dev-knobs")]
+        if mark_list.is_some() && verdict.excluded.is_none() {
+            let key = |origin| mark_list::MarkRow {
+                reading: row.reading.clone(),
+                surface: row.surface.clone(),
+                left_id: row.left_id,
+                right_id: row.right_id,
+                pos_id: *pos_id,
+                origin,
+            };
+            if let Some(origin) = row
+                .source
+                .and_then(|s| mark_origins.get(usize::from(s)).copied())
+            {
+                mark_rows.push(key(origin));
+            }
+            if verdict.hits(policy::FREQUENT_COMPOUND) {
+                mark_rows.push(key(mark_list::ORIGIN_FREQUENT_COMPOUND));
+            }
+        }
         penalties.push(verdict.penalty);
         // 品詞の統計（user_cost、代表の左右ID）は Core の行だけで数える（ADR 0012 §13 の U1）
         // （優先の行が置き換えた Core の行は、その行のコストで数える）
@@ -968,6 +1011,10 @@ fn build_impl(
             (SYSTEM_DICT_FILE_NAME, &dict_bytes),
         ],
     )?;
+    #[cfg(feature = "dev-knobs")]
+    if let Some(path) = mark_list {
+        std::fs::write(path, mark_list::render(mark_rows))?;
+    }
     Ok((report, total_report))
 }
 
