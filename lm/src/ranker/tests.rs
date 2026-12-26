@@ -98,6 +98,7 @@ fn cfg(budget_ms: u64, idle_ms: u64) -> LmRankerConfig {
 
 fn cand(surface: &str, base: i32, origin: CandidateOrigin) -> Candidate {
     Candidate {
+        marks: Default::default(),
         surface: surface.to_owned(),
         segments: Vec::new(),
         base_cost: base,

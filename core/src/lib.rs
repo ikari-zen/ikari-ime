@@ -22,7 +22,7 @@ pub use analysis::{
     AnalyzedContext, CONTEXT_WINDOW_CHARS, ContextAnalyzer, ContextToken, LatticeContextAnalyzer,
     NullAnalyzer,
 };
-pub use candidate::{Candidate, CandidateOrigin, Segment};
+pub use candidate::{Candidate, CandidateMarks, CandidateOrigin, Segment};
 pub use context::{Commit, Context};
 pub use context_carry::{
     CarryJoint, CarryParams, ComposedLeft, FieldLeft, LeftOrigin, LeftSources, compose_left,

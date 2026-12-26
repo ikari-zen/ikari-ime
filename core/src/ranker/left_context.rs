@@ -685,6 +685,7 @@ mod compound_tests {
                 pos_id: self.pos(pos),
             };
             Candidate {
+                marks: Default::default(),
                 surface: surface.to_owned(),
                 segments: vec![segment],
                 base_cost: BASE,

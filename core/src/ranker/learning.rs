@@ -637,6 +637,7 @@ mod tests {
 
     fn cand(segs: Vec<Segment>, base: i32) -> Candidate {
         Candidate {
+            marks: Default::default(),
             surface: segs.iter().map(|s| s.surface.as_str()).collect(),
             segments: segs,
             base_cost: base,
@@ -1362,6 +1363,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(&dir, &f);
         let mk = |surface: &str, format: u16| Candidate {
+            marks: Default::default(),
             surface: surface.to_string(),
             segments: vec![seg(surface, "きょう", f.noun)],
             base_cost: 1000,

@@ -151,6 +151,7 @@ mod tests {
             })
             .collect();
         Candidate {
+            marks: Default::default(),
             surface: segments.iter().map(|s| s.surface.as_str()).collect(),
             segments,
             base_cost: 5000,
