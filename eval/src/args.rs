@@ -39,7 +39,7 @@ pub(crate) enum Command {
     /// 打鍵の間隔と Space までの間を再生して、LM が付く率を測る（ADR 0065 §3.4。実時間で流れる）
     Replay(ReplayArgs),
     /// 学習の上限での刈り込みが、先に学習した項目をどれだけ残すかを測る（評価専用。LM なし。実機の学習は使わない）
-    Retention(RetentionArgs),
+    Retention(Box<RetentionArgs>),
 }
 
 #[derive(clap::Args, Debug)]
@@ -59,7 +59,8 @@ pub(crate) struct RetentionArgs {
     /// ターゲットのあとの確定の回数 K（カンマ区切り）
     #[arg(long, value_delimiter = ',', default_values_t = [50usize, 100, 200, 400, 800])]
     pub(crate) ks: Vec<usize>,
-    /// 1 日あたりの確定の回数
+    /// 1 日あたりの確定の回数。学習の日の起点は今日の 60 日前なので、`--ks` の最大 K が
+    /// 60 × この値を超えると今日を越える（その場合はエラーで止める）
     #[arg(long, default_value_t = 50)]
     pub(crate) commits_per_day: usize,
     /// 何回の確定ごとに保存するか
@@ -73,9 +74,44 @@ pub(crate) struct RetentionArgs {
     /// 文脈つきの組（同じ読みで文脈によって正解が違う 2 項目）の数
     #[arg(long, default_value_t = 20)]
     pub(crate) pairs: usize,
-    /// 上限を超えたとき、上限の何 % まで刈るか（100 なら今まで通り）
+    /// 刈る順の名前の後ろに `+d` を付けると、案 D（1 位のままの確定では Bag の行を作らない）を足す（例: `c+d`）。
+    /// 上限を超えたとき、上限の何 % まで刈るか（カンマ区切りで掃引。100 なら上限ちょうどまで。製品の暫定値は 95）
+    #[arg(long, value_delimiter = ',', default_values_t = [100usize])]
+    pub(crate) floor_percent: Vec<usize>,
+    /// 保存時のバイト上限（掃引はしない。省略すると製品の値のまま）
+    #[arg(long)]
+    pub(crate) max_bytes: Option<usize>,
+    /// 詰め物の元。`real` = 評価セットの項目（短い左文脈のまま）、`long` = 項目をつないで左文脈を長くしたもの
+    /// （実機に近い 1 確定の行数）、`synth` = 辞書を通さない人工の確定（20 万行まで届く量を作れる）
+    #[arg(long, value_parser = ["real", "long", "synth"], default_value = "real")]
+    pub(crate) fillers: String,
+    /// `long` の左文脈の文字数（最大 2000。エンジンの上限）
+    #[arg(long, default_value_t = 1500)]
+    pub(crate) long_context_chars: usize,
+    /// `synth` の文脈ありの確定の内容語の数（カンマ区切りで掃引。Bag の行の数。エンジンは最大 20）
+    #[arg(long, value_delimiter = ',', default_values_t = [10usize])]
+    pub(crate) content_words: Vec<usize>,
+    /// `synth` の、文脈なしの確定（Unconditional の行だけ）の割合（%）
+    #[arg(long, default_value_t = 40)]
+    pub(crate) synth_noctx_percent: u64,
+    /// `synth` の 1 確定が作る `word` のセグメントの数
+    #[arg(long, default_value_t = 2)]
+    pub(crate) synth_words: usize,
+    /// `synth` の読みの種類の数（小さいほど同じ行に重なる）
+    #[arg(long, default_value_t = 50_000)]
+    pub(crate) synth_readings: u64,
+    /// `synth` の文脈の内容語の語彙の大きさ
+    #[arg(long, default_value_t = 5_000)]
+    pub(crate) synth_vocab: u64,
+    /// `synth` の、1 位以外を選んだ確定（明示）の割合（%）
+    #[arg(long, default_value_t = 20)]
+    pub(crate) synth_explicit_percent: u64,
+    /// `synth` の乱数の種
+    #[arg(long, default_value_t = 1)]
+    pub(crate) synth_seed: u64,
+    /// 害の確認用の項目（学習なしで 1 位）の数
     #[arg(long, default_value_t = 100)]
-    pub(crate) floor_percent: usize,
+    pub(crate) probes: usize,
     /// 崩れた組の一覧を、上限・K ごとに何件まで出すか
     #[arg(long, default_value_t = 5)]
     pub(crate) list_limit: usize,

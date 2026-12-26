@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ikari_core::user::{LayerSel, PruneOrderFn, RecentClock};
+
+use crate::retention_synth::{Fillers, Stats};
 use ikari_core::{Converter, LearningStore, WordVectors};
 
 use crate::EvalCase;
@@ -19,7 +21,7 @@ use crate::run::find_rank_until;
 const CLOCK_STEP_SECS: u64 = 3600;
 const MILLIS_PER_SEC: u64 = 1000;
 /// 学習の日の起点は「今日」からこの日数だけ前にする（順位付けは今日を基準に忘却するので、遠い過去にしない）
-const START_DAYS_AGO: u32 = 60;
+pub const START_DAYS_AGO: u32 = 60;
 
 #[derive(Clone, Debug)]
 pub struct RetentionConfig {
@@ -38,6 +40,24 @@ pub struct RetentionConfig {
     pub pairs: usize,
     /// 上限を超えたとき、上限の何 % まで刈るか（100 なら今まで通り）
     pub floor_percent: usize,
+    /// 保存時のバイト上限（`None` は製品の値のまま）
+    pub max_bytes: Option<usize>,
+}
+
+/// 確定の回数と 1 日の確定の回数が、学習の日の起点（今日の `START_DAYS_AGO` 日前）を今日より先へ越えないか確かめる。
+/// 確定 i 回目（0 始まり）の日は `起点 + 1 + i / commits_per_day` なので、最後の確定が今日以前でなければならない。
+pub fn check_days(max_k: usize, commits_per_day: usize) -> Result<(), String> {
+    let per_day = commits_per_day.max(1);
+    let last_offset = 1 + max_k.saturating_sub(1) / per_day;
+    if last_offset > START_DAYS_AGO as usize {
+        let min_per_day = max_k.div_ceil(START_DAYS_AGO as usize);
+        return Err(format!(
+            "--commits-per-day {commits_per_day} では、確定 {max_k} 回で学習の日が今日より先になります（起点は {START_DAYS_AGO} 日前）。\
+             --commits-per-day を {min_per_day} 以上にするか、--ks の最大を {} 以下にしてください",
+            per_day * START_DAYS_AGO as usize
+        ));
+    }
+    Ok(())
 }
 
 /// 同じ読みで、文脈によって正解の表記が違う 2 項目
@@ -62,6 +82,8 @@ pub struct Point {
     /// 組ごとの、1 位のままの側の数（0〜2。2 なら文脈の使い分けが残っている）
     pub pair_states: Vec<u8>,
     pub rows: usize,
+    /// 学習なしで 1 位だった確認用の項目のうち、1 位でなくなった数（害）
+    pub harm: usize,
 }
 
 impl Point {
@@ -85,6 +107,40 @@ pub struct CapResult {
     pub skipped_fillers: usize,
     /// 上限を超えて刈り込みが走った回数
     pub prune_events: usize,
+    /// 確認用の項目（学習なしで 1 位）の数
+    pub probes: usize,
+    /// 行数が上限を初めて超えたときの、詰め物の確定の回数（上限なし・届かなければ None）
+    pub commits_to_cap: Option<usize>,
+    /// 詰め物の 1 確定で増えた行数の分布
+    pub commit_rows: Stats,
+    /// 最後の保存のあとの、全行のバイト数の分布（改行を含む）と合計
+    pub row_bytes: Stats,
+    pub row_bytes_total: usize,
+    /// save の回数、1 回の最大・平均の時間（ミリ秒）、書き込んだ量の合計（バイト）
+    pub saves: usize,
+    pub save_ms_max: f64,
+    pub save_ms_mean: f64,
+    pub bytes_written: usize,
+}
+
+#[derive(Default)]
+struct SaveLog {
+    n: usize,
+    total: std::time::Duration,
+    max: std::time::Duration,
+    bytes: usize,
+}
+
+impl SaveLog {
+    fn save(&mut self, store: &LearningStore) {
+        let t = std::time::Instant::now();
+        let stats = store.save();
+        let d = t.elapsed();
+        self.n += 1;
+        self.total += d;
+        self.max = self.max.max(d);
+        self.bytes += stats.map(|s| s.bytes).unwrap_or(0);
+    }
 }
 
 pub struct Retention<'a> {
@@ -148,6 +204,32 @@ impl Retention<'_> {
         picked
     }
 
+    /// 学習のない状態で 1 位の（かつ候補に出る）項目を、読みが重ならないように先頭から `n` 個選ぶ（害の確認用）
+    pub fn pick_probes(
+        &self,
+        items: &[Item],
+        n: usize,
+        max_rank: usize,
+        exclude_readings: &std::collections::HashSet<String>,
+    ) -> Vec<Item> {
+        self.store.reset(LayerSel::All);
+        let mut seen = std::collections::HashSet::new();
+        let mut picked = Vec::new();
+        for it in items {
+            if picked.len() >= n {
+                break;
+            }
+            if !exclude_readings.contains(&it.reading)
+                && !seen.contains(&it.reading)
+                && self.rank(it, max_rank) == Some(1)
+            {
+                seen.insert(it.reading.clone());
+                picked.push(it.clone());
+            }
+        }
+        picked
+    }
+
     fn pair_states(&self, pairs: &[Pair], max_rank: usize) -> Vec<u8> {
         pairs
             .iter()
@@ -192,22 +274,30 @@ impl Retention<'_> {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn run_cap(
         &self,
         cap: usize,
         targets: &[Item],
         pairs: &[Pair],
-        fillers: &[Item],
+        probes: &[Item],
+        fillers: &Fillers,
         cfg: &RetentionConfig,
         order: PruneOrderFn,
+        skip_bag: bool,
     ) -> CapResult {
         self.store.reset(LayerSel::All);
         self.store.set_max_rows_for_eval(cap);
         self.store.set_prune_order_for_eval(order);
         self.store
             .set_prune_floor_percent_for_eval(cfg.floor_percent);
+        if let Some(b) = cfg.max_bytes {
+            self.store.set_max_bytes_for_eval(b);
+        }
+        self.store.set_skip_bag_on_top_for_eval(skip_bag);
         let events_before = self.store.prune_events_for_eval();
         let base_day = ikari_core::user::today_unix_day().saturating_sub(START_DAYS_AGO);
+        let mut saves = SaveLog::default();
         for t in targets {
             self.commit(t, cfg.max_rank, base_day);
         }
@@ -215,52 +305,80 @@ impl Retention<'_> {
             self.commit(&p.0, cfg.max_rank, base_day);
             self.commit(&p.1, cfg.max_rank, base_day);
         }
-        let _ = self.store.save();
+        saves.save(self.store);
         let learned = self.count_top1(targets, cfg.max_rank);
+        let harm = |s: &Self| probes.len() - s.count_top1(probes, cfg.max_rank);
         let mut points = vec![Point {
             k: 0,
             single: learned,
             pair_states: self.pair_states(pairs, cfg.max_rank),
             rows: self.store.len(),
+            harm: harm(self),
         }];
-        let (mut done, mut skipped) = (0usize, 0usize);
+        let (mut done, mut skipped, mut idx) = (0usize, 0usize, 0usize);
         let mut next_k = cfg.ks.iter().copied().filter(|&k| k > 0).peekable();
-        let (mut added_total, mut commits_total) = (0usize, 0usize);
+        let mut commit_rows = Vec::new();
+        let mut commits_to_cap = None;
         let max_k = cfg.ks.iter().copied().max().unwrap_or(0);
-        for it in fillers {
-            if done >= max_k {
-                break;
-            }
+        while done < max_k {
             let day = base_day + 1 + (done / cfg.commits_per_day.max(1)) as u32;
             let before = self.store.len();
-            if self.commit(it, cfg.max_rank, day) {
-                done += 1;
-                commits_total += 1;
-                added_total += self.store.len().saturating_sub(before);
-                if done % cfg.save_every.max(1) == 0 {
-                    let _ = self.store.save();
+            let ok = match fillers {
+                Fillers::Items(items) => {
+                    let Some(it) = items.get(idx) else { break };
+                    self.commit(it, cfg.max_rank, day)
                 }
-                if next_k.peek() == Some(&done) {
-                    next_k.next();
-                    let _ = self.store.save();
-                    points.push(Point {
-                        k: done,
-                        single: self.count_top1(targets, cfg.max_rank),
-                        pair_states: self.pair_states(pairs, cfg.max_rank),
-                        rows: self.store.len(),
-                    });
+                Fillers::Synth(spec) => {
+                    self.store.record_synthetic_for_eval(&spec.commit(idx), day);
+                    true
                 }
-            } else {
+            };
+            idx += 1;
+            if !ok {
                 skipped += 1;
+                continue;
+            }
+            done += 1;
+            let len = self.store.len();
+            commit_rows.push(len.saturating_sub(before));
+            if commits_to_cap.is_none() && len > cap {
+                commits_to_cap = Some(done);
+            }
+            if done % cfg.save_every.max(1) == 0 {
+                saves.save(self.store);
+            }
+            if next_k.peek() == Some(&done) {
+                next_k.next();
+                saves.save(self.store);
+                points.push(Point {
+                    k: done,
+                    single: self.count_top1(targets, cfg.max_rank),
+                    pair_states: self.pair_states(pairs, cfg.max_rank),
+                    rows: self.store.len(),
+                    harm: harm(self),
+                });
             }
         }
+        let mut bytes = self.store.row_bytes_for_eval();
+        let row_bytes_total = bytes.iter().sum();
+        self.store.set_skip_bag_on_top_for_eval(false);
         CapResult {
             cap,
             learned,
             points,
-            rows_added_per_commit: added_total as f64 / commits_total.max(1) as f64,
+            rows_added_per_commit: commit_rows.iter().sum::<usize>() as f64
+                / commit_rows.len().max(1) as f64,
             skipped_fillers: skipped,
             prune_events: self.store.prune_events_for_eval() - events_before,
+            probes: probes.len(),
+            commits_to_cap,
+            commit_rows: Stats::from(&mut commit_rows),
+            row_bytes: Stats::from(&mut bytes),
+            row_bytes_total,
+            saves: saves.n,
+            save_ms_max: saves.max.as_secs_f64() * 1e3,
+            save_ms_mean: saves.total.as_secs_f64() * 1e3 / saves.n.max(1) as f64,
+            bytes_written: saves.bytes,
         }
     }
 }
@@ -337,8 +455,8 @@ pub fn render(
     let _ = writeln!(out, "# 学習の保持の曲線（{label}）\n");
     let _ = writeln!(
         out,
-        "単独のターゲット {n_targets} 個、文脈つきの組 {n_pairs} 組、1 日 {} 回の確定、{} 回ごとに保存、上限を超えたら {}% まで刈る。\n",
-        cfg.commits_per_day, cfg.save_every, cfg.floor_percent
+        "単独のターゲット {n_targets} 個、文脈つきの組 {n_pairs} 組、1 日 {} 回の確定、{} 回ごとに保存。案の名前は `刈る順@余裕%`（上限を超えたら上限の何 % まで刈るか）、`+d` は 1 位のままの確定で Bag の行を作らない案 D。\n",
+        cfg.commits_per_day, cfg.save_every
     );
     let mut head = String::from("| 案 | 上限（行） |");
     let mut sep = String::from("|---|---|");
@@ -430,6 +548,80 @@ pub fn render_pair_regressions(
                     );
                 }
             }
+        }
+    }
+    out
+}
+
+/// 害と 1 確定の行数・行の大きさ・save の費用の表。`n_probes` は確認用の項目（学習なしで 1 位）の数
+pub fn render_cost(by_order: &[(String, Vec<CapResult>)], cfg: &RetentionConfig) -> String {
+    let mut out = String::new();
+    let n_probes = by_order
+        .iter()
+        .flat_map(|(_, r)| r.first())
+        .map(|r| r.probes)
+        .next()
+        .unwrap_or(0);
+    let mut head = String::from("| 案 | 上限（行） | 上限を超えた確定回数 |");
+    let mut sep = String::from("|---|---|---|");
+    for k in &cfg.ks {
+        let _ = write!(head, " K={k} |");
+        sep.push_str("---|");
+    }
+    let _ = writeln!(
+        out,
+        "\n## 害（学習なしで 1 位だった {n_probes} 件が、K 回の確定のあとに 1 位でなくなった数）\n\n\
+         上限なしの行との差が、刈り込みによる害（上限なしの行も、学習が積もるだけで落ちる分がある）。\n\n{head}\n{sep}"
+    );
+    for (name, results) in by_order {
+        for r in results {
+            let reached = r
+                .commits_to_cap
+                .map_or_else(|| "届かず".to_owned(), |n| n.to_string());
+            let mut row = format!("| {name} | {} | {reached} |", cap_label(r.cap));
+            for k in &cfg.ks {
+                match r.points.iter().find(|p| p.k == *k) {
+                    Some(p) => {
+                        let _ = write!(row, " {} |", p.harm);
+                    }
+                    None => row.push_str(" - |"),
+                }
+            }
+            let _ = writeln!(out, "{row}");
+        }
+    }
+    let _ = writeln!(
+        out,
+        "\n## 1 確定の行数・1 行のバイト・save の費用\n\n\
+         行数は詰め物の 1 確定で増えた行（同じキーに重なれば 0）。バイトは最後の保存のあとの全行。\
+         save の時間は壁時計で、同じ機械の負荷に左右される（目安）。\n\n\
+         | 案 | 上限（行） | 増えた行 平均 | 中央 | p95 | 最大 | 1 行 平均 B | 中央 | p95 | 最大 | 合計 MiB | save 回数 | save 最大 ms | 平均 ms | 書き込み MiB | 刈り込み | 失敗した詰め物 |\n\
+         |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    );
+    const MIB: f64 = 1024.0 * 1024.0;
+    for (name, results) in by_order {
+        for r in results {
+            let (c, b) = (&r.commit_rows, &r.row_bytes);
+            let _ = writeln!(
+                out,
+                "| {name} | {} | {:.1} | {} | {} | {} | {:.0} | {} | {} | {} | {:.1} | {} | {:.0} | {:.0} | {:.0} | {} | {} |",
+                cap_label(r.cap),
+                c.mean,
+                c.p50,
+                c.p95,
+                c.max,
+                b.mean,
+                b.p50,
+                b.p95,
+                b.max,
+                r.row_bytes_total as f64 / MIB,
+                r.saves,
+                r.save_ms_max,
+                r.save_ms_mean,
+                r.bytes_written as f64 / MIB,
+                r.prune_events,
+                r.skipped_fillers,
+            );
         }
     }
     out

@@ -2380,4 +2380,60 @@ mod tests {
             "save(max of 5)={save_ms:?} max_lookup_wait={max_lookup:?} max_record_wait={max_write:?}"
         );
     }
+
+    #[cfg(feature = "dev-knobs")]
+    fn synthetic(explicit: bool) -> SyntheticCommit {
+        SyntheticCommit {
+            reading: "よみ".to_string(),
+            surface: "表記".to_string(),
+            segments: "表記/よみ/名詞".to_string(),
+            words: vec![SegmentKey {
+                surface: "語".to_string(),
+                reading: "ご".to_string(),
+                pos_name: "名詞".to_string(),
+            }],
+            features: vec![
+                (FeatureKind::Unconditional, 0),
+                (FeatureKind::Prev, 11),
+                (FeatureKind::Bag, 21),
+                (FeatureKind::Bag, 22),
+            ],
+            explicit,
+        }
+    }
+
+    /// 案 D は、1 位のままの確定の `Bag` だけを止める。選び直し（explicit）と既定では止めない
+    #[cfg(feature = "dev-knobs")]
+    #[test]
+    fn synthetic_commit_skips_bag_only_for_top_when_enabled() {
+        let (_dir, store) = open_tmp();
+        store.record_synthetic_for_eval(&synthetic(false), 100);
+        // 既定: phrase 4 行 + word 4 行
+        assert_eq!(store.len(), 8);
+        store.reset(LayerSel::All);
+        store.set_skip_bag_on_top_for_eval(true);
+        store.record_synthetic_for_eval(&synthetic(false), 100);
+        assert_eq!(store.len(), 4);
+        store.record_synthetic_for_eval(&synthetic(true), 100);
+        assert_eq!(store.len(), 8);
+        assert_eq!(store.row_bytes_for_eval().len(), 8);
+    }
+
+    #[cfg(feature = "dev-knobs")]
+    #[test]
+    fn max_bytes_knob_limits_saved_file() {
+        let (dir, store) = open_tmp();
+        for i in 0..200 {
+            let mut c = synthetic(true);
+            c.reading = format!("よみ{i}");
+            store.record_synthetic_for_eval(&c, 100);
+        }
+        store.set_max_bytes_for_eval(20 * 1024);
+        let stats = store.save().unwrap();
+        assert!(stats.pruned > 0 && stats.bytes <= 20 * 1024);
+        let len = std::fs::metadata(dir.path().join("learning.tsv"))
+            .unwrap()
+            .len();
+        assert_eq!(len as usize, stats.bytes);
+    }
 }
