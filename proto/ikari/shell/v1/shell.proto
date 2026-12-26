@@ -145,7 +145,7 @@ message MenuItem {
   MenuItemKind kind = 1;
   MenuRadioGroup group = 2;
   string title = 3;
-  MenuCommand command = 4;    // SEPARATOR では省く
+  MenuCommand command = 4;    // SEPARATOR では省く。ACTION で省くと押せない案内の 1 行（#769）
   bool checked = 5;
   bool enabled = 6;
 }
@@ -298,6 +298,8 @@ message SettingsSnapshot {
   bool candidate_hide_when_confident = 19;
   uint32 clause_min_chars = 20;
   bool developer_lm_status = 21;
+  // `engine.lm_compute` の語（`neural-engine`・`gpu`・`cpu`。ADR 0089 §8.6。追加だけ。空は未指定で、読む側は既定）
+  string engine_lm_compute = 22;
 }
 
 enum SettingsIssueKind {

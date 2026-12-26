@@ -33,7 +33,7 @@ Bundle ID `io.github.ikari-zen.inputmethod.ikari.settings`。Sandbox なし、Ha
 - 画面（SwiftUI の 1 つのウィンドウ）: 入力、変換、ユーザー辞書、学習とデータ、このソフトについて。タブの名前は `SettingsTab` の rawValue（`input` / `conversion` / `dictionary` / `learning` / `about`）で、起動の引数 `--tab <名前>`（または `--tab=<名前>`）と、殻からの `OpenTab` の通知で開く。
 - 切れたとき: 接続が切れた表示にして操作を無効にする。つなげないときは 5 秒おきに 1 分まで自動で試し、そのあとは「再接続」の操作。
 - ファイルの受け渡し: エクスポートとインポートのファイルは、設定アプリが NSSavePanel / NSOpenPanel で選び、読み書きする。エンジンにはバイト列で渡す（通常の要求は 256 KiB、インポートだけ 64 MiB まで）。インポートは先に `dry_run` で件数を確かめ、確認のダイアログ（上書きされる件数）のあとで実行する。学習のリセットも確認のダイアログを出す。実行の前に、エンジンが `backups/` に自動でバックアップを書く。
-- 画面だけを確かめる: `IkariSettings --fake-bridge`（`swift run IkariSettings --fake-bridge` など）は、本物の殻とエンジンの代わりに、メモリ上の偽の殻とエンジン（`Sources/IkariSettings/Fake/FakeShell.swift`）につなぐ。全タブが動く。単体テストも同じ偽の殻を使う（`FileDescriptorTransport.socketPair()` の片側）。
+- 画面だけを確かめる: `IkariSettings --fake-bridge`（`swift run IkariSettings --fake-bridge` など）は、本物の殻とエンジンの代わりに、メモリ上の偽の殻とエンジン（`Sources/IkariSettings/Fake/FakeShell.swift`）につなぐ。全タブが動く。debug のビルドだけにあり、リリースのビルドには入らない。単体テストも同じ偽の殻を使う（`FileDescriptorTransport.socketPair()` の片側）。
 - アプリのアイコン（錨）は `swift macos/tools/make-app-icon.swift` で `macos/Resources/settings/AppIcon.icns` を作り直す（生成物はコミットする）。モードのアイコン（`macos/Resources/icons`、`make-icons.swift`）とは別。
 
 ## 入力ソースの追加（初回だけ、手動）

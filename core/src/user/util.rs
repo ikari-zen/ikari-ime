@@ -20,7 +20,7 @@ pub const PRIVATE_DIR_MODE: u32 = 0o700;
 pub const PRIVATE_FILE_MODE: u32 = 0o600;
 pub const FIELD_SEPARATOR: char = '\t';
 /// 学習、ユーザー辞書、プロファイルなどの TSV を読む量の上限（バイト。ADR 0073 §5）。
-/// 仮置き（計測なし）。学習の行数の上限（`MAX_LEARNING_ROWS` = 20 万行）に、余裕をもって収まる大きさ
+/// 仮置き（計測なし）。学習を書く側の上限（`MAX_LEARNING_BYTES`）は、これより小さくする
 pub const MAX_USER_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// FNV-1a 64。ソルト付きの特徴量、取り込み元のハッシュ、評価用の選別に使う（暗号用ではない）。

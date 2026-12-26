@@ -8,6 +8,9 @@
 # 入力は標準入力の JSON（tool_input.command、cwd）。jq が要る。jq がなく、入力に gh pr merge らしき文字があるときは、安全側に止める。
 set -uo pipefail
 
+# VS Code をログイン時に自動で起動すると、PATH に /opt/homebrew/bin が入らず gh が見つからない。検索先を**末尾に**足す（先頭の gh、つまりテストの偽物は優先されたまま）。検査の中身は変わらない。
+PATH="$PATH:${IKARI_HOOK_EXTRA_PATH:-/opt/homebrew/bin:/usr/local/bin}"
+
 readonly ALLOW_ENV="IKARI_ALLOW_UNCHECKED_MERGE"
 readonly MERGE_PATTERN='(^|[^[:alnum:]_.-])gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)'
 readonly BLOCK_EXIT=2

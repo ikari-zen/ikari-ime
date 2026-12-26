@@ -11,6 +11,11 @@ ADR が根拠として参照しているレポートは、リンクを壊さな�
 
 | ファイル | 日付 | 区分 | 何の数値か | 今のコードで再現できるか |
 | --- | --- | --- | --- | --- |
+| [small-kana-795-20261226.md](small-kana-795-20261226.md) | 2026-12-26 | 現行の基準 | 読みにない小書き母音かなを足す表記（ねェ・わァ・なァ）の規則（#795）。Sudachi の小書き母音かなを含む項目のうち、外れる 168 件（かなだけ 126、漢字つき 42。漢字つきは main でも外れていた）と代表例。snapshot（LM なし）の前後で 1 位の悪化 0 | 再現できる（`core` の ignore の試験。コマンドはレポート末尾） |
+| [learning-retention-20261225.md](learning-retention-20261225.md) | 2026-12-25 | 現行の基準 | 学習の上限（20 万行）での刈り込み（`last_day` の古い順）の保持の曲線（先に学習した 40 項目が K 回の確定のあとも 1 位か。上限 250〜4000 行、K = 50〜1600、LM なし）、save の止まり（20・22・40 万行）、1 行の最大バイト（685 バイト、20 万行で 137 MB）。値は決めていない | 再現できる（`ikari-eval retention`、`core` の ignore の試験。コマンドはレポート冒頭） |
+| [learning-prune-blocking-20261225.md](learning-prune-blocking-20261225.md) | 2026-12-25 | 現行の基準 | 上限（20 万行）を超えたあとの保存が、順位付けと確定を待たせる時間の前後（20・22・40 万行）。最大の待ちは 22〜201 ms から 1〜4 ms へ | 再現できる（`cargo test -p ikari-core --release --lib retention_save_blocking -- --ignored --nocapture`） |
+| [perf-lookahead-2026-12-24.md](perf-lookahead-2026-12-24.md) | 2026-12-24 | 判断の根拠（凍結） | 文節の先読みのロック（#751）と先行計算の Ready（#753）の前後。`ikari-eval replay` の `segments.tsv`（ikari-reranker-130m-r1、同じプロセス、Neural Engine、k = 1、3）。Convert 直後の Shift+← p99 56.4 → 6.3 ms（k = 1）、2 文節以上の Ready p99 52〜54 → 33〜34 ms（k = 1）、2 文節以上の wait_miss 4.7〜31.8% → 0〜1.2%（k = 3。k = 1 は前後とも 0%）。1 ページ目の候補の順は、k = 1 で LM が付いた行は前後で同じ | 再現できる（`--replay-segment-ops-ms`、`--replay-segment-op`。前は main `5a003c5` のエンジンでビルドする） |
+| [perf-qos-baseline-20261225.md](perf-qos-baseline-20261225.md) | 2026-12-25 | 現行の基準 | nice 5 の `yes`（コア数、その 2 倍）を動かしたときの Space の待ち（wait_miss）の基準測定（#776）。ikari-reranker-130m-r1、同じプロセス、225 行 × 3 条件 × 3 回。wait_miss は全回 0 件。ただし負荷は弱く（nice 5）、余裕（約 107 ms）に届いていない。実機の不調は再現できていない | 再現できる（コマンドは文書内） |
 | [lm-cancel-replay-486-2026-11-22.md](lm-cancel-replay-486-2026-11-22.md) | 2026-11-22 | 判断の根拠（凍結） | 取り消し（ADR 0074）の前後の再生の評価（ADR 0065 §3.4）。人工の遅延 k = 1、3、6 で、LM が付く率と 1 位。k = 3 で取り消しにより付く率が約 6〜11 ポイント上がる（72〜78% 対 66〜67%）。X は決めていない | 条件つき（`ikari-eval replay` と、取り消しを無効にした捨てブランチが要る） |
 | [lm-decode-abort-486-2026-11-21.md](lm-decode-abort-486-2026-11-21.md) | 2026-11-21 | 判断の根拠（凍結） | LM の推論 1 回の中の decode の時間（Mac の Metal・CPU、N150 VM の Vulkan・CPU）と、abort callback が呼ばれる回数・止まるか（ADR 0074 §8、#486）。GPU では止まらず、CPU だけ止まる | 条件つき（スパイクのコード `spike/lm-cancel-measure-486` と VM が要る） |
 | [webwords-sweep-2026-11-06.md](webwords-sweep-2026-11-06.md) | 2026-11-06 | 保留（ADR 0055 段 1。値はユーザーの確認待ち） | Wikipedia 日本語版の外来語（普通名詞）の掃引。df の下限 {5, 10, 20} × 基準コスト {9000, 11000〜17000} の 24 点で、全セット + AJIMEE の 1 位の悪化、leave-one-out と guard、ばーじょにんぐ の順位、辞書の大きさ。df5 の 14000〜16000 の LM あり、phr。値は決めていない | 再現できる（§7 の手順。`eval/scripts/webwords_*`。ダンプと一覧は scratch） |
@@ -56,6 +61,7 @@ ADR が根拠として参照しているレポートは、リンクを壊さな�
 | [phase1-lm-compare.md](phase1-lm-compare.md) | 2026-10-11 | 判断の根拠（凍結） | kanakanji-edge-33m と zenz-v3.2 の比較。[ADR 0003 §7.1](../../docs/adr/0003-topic-ranker-decision.md)-1 の根拠 | `ikari-eval gen` と `--lm-kind` は削除済み。削除前のコミット 6a58b73 で。edge は `zenz.model_kind` で選べる |
 | [archive/phase1-r1-policy.md](archive/phase1-r1-policy.md) | 2026-10-11 | archive | R1 の部分評価（`--bake-policy` と `dict-r1-baked`。暫定） | できない（つまみを削除した） |
 | [archive/dict-builder-phase1-policy.md](archive/dict-builder-phase1-policy.md) | 2026-10-11 | archive | 辞書ポリシーのレポート（除外 21224 件の時点） | できない（ポリシーを変えた）。今のレポートは `data/build/dict-policy-report.md`（`scripts/build-dict.sh` が毎回出す） |
+| [release-profile-2026-12-25.md](release-profile-2026-12-25.md) | 2026-12-25 | 測定（目安） | release のプロファイル（LTO・strip・codegen-units）の大きさ・ビルド時間・変換の速さ。macOS の CLI のみ。TIP の DLL は未測定（#774） | できる（`CARGO_PROFILE_RELEASE_*` で切り替え） |
 
 評価セットの確認の記録（[REVIEW.md](../sets/REVIEW.md)）は、評価セットと一緒に `eval/sets/` に置いている。
 
@@ -73,8 +79,8 @@ ADR が根拠として参照しているレポートは、リンクを壊さな�
 
 ```sh
 # 遅くする指定（検証用。ikari-lm の dev-knobs。製品には入らない）: ranker.conf に
-#   zenz.debug_infer_scale = 3      # 実際の時間の k 倍にする（k−1 倍を足す）
-#   zenz.debug_infer_extra_ms = 0   # 固定の d ms を足す
+#   lm.debug_infer_scale = 3      # 実際の時間の k 倍にする（k−1 倍を足す）
+#   lm.debug_infer_extra_ms = 0   # 固定の d ms を足す
 cargo run --release -p ikari-eval --features lm-metal,replay-dev -- replay \
   --lm data/raw/zenz/<gguf> --ranker-config ranker.conf \
   --replay-seed 486 --replay-limit 150 --replay-settle-ms 1000

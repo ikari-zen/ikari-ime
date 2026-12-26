@@ -109,9 +109,15 @@ pub(crate) unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     }
 }
 
+/// panic を受ける。どの入口もこれか [`guard`] を通す（殻を作らない設定アプリでも、先に panic の hook を入れるため）。
+pub(crate) fn catch<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+    shell::install_panic_hook();
+    catch_unwind(AssertUnwindSafe(f))
+}
+
 /// panic を FFI の外へ出さない。panic したら `fallback` を返す。
 pub(crate) fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+    catch(f).unwrap_or(fallback)
 }
 
 pub(crate) fn write_error(err: *mut IkariShellBuf, message: &str) {

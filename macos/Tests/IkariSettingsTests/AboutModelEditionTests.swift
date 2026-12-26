@@ -8,8 +8,8 @@ import Testing
 @testable import IkariSettings
 
 @Suite @MainActor struct AboutModelEditionTests {
-    private static let normal = EditionCapabilities(edition: .normal, urlModelFetch: true, versionCheck: true, fileImport: true)
-    private static let offline = EditionCapabilities(edition: .offline, urlModelFetch: false, versionCheck: false, fileImport: true)
+    private static let normal = EditionCapabilities(edition: .normal, versionCheck: true, fileImport: true)
+    private static let offline = EditionCapabilities(edition: .offline, versionCheck: false, fileImport: true)
 
     private func loaded(
         _ capabilities: EditionCapabilities, source: Ikari_Engine_V1_DictSource = .bundled, date: String = "2026-11-22"
@@ -36,11 +36,9 @@ import Testing
 
     @Test func holdsTheCapabilitiesForFutureButtons() async throws {
         let model = try await loaded(Self.offline)
-        #expect(model.capabilities.urlModelFetch == false)
         #expect(model.capabilities.versionCheck == false)
         #expect(model.capabilities.fileImport == true)
         let normalModel = try await loaded(Self.normal)
-        #expect(normalModel.capabilities.urlModelFetch == true)
         #expect(normalModel.capabilities.versionCheck == true)
     }
 
@@ -75,11 +73,10 @@ import Testing
 
 #if IKARI_HAS_SHELL_FFI
     @Suite struct EditionCapabilitiesABITests {
-        /// 殻の FFI から値が取れる。macOS の製品では、自由指定の取得は出さない（エンジンと同じ値。ADR 0080 §7.2）
+        /// 殻の FFI から値が取れる（「URL から取る」の印は 0.1.0 で外した。ADR 0089 §0 の 14）
         @Test func theABIReturnsValues() throws {
             let c = try #require(ShellSettings.editionCapabilities())
             #expect(c.fileImport == true)
-            #expect(c.urlModelFetch == false)
         }
     }
 #endif

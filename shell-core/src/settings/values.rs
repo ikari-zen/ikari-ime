@@ -48,6 +48,8 @@ pub struct SettingsValues {
     pub idle_unload_secs: u32,
     pub lm_deadline_ms: u32,
     pub convert_wait_ms: u32,
+    /// `engine.lm_compute` の語（この OS で書ける語だけ。ADR 0089 §8.6）
+    pub lm_compute: String,
     pub emoji_shortcode: bool,
     pub emoji_shortcode_exclude: Vec<String>,
     pub emoji_small_letters: bool,
@@ -74,6 +76,7 @@ impl Default for SettingsValues {
             idle_unload_secs: d.engine_idle_unload_secs,
             lm_deadline_ms: d.engine_lm_deadline_ms,
             convert_wait_ms: d.engine_convert_wait_ms,
+            lm_compute: d.engine_lm_compute,
             emoji_shortcode: d.emoji_shortcode,
             emoji_shortcode_exclude: d.emoji_shortcode_exclude,
             emoji_small_letters: d.emoji_small_letters,
@@ -150,6 +153,9 @@ impl SettingsValues {
         }
         if let Some(n) = ranged(KEY_ENGINE_CONVERT_WAIT_MS, &CONVERT_WAIT_RANGE) {
             values.convert_wait_ms = n;
+        }
+        if let Some(word) = get(KEY_ENGINE_LM_COMPUTE).filter(|w| lm_compute_word_is_valid(w)) {
+            values.lm_compute = word.to_owned();
         }
         values.emoji_shortcode = toggle(KEY_EMOJI_SHORTCODE, values.emoji_shortcode);
         if let Some(list) = get(KEY_EMOJI_SHORTCODE_EXCLUDE).and_then(parse_bundle_id_list) {
@@ -333,6 +339,8 @@ pub enum SettingsIntent {
     IdleUnloadSecs(i64),
     LmDeadlineMs(i64),
     ConvertWaitMs(i64),
+    /// 計算の装置の語。この OS で書けない語は何もしない（画面は Rust が返す選択肢だけを出す）
+    LmCompute(String),
     PostalJapanese(bool),
     PostalEnglish(bool),
     PostalTePrefix(bool),
@@ -524,6 +532,12 @@ impl SettingsValues {
                 &CONVERT_WAIT_RANGE,
                 KEY_ENGINE_CONVERT_WAIT_MS,
             ),
+            I::LmCompute(word) => {
+                if *word == self.lm_compute || !lm_compute_word_is_valid(word) {
+                    return Ok(None);
+                }
+                set_one(KEY_ENGINE_LM_COMPUTE, word)
+            }
             I::PostalJapanese(on) => switch_changed(self.postal_japanese, *on, KEY_POSTAL_JAPANESE),
             I::PostalEnglish(on) => switch_changed(self.postal_english, *on, KEY_POSTAL_ENGLISH),
             I::PostalTePrefix(on) => {
@@ -652,6 +666,31 @@ mod tests {
     }
 
     // ---- SettingsValues(snapshot:)
+
+    #[test]
+    fn lm_compute_is_read_planned_and_ignored_when_unusable() {
+        let other = if default_lm_compute() == "gpu" {
+            "cpu"
+        } else {
+            "gpu"
+        };
+        let v = SettingsValues::from_entries([("engine.lm_compute", other)]);
+        assert_eq!(v.lm_compute, other);
+        // 使えない語は読まない
+        let v = SettingsValues::from_entries([("engine.lm_compute", "on")]);
+        assert_eq!(v, SettingsValues::default());
+        let d = SettingsValues::default();
+        assert_eq!(
+            set_of(plan(&d, SettingsIntent::LmCompute(other.into()))),
+            pair("engine.lm_compute", other)
+        );
+        // 同じ値と、使えない語は送らない
+        assert_eq!(
+            plan(&d, SettingsIntent::LmCompute(d.lm_compute.clone())),
+            Ok(None)
+        );
+        assert_eq!(plan(&d, SettingsIntent::LmCompute("on".into())), Ok(None));
+    }
 
     #[test]
     fn empty_entries_give_defaults() {

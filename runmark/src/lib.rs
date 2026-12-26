@@ -166,12 +166,24 @@ impl Drop for RunMark {
 
 /// 前回の印を読んで判定する。印がなければ None、読めない・壊れていれば `Unknown`
 fn read_prev(path: &Path) -> Option<PrevExit> {
-    let mut file = match File::open(path) {
+    // 通常のファイルでないもの（FIFO など）は、開くと止まることがあるので開かない
+    match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() => return Some(PrevExit::UNKNOWN),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        _ => {}
+    }
+    let mut file = match open_prev(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => return Some(PrevExit::UNKNOWN),
     };
-    let mtime = file.metadata().and_then(|m| m.modified()).ok();
+    let Ok(metadata) = file.metadata() else {
+        return Some(PrevExit::UNKNOWN);
+    };
+    if !metadata.is_file() {
+        return Some(PrevExit::UNKNOWN);
+    }
+    let mtime = metadata.modified().ok();
     let mut body = String::new();
     let read = (&mut file)
         .take(MAX_MARK_BYTES + 1)
@@ -180,6 +192,18 @@ fn read_prev(path: &Path) -> Option<PrevExit> {
         return Some(PrevExit::UNKNOWN);
     }
     Some(judge(&body, mtime))
+}
+
+/// 前回の印を読むために開く。Unix では、リンクを辿らず、通常のファイル以外（FIFO など）でも待たされない
+fn open_prev(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options.open(path)
 }
 
 /// 印の中身から判定する（ADR 0051 §3.1）。最後の `exit=` の行で決め、なければ `Unknown`。
@@ -258,14 +282,9 @@ fn recreate(path: &Path) -> Option<File> {
         }
         builder.create(parent).ok()?;
     }
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(PRIVATE_FILE_MODE);
-    }
-    let mut file = options.open(path).ok()?;
+    // 通常のファイルでないもの（FIFO など）は、開かずに消してから新しいファイルとして作る
+    // （`create_mark` は開く前に `remove_file` するので、止まらない）
+    let mut file = create_mark(path).ok()?;
     let start_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -273,10 +292,36 @@ fn recreate(path: &Path) -> Option<File> {
         .unwrap_or(0);
     file.write_all(format!("{VERSION_KEY}{FORMAT_VERSION} {START_KEY}{start_ms}\n").as_bytes())
         .ok()?;
-    // 1 行目のあとは追記にする（シグナルの処理の `write(2)` も、`finish_clean` も末尾に足す）。
-    // O_TRUNC と O_APPEND を同時に付けられないので、開き直す
-    drop(file);
-    OpenOptions::new().append(true).open(path).ok()
+    Some(file)
+}
+
+/// 空の印を追記で開く（シグナルの処理の `write(2)` も、`finish_clean` も末尾に足す）。
+/// 前の印は消してから、必ず新しいファイルとして作る（既にあるものの中身には書かない）
+#[cfg(unix)]
+fn create_mark(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .mode(PRIVATE_FILE_MODE)
+        .open(path)
+}
+
+/// 空の印を追記で開く。空にする指定と追記は同時に付けられないので、開き直す
+#[cfg(not(unix))]
+fn create_mark(path: &Path) -> std::io::Result<File> {
+    drop(
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?,
+    );
+    OpenOptions::new().append(true).open(path)
 }
 
 /// 終わらせるシグナルと致命的なシグナルの処理を入れる（Unix はシグナル、Windows は未処理の例外とコンソールの通知。`signal_win`。プロセスの入口で 1 回）。
@@ -289,11 +334,16 @@ pub fn install_signal_handlers() {
     signal_win::install();
 }
 
+/// 入れる前の panic の hook（既定は文面を標準エラーに出す）も呼ぶビルドか（開発用だけ）
+pub const PRINTS_PANIC_MESSAGE: bool = cfg!(feature = "dev-knobs");
+
 /// panic の記録の送り先。引数は `(thread の語, 絞り込んだ場所)`（メッセージは渡さない）
 pub type PanicSink = Box<dyn Fn(&str, &str) + Send + Sync + 'static>;
 
-/// panic の hook を入れる。`sink` へ `(thread の語, 絞り込んだ場所)` を渡す。前の hook は呼んでから記録する。
-/// メッセージは `sink` に渡さない。呼ぶたびに hook が重なるので、プロセスの入口で 1 回だけ呼ぶ。
+/// panic の hook を入れる。`sink` へ `(thread の語, 絞り込んだ場所)` を渡す。
+/// 前の hook（既定のものは文面を標準エラーに出す）は、`dev-knobs` のビルドだけ呼ぶ。
+/// 標準エラーには、どのビルドでも `sink` と同じ 2 つの語だけを 1 行書く（`sink` の送り先がまだないときの手がかり）。
+/// メッセージは `sink` にも標準エラーにも渡さない。呼ぶたびに hook が重なるので、プロセスの入口で 1 回だけ呼ぶ。
 ///
 /// thread の語: Rust の main のスレッドは `main`、`ikari-` で始まる名前（英小文字・数字・`-`、
 /// 32 バイトまで）はそのまま、ほか（名前なし、Swift などが作ったスレッド）は `other`。
@@ -301,13 +351,18 @@ pub type PanicSink = Box<dyn Fn(&str, &str) + Send + Sync + 'static>;
 pub fn install_panic_hook(sink: PanicSink) {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        prev(info);
+        if PRINTS_PANIC_MESSAGE {
+            prev(info);
+        }
         let loc = info
             .location()
             .map(|l| format!("{}:{}", l.file(), l.line()));
         let loc = loc.as_deref().map_or(EXTERNAL_LOCATION, sanitize_location);
         let thread = std::thread::current();
-        sink(thread_word(thread.name()), loc);
+        let thread = thread_word(thread.name());
+        // 書けなくても続ける（`eprintln!` は書けないと panic する。hook の中の panic はプロセスを終わらせる）
+        let _ = writeln!(std::io::stderr(), "ikari: panic thread={thread} loc={loc}");
+        sink(thread, loc);
     }));
 }
 
@@ -358,11 +413,12 @@ fn is_workspace_location(loc: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ikari_testtime::TestChild;
 
     use std::path::PathBuf;
     // 子プロセスを使うテストは Unix と Windows だけ（シグナルの処理が `cfg(unix)` と `cfg(windows)` のため）
     #[cfg(any(unix, windows))]
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     /// 前回の印の中身（`body`）を置いて `begin` した判定
     fn judge(body: Option<&str>) -> Option<PrevExit> {
@@ -411,6 +467,56 @@ mod tests {
         ] {
             assert_eq!(exit_of(Some(body)), Some(Exit::Unknown), "{body:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn begin_replaces_the_entry_instead_of_writing_through_it() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        fs::write(&other, "v=1 start_ms=1\nexit=clean\n").unwrap();
+        let path = dir.path().join("test.run");
+
+        for hard in [false, true] {
+            let _ = fs::remove_file(&path);
+            if hard {
+                fs::hard_link(&other, &path).unwrap();
+            } else {
+                symlink(&other, &path).unwrap();
+            }
+            let (mark, prev) = RunMark::begin(&path);
+            // シンボリックリンクの先は読まない
+            let want = if hard { Exit::Clean } else { Exit::Unknown };
+            assert_eq!(prev.map(|p| p.exit), Some(want));
+            mark.finish_clean();
+            assert_eq!(
+                fs::read_to_string(&other).unwrap(),
+                "v=1 start_ms=1\nexit=clean\n"
+            );
+            let meta = fs::symlink_metadata(&path).unwrap();
+            assert!(meta.is_file());
+            assert_eq!(meta.permissions().mode() & 0o777, PRIVATE_FILE_MODE);
+            assert!(fs::read_to_string(&path).unwrap().ends_with("exit=clean\n"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn begin_does_not_wait_on_a_fifo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.run");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (mark, prev) = RunMark::begin(&path);
+        assert_eq!(prev.map(|p| p.exit), Some(Exit::Unknown));
+        assert!(mark.file.is_some());
+        assert!(fs::symlink_metadata(&path).unwrap().is_file());
     }
 
     #[test]
@@ -581,24 +687,39 @@ mod tests {
         }
     }
 
-    /// 子を起動して `ready` まで待つ。戻りは子と、`ready` のあとの標準出力の行
+    /// 子を待つ上限（起動から）
+    const CHILD_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// 子を起動して `ready` まで待つ。戻りは子と、`ready` のあとの標準出力の行。どの待ちも子の期限まで
     #[cfg(any(unix, windows))]
-    fn spawn_child(
-        mode: &str,
-        path: &Path,
-    ) -> (std::process::Child, impl Iterator<Item = String> + use<>) {
+    fn spawn_child(mode: &str, path: &Path) -> (TestChild, impl Iterator<Item = String> + use<>) {
         use std::io::{BufRead, BufReader};
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::child_entry", "--nocapture"])
-            .env(CHILD_MODE, mode)
-            .env(CHILD_PATH, path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap())
-            .lines()
-            .map_while(Result::ok);
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let mut child = TestChild::spawn(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::child_entry", "--nocapture"])
+                .env(CHILD_MODE, mode)
+                .env(CHILD_PATH, path),
+            CHILD_LIMIT,
+        );
+        let stdout = BufReader::new(child.take_stdout());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = std::time::Instant::now() + child.remaining();
+        let mut lines = std::iter::from_fn(move || {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(line) => Some(line),
+                Err(RecvTimeoutError::Disconnected) => None,
+                Err(RecvTimeoutError::Timeout) => panic!("the child output did not end in time"),
+            }
+        });
         for line in lines.by_ref() {
             if line.trim() == READY {
                 break;
@@ -620,7 +741,7 @@ mod tests {
                 .status()
                 .unwrap();
         }
-        let status = child.wait().unwrap();
+        let status = child.wait();
         // 終わり方は処理を入れる前と同じ（シグナルで終わる）
         #[cfg(unix)]
         {
@@ -652,13 +773,68 @@ mod tests {
         assert_eq!((p.exit, p.sig, p.up_s), (Exit::Unknown, None, None));
     }
 
+    /// 印の場所が通常のファイルでない（FIFO）ときは、開かずに不明とする
+    #[cfg(unix)]
+    #[test]
+    fn a_non_regular_mark_path_is_unknown_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fifo.run");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_prev(&path)));
+        let prev = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(prev.map(|p| p.exit), Some(Exit::Unknown));
+    }
+
+    /// 印の場所が通常のファイルでないとき、`begin` は止まらずに返る（印なしで続く）
+    #[cfg(unix)]
+    #[test]
+    fn begin_returns_promptly_when_the_mark_path_is_not_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fifo2.run");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (_mark, prev) = RunMark::begin(&path);
+            tx.send(prev.map(|p| p.exit))
+        });
+        let prev = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        // 前の印は読めないので Unknown。場所は消されて新しい印が作られる
+        assert_eq!(prev, Some(Exit::Unknown));
+    }
+
     #[cfg(unix)]
     #[test]
     fn panic_hook_passes_thread_and_location_but_not_the_message() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut child, lines) = spawn_child("panic", &dir.path().join("child.run"));
+        let (child, lines) = spawn_child("panic", &dir.path().join("child.run"));
         let out: Vec<String> = lines.collect();
-        child.wait().unwrap();
+        let output = child.output();
+        // macOS の製品のビルドでは、既定の hook の文面も標準エラーに出さない
+        #[cfg(not(feature = "dev-knobs"))]
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("secret"),
+            "stderr に文面が出ている"
+        );
+        // 絞り込んだ場所は、どのビルドでも標準エラーに残る
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .any(|l| l.starts_with("ikari: panic thread=ikari-test loc=runmark/src/lib.rs:")),
+            "stderr に場所が出ていない"
+        );
         let panics: Vec<&String> = out.iter().filter(|l| l.starts_with("panic ")).collect();
         assert_eq!(panics.len(), 1, "{out:?}");
         // ワークスペースの中の相対パスと行は残る
@@ -676,7 +852,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("child.run");
         let (mut child, _lines) = spawn_child("segv", &path);
-        let status = child.wait().unwrap();
+        let status = child.wait();
         assert!(!status.success(), "{status:?}");
         let p = RunMark::begin(&path).1.unwrap();
         assert_eq!((p.exit, p.sig), (Exit::Crash, Some(5)), "{p:?}");

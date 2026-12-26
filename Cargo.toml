@@ -3,7 +3,7 @@ resolver = "2"
 members = [
     "core", "cli", "dict-builder", "dict-format", "resource", "eval", "import", "lm",
     "input", "stack", "runmark", "testtime", "proto", "engine", "engine-ffi", "shell-ffi", "shell-core", "xtask",
-    "pipe", "windows/engine-host", "windows/tip", "windows/candidate", "windows/installer/helper", "windows/settings",
+    "pipe", "reranker", "reranker-spm", "windows/engine-host", "windows/tip", "windows/candidate", "windows/installer/helper", "windows/settings",
     # Windows の子の絞った起動（低い整合性、Job Object、渡すハンドルの限定。ikari-data と設定画面の核が使う）
     "windows/sandbox",
     # 取得する部品（ADR 0076。通信してよい唯一の crate）
@@ -27,7 +27,7 @@ fst = "0.4.7"
 memmap2 = "0.9"
 clap = { version = "4.6", features = ["derive"] }
 tempfile = "3"
-jiff = "0.2"
+jiff = "1.1"
 # gzip（既定の miniz_oxide。純 Rust）。engine.log の回した世代に使う（ADR 0034 §3.2）
 flate2 = "1"
 # webwords classify（行ごとの正規表現、規則表の正規表現。ADR 0055）
@@ -40,7 +40,7 @@ prost = "0.14"
 prost-build = "0.14"
 protox = "0.10"
 # Win32 の生の FFI（名前付きパイプの OS 層。pipe/src/os/windows.rs。ADR 0040 §2.2）。features は使う crate が付ける
-windows-sys = "0.61"
+windows-sys = "0.101"
 
 ikari-dict-format = { path = "dict-format" }
 ikari-resource = { path = "resource" }
@@ -48,6 +48,7 @@ ikari-core = { path = "core" }
 ikari-dict-builder = { path = "dict-builder" }
 ikari-import = { path = "import" }
 ikari-lm = { path = "lm" }
+ikari-reranker = { path = "reranker" }
 ikari-input = { path = "input" }
 ikari-textfile = { path = "textfile" }
 ikari-stack = { path = "stack" }

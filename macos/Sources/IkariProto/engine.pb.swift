@@ -28,6 +28,42 @@ fileprivate nonisolated struct _GeneratedWithProtocGenSwiftVersion: SwiftProtobu
   typealias Version = _2
 }
 
+/// LM_FAILURE_MODEL_UNAVAILABLE: 檻役がモデルの写しを用意できなかった（ディスクが足りない、束の元が表と合わない、書けない。
+/// 檻役の返事 `model-unavailable`）。理由を足すときは語を足すだけ（番号と名前は再利用しない）
+public nonisolated enum Ikari_Engine_V1_LmFailure: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case modelUnavailable // = 1
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .modelUnavailable
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .modelUnavailable: return 1
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Ikari_Engine_V1_LmFailure] = [
+    .unspecified,
+    .modelUnavailable,
+  ]
+
+}
+
 /// DICT_SOURCE_UNSPECIFIED: 分からない（open で開かなかったエンジン、古いエンジン）。BUNDLED: 同梱の辞書。USER: 利用者のデータの場所に入れた辞書
 public nonisolated enum Ikari_Engine_V1_DictSource: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
@@ -265,11 +301,13 @@ public nonisolated enum Ikari_Engine_V1_LmVerdict: SwiftProtobuf.Enum, Swift.Cas
 
 }
 
+/// LM_DEVICE_NEURAL_ENGINE: ikari-reranker の Core ML の Neural Engine（ADR 0089 §8.2。追加だけ。古い殻は知らない値として扱う）
 public nonisolated enum Ikari_Engine_V1_LmDevice: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
   case cpu // = 1
   case gpu // = 2
+  case neuralEngine // = 3
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -281,6 +319,7 @@ public nonisolated enum Ikari_Engine_V1_LmDevice: SwiftProtobuf.Enum, Swift.Case
     case 0: self = .unspecified
     case 1: self = .cpu
     case 2: self = .gpu
+    case 3: self = .neuralEngine
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -290,6 +329,7 @@ public nonisolated enum Ikari_Engine_V1_LmDevice: SwiftProtobuf.Enum, Swift.Case
     case .unspecified: return 0
     case .cpu: return 1
     case .gpu: return 2
+    case .neuralEngine: return 3
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -299,6 +339,7 @@ public nonisolated enum Ikari_Engine_V1_LmDevice: SwiftProtobuf.Enum, Swift.Case
     .unspecified,
     .cpu,
     .gpu,
+    .neuralEngine,
   ]
 
 }
@@ -1023,6 +1064,14 @@ public nonisolated struct Ikari_Engine_V1_HelloReply: Sendable {
 
   public var dictDate: String = String()
 
+  /// 要求した装置（ADR 0089 §8.2 の 2、§0 の 16）。値はエンジンの設定値（`engine.lm_compute`）で、子の報せ
+  /// （取り決めの Ready.requested。ログ用）ではない。lm_device（実際の装置）と並べて `developer.lm_status` と案内に使う。
+  /// CPU・GPU・NEURAL_ENGINE。古いエンジン、決まっていないときは UNSPECIFIED（追加だけ）
+  public var lmRequestedDevice: Ikari_Engine_V1_LmDevice = .unspecified
+
+  /// lm が LM_FAILED のときの理由（ADR 0089 §7.2 の 5。追加だけ）。それ以外と古いエンジンは UNSPECIFIED
+  public var lmFailure: Ikari_Engine_V1_LmFailure = .unspecified
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1253,6 +1302,10 @@ public nonisolated struct Ikari_Engine_V1_LmReport: Sendable {
   public var lateHits: UInt32 = 0
 
   public var lmState: Ikari_Engine_V1_LmState = .unspecified
+
+  /// 要求した装置（エンジンの設定値 `engine.lm_compute`。device は実際の装置。ADR 0089 §0 の 16。追加だけ。
+  /// 古いエンジンは UNSPECIFIED）
+  public var requestedDevice: Ikari_Engine_V1_LmDevice = .unspecified
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1867,10 +1920,15 @@ public nonisolated struct Ikari_Engine_V1_ProfileSet: Sendable {
 }
 
 /// ---- 絵文字のショートコード（ADR 0027 §9.2）----
+/// 殻がセッションの開始時と、データの版が変わったときに頼む（非同期）。
+/// known_data_label: 殻が持っている表の data_label（空は「持っていない」）。エンジンの今の版と同じなら、表を送らず unchanged を返す
+/// （入力先が替わるたびに全件を送らないため。#796。追加だけ）
 public nonisolated struct Ikari_Engine_V1_EmojiTableRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
+
+  public var knownDataLabel: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1891,6 +1949,7 @@ public nonisolated struct Ikari_Engine_V1_EmojiEntry: Sendable {
   public init() {}
 }
 
+/// 名前の昇順。データがなければ空。unchanged が true のとき entries は空で、殻の表（known_data_label の版）をそのまま使う
 public nonisolated struct Ikari_Engine_V1_EmojiTableReply: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1899,6 +1958,8 @@ public nonisolated struct Ikari_Engine_V1_EmojiTableReply: Sendable {
   public var entries: [Ikari_Engine_V1_EmojiEntry] = []
 
   public var dataLabel: String = String()
+
+  public var unchanged: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1959,6 +2020,10 @@ public nonisolated struct Ikari_Engine_V1_DiagTag: Sendable {
 
 fileprivate nonisolated let _protobuf_package = "ikari.engine.v1"
 
+nonisolated extension Ikari_Engine_V1_LmFailure: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LM_FAILURE_UNSPECIFIED\0\u{1}LM_FAILURE_MODEL_UNAVAILABLE\0")
+}
+
 nonisolated extension Ikari_Engine_V1_DictSource: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0DICT_SOURCE_UNSPECIFIED\0\u{1}DICT_SOURCE_BUNDLED\0\u{1}DICT_SOURCE_USER\0")
 }
@@ -1980,7 +2045,7 @@ nonisolated extension Ikari_Engine_V1_LmVerdict: SwiftProtobuf._ProtoNameProvidi
 }
 
 nonisolated extension Ikari_Engine_V1_LmDevice: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LM_DEVICE_UNSPECIFIED\0\u{1}LM_DEVICE_CPU\0\u{1}LM_DEVICE_GPU\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LM_DEVICE_UNSPECIFIED\0\u{1}LM_DEVICE_CPU\0\u{1}LM_DEVICE_GPU\0\u{1}LM_DEVICE_NEURAL_ENGINE\0")
 }
 
 nonisolated extension Ikari_Engine_V1_ShutdownReason: SwiftProtobuf._ProtoNameProviding {
@@ -2020,7 +2085,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .hello(let m) = current {v = m}
+          if case .hello(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2033,7 +2098,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .helloReply(let m) = current {v = m}
+          if case .helloReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2046,7 +2111,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .beginSession(let m) = current {v = m}
+          if case .beginSession(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2059,7 +2124,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .ack(let m) = current {v = m}
+          if case .ack(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2072,7 +2137,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .endSession(let m) = current {v = m}
+          if case .endSession(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2085,7 +2150,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .prefetch(let m) = current {v = m}
+          if case .prefetch(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2098,7 +2163,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .convert(let m) = current {v = m}
+          if case .convert(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2111,7 +2176,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .convertReply(let m) = current {v = m}
+          if case .convertReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2124,7 +2189,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .page(let m) = current {v = m}
+          if case .page(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2137,7 +2202,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .pageReply(let m) = current {v = m}
+          if case .pageReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2150,7 +2215,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .commit(let m) = current {v = m}
+          if case .commit(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2163,7 +2228,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .commitText(let m) = current {v = m}
+          if case .commitText(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2176,7 +2241,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .cancel(let m) = current {v = m}
+          if case .cancel(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2189,7 +2254,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .shutdown(let m) = current {v = m}
+          if case .shutdown(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2202,7 +2267,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .segmentPage(let m) = current {v = m}
+          if case .segmentPage(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2215,7 +2280,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .segmentPageReply(let m) = current {v = m}
+          if case .segmentPageReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2228,7 +2293,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .resizeSegment(let m) = current {v = m}
+          if case .resizeSegment(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2241,7 +2306,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .segmentLayout(let m) = current {v = m}
+          if case .segmentLayout(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2254,7 +2319,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .commitSegments(let m) = current {v = m}
+          if case .commitSegments(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2267,7 +2332,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .reconvert(let m) = current {v = m}
+          if case .reconvert(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2280,7 +2345,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .error(let m) = current {v = m}
+          if case .error(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2293,7 +2358,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .emojiTable(let m) = current {v = m}
+          if case .emojiTable(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2306,7 +2371,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .emojiTableReply(let m) = current {v = m}
+          if case .emojiTableReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2319,7 +2384,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .diag(let m) = current {v = m}
+          if case .diag(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2332,7 +2397,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .postalLookup(let m) = current {v = m}
+          if case .postalLookup(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2345,7 +2410,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .postalLookupReply(let m) = current {v = m}
+          if case .postalLookupReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2358,7 +2423,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .listUserDict(let m) = current {v = m}
+          if case .listUserDict(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2371,7 +2436,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .userDictListReply(let m) = current {v = m}
+          if case .userDictListReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2384,7 +2449,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .addUserDict(let m) = current {v = m}
+          if case .addUserDict(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2397,7 +2462,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .removeUserDict(let m) = current {v = m}
+          if case .removeUserDict(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2410,7 +2475,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .learningStatus(let m) = current {v = m}
+          if case .learningStatus(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2423,7 +2488,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .learningStatusReply(let m) = current {v = m}
+          if case .learningStatusReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2436,7 +2501,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .resetLearning(let m) = current {v = m}
+          if case .resetLearning(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2449,7 +2514,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .exportData(let m) = current {v = m}
+          if case .exportData(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2462,7 +2527,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .exportReply(let m) = current {v = m}
+          if case .exportReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2475,7 +2540,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .importData(let m) = current {v = m}
+          if case .importData(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2488,7 +2553,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .importReply(let m) = current {v = m}
+          if case .importReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2501,7 +2566,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .getProfile(let m) = current {v = m}
+          if case .getProfile(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2514,7 +2579,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .profileReply(let m) = current {v = m}
+          if case .profileReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2527,7 +2592,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .setProfile(let m) = current {v = m}
+          if case .setProfile(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2540,7 +2605,7 @@ nonisolated extension Ikari_Engine_V1_Envelope: SwiftProtobuf.Message, SwiftProt
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .removeSegments(let m) = current {v = m}
+          if case .removeSegments(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2815,7 +2880,7 @@ nonisolated extension Ikari_Engine_V1_Hello: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HelloReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}engine_version\0\u{3}dict_label\0\u{1}lm\0\u{3}learning_quarantined\0\u{3}lm_device\0\u{3}lm_cage\0\u{3}dict_source\0\u{3}dict_date\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}engine_version\0\u{3}dict_label\0\u{1}lm\0\u{3}learning_quarantined\0\u{3}lm_device\0\u{3}lm_cage\0\u{3}dict_source\0\u{3}dict_date\0\u{3}lm_requested_device\0\u{3}lm_failure\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2831,6 +2896,8 @@ nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftPr
       case 6: try { try decoder.decodeSingularEnumField(value: &self.lmCage) }()
       case 7: try { try decoder.decodeSingularEnumField(value: &self.dictSource) }()
       case 8: try { try decoder.decodeSingularStringField(value: &self.dictDate) }()
+      case 9: try { try decoder.decodeSingularEnumField(value: &self.lmRequestedDevice) }()
+      case 10: try { try decoder.decodeSingularEnumField(value: &self.lmFailure) }()
       default: break
       }
     }
@@ -2861,6 +2928,12 @@ nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftPr
     if !self.dictDate.isEmpty {
       try visitor.visitSingularStringField(value: self.dictDate, fieldNumber: 8)
     }
+    if self.lmRequestedDevice != .unspecified {
+      try visitor.visitSingularEnumField(value: self.lmRequestedDevice, fieldNumber: 9)
+    }
+    if self.lmFailure != .unspecified {
+      try visitor.visitSingularEnumField(value: self.lmFailure, fieldNumber: 10)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2873,6 +2946,8 @@ nonisolated extension Ikari_Engine_V1_HelloReply: SwiftProtobuf.Message, SwiftPr
     if lhs.lmCage != rhs.lmCage {return false}
     if lhs.dictSource != rhs.dictSource {return false}
     if lhs.dictDate != rhs.dictDate {return false}
+    if lhs.lmRequestedDevice != rhs.lmRequestedDevice {return false}
+    if lhs.lmFailure != rhs.lmFailure {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -3294,7 +3369,7 @@ nonisolated extension Ikari_Engine_V1_ConvertReply: SwiftProtobuf.Message, Swift
 
 nonisolated extension Ikari_Engine_V1_LmReport: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".LmReport"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}verdict\0\u{3}wait_micros\0\u{3}infer_micros\0\u{3}lm_deadline_micros\0\u{3}convert_wait_micros\0\u{1}device\0\u{1}calls\0\u{1}timeouts\0\u{3}late_hits\0\u{3}lm_state\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}verdict\0\u{3}wait_micros\0\u{3}infer_micros\0\u{3}lm_deadline_micros\0\u{3}convert_wait_micros\0\u{1}device\0\u{1}calls\0\u{1}timeouts\0\u{3}late_hits\0\u{3}lm_state\0\u{3}requested_device\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3312,6 +3387,7 @@ nonisolated extension Ikari_Engine_V1_LmReport: SwiftProtobuf.Message, SwiftProt
       case 8: try { try decoder.decodeSingularUInt32Field(value: &self.timeouts) }()
       case 9: try { try decoder.decodeSingularUInt32Field(value: &self.lateHits) }()
       case 10: try { try decoder.decodeSingularEnumField(value: &self.lmState) }()
+      case 11: try { try decoder.decodeSingularEnumField(value: &self.requestedDevice) }()
       default: break
       }
     }
@@ -3348,6 +3424,9 @@ nonisolated extension Ikari_Engine_V1_LmReport: SwiftProtobuf.Message, SwiftProt
     if self.lmState != .unspecified {
       try visitor.visitSingularEnumField(value: self.lmState, fieldNumber: 10)
     }
+    if self.requestedDevice != .unspecified {
+      try visitor.visitSingularEnumField(value: self.requestedDevice, fieldNumber: 11)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3362,6 +3441,7 @@ nonisolated extension Ikari_Engine_V1_LmReport: SwiftProtobuf.Message, SwiftProt
     if lhs.timeouts != rhs.timeouts {return false}
     if lhs.lateHits != rhs.lateHits {return false}
     if lhs.lmState != rhs.lmState {return false}
+    if lhs.requestedDevice != rhs.requestedDevice {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -4713,18 +4793,29 @@ nonisolated extension Ikari_Engine_V1_ProfileSet: SwiftProtobuf.Message, SwiftPr
 
 nonisolated extension Ikari_Engine_V1_EmojiTableRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EmojiTableRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}known_data_label\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    // Load everything into unknown fields
-    while try decoder.nextFieldNumber() != nil {}
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.knownDataLabel) }()
+      default: break
+      }
+    }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.knownDataLabel.isEmpty {
+      try visitor.visitSingularStringField(value: self.knownDataLabel, fieldNumber: 1)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Ikari_Engine_V1_EmojiTableRequest, rhs: Ikari_Engine_V1_EmojiTableRequest) -> Bool {
+    if lhs.knownDataLabel != rhs.knownDataLabel {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -4767,7 +4858,7 @@ nonisolated extension Ikari_Engine_V1_EmojiEntry: SwiftProtobuf.Message, SwiftPr
 
 nonisolated extension Ikari_Engine_V1_EmojiTableReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EmojiTableReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}entries\0\u{3}data_label\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}entries\0\u{3}data_label\0\u{1}unchanged\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4777,6 +4868,7 @@ nonisolated extension Ikari_Engine_V1_EmojiTableReply: SwiftProtobuf.Message, Sw
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.entries) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.dataLabel) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.unchanged) }()
       default: break
       }
     }
@@ -4789,12 +4881,16 @@ nonisolated extension Ikari_Engine_V1_EmojiTableReply: SwiftProtobuf.Message, Sw
     if !self.dataLabel.isEmpty {
       try visitor.visitSingularStringField(value: self.dataLabel, fieldNumber: 2)
     }
+    if self.unchanged != false {
+      try visitor.visitSingularBoolField(value: self.unchanged, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Ikari_Engine_V1_EmojiTableReply, rhs: Ikari_Engine_V1_EmojiTableReply) -> Bool {
     if lhs.entries != rhs.entries {return false}
     if lhs.dataLabel != rhs.dataLabel {return false}
+    if lhs.unchanged != rhs.unchanged {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

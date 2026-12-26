@@ -32,6 +32,7 @@ const COL_EXPECT: &str = "expect";
 const STEP_COMMIT: &str = "commit";
 const STEP_PROBE: &str = "probe";
 const STEP_WAIT: &str = "wait";
+const STEP_SAVE: &str = "save";
 const MILLIS_PER_SEC: u64 = 1000;
 const EXPECT_TOP1: &str = "top1";
 const EXPECT_NOT_TOP1: &str = "not-top1";
@@ -42,6 +43,8 @@ pub enum StepKind {
     Probe,
     /// 手動の時計を進める（秒。`surface` 列）
     Wait(u64),
+    /// 学習を保存する（上限を超えていれば刈り込みが走る。製品の 5 秒ごとの保存の再現）
+    Save,
 }
 
 /// probe が満たすべき条件
@@ -126,16 +129,17 @@ pub fn load_scenario(tsv: &str) -> Result<Vec<ScenarioStep>, EvalSetError> {
                     .map_err(|_| err(line_no, "`wait` needs a number of seconds in `surface`"))?;
                 StepKind::Wait(secs)
             }
+            STEP_SAVE => StepKind::Save,
             other => {
                 return Err(err(
                     line_no,
                     format!(
-                        "step must be `{STEP_COMMIT}`, `{STEP_PROBE}` or `{STEP_WAIT}`, got `{other}`"
+                        "step must be `{STEP_COMMIT}`, `{STEP_PROBE}`, `{STEP_WAIT}` or `{STEP_SAVE}`, got `{other}`"
                     ),
                 ));
             }
         };
-        let required: &[&str] = if matches!(kind, StepKind::Wait(_)) {
+        let required: &[&str] = if matches!(kind, StepKind::Wait(_) | StepKind::Save) {
             &[]
         } else {
             &[COL_READING, COL_SURFACE]
@@ -184,6 +188,8 @@ pub trait ScenarioHost {
     fn probe(&mut self, step: &ScenarioStep, max_rank: usize) -> (Option<usize>, Option<String>);
     /// 手動の時計を `secs` 秒進める（直前ボーナスの窓。ADR 0045）
     fn wait(&mut self, secs: u64);
+    /// 学習を保存する（刈り込みが走る）。既定は何もしない
+    fn save(&mut self) {}
 }
 
 #[derive(Clone, Debug)]
@@ -201,7 +207,7 @@ impl StepOutcome {
     pub fn passed(&self) -> Option<bool> {
         match self.step.kind {
             StepKind::Commit => self.error.as_ref().map(|_| false),
-            StepKind::Wait(_) => None,
+            StepKind::Wait(_) | StepKind::Save => None,
             StepKind::Probe => Some(match self.step.expect {
                 Expect::Top1 => self.rank == Some(1),
                 Expect::NotTop1 => self.rank != Some(1),
@@ -254,6 +260,15 @@ pub fn run_scenario(
                     error: None,
                 }
             }
+            StepKind::Save => {
+                host.save();
+                StepOutcome {
+                    step: step.clone(),
+                    rank: None,
+                    top1: None,
+                    error: None,
+                }
+            }
             StepKind::Wait(secs) => {
                 host.wait(secs);
                 StepOutcome {
@@ -281,7 +296,7 @@ pub fn render_scenario(report: &ScenarioReport) -> String {
     for o in &report.outcomes {
         let s = &o.step;
         let expect = match (s.kind, s.expect) {
-            (StepKind::Commit | StepKind::Wait(_), _) => "-",
+            (StepKind::Commit | StepKind::Wait(_) | StepKind::Save, _) => "-",
             (StepKind::Probe, Expect::Top1) => EXPECT_TOP1,
             (StepKind::Probe, Expect::NotTop1) => EXPECT_NOT_TOP1,
         };
@@ -299,6 +314,7 @@ pub fn render_scenario(report: &ScenarioReport) -> String {
                 StepKind::Commit => STEP_COMMIT,
                 StepKind::Probe => STEP_PROBE,
                 StepKind::Wait(_) => STEP_WAIT,
+                StepKind::Save => STEP_SAVE,
             },
             cell(&s.context),
             cell(&s.reading),
@@ -322,6 +338,8 @@ pub struct ConverterHost<'a, F: FnMut(CommitEvent)> {
     pub carry: Option<CarryParams>,
     /// `wait` が進める手動の時計（学習の `RecentChoices` と共有する。ADR 0045）。`None` なら `wait` は何もしない
     pub manual_clock: Option<Arc<AtomicU64>>,
+    /// `save` が呼ぶ保存（`None` なら何もしない）
+    pub on_save: Option<Box<dyn FnMut() + 'a>>,
 }
 
 impl<F: FnMut(CommitEvent)> ConverterHost<'_, F> {
@@ -363,6 +381,12 @@ impl<F: FnMut(CommitEvent)> ScenarioHost for ConverterHost<'_, F> {
     fn probe(&mut self, step: &ScenarioStep, max_rank: usize) -> (Option<usize>, Option<String>) {
         let (_, rank, top1) = self.convert_and_find(step, max_rank);
         (rank, top1)
+    }
+
+    fn save(&mut self) {
+        if let Some(on_save) = &mut self.on_save {
+            on_save();
+        }
     }
 
     fn wait(&mut self, secs: u64) {
@@ -426,6 +450,33 @@ probe\t技術文書で\tひんし\t品詞
 probe\t小説で\tひんし\t品詞\tnot-top1
 probe\t技術文書で\tひんし\t瀕死\tnot-top1
 ";
+
+    #[test]
+    fn save_step_needs_no_values_and_runs_the_host_save() {
+        #[derive(Default)]
+        struct SaveHost {
+            saves: usize,
+        }
+        impl ScenarioHost for SaveHost {
+            fn commit(&mut self, _: &ScenarioStep, _: usize) -> Result<(), String> {
+                Ok(())
+            }
+            fn probe(&mut self, _: &ScenarioStep, _: usize) -> (Option<usize>, Option<String>) {
+                (None, None)
+            }
+            fn wait(&mut self, _: u64) {}
+            fn save(&mut self) {
+                self.saves += 1;
+            }
+        }
+        let steps =
+            load_scenario("step\tcontext\treading\tsurface\nsave\t\t\t\nsave\t\t\t\n").unwrap();
+        assert_eq!(steps[0].kind, StepKind::Save);
+        let mut host = SaveHost::default();
+        let report = run_scenario(&mut host, &steps, 10);
+        assert_eq!(host.saves, 2);
+        assert!(report.failures().is_empty());
+    }
 
     #[test]
     fn loads_steps_in_order() {
