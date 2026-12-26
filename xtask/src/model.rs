@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use crate::XtaskError;
 
+pub(crate) mod audit;
 pub(crate) mod fetch;
 pub(crate) mod pack;
 pub(crate) mod stage;
@@ -59,6 +60,8 @@ enum Command {
         #[arg(long)]
         id: Option<String>,
     },
+    /// `.aimodelc`・tar・書き出しに、手元のパス・内部の語・非公開の語が（UTF-8・UTF-16 のどれでも）無いことを調べる（ADR 0091 L5）
+    AuditStrings(audit::AuditArgs),
     /// 新しいモデルの測定（M6 の掃引、回帰の目印の語、比較の表。ADR 0089 §11。docs/model-sweep.md）
     Sweep(sweep::Args),
 }
@@ -84,6 +87,7 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             }
             Ok(())
         }
+        Command::AuditStrings(args) => audit::run_audit(args),
         Command::Sweep(args) => sweep::run(args),
     }
 }

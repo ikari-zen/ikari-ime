@@ -238,7 +238,7 @@ mod tests {
         p[0..4].copy_from_slice(&24u32.to_le_bytes());
         p.extend(name.as_bytes());
         p.push(0);
-        while (p.len() + 8) % 8 != 0 {
+        while !(p.len() + 8).is_multiple_of(8) {
             p.push(0);
         }
         (cmd, p)
