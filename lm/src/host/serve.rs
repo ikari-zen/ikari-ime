@@ -65,7 +65,7 @@ enum Event {
     /// 採点の要求。None は読めない枠（本体が終わる）
     Request(Option<Request>),
     /// 後の読み込みが済んだ（`Ok`）か、失敗した
-    Later(Result<(), ()>),
+    Later(Result<(), LoadFailReason>),
     /// 入力が閉じた（本体が終わる。後の読み込みの知らせを待たない）
     InputClosed,
 }
@@ -81,16 +81,25 @@ pub struct LaterLoad {
 struct LaterSlot {
     tx: mpsc::Sender<Event>,
     ready_written: bool,
-    early: Option<Result<(), ()>>,
+    early: Option<Result<(), LoadFailReason>>,
 }
 
 impl LaterLoad {
     /// 後の読み込みが済んだ（`true`）か、失敗した（`false`）
     pub fn done(mut self, loaded: bool) {
-        self.send(if loaded { Ok(()) } else { Err(()) });
+        self.send(if loaded {
+            Ok(())
+        } else {
+            Err(LoadFailReason::Unreadable)
+        });
     }
 
-    fn send(&mut self, result: Result<(), ()>) {
+    /// 後の読み込みに失敗した（理由つき。ADR 0091 §3 の 1）
+    pub fn failed(mut self, reason: LoadFailReason) {
+        self.send(Err(reason));
+    }
+
+    fn send(&mut self, result: Result<(), LoadFailReason>) {
         let Some(shared) = self.shared.take() else {
             return;
         };
@@ -105,16 +114,16 @@ impl LaterLoad {
 
 impl Drop for LaterLoad {
     fn drop(&mut self) {
-        self.send(Err(()));
+        self.send(Err(LoadFailReason::Unreadable));
     }
 }
 
-fn later_reply(result: Result<(), ()>) -> Reply {
+fn later_reply(result: Result<(), LoadFailReason>) -> Reply {
     match result {
         Ok(()) => Reply::Loaded,
-        Err(()) => Reply::Failed {
+        Err(reason) => Reply::Failed {
             id: 0,
-            kind: FailKind::Load(LoadFailReason::Unreadable),
+            kind: FailKind::Load(reason),
             message: LATER_LOAD_FAILED.to_owned(),
         },
     }
@@ -362,7 +371,7 @@ where
         Err(e) => {
             let failed = Reply::Failed {
                 id: 0,
-                kind: FailKind::Load(LoadFailReason::Unreadable),
+                kind: FailKind::Load(e.load_fail_reason()),
                 message: e.to_string(),
             };
             return write_frame(&mut output, &failed.encode());
@@ -777,5 +786,43 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// 理由の分かっている失敗は、最初の読み込みも後の読み込みも、理由つきで知らせる（ADR 0091 §10.2）
+    #[test]
+    fn load_failures_carry_their_reason() {
+        for reason in LoadFailReason::ALL {
+            let mut output = Vec::new();
+            serve_child(
+                io::Cursor::new(Vec::new()),
+                &mut output,
+                |_later: LaterLoad| Err(LmError::LoadRejected(reason)),
+                || {},
+            )
+            .unwrap();
+            let first = replies(&output);
+            let mut output = Vec::new();
+            serve_child(
+                io::Cursor::new(Vec::new()),
+                &mut output,
+                |later: LaterLoad| {
+                    later.failed(reason);
+                    Ok((
+                        Box::new(StagedScorer {
+                            loaded: Arc::new(AtomicBool::new(false)),
+                        }) as Box<dyn ChildScorer>,
+                        info(),
+                    ))
+                },
+                || {},
+            )
+            .unwrap();
+            for reply in [&first[0], &replies(&output)[1]] {
+                assert!(
+                    matches!(reply, Reply::Failed { id: 0, kind: FailKind::Load(got), .. } if *got == reason),
+                    "{reply:?}"
+                );
+            }
+        }
     }
 }
