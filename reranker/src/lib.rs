@@ -10,6 +10,7 @@
 //! | `build` | `Encoder` の上で 1 回の入力を組む（`Built`） | どこでも |
 //! | `feeds` | `Built` から Core ML の入力を書く。長さだけで決まる表 | どこでも |
 //! | `api` | 読み込みと採点の型 | どこでも |
+//! | `coreai` | Core AI の薄い口（ADR 0091 §4。今はスタブで、使えないと返す） | どこでも（中身は macOS、feature `coreai`） |
 //! | `coreml` | `MLModel` の薄い口 | macOS、feature `coreml` |
 //! | `reranker` | `Reranker`（M をその場で、L を裏で読む） | macOS、feature `coreml` |
 //!
@@ -17,6 +18,7 @@
 
 pub mod api;
 pub mod build;
+pub mod coreai;
 pub mod feeds;
 pub mod normalize;
 pub mod spec;
