@@ -29,6 +29,9 @@ private func engineFrame(id: UInt64 = 4, _ build: (inout EngineEnvelope) -> Void
             { $0.importData = Ikari_Engine_V1_ImportData() },
             { $0.getProfile = Ikari_Engine_V1_ProfileGet() },
             { $0.setProfile = Ikari_Engine_V1_ProfileSet() },
+            // Core AI の組を置く・消す（ADR 0091 §10.2。設定画面のボタン）
+            { $0.installCoreAi = Ikari_Engine_V1_CoreAiInstall() },
+            { $0.removeCoreAi = Ikari_Engine_V1_CoreAiRemove() },
         ]
         for build in allowed {
             let frame = engineFrame(build)
@@ -59,9 +62,6 @@ private func engineFrame(id: UInt64 = 4, _ build: (inout EngineEnvelope) -> Void
             // 英語のモードの郵便番号（ADR 0032 §9.1）も殻の入力だけが頼む
             { $0.postalLookup = Ikari_Engine_V1_PostalLookupRequest() },
             { $0.postalLookupReply = Ikari_Engine_V1_PostalLookupReply() },
-            // 取得した Core AI の組（ADR 0091 §10.2）。ボタンができるまで中継しない
-            { $0.installCoreAi = Ikari_Engine_V1_CoreAiInstall() },
-            { $0.removeCoreAi = Ikari_Engine_V1_CoreAiRemove() },
         ]
         for build in rejected {
             let frame = engineFrame(id: 12, build)

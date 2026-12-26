@@ -17,7 +17,9 @@ enum RelayPolicy {
             .listUserDict, .addUserDict, .removeUserDict,
             .learningStatus, .resetLearning,
             .exportData, .importData,
-            .getProfile, .setProfile:
+            .getProfile, .setProfile,
+            // 取得した Core AI の組を置く・消す（ADR 0091 §10.2。設定画面のボタン。この 2 つだけ通す）
+            .installCoreAi, .removeCoreAi:
             return true
         case .helloReply, .beginSession, .ack, .endSession, .prefetch, .convert, .convertReply, .page, .pageReply,
             .commit, .commitText, .cancel, .shutdown, .error,
@@ -30,8 +32,6 @@ enum RelayPolicy {
             .diag,
             // 英語のモードの郵便番号（ADR 0032 §9.1）は殻の入力だけが頼む。設定アプリから中継しない
             .postalLookup, .postalLookupReply,
-            // 取得した Core AI の組（ADR 0091 §10.2）。設定画面のボタンができるまで（レーン L4）中継しない
-            .installCoreAi, .removeCoreAi,
             nil:
             return false
         }
