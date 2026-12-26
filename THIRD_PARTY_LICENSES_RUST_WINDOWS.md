@@ -1,6 +1,6 @@
 # Rust 依存クレートのライセンス
 
-Windows のインストーラに入る Rust の成果物（エンジン、TIP、候補窓と設定画面の核、helper、取得の子 `ikari-data`、LM の子 `ikari-lm-host`）が含む依存クレート（96 個）のライセンスです。`cargo xtask licenses` で作ります（cargo-about。設定は `about.toml`）。手で書き換えないでください。
+Windows のインストーラに入る Rust の成果物（エンジン、TIP、候補窓と設定画面の核、helper、取得の子 `ikari-data`、LM の子 `ikari-lm-host`）が含む依存クレート（98 個）のライセンスです。`cargo xtask licenses` で作ります（cargo-about。設定は `about.toml`）。手で書き換えないでください。
 
 ビルドのときだけ使うもの、テストだけで使うもの、配らない道具（cli、dict-builder、評価、xtask）は含みません。同じ本文のライセンスはまとめてあります。
 
@@ -241,12 +241,12 @@ limitations under the License.
 - pin-project-lite 0.2.17（https://github.com/taiki-e/pin-project-lite）
 - proc-macro2 1.0.107（https://github.com/dtolnay/proc-macro2）
 - quote 1.0.47（https://github.com/dtolnay/quote）
-- serde 1.0.229（https://github.com/serde-rs/serde）
-- serde_core 1.0.229（https://github.com/serde-rs/serde）
-- serde_derive 1.0.229（https://github.com/serde-rs/serde）
-- serde_json 1.0.154（https://github.com/serde-rs/json）
+- serde 1.0.230（https://github.com/serde-rs/serde）
+- serde_core 1.0.230（https://github.com/serde-rs/serde）
+- serde_derive 1.0.230（https://github.com/serde-rs/serde）
+- serde_json 1.0.157（https://github.com/serde-rs/json）
 - syn 2.0.119（https://github.com/dtolnay/syn）
-- syn 3.0.7（https://github.com/dtolnay/syn）
+- syn 3.0.10（https://github.com/dtolnay/syn）
 - thiserror 2.0.21（https://github.com/dtolnay/thiserror）
 - thiserror-impl 2.0.21（https://github.com/dtolnay/thiserror）
 - unicode-ident 1.0.26（https://github.com/dtolnay/unicode-ident）
@@ -558,7 +558,7 @@ limitations under the License.
 - digest 0.11.3（https://github.com/RustCrypto/traits）
 - hybrid-array 0.4.15（https://github.com/RustCrypto/hybrid-array）
 - pem-rfc7468 1.0.0（https://github.com/RustCrypto/formats）
-- sha2 0.11.1（https://github.com/RustCrypto/hashes）
+- sha2 0.11.3（https://github.com/RustCrypto/hashes）
 
 ````text
                               Apache License
@@ -1957,7 +1957,7 @@ limitations under the License.
 
 ## Apache-2.0（1 個）
 
-- ureq 3.5.2（https://github.com/algesten/ureq）
+- ureq 3.6.0（https://github.com/algesten/ureq）
 
 ````text
                                  Apache License
@@ -2165,7 +2165,7 @@ limitations under the License.
 
 ## Apache-2.0（2 個）
 
-- ureq-proto 0.7.1（https://github.com/algesten/ureq-proto）
+- ureq-proto 0.7.2（https://github.com/algesten/ureq-proto）
 - zeroize 1.9.1（https://github.com/RustCrypto/utils）
 
 ````text
@@ -2373,7 +2373,7 @@ limitations under the License.
    limitations under the License.
 ````
 
-## Apache-2.0（12 個）
+## Apache-2.0（14 個）
 
 - windows 0.62.2（https://github.com/microsoft/windows-rs）
 - windows-collections 0.3.2（https://github.com/microsoft/windows-rs）
@@ -2381,10 +2381,12 @@ limitations under the License.
 - windows-future 0.3.2（https://github.com/microsoft/windows-rs）
 - windows-implement 0.60.2（https://github.com/microsoft/windows-rs）
 - windows-interface 0.59.3（https://github.com/microsoft/windows-rs）
+- windows-link 0.101.0（https://github.com/microsoft/windows-rs）
 - windows-link 0.2.1（https://github.com/microsoft/windows-rs）
 - windows-numerics 0.3.1（https://github.com/microsoft/windows-rs）
 - windows-result 0.4.1（https://github.com/microsoft/windows-rs）
 - windows-strings 0.5.1（https://github.com/microsoft/windows-rs）
+- windows-sys 0.101.0（https://github.com/microsoft/windows-rs）
 - windows-sys 0.61.2（https://github.com/microsoft/windows-rs）
 - windows-threading 0.2.1（https://github.com/microsoft/windows-rs）
 
@@ -2627,10 +2629,10 @@ DEALINGS IN THE SOFTWARE.
 ## MIT（6 個）
 
 - fst 0.4.7（https://github.com/BurntSushi/fst）
-- jiff 0.2.46（https://github.com/BurntSushi/jiff）
-- jiff-core 0.1.8（https://github.com/BurntSushi/jiff）
-- jiff-tzdb 0.1.9（https://github.com/BurntSushi/jiff）
-- jiff-tzdb-platform 0.1.3（https://github.com/BurntSushi/jiff）
+- jiff 1.1.1（https://github.com/BurntSushi/jiff）
+- jiff-core 1.1.1（https://github.com/BurntSushi/jiff）
+- jiff-tzdb 1.0.0（https://github.com/BurntSushi/jiff）
+- jiff-tzdb-platform 1.0.0（https://github.com/BurntSushi/jiff）
 - memchr 2.8.3（https://github.com/BurntSushi/memchr）
 
 ````text

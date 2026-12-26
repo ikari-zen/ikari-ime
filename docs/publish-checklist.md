@@ -148,6 +148,7 @@
 - [ ] 配布物と [SECURITY.md](../SECURITY.md) の「約束すること」（通信しない、秘密の欄、ログ）および「約束しないこと」（`~/Library/Input Methods` の限界を含む。ADR 0080 §5.4）が合っていること。
 - [x] 誤検出の報告の窓口: 公開後にウイルス対策ソフトの誤検出の報告が来たときの対応を、[SECURITY.md](../SECURITY.md) の「配布」に 1 行追記し、[antivirus-false-positive.md](antivirus-false-positive.md) に案内・確かめ方・Issue 窓口を下書き済み（公開鍵のありか・確定ファイル名・未署名警告の越え方は公開前に埋める）。
 - [ ] [CHANGELOG.md](../CHANGELOG.md) の `0.1.0` のリリース日を入れ、未定の箇所（最低対応 macOS バージョン、配布物の確定名、公開鍵のありか等）を確定したこと。
+- [ ] dmg 同梱の案内（[dist-dmg/INSTALL.txt](dist-dmg/INSTALL.txt)）とリリースノート（[release-notes/0.1.0.md](release-notes/0.1.0.md)）を実機確認（#241）の結果で書き直し、本文から「未確認」「下書き」の印が消えて確定していること。
 
 ---
 
@@ -249,6 +250,7 @@
   ```
 
   （注: 証明の対象は dmg で、`SHA256SUMS` 自体ではない。下書きの段階での `gh release download` と `gh attestation verify` の実際の動きは**未確認**。）
+- [ ] ダウンロードした通常版・オフライン版の両 dmg を開き（または読み取り専用でマウントし）、直下に `ikari.app` と案内ファイル `INSTALL.txt` の 2 つだけが入っていること、および `INSTALL.txt` に「未確認」「下書き」の印が残っていないことを確かめる。
 - [ ] 下書きのリリースノートの本文（workflow が入れた仮の案内文）を、**本来のリリースノート**へ書き換える。次を必ず含める:
   - 変更の概要（[CHANGELOG.md](../CHANGELOG.md) と整合）
   - 同梱した辞書・モデルの一覧（名前、元データの版、モデルの版、ライセンス、出典、前の版から元データを上げたか。ADR 0080 §4 の 4・§8 の 3）

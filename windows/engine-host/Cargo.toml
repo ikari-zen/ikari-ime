@@ -35,7 +35,7 @@ windows-sys = { workspace = true, features = [
 # コンソールの窓を出さない（`windows_subsystem = "windows"`）。標準エラーは見えなくなる（失敗は logs/start-failure.log）。
 # ログオン時の起動（W5）のビルドで付ける。既定はオフ（開発では端末で動かす）
 hide-console = []
-# 製品のエンジンに llama.cpp を入れない（feature `lm`、`lm-vulkan` を持たない。ADR 0072 §5）。LM は、exe の隣の
+# 製品のエンジンに llama.cpp を入れない（feature `lm-zenz`、`lm-vulkan` を持たない。ADR 0072 §5）。LM は、exe の隣の
 # `ikari-lm-host.exe`（別プロセス）が担う。無ければ LM なしで動く。ビルドは `windows/dev/build.ps1 -Lm`（子だけを LM つきで作る）
 
 # 開発用の口（ADR 0067 §6、0073 §4。R5）。名前はこの 1 つに統一する。既定はオフ。製品のビルドは付けない。

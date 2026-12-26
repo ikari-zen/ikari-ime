@@ -24,10 +24,15 @@ const TEXT_UNAVAILABLE: &str = "使えない";
 
 const DEVICE_GPU: &str = "GPU";
 const DEVICE_CPU: &str = "CPU";
+const DEVICE_NEURAL_ENGINE: &str = "Neural Engine";
+/// 実際の装置が分からないとき、要求した装置のあとに足す
+const ACTUAL_UNKNOWN: &str = "実際は不明";
+/// 要求した装置と実際の装置が違うときだけ、実際のあとに足す（文言は案。ADR 0089 §0 の 16）
+const REQUESTED_PREFIX: &str = "要求";
 
 /// 候補窓の下に出す 1 行。判定が不明（`Unspecified`）なら空（行を出さない）
 pub(super) fn lm_status_line(report: &LmReportInfo) -> String {
-    let device = device_text(report.device);
+    let device = device_with_request(report);
     let with_device = |text: String| {
         if device.is_empty() {
             text
@@ -79,10 +84,28 @@ fn millis(micros: u32) -> u32 {
     micros.saturating_add(MICROS_PER_MILLI / 2) / MICROS_PER_MILLI
 }
 
+/// 実際の装置。要求した装置が分かっていて違うときは「CPU（要求 Neural Engine）」。実際が分からないときは、
+/// 要求した装置だけ「要求 Neural Engine（実際は不明）」。どちらも分からなければ空
+fn device_with_request(report: &LmReportInfo) -> String {
+    let actual = device_text(report.device);
+    let requested = device_text(report.requested_device);
+    if actual.is_empty() {
+        if requested.is_empty() {
+            return String::new();
+        }
+        return format!("{REQUESTED_PREFIX} {requested}（{ACTUAL_UNKNOWN}）");
+    }
+    if requested.is_empty() || report.requested_device == report.device {
+        return actual.to_owned();
+    }
+    format!("{actual}（{REQUESTED_PREFIX} {requested}）")
+}
+
 fn device_text(device: LmDeviceInfo) -> &'static str {
     match device {
         LmDeviceInfo::Gpu => DEVICE_GPU,
         LmDeviceInfo::Cpu => DEVICE_CPU,
+        LmDeviceInfo::NeuralEngine => DEVICE_NEURAL_ENGINE,
         LmDeviceInfo::Unspecified => "",
     }
 }
@@ -97,7 +120,7 @@ mod tests {
             wait_micros: 42_000,
             infer_micros: 38_000,
             lm_deadline_micros: 300_000,
-            convert_wait_micros: 30_000,
+            convert_wait_micros: 100_000,
             device: LmDeviceInfo::Gpu,
             ..LmReportInfo::default()
         }
@@ -119,6 +142,31 @@ mod tests {
     }
 
     #[test]
+    fn shows_the_requested_device_only_when_it_differs_from_the_actual_one() {
+        let mut r = report(LmVerdictInfo::TimedOut);
+        // 古いエンジン（要求が分からない）と、一致のときは実際だけ
+        assert_eq!(lm_status_line(&r), "LM 時間切れ 42ms / 締め切り 300ms GPU");
+        r.requested_device = LmDeviceInfo::Gpu;
+        assert_eq!(lm_status_line(&r), "LM 時間切れ 42ms / 締め切り 300ms GPU");
+        // 食い違い: 実機のログで、要求と実際が食い違うことがあった
+        r.requested_device = LmDeviceInfo::NeuralEngine;
+        r.device = LmDeviceInfo::Cpu;
+        assert_eq!(
+            lm_status_line(&r),
+            "LM 時間切れ 42ms / 締め切り 300ms CPU（要求 Neural Engine）"
+        );
+        // 実際が分からないときは、要求した装置だけ出す
+        r.device = LmDeviceInfo::Unspecified;
+        assert_eq!(
+            lm_status_line(&r),
+            "LM 時間切れ 42ms / 締め切り 300ms 要求 Neural Engine（実際は不明）"
+        );
+        // 要求も分からなければ何も足さない
+        r.requested_device = LmDeviceInfo::Unspecified;
+        assert_eq!(lm_status_line(&r), "LM 時間切れ 42ms / 締め切り 300ms");
+    }
+
+    #[test]
     fn every_verdict_has_its_sentence() {
         let line = |verdict| lm_status_line(&report(verdict));
         assert_eq!(
@@ -131,7 +179,7 @@ mod tests {
         );
         assert_eq!(
             line(LmVerdictInfo::PrefetchLate),
-            "LM なし: 先行計算が Space から 30ms に間に合わず"
+            "LM なし: 先行計算が Space から 100ms に間に合わず"
         );
         assert_eq!(line(LmVerdictInfo::NoPrefetch), "LM なし: 先行計算なし");
         assert_eq!(line(LmVerdictInfo::Secure), "LM なし: 秘密の入力");

@@ -29,8 +29,8 @@ pub use error::UserDataError;
 pub use features::{ContextFeatures, Feature, FeatureKind, extract, extract_named};
 pub use ingest::{IngestCandidate, IngestCandidates, IngestSource, IngestSources, format_utc};
 pub use learning::{
-    Layer, LayerSel, LearningRecord, LearningStore, MAX_LEARNING_ROWS, RecordPolicy, SegmentKey,
-    Unit, rewriter_key,
+    Layer, LayerSel, LearningRecord, LearningStore, MAX_LEARNING_ROWS, PruneOrderFn, PruneRow,
+    RecordPolicy, SaveStats, SegmentKey, Unit, default_prune_order, rewriter_key,
 };
 pub use profile::{PROFILE_SCHEMA, Profile, ProfileDomain, ProfileWeight};
 pub use recent::{RecentChoices, RecentClock};
@@ -44,3 +44,6 @@ pub use util::{
 };
 
 pub use crate::ranker::LearningRanker;
+
+#[cfg(feature = "dev-knobs")]
+pub use learning::{prune_order_unconditional_last, prune_order_unconditional_last_by_count};

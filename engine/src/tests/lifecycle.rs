@@ -249,3 +249,132 @@ fn open_reads_the_timeout_settings_and_clamps_them() {
     assert_eq!(real.e().inner.lm_budget, LmBudget::default());
     assert_eq!(real.e().inner.convert_wait, DEFAULT_CONVERT_WAIT);
 }
+
+// ---- 要求した装置と失敗の理由（ADR 0089 §0 の 16、§7.2 の 5） ----
+
+fn hello_reply(e: &Engine) -> pb::HelloReply {
+    match send(e, envelope::Body::Hello(pb::Hello::default())) {
+        envelope::Body::HelloReply(h) => h,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn hello_reports_the_requested_device_from_the_setting() {
+    let mut real = Real::new();
+    // 設定がなければ、このビルドの既定
+    let default = crate::convert::proto_requested(Some(settings::DEFAULT_LM_COMPUTE));
+    assert_eq!(
+        hello_reply(real.e()).lm_requested_device,
+        default as i32,
+        "default"
+    );
+    for (word, want) in [("gpu", pb::LmDevice::Gpu), ("cpu", pb::LmDevice::Cpu)] {
+        real.engine = None;
+        std::fs::write(
+            real.dir.join(SETTINGS_FILE_NAME),
+            format!("engine.lm_compute\t{word}\n"),
+        )
+        .unwrap();
+        real.open();
+        assert_eq!(hello_reply(real.e()).lm_requested_device, want as i32);
+    }
+    // 使えない語は既定に倒す（画面に使えない装置を出さない）
+    real.engine = None;
+    std::fs::write(
+        real.dir.join(SETTINGS_FILE_NAME),
+        "engine.lm_compute\tquantum\n",
+    )
+    .unwrap();
+    real.open();
+    assert_eq!(hello_reply(real.e()).lm_requested_device, default as i32);
+}
+
+#[test]
+fn parts_without_a_setting_report_no_requested_device() {
+    let dir = temp_dir("no-requested-device");
+    let mock = MockLm::new(Duration::ZERO);
+    let e = Engine::from_parts(EngineParts {
+        stack: mock_stack(&mock, None),
+        rebuild: None,
+        data_dir: Some(dir.clone()),
+        lm_requested: true,
+        lm_budget: LmBudget::default(),
+        convert_wait: DEFAULT_CONVERT_WAIT,
+        lock: None,
+    });
+    let h = hello_reply(&e);
+    assert_eq!(h.lm_requested_device, pb::LmDevice::Unspecified as i32);
+    assert_eq!(h.lm_failure, pb::LmFailure::Unspecified as i32);
+    drop(e);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 子の監督が「モデルを用意できない」で諦めたことと、数えの作り直しを真似る LM
+#[derive(Default)]
+struct HealthLm {
+    unavailable: AtomicBool,
+    resets: AtomicU64,
+    gave_up: AtomicBool,
+}
+
+impl ikari_stack::LmHandle for HealthLm {
+    fn warm_up(&self) {}
+    fn stats(&self) -> LmStats {
+        LmStats::default()
+    }
+    fn is_loaded(&self) -> bool {
+        false
+    }
+    fn model_unavailable(&self) -> bool {
+        self.unavailable.load(Ordering::Acquire)
+    }
+    fn gave_up(&self) -> bool {
+        self.gave_up.load(Ordering::Acquire)
+    }
+    fn reset_health(&self) {
+        self.resets.fetch_add(1, Ordering::AcqRel);
+        self.unavailable.store(false, Ordering::Release);
+    }
+}
+
+#[test]
+fn hello_reports_model_unavailable_until_the_health_is_reset() {
+    let dir = temp_dir("model-unavailable");
+    let mock = MockLm::new(Duration::ZERO);
+    let lm = Arc::new(HealthLm::default());
+    let mut stack = mock_stack(&mock, None);
+    stack.lm = Some(lm.clone());
+    let e = Engine::from_parts(EngineParts {
+        stack,
+        rebuild: None,
+        data_dir: Some(dir.clone()),
+        lm_requested: true,
+        lm_budget: LmBudget::default(),
+        convert_wait: DEFAULT_CONVERT_WAIT,
+        lock: None,
+    });
+    assert_eq!(
+        hello_reply(&e).lm_failure,
+        pb::LmFailure::Unspecified as i32
+    );
+    // 読み込みの失敗の数が 0 のままでも、子の監督が諦めたら Failed（Loading のままにしない）
+    assert_eq!(e.inner.lm_state(), LmState::LmLoading);
+    lm.gave_up.store(true, Ordering::Release);
+    assert_eq!(e.inner.lm_state(), LmState::LmFailed);
+    lm.gave_up.store(false, Ordering::Release);
+    lm.unavailable.store(true, Ordering::Release);
+    assert_eq!(e.inner.lm_state(), LmState::LmFailed);
+    assert_eq!(
+        hello_reply(&e).lm_failure,
+        pb::LmFailure::ModelUnavailable as i32
+    );
+    e.inner.reset_lm_health();
+    assert_eq!(lm.resets.load(Ordering::Acquire), 1);
+    assert_eq!(
+        hello_reply(&e).lm_failure,
+        pb::LmFailure::Unspecified as i32
+    );
+    drop(e);
+    let _ = std::fs::remove_dir_all(dir);
+}

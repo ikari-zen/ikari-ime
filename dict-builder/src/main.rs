@@ -12,11 +12,13 @@ use ikari_dict_builder::{
     read_chive_vocab, verify, verify_vectors,
     webwords::{self, MIN_DF_FLOOR as WEBWORDS_MIN_DF_FLOOR, WebClass},
 };
+#[cfg(feature = "dev-knobs")]
+use ikari_dict_builder::{TotalOverrideTable, build_with_total_overrides};
 use ikari_dict_format::VECTORS_FILE_NAME;
 
 const DEFAULT_UNK_POS: &str = "名詞,普通名詞,一般,*,*,*";
 const DEFAULT_UNK_COST: &str = "10000";
-const DEFAULT_LABEL: &str = "sudachi-core-20260723";
+const DEFAULT_LABEL: &str = "sudachi-core-20261015";
 
 /// SudachiDict の CSV から ikari-ime の辞書（grammar.bin と system.dict）を作る。
 #[derive(Parser, Debug)]
@@ -91,6 +93,12 @@ struct Args {
     /// 連接表の補正の δ が閾値 T 以下でも失敗にしない（掃引だけに使う。ADR 0054 §5.1）
     #[arg(long, conflicts_with = "verify")]
     allow_weak_connection: bool,
+
+    /// 総額を指定して penalty を書き戻す上書き表（TSV。`#! base_system_dict_id=0x…` の行が要る。ADR 0087）。
+    /// 開発用（feature `dev-knobs` でビルドしたときだけ）。製品の辞書には使わない
+    #[cfg(feature = "dev-knobs")]
+    #[arg(long, value_name = "TSV", conflicts_with = "verify")]
+    total_overrides: Option<PathBuf>,
 
     /// ビルドせず、辞書ディレクトリの全エントリを検証する（vectors.bin があればそれも）
     #[arg(long, value_name = "DIR")]
@@ -465,14 +473,32 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                 .map_or_else(|| "chive".into(), |n| n.to_string_lossy().into_owned()),
         );
     }
+    #[cfg(feature = "dev-knobs")]
+    let (report, total_overrides) = match &args.total_overrides {
+        Some(path) => {
+            let table = TotalOverrideTable::from_file(path)?;
+            let built = build_with_total_overrides(&cfg, &opts, &table)?;
+            (built.report, Some(built.overrides))
+        }
+        None => (build_with(&cfg, &opts)?, None),
+    };
+    #[cfg(not(feature = "dev-knobs"))]
     let report = build_with(&cfg, &opts)?;
     println!("{report}");
+    #[cfg(feature = "dev-knobs")]
+    if let Some(total) = &total_overrides {
+        println!("total overrides: {}", total.meta_value());
+    }
     if let Some(path) = &args.policy_report {
         let mut md = report
             .policy
             .to_markdown(&opts.policy, opts.chive_vocab.as_ref().map(|v| v.len()));
         md.push_str(&report.notcore_markdown());
         md.push_str(&report.connection_markdown());
+        #[cfg(feature = "dev-knobs")]
+        if let Some(total) = &total_overrides {
+            md.push_str(&total.to_markdown());
+        }
         std::fs::write(path, md).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     eprintln!("built in {:.2?}", started.elapsed());

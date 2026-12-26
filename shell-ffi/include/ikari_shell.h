@@ -175,8 +175,9 @@ typedef struct {
     uint8_t has_total;
 } IkariSettingsFetchStatus;
 
-// 取得を始める。IKARI_SHELL_OK なら *out に値を書く。失敗（IKARI_SHELL_ERR_FAILED）は *msg に文を書く。
-// out が NULL なら IKARI_SHELL_ERR_NULL、引数が使えなければ IKARI_SHELL_ERR_ARG。
+// 取得を始める。macOS の製品はモデルの取得を持たない（ADR 0089 §0 の 14。モデルは同梱）ので、どの kind も
+// IKARI_SHELL_ERR_ARG を返し、*out は書かない（out が NULL なら IKARI_SHELL_ERR_NULL）。口の形は Windows と同じに残す。
+// 版の確認は ikari_settings_version_check_start。
 int32_t ikari_settings_fetch_start(int32_t kind,
     const uint8_t *a, size_t a_len, const uint8_t *format, size_t format_len,
     const uint8_t *sha256, size_t sha256_len, const uint8_t *name, size_t name_len,
@@ -199,7 +200,8 @@ int32_t ikari_settings_fetch_cancel(const IkariSettingsFetch *fetch);
 void ikari_settings_fetch_free(IkariSettingsFetch *fetch);
 
 // ---------------------------------------------------------------- 版と、画面に出してよい機能（ADR 0080 §7.2）
-// 判断は Rust（shell-core の edition）。画面は値でボタンを出す・出さないを決めるだけ。形と値は Windows と同じ。
+// 判断は Rust（shell-core の edition）。画面は値でボタンを出す・出さないを決めるだけ。
+// 「URL から取る」の印は 0.1.0 で外した（ADR 0089 §0 の 14。Windows の口には残る）。
 
 typedef enum {
     IKARI_EDITION_NORMAL = 0,   // 通常版
@@ -209,7 +211,6 @@ typedef enum {
 // 真偽は 0 か 1。
 typedef struct {
     int32_t edition;          // IkariEdition
-    uint8_t url_model_fetch;  // 「URL から取る」
     uint8_t version_check;    // 「新しい版を確認」
     uint8_t file_import;      // 「ファイルから取り込む」（両方の版で 1）
 } IkariEditionCapabilities;

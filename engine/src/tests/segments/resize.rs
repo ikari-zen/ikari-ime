@@ -161,7 +161,7 @@ fn resize_rejects_bad_requests() {
     assert_eq!(resize(&e, id, 0, 0, -1, vec![]).layout_rev, 1);
 }
 
-fn remove_body(id: u64, rev: u32, first: u32, count: u32) -> envelope::Body {
+pub(super) fn remove_body(id: u64, rev: u32, first: u32, count: u32) -> envelope::Body {
     envelope::Body::RemoveSegments(pb::RemoveSegments {
         conversion_id: id,
         layout_rev: rev,
@@ -325,4 +325,70 @@ fn commit_after_remove_commits_only_the_remaining_segments() {
         choices: vec![choice(0), choice(0)],
     });
     assert!(matches!(send(&e, body), envelope::Body::Ack(_)));
+}
+
+fn cancel(e: &Engine, id: u64) {
+    send(e, envelope::Body::Cancel(pb::Cancel { conversion_id: id }));
+}
+
+/// 区切りを変えて取り消したら、同じ読みの次の変換は元の区切りで、LM つき（殻は `Prefetch` を送り直さない）
+#[test]
+fn an_edited_layout_does_not_come_back_after_cancel() {
+    let edits: [fn(&Engine, u64); 2] = [
+        |e, id| {
+            resize(e, id, 0, 0, -1, vec![]);
+        },
+        |e, id| {
+            remove(e, id, 0, 1, 1);
+        },
+    ];
+    for edit in edits {
+        let (e, seam, mock) = seg_engine();
+        seam.split(READING, &[2]);
+        begin(&e, 1, false);
+        send(
+            &e,
+            envelope::Body::Prefetch(pb::Prefetch {
+                session_id: 1,
+                reading: READING.into(),
+                context: Some(pb::SurroundingText {
+                    left: "前の文".into(),
+                    right: String::new(),
+                    available: true,
+                }),
+                context_rev: 0,
+            }),
+        );
+        wait_until(|| !lock_mutex(&e.inner.cache).any_computing() && e.inner.queue.pending() == 0);
+        let r = convert(&e, 1, READING, 0);
+        edit(&e, r.conversion_id);
+        // 取り消す前でも、変えた区切りは出ない
+        let during = convert(&e, 1, READING, 0);
+        assert_eq!(readings(layout_of(&during)), ["ひん", "し"]);
+        cancel(&e, r.conversion_id);
+        wait_until(|| !lock_mutex(&e.inner.cache).any_computing());
+        let again = convert(&e, 1, READING, 0);
+        let layout = layout_of(&again);
+        assert_eq!(layout.layout_rev, 0);
+        assert_eq!(readings(layout), ["ひん", "し"]);
+        assert!(again.lm_applied, "computed again with the LM");
+        // 作り直しは、元の先行計算と同じ文脈で行う
+        assert_eq!(mock.last_context.lock().unwrap().as_deref(), Some("前の文"));
+    }
+}
+
+/// 変えていない変換の取り消しでは、先行計算をそのまま使う
+#[test]
+fn cancelling_an_unedited_conversion_keeps_the_prefetch() {
+    let (e, seam, mock) = seg_engine();
+    seam.split(READING, &[2]);
+    begin(&e, 1, false);
+    prefetch(&e, 1, READING, 0);
+    wait_until(|| !lock_mutex(&e.inner.cache).any_computing());
+    let r = convert(&e, 1, READING, 0);
+    let calls = mock.calls.load(Ordering::Relaxed);
+    cancel(&e, r.conversion_id);
+    let again = convert(&e, 1, READING, 0);
+    assert!(again.lm_applied);
+    assert_eq!(mock.calls.load(Ordering::Relaxed), calls);
 }

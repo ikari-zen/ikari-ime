@@ -64,7 +64,7 @@ fn model_facts_that_the_prompt_depends_on() {
     // tokenizer.ggml.pre の読み替えは要らない
     assert!(!info.pre_tokenizer_fallback);
 
-    // 制御トークンは 1 トークンとして扱われる（parse_special=true）
+    // 組み立てが足した区切りは、それぞれ 1 トークンになる
     let ids: Vec<i32> = scorer
         .debug_tokens(&prompt("", "にほんご"))
         .into_iter()

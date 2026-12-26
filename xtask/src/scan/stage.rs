@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{check_bytes, find_dev_strings, find_probe, network_problems};
+use super::{check_bytes, find_dev_lm, find_dev_strings, find_probe, network_problems};
 
 /// `scan-product` の検査の全部を効かせる、ikari の Rust の製品（配置の形の中の相対パス。区切りは `/`）
 const PRODUCT_FILES: &[&str] = &[
@@ -128,7 +128,14 @@ fn check_lm_child(path: &Path, bytes: &[u8]) -> Vec<String> {
             path.display()
         )
     });
+    let dev_lm = find_dev_lm(bytes).into_iter().map(|word| {
+        format!(
+            "{}: LM の開発用の口の印 `{word}` が入っています（ADR 0088 §5）",
+            path.display()
+        )
+    });
     dev.chain(probe)
+        .chain(dev_lm)
         .chain(network_problems(path, bytes))
         .collect()
 }

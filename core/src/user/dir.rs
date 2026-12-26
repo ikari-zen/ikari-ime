@@ -18,8 +18,6 @@ const DICT_DIR_NAME: &str = "dict";
 const APP_DIR_NAME: &str = "ikari-ime";
 const MACOS_SUPPORT_DIR: &str = "Library/Application Support";
 const XDG_DATA_FALLBACK: &str = ".local/share";
-/// Windows でユーザーデータの親になる環境変数（`%LOCALAPPDATA%`。Local。辞書が大きく、ローミングの同期に向かない。2026-11-12 ユーザー決定）
-const LOCAL_APPDATA_ENV: &str = "LOCALAPPDATA";
 
 /// 既定の置き場所の決め方を選ぶ OS。Mac 上で他の OS の分岐をテストできるよう、引数で渡す。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +52,7 @@ pub struct UserDirEnv {
     pub ikari_user_dir: Option<PathBuf>,
     pub xdg_data_home: Option<PathBuf>,
     pub home: Option<PathBuf>,
-    /// Windows の `%LOCALAPPDATA%`
+    /// Windows の LocalAppData（Local。辞書が大きく、ローミングの同期に向かない。2026-11-12 ユーザー決定）。環境変数ではなく既知のフォルダから取る
     pub local_appdata: Option<PathBuf>,
 }
 
@@ -72,7 +70,78 @@ impl UserDirEnv {
             ikari_user_dir: None,
             xdg_data_home: get("XDG_DATA_HOME"),
             home: get("HOME"),
-            local_appdata: get(LOCAL_APPDATA_ENV),
+            local_appdata: local_appdata_from_os(),
+        }
+    }
+}
+
+/// Windows の `%LOCALAPPDATA%` の相当を、環境変数ではなく OS の既知のフォルダから取る。取れない・不正なら None。
+/// Windows 以外は使わない（None）。
+fn local_appdata_from_os() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        known_folder::local_app_data().filter(|p| is_local_absolute_dir(p))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// ドライブ文字つきの絶対パス（`C:\...`）だけを通す。UNC（`\\host\share`）、`\\?\`、`\\.\`、相対パスは断る。
+/// 文字列で見るので、どの OS でも同じ結果になる。
+pub fn is_local_absolute_dir(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+#[cfg(windows)]
+mod known_folder {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
+
+    /// プロファイルのフォルダの下の既定の場所（`\AppData\Local`）
+    const LOCAL_APP_DATA_SUFFIX: &str = r"AppData\Local";
+    /// 最初に読むパスのバッファ（UTF-16）
+    const INITIAL_PATH_LEN: u32 = 260;
+    /// パスの上限（UTF-16。長いパスを含む）
+    const MAX_PATH_LEN: u32 = 32_768;
+
+    /// このプロセスのトークンのプロファイルのフォルダ（`GetUserProfileDirectoryW`）の下の `AppData\Local`。
+    /// 環境に左右されない方法で決める。`windows/tip/src/com/host.rs` の `local_app_data` と同じ式（エンジンと TIP は同じ場所を指す）。
+    pub fn local_app_data() -> Option<PathBuf> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: 出力先は自分の変数。成功したら下で必ず CloseHandle する
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        let profile = profile_dir(token);
+        // SAFETY: OpenProcessToken が返したハンドルを 1 回だけ閉じる
+        unsafe { CloseHandle(token) };
+        Some(profile?.join(LOCAL_APP_DATA_SUFFIX))
+    }
+
+    fn profile_dir(token: HANDLE) -> Option<PathBuf> {
+        let mut buffer = vec![0u16; INITIAL_PATH_LEN as usize];
+        loop {
+            let mut len = buffer.len() as u32;
+            // SAFETY: `buffer` は `len`（UTF-16 の単位数）だけ書ける。足りないときは必要な長さが `len` に返る
+            let ok = unsafe { GetUserProfileDirectoryW(token, buffer.as_mut_ptr(), &mut len) };
+            if ok != 0 {
+                // 成功のときの `len` は終端の NUL を含む
+                let n = (len as usize).saturating_sub(1).min(buffer.len());
+                return Some(PathBuf::from(OsString::from_wide(&buffer[..n])));
+            }
+            if len as usize <= buffer.len() || len > MAX_PATH_LEN {
+                return None;
+            }
+            buffer.resize(len as usize, 0);
         }
     }
 }
@@ -83,7 +152,7 @@ impl UserDir {
     }
 
     /// 優先順位: 明示の指定、環境変数による指定（feature `dev-knobs` のときだけ）、macOS は `~/Library/Application Support/ikari-ime`、
-    /// Windows は `%LOCALAPPDATA%\ikari-ime`（`%LOCALAPPDATA%` がなければ決めない）、
+    /// Windows はプロファイルのフォルダ（トークンから）の `AppData\Local` の下の `ikari-ime`（環境変数は読まない。ローカルの絶対パスでなければ決めない）、
     /// その他は `$XDG_DATA_HOME/ikari-ime`（なければ `~/.local/share/ikari-ime`）。
     /// 決められなければ None（HOME もない環境）。
     pub fn resolve(explicit: Option<&Path>) -> Option<Self> {
@@ -103,7 +172,10 @@ impl UserDir {
                 return Some(Self::new(home.join(MACOS_SUPPORT_DIR).join(APP_DIR_NAME)));
             }
             HostOs::Windows => {
-                let local_appdata = env.local_appdata.as_ref()?;
+                let local_appdata = env
+                    .local_appdata
+                    .as_ref()
+                    .filter(|p| is_local_absolute_dir(p))?;
                 return Some(Self::new(local_appdata.join(APP_DIR_NAME)));
             }
             HostOs::Other => {}
@@ -229,8 +301,34 @@ mod tests {
                 .root(),
             Path::new("/env")
         );
+        // ローカルの絶対パスでなければ使わない（UNC、デバイスのパス、相対パス）
+        for bad in [r"\\host\share", r"\\?\C:\x", r"\\.\pipe\x", r"rel\dir", ""] {
+            let e = UserDirEnv {
+                local_appdata: Some(PathBuf::from(bad)),
+                ..UserDirEnv::default()
+            };
+            assert!(
+                UserDir::resolve_with(None, &e, HostOs::Windows).is_none(),
+                "{bad}"
+            );
+        }
         // %LOCALAPPDATA% がなければ決められない（%USERPROFILE% などからは推測しない）
         assert!(UserDir::resolve_with(None, &UserDirEnv::default(), HostOs::Windows).is_none());
+    }
+
+    // 環境変数を変えても、既知のフォルダから取った場所は変わらない
+    #[cfg(windows)]
+    #[test]
+    fn windows_location_ignores_environment_variables() {
+        let before = UserDirEnv::from_process().local_appdata;
+        assert!(before.is_some());
+        // SAFETY: このテストだけが読み書きする変数（ほかのテストは LOCALAPPDATA を読まない）
+        unsafe {
+            std::env::set_var("LOCALAPPDATA", r"D:\other");
+            std::env::set_var("USERPROFILE", r"D:\other");
+        }
+        let after = UserDirEnv::from_process().local_appdata;
+        assert_eq!(before, after);
     }
 
     #[test]

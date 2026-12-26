@@ -1,8 +1,6 @@
 //! 候補ウィンドウの配置の口（ヘッダの `ikari_panel_*`。L-E で追加）。`shell-core` の `panel` の純関数を呼ぶだけ。
 //! 状態を持たないので、どのスレッドからでも呼べる。入出力は protobuf（`PanelAnchorRequest` など）。
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use ikari_proto::shell::v1 as pb;
 use ikari_shell_core::panel::{Size, layout_panel, resolve_anchor, sanitize_extent};
 use prost::Message;
@@ -11,7 +9,7 @@ use crate::convert::{rect_from_pb, rect_to_pb, side_to_pb, source_to_pb};
 use crate::shell::{
     IKARI_SHELL_ERR_DECODE, IKARI_SHELL_ERR_NULL, IKARI_SHELL_ERR_PANIC, IKARI_SHELL_OK,
 };
-use crate::{IkariShellBuf, IkariStr, bytes};
+use crate::{IkariShellBuf, IkariStr, bytes, catch};
 
 pub(crate) fn run(
     request: IkariStr,
@@ -23,7 +21,7 @@ pub(crate) fn run(
     }
     // SAFETY: 借用の文字列（ヘッダの約束）
     let raw = unsafe { bytes(request.ptr, request.len) };
-    let (status, buf) = match catch_unwind(AssertUnwindSafe(|| body(raw))) {
+    let (status, buf) = match catch(|| body(raw)) {
         Ok(Ok(encoded)) => (IKARI_SHELL_OK, IkariShellBuf::from_vec(encoded)),
         Ok(Err(status)) => (status, IkariShellBuf::EMPTY),
         Err(_) => (IKARI_SHELL_ERR_PANIC, IkariShellBuf::EMPTY),

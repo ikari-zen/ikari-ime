@@ -1,0 +1,41 @@
+[package]
+name = "ikari-reranker"
+description = "ikari-reranker（Core ML）で、辞書が作った候補に点を付ける（ADR 0089 §8、§17 のレーン A）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# 読み込みと採点（Reranker）。macOS だけで効く。外すと spec、normalize、build、feeds、api だけになり、C++ と Core ML なしで
+# 試験できる（ほかの OS の CI でも流れる）
+coreml = [
+    "dep:ikari-reranker-spm",
+    "ikari-reranker-spm/cpp",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:objc2",
+    "dep:block2",
+    "dep:objc2-foundation",
+    "dep:objc2-core-ml",
+]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ikari-reranker-spm = { path = "../reranker-spm", optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+objc2 = { version = "=0.6.5", optional = true }
+block2 = { version = "=0.6.2", optional = true }
+objc2-foundation = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "NSString", "NSArray", "NSDictionary", "NSValue", "NSError", "NSURL", "NSObject", "NSSet", "block2"] }
+objc2-core-ml = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "block2", "MLModel", "MLModelConfiguration", "MLFeatureProvider", "MLDictionaryFeatureProvider", "MLFeatureValue", "MLMultiArray", "MLExport"] }
+
+# 試験（tests/feeds.rs）が RoPE の表の sha256 を出すため
+[dev-dependencies]
+sha2.workspace = true
+
+# 学習側との一致の試験（tests/golden.rs。実物のモデルと見本があるときだけ走る）が見本を読み、トークン化を比べるため
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+serde_json.workspace = true
+ikari-reranker-spm = { path = "../reranker-spm" }

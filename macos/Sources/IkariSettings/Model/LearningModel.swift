@@ -393,10 +393,10 @@ final class LearningModel {
         file.isEmpty ? "" : "実行前の状態を \(Self.backupsDirectoryName)/\(file) に保存しました。"
     }
 
-    /// Finder で `backups/` を開く。まだなければ、データのディレクトリを開く
+    /// Finder で `backups/` を示す。まだなければ（フォルダそのものでないときも）、データのディレクトリを示す
     func openBackupFolder() {
         let manager = FileManager.default
-        if manager.fileExists(atPath: backupsDirectory.path) {
+        if Self.isPlainDirectory(backupsDirectory) {
             dialogs.reveal(backupsDirectory)
         } else if manager.fileExists(atPath: dataDirectory.path) {
             dialogs.reveal(dataDirectory)
@@ -404,5 +404,11 @@ final class LearningModel {
         } else {
             message = "ikari のデータの場所が見つかりません"
         }
+    }
+
+    /// `url` そのものがフォルダか（`attributesOfItem` はシンボリックリンクを辿らない）
+    private static func isPlainDirectory(_ url: URL) -> Bool {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return attributes?[.type] as? FileAttributeType == .typeDirectory
     }
 }
