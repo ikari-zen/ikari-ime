@@ -146,7 +146,18 @@ fn core_ai_panel_reply(request: &app::CoreAiPanelRequest) -> app::CoreAiPanel {
         Ok(engine::CoreAiState::NotFetched) => CoreAiInfo::NotFetched,
         Ok(engine::CoreAiState::Fetched) => CoreAiInfo::Fetched,
         Ok(engine::CoreAiState::RefetchNeeded) => CoreAiInfo::RefetchNeeded,
+        Ok(engine::CoreAiState::Installing) => CoreAiInfo::Installing,
+        Ok(engine::CoreAiState::Removing) => CoreAiInfo::Removing,
         Ok(engine::CoreAiState::Unspecified) | Err(_) => CoreAiInfo::Unspecified,
+    };
+    let failure = match engine::CoreAiFailure::try_from(request.core_ai_failure) {
+        Ok(engine::CoreAiFailure::NoTar) => settings::CoreAiFailureInfo::NoTar,
+        Ok(engine::CoreAiFailure::Rejected) => settings::CoreAiFailureInfo::Rejected,
+        Ok(engine::CoreAiFailure::NotStored) => settings::CoreAiFailureInfo::NotStored,
+        Ok(engine::CoreAiFailure::Busy) => settings::CoreAiFailureInfo::Busy,
+        Ok(engine::CoreAiFailure::Cage) => settings::CoreAiFailureInfo::Cage,
+        Ok(engine::CoreAiFailure::TimedOut) => settings::CoreAiFailureInfo::TimedOut,
+        Ok(engine::CoreAiFailure::Unspecified) | Err(_) => settings::CoreAiFailureInfo::None,
     };
     let form = match engine::LmForm::try_from(request.form) {
         Ok(engine::LmForm::CoreMl) => LmFormInfo::CoreMl,
@@ -178,6 +189,8 @@ fn core_ai_panel_reply(request: &app::CoreAiPanelRequest) -> app::CoreAiPanel {
         core_ai_fetch: request.core_ai_fetch,
         lm_enabled: request.lm_enabled,
         core_ai,
+        failure,
+        cache_kept: request.core_ai_cache_kept,
         form,
         form_fallback,
         arch: &request.arch,

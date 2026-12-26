@@ -1342,6 +1342,11 @@ public nonisolated struct Ikari_Settings_V1_CoreAiPanelRequest: Sendable {
   /// operation が FAILED のときの理由の文（取得の部品の文）
   public var failureDetail: String = String()
 
+  /// HelloReply の core_ai_failure と core_ai_cache_kept（ADR 0091。置く・消すの失敗の理由）
+  public var coreAiFailure: Ikari_Engine_V1_CoreAiFailure = .unspecified
+
+  public var coreAiCacheKept: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -3444,7 +3449,7 @@ nonisolated extension Ikari_Settings_V1_LmNoticeRequest: SwiftProtobuf.Message, 
 
 nonisolated extension Ikari_Settings_V1_CoreAiPanelRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CoreAiPanelRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}edition_offline\0\u{3}core_ai_fetch\0\u{3}lm_enabled\0\u{3}core_ai\0\u{1}form\0\u{3}form_fallback\0\u{1}arch\0\u{1}operation\0\u{3}failure_detail\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}edition_offline\0\u{3}core_ai_fetch\0\u{3}lm_enabled\0\u{3}core_ai\0\u{1}form\0\u{3}form_fallback\0\u{1}arch\0\u{1}operation\0\u{3}failure_detail\0\u{3}core_ai_failure\0\u{3}core_ai_cache_kept\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3461,6 +3466,8 @@ nonisolated extension Ikari_Settings_V1_CoreAiPanelRequest: SwiftProtobuf.Messag
       case 7: try { try decoder.decodeSingularStringField(value: &self.arch) }()
       case 8: try { try decoder.decodeSingularEnumField(value: &self.operation) }()
       case 9: try { try decoder.decodeSingularStringField(value: &self.failureDetail) }()
+      case 10: try { try decoder.decodeSingularEnumField(value: &self.coreAiFailure) }()
+      case 11: try { try decoder.decodeSingularBoolField(value: &self.coreAiCacheKept) }()
       default: break
       }
     }
@@ -3494,6 +3501,12 @@ nonisolated extension Ikari_Settings_V1_CoreAiPanelRequest: SwiftProtobuf.Messag
     if !self.failureDetail.isEmpty {
       try visitor.visitSingularStringField(value: self.failureDetail, fieldNumber: 9)
     }
+    if self.coreAiFailure != .unspecified {
+      try visitor.visitSingularEnumField(value: self.coreAiFailure, fieldNumber: 10)
+    }
+    if self.coreAiCacheKept != false {
+      try visitor.visitSingularBoolField(value: self.coreAiCacheKept, fieldNumber: 11)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3507,6 +3520,8 @@ nonisolated extension Ikari_Settings_V1_CoreAiPanelRequest: SwiftProtobuf.Messag
     if lhs.arch != rhs.arch {return false}
     if lhs.operation != rhs.operation {return false}
     if lhs.failureDetail != rhs.failureDetail {return false}
+    if lhs.coreAiFailure != rhs.coreAiFailure {return false}
+    if lhs.coreAiCacheKept != rhs.coreAiCacheKept {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

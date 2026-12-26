@@ -307,6 +307,9 @@ message CoreAiPanelRequest {
   CoreAiOperation operation = 8;
   // operation が FAILED のときの理由の文（取得の部品の文）
   string failure_detail = 9;
+  // HelloReply の core_ai_failure と core_ai_cache_kept（ADR 0091。置く・消すの失敗の理由）
+  ikari.engine.v1.CoreAiFailure core_ai_failure = 10;
+  bool core_ai_cache_kept = 11;
 }
 
 enum CoreAiOperation {

@@ -38,8 +38,8 @@ pub use admin::{
 };
 pub use chord::KeyChord;
 pub use core_ai_panel::{
-    CORE_AI_FETCH_NOTICE, CoreAiButton, CoreAiInfo, CoreAiOperation, CoreAiPanel, CoreAiPanelInput,
-    core_ai_panel, core_ai_target,
+    CORE_AI_FETCH_NOTICE, CoreAiButton, CoreAiFailureInfo, CoreAiInfo, CoreAiOperation,
+    CoreAiPanel, CoreAiPanelInput, core_ai_panel, core_ai_target,
 };
 pub use defaults::*;
 pub use lm_notice::{

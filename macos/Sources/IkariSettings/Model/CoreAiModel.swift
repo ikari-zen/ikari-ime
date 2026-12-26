@@ -16,6 +16,8 @@ final class CoreAiModel {
         var form: Ikari_Engine_V1_LmForm = .unspecified
         var fallback: Ikari_Engine_V1_LmFormFallback = .unspecified
         var arch = ""
+        var failure: Ikari_Engine_V1_CoreAiFailure = .unspecified
+        var cacheKept = false
     }
 
     private let bridge: any SettingsBridge
@@ -29,9 +31,9 @@ final class CoreAiModel {
     /// 取得中の様子の文（Rust が作る）
     private(set) var progressText = ""
 
-    /// 取得のあと、エンジンの状態が替わるのを待つ間隔と回数（暫定。置く側が非同期のため）
+    /// 置く・消すの間（エンジンの `core_ai` が INSTALLING・REMOVING）に、`Hello` で状態を見る間隔と、上限の回数
     var statePollInterval: Duration = .milliseconds(500)
-    var statePollAttempts = 240
+    var statePollAttempts = 1200
     var fetchPollInterval: Duration = .milliseconds(300)
 
     init(
@@ -55,6 +57,8 @@ final class CoreAiModel {
             request.form = runtime.form
             request.formFallback = runtime.fallback
             request.arch = runtime.arch
+            request.coreAiFailure = runtime.failure
+            request.coreAiCacheKept = runtime.cacheKept
         }
         request.operation = operation
         request.failureDetail = failureDetail
@@ -65,6 +69,30 @@ final class CoreAiModel {
     /// エンジンの `Hello` から、形と Core AI の様子を取る。取れなければ欄は出さない
     func reload() async {
         runtime = await readRuntime()
+        // 設定画面を開いたときにエンジンが置き中・削除中なら、読み込みを待たせずに裏で見続ける
+        if isEngineBusy { watchTask = Task { await watchWhileEngineIsBusy() } }
+    }
+
+    private var watchTask: Task<Void, Never>?
+    private var isEngineBusy: Bool { runtime?.coreAi == .installing || runtime?.coreAi == .removing }
+
+    /// 頼みを送ったあと、状態を読み直し、置き中・削除中の間は終わるまで見る
+    private func refreshAfterRequest() async {
+        runtime = await readRuntime()
+        await watchWhileEngineIsBusy()
+    }
+
+    /// エンジンが置いている・消している間（`Hello` の `core_ai` が INSTALLING・REMOVING）は、終わるまで状態を見続ける。
+    /// 置く・消すの頼みの返事は受け付けの `Ack` だけで、終わりと失敗の理由は `Hello` に出る（ADR 0091）
+    private func watchWhileEngineIsBusy() async {
+        var attempts = 0
+        while let current = runtime, current.coreAi == .installing || current.coreAi == .removing,
+            attempts < statePollAttempts
+        {
+            attempts += 1
+            try? await Task.sleep(for: statePollInterval)
+            if let now = await readRuntime() { runtime = now }
+        }
     }
 
     private func readRuntime() async -> Runtime? {
@@ -72,7 +100,8 @@ final class CoreAiModel {
             var hello = Ikari_Engine_V1_Hello()
             hello.shellVersion = bridge.shellVersion
             guard case .helloReply(let reply) = try await bridge.engine(.hello(hello)) else { return nil }
-            return Runtime(coreAi: reply.coreAi, form: reply.lmForm, fallback: reply.lmFormFallback, arch: reply.lmArch)
+            return Runtime(coreAi: reply.coreAi, form: reply.lmForm, fallback: reply.lmFormFallback, arch: reply.lmArch,
+                failure: reply.coreAiFailure, cacheKept: reply.coreAiCacheKept)
         } catch {
             return nil
         }
@@ -82,7 +111,7 @@ final class CoreAiModel {
 
     /// 「Core AI を取得」。取得 → `install_core_ai` → 状態が「取得済み」になるのを待つ
     func fetchCoreAi(lmEnabled: Bool) async {
-        guard operation != .fetching, operation != .installing, operation != .removing else { return }
+        guard operation != .fetching else { return }
         guard let panel = panel(lmEnabled: lmEnabled), panel.hasFetch, panel.fetch.enabled,
             let arch = runtime?.arch
         else { return }
@@ -111,7 +140,6 @@ final class CoreAiModel {
             fail(finished?.text ?? "")
             return
         }
-        operation = .installing
         var install = Ikari_Engine_V1_CoreAiInstall()
         install.id = panel.modelID
         install.arch = arch
@@ -121,20 +149,18 @@ final class CoreAiModel {
             fail(Messages.describe(error))
             return
         }
-        if await waitForState({ $0 == .fetched }) {
-            operation = .idle
-        } else {
-            fail("")
-        }
+        // 返事は受け付けだけ。置き中・結果は Hello の状態で見る
+        operation = .idle
+        await refreshAfterRequest()
     }
 
     /// 「Core AI を削除」
     func removeCoreAi(lmEnabled: Bool) async {
-        guard operation != .fetching, operation != .installing, operation != .removing else { return }
+        guard operation != .fetching else { return }
         guard let panel = panel(lmEnabled: lmEnabled) else { return }
         guard let arch = runtime?.arch, !panel.modelID.isEmpty else { return }
         failureDetail = ""
-        operation = .removing
+        operation = .idle
         var request = Ikari_Engine_V1_CoreAiRemove()
         request.id = panel.modelID
         request.arch = arch
@@ -144,22 +170,7 @@ final class CoreAiModel {
             fail(Messages.describe(error))
             return
         }
-        if await waitForState({ $0 == .notFetched }) {
-            operation = .idle
-        } else {
-            fail("")
-        }
-    }
-
-    private func waitForState(_ reached: (Ikari_Engine_V1_CoreAiState) -> Bool) async -> Bool {
-        for _ in 0..<statePollAttempts {
-            if let now = await readRuntime() {
-                runtime = now
-                if reached(now.coreAi) { return true }
-            }
-            try? await Task.sleep(for: statePollInterval)
-        }
-        return false
+        await refreshAfterRequest()
     }
 
     private func fail(_ detail: String) {

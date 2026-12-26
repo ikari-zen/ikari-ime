@@ -29,6 +29,7 @@ pub const CORE_AI_REFETCH_STATUS: &str = "Core ML で動いています。アプ
 pub const CORE_AI_FETCHING_STATUS: &str = "Core AI のモデルを取得しています。";
 pub const CORE_AI_INSTALLING_STATUS: &str = "取得したモデルを確かめて、置いています。";
 pub const CORE_AI_REMOVING_STATUS: &str = "Core AI のモデルを削除しています。";
+pub const CORE_AI_CACHE_KEPT_NOTE: &str = "実行用のキャッシュを消せませんでした（モデルの削除は済んでいます。次の読み込みのときに片づきます）。";
 pub const CORE_AI_FETCH_LABEL: &str = "Core AI を取得";
 pub const CORE_AI_REFETCH_LABEL: &str = "Core AI を取り直す";
 pub const CORE_AI_BUSY_LABEL: &str = "取得中…";
@@ -46,6 +47,23 @@ pub enum CoreAiInfo {
     NotFetched,
     Fetched,
     RefetchNeeded,
+    /// エンジンが置いている最中（`CORE_AI_STATE_INSTALLING`）
+    Installing,
+    /// エンジンが消している最中（`CORE_AI_STATE_REMOVING`）
+    Removing,
+}
+
+/// エンジンの `HelloReply.core_ai_failure`（置く・消すの失敗の理由。次の頼みか成功で `None`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CoreAiFailureInfo {
+    #[default]
+    None,
+    NoTar,
+    Rejected,
+    NotStored,
+    Busy,
+    Cage,
+    TimedOut,
 }
 
 /// 画面が今やっていること。取得（`ikari-data`）と置く・消す（エンジンの返事は非同期。Hello で状態を見る）の間は、
@@ -69,6 +87,10 @@ pub struct CoreAiPanelInput<'a> {
     /// 設定 `engine.lm`
     pub lm_enabled: bool,
     pub core_ai: CoreAiInfo,
+    /// 置く・消すの失敗の理由（エンジンの返事）
+    pub failure: CoreAiFailureInfo,
+    /// 実行用のキャッシュを消せなかった（置く・消すは済んでいる）
+    pub cache_kept: bool,
     pub form: LmFormInfo,
     pub form_fallback: LmFormFallbackInfo,
     /// `HelloReply.lm_arch`（空なら分からない）
@@ -115,6 +137,24 @@ fn package_size(package: &CoreAiPackage) -> u64 {
     match package.source {
         ModelSource::Tar { size, .. } => size,
         ModelSource::File { .. } => 0,
+    }
+}
+
+/// 置く・消すの失敗の文（失敗が無ければ空）
+#[must_use]
+pub const fn failure_text(why: CoreAiFailureInfo) -> &'static str {
+    match why {
+        CoreAiFailureInfo::None => "",
+        CoreAiFailureInfo::NoTar => "取得したファイルが見つかりませんでした。",
+        CoreAiFailureInfo::Rejected => "取得したファイルが期待したものと違いました。",
+        CoreAiFailureInfo::NotStored => {
+            "モデルを保存できませんでした。ディスクの空きを確かめてください。"
+        }
+        CoreAiFailureInfo::Busy => {
+            "ほかの処理が進んでいます。しばらくしてからもう一度試してください。"
+        }
+        CoreAiFailureInfo::Cage => "モデルを置く部品が応えませんでした。",
+        CoreAiFailureInfo::TimedOut => "時間がかかりすぎたため、取りやめました。",
     }
 }
 
@@ -179,16 +219,18 @@ fn panel_for(input: &CoreAiPanelInput<'_>, target: Option<(&str, u64)>) -> CoreA
     let busy = matches!(
         input.operation,
         CoreAiOperation::Fetching | CoreAiOperation::Installing | CoreAiOperation::Removing
-    );
+    ) || matches!(input.core_ai, CoreAiInfo::Installing | CoreAiInfo::Removing);
     let have_files = matches!(
         input.core_ai,
-        CoreAiInfo::Fetched | CoreAiInfo::RefetchNeeded
+        CoreAiInfo::Fetched | CoreAiInfo::RefetchNeeded | CoreAiInfo::Removing
     );
     let status = match input.operation {
         CoreAiOperation::Fetching => CORE_AI_FETCHING_STATUS,
         CoreAiOperation::Installing => CORE_AI_INSTALLING_STATUS,
         CoreAiOperation::Removing => CORE_AI_REMOVING_STATUS,
         CoreAiOperation::Idle | CoreAiOperation::Failed => match input.core_ai {
+            CoreAiInfo::Installing => CORE_AI_INSTALLING_STATUS,
+            CoreAiInfo::Removing => CORE_AI_REMOVING_STATUS,
             CoreAiInfo::NotFetched => CORE_AI_NOT_FETCHED_STATUS,
             CoreAiInfo::RefetchNeeded => CORE_AI_REFETCH_STATUS,
             CoreAiInfo::Fetched if input.form == LmFormInfo::CoreAi => CORE_AI_ACTIVE_STATUS,
@@ -202,12 +244,18 @@ fn panel_for(input: &CoreAiPanelInput<'_>, target: Option<(&str, u64)>) -> CoreA
             detail.push_str(input.failure_detail);
             detail.push('。');
         }
+    } else if input.failure != CoreAiFailureInfo::None && !busy {
+        detail.push_str(CORE_AI_FAILED_PREFIX);
+        detail.push_str(failure_text(input.failure));
     } else if input.core_ai == CoreAiInfo::Fetched && input.form == LmFormInfo::CoreMl {
         detail.push_str(fallback_text(input.form_fallback));
     }
+    if input.cache_kept && !busy {
+        detail.push_str(CORE_AI_CACHE_KEPT_NOTE);
+    }
     let can_fetch = matches!(
         input.core_ai,
-        CoreAiInfo::NotFetched | CoreAiInfo::RefetchNeeded
+        CoreAiInfo::NotFetched | CoreAiInfo::RefetchNeeded | CoreAiInfo::Installing
     );
     let fetch = can_fetch.then(|| CoreAiButton {
         label: if busy {
@@ -256,6 +304,8 @@ mod tests {
             core_ai_fetch: true,
             lm_enabled: true,
             core_ai,
+            failure: CoreAiFailureInfo::None,
+            cache_kept: false,
             form: LmFormInfo::CoreMl,
             form_fallback: LmFormFallbackInfo::Unspecified,
             arch: "",
@@ -401,6 +451,31 @@ mod tests {
         });
         assert!(p.detail.starts_with(CORE_AI_FAILED_PREFIX));
         assert!(p.detail.contains("つながりませんでした"));
+        assert!(p.fetch.as_ref().is_some_and(|b| b.enabled));
+    }
+
+    #[test]
+    fn engine_side_installing_and_removing_disable_the_buttons() {
+        let p = panel(&input(CoreAiInfo::Installing));
+        assert_eq!(p.status, CORE_AI_INSTALLING_STATUS);
+        assert!(p.fetch.as_ref().is_some_and(|b| !b.enabled));
+        let p = panel(&input(CoreAiInfo::Removing));
+        assert_eq!(p.status, CORE_AI_REMOVING_STATUS);
+        assert!(p.remove.as_ref().is_some_and(|b| !b.enabled));
+    }
+
+    #[test]
+    fn the_engines_failure_reason_is_shown_when_idle() {
+        let p = panel(&CoreAiPanelInput {
+            failure: CoreAiFailureInfo::NotStored,
+            cache_kept: true,
+            ..input(CoreAiInfo::NotFetched)
+        });
+        assert!(
+            p.detail
+                .contains(failure_text(CoreAiFailureInfo::NotStored))
+        );
+        assert!(p.detail.contains(CORE_AI_CACHE_KEPT_NOTE));
         assert!(p.fetch.as_ref().is_some_and(|b| b.enabled));
     }
 
