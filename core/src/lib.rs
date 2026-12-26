@@ -55,6 +55,8 @@ pub use ranker::{
     LeftContextConfig, LeftContextRanker, ProfileConfig, ProfileRanker, RankInput, Ranker,
     RankerConfigError, TopicConfig, TopicRanker,
 };
+#[cfg(feature = "dev-knobs")]
+pub use ranker::{MarkList, MarkListError, MarkListRanker, MarkMode};
 pub use rewriter::{
     CalculatorRewriter, Clock, DateOptions, DateRewriter, EmoticonRewriter, FixedClock,
     LocalDateTime, NumberRewriter, PostalOptions, PostalRewriter, RewriteCandidate, RewriteInput,

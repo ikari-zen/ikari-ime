@@ -8,6 +8,7 @@ use crate::dict::{
     KeyResolution, OverridingDictionary, PenaltyOverrides, TargetError, WordId, WordKey,
     penalty_for_target_total,
 };
+use crate::ranker::{MarkList, MarkListRanker, MarkMode, Ranker};
 
 /// 「キー → 目標の総額」から上書きを作れないとき
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +79,27 @@ impl Converter {
             dict,
             grammar: Arc::clone(&self.grammar),
             ranker: Arc::clone(&self.ranker),
+            opts: self.opts.clone(),
+            analyzer: Arc::clone(&self.analyzer),
+            rewriters: self.rewriters.clone(),
+            clock: Arc::clone(&self.clock),
+            edge_rules: self.edge_rules.clone(),
+        }
+    }
+
+    /// 辞書の語の一覧（`MarkList`）で、候補に `NEW_WORD`・`TOWN`・`FREQUENT_COMPOUND` の印を付ける Converter を返す
+    /// （`self` は変えない。ADR 0090 段 2b）。印は内側の Ranker（学習、文脈、LM）が動く前に付ける。
+    /// 一覧が空なら層を被せず、結果は `self` と同じ
+    pub fn with_mark_list(&self, list: MarkList, mode: MarkMode) -> Converter {
+        let ranker: Arc<dyn Ranker> = if list.is_empty() {
+            Arc::clone(&self.ranker)
+        } else {
+            Arc::new(MarkListRanker::new(Arc::clone(&self.ranker), list, mode))
+        };
+        Converter {
+            dict: Arc::clone(&self.dict),
+            grammar: Arc::clone(&self.grammar),
+            ranker,
             opts: self.opts.clone(),
             analyzer: Arc::clone(&self.analyzer),
             rewriters: self.rewriters.clone(),
