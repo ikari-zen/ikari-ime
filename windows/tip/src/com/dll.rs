@@ -36,6 +36,9 @@ pub fn module() -> Option<HMODULE> {
 
 /// COM のオブジェクトに持たせる印。`DllCanUnloadNow` は常に `S_FALSE` を返すため、
 /// いまは参照カウントを持たない（呼び出し側の形を保つための型）。
+/// 残す理由: 各 COM オブジェクトが持つ場所（`_dll` フィールド）を 1 か所に集めておくと、
+/// 将来アンロードを許す（背景スレッドの後始末を設計し直す）ときに、ここだけで数えを足せる。
+/// それまでは中身のない型で、挙動に関わらない。
 pub struct DllRef(());
 
 impl DllRef {
@@ -44,7 +47,8 @@ impl DllRef {
     }
 }
 
-/// `IClassFactory::LockServer` の受け口。`DllCanUnloadNow` は常に `S_FALSE` を返すため何もしない。
+/// `IClassFactory::LockServer` の受け口。`DllCanUnloadNow` は常に `S_FALSE` を返すため何もしない
+/// （`DllRef` と同じ理由で、アンロードを許すときの数えの入口として残す）。
 pub fn lock_server(_lock: bool) {}
 
 /// # Safety

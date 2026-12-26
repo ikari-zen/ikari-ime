@@ -10,7 +10,7 @@ it-en-04	話題	it,en-mixed,en-ja		GitHubでPRのレビューを受け、コー�
 it-en-05	話題	it,en-mixed,en-ja		Rustで確保したヒープメモリを	かいほう	解放	英語まじり(左16字)。誤変換例: 開放/介抱	dev	issue13-draft		
 it-en-06	話題	it,en-mixed,en-ja		Dockerの8080番ポートを外部に	かいほう	開放	英語まじり(左19字)。誤変換例: 解放/介抱	test	issue13-draft		
 it-en-07	話題	it,en-mixed,en-ja		HTTP/2のフロー制御	きこう	機構	英語まじり(左12字)。誤変換例: 気候/寄稿	dev	issue13-draft		
-it-en-08	話題	it,en-mixed,en-ja		Gitのdiffで比較	たいしょう	対象	英語まじり(左11字)。誤変換例: 対称/対照	dev	issue13-draft		
+it-en-08	話題	it,en-mixed,en-ja		Gitのdiffで比較	たいしょう	対象|対照	英語まじり(左11字)。誤変換例: 対称。対象／対照 は別解（比較の文脈で一意にならない）	dev	issue13-draft		
 it-en-09	話題	it,en-mixed,en-ja		AESは共通鍵を使う	たいしょう	対称	英語まじり(左10字)。誤変換例: 対象/対照	dev	issue13-draft		
 it-en-10	話題	it,en-mixed,en-ja		OAuthトークンの有効	きかん	期間	英語まじり(左12字)。誤変換例: 機関/基幹	test	issue13-draft		
 it-en-11	話題	it,en-mixed,en-ja		UTF-8からShift_JISへ文字コードを	へんかん	変換	英語まじり(左23字)。誤変換例: 返還	dev	issue13-draft		
@@ -20,10 +20,10 @@ it-en-14	話題	it,en-mixed,en-ja		Rustの所有権を別の変数へ	いどう	
 it-en-15	話題	it,en-mixed,en-ja		JSONのAPIに注文履歴を	しょうかい	照会	英語まじり(左14字)。誤変換例: 紹介	test	issue13-draft		
 it-en-16	話題	it,en-mixed,en-ja		ベンチマークでHTTPの応答時間を	はかる	測る	英語まじり(左17字)。誤変換例: 図る/計る/量る	dev	issue13-draft		
 it-en-17	話題	it,en-mixed,en-only		Extract the zip archive and 	かいとう	解凍	英語のみ左文脈(左28字)。ADR 0015 §0.6相当。誤変換例: 回答/解答	dev	issue13-draft		
-it-en-18	話題	it,en-mixed,en-only		Check the REST API 	しよう	仕様	英語のみ左文脈(左19字)。ADR 0015 §0.6相当。誤変換例: 使用/しよう	dev	issue13-draft		
+it-en-18	話題	it,en-mixed,en-only		Check the OpenAPI document for the REST API 	しよう	仕様	英語のみ左文脈(左45字)。ADR 0015 §0.6相当。OpenAPI document で 仕様 に絞る。誤変換例: 使用	dev	issue13-draft		
 it-en-19	カタカナ	it,en-mixed,katakana-rule		GitHub Actionsで	どっかー	ドッカー	英語まじり+ADR 0020確認(左15字)。カタカナ1位・英字2位。誤変換例: Docker	dev	issue13-draft		
 it-en-20	否定	it,en-mixed,guard		GitHubのPRレビューはここまでと	しよう	しよう	英語まじり+否定ガード(左19字)。文法優先。誤変換例: 仕様/使用	dev	issue13-draft		
-it-nf-01	話題	it,no-field,ja-history			かいほう	解放	周辺テキストなし・日本語履歴(16字)。誤変換例: 開放/介抱	dev	issue13-draft	none	メモリリークの調査が終わったので
+it-nf-01	話題	it,no-field,ja-history			かいほう	解放	周辺テキストなし・日本語履歴(26字)。「確保したバッファを」で 解放 に絞る。誤変換例: 開放/介抱	dev	issue13-draft	none	メモリリークの調査が終わったので、確保したバッファを
 it-nf-02	話題	it,no-field,ja-history			かいほう	開放	周辺テキストなし・日本語履歴(19字)。誤変換例: 解放/介抱	test	issue13-draft	none	ファイアウォールの設定を変えてポートを
 it-nf-03	話題	it,no-field,ja-history			かいとう	解凍	周辺テキストなし・日本語履歴(17字)。誤変換例: 回答/解答	dev	issue13-draft	none	圧縮された書庫を取得して作業領域に
 it-nf-04	話題	it,no-field,ja-history			かいとう	回答	周辺テキストなし・日本語履歴(13字)。誤変換例: 解凍/解答	dev	issue13-draft	none	問い合わせの課題に返信して

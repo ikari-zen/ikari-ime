@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
@@ -268,7 +268,7 @@ fn stalled_client_that_stops_reading_times_out_without_blocking_other_clients() 
     let (stalled_client, stalled_server) =
         mem::duplex_pair_bounded(64, ikari_testtime::scaled(Duration::from_millis(50)));
     tx.send(stalled_server).unwrap();
-    let (_stalled_reader, mut stalled_writer, _stalled_shutdown) = stalled_client.split();
+    let (mut stalled_reader, mut stalled_writer, _stalled_shutdown) = stalled_client.split();
 
     // 返事（ConvertReply）が 64 バイトを超えるように複数回送り、クライアント側は一切読まない
     let begin = envelope_bytes(
@@ -307,26 +307,35 @@ fn stalled_client_that_stops_reading_times_out_without_blocking_other_clients() 
     begin_session(&good, SESSION);
     assert!(!convert(&good, SESSION).candidates.is_empty());
 
-    // 受け口を閉じる前に、詰まった接続がサーバー側の書きの締め切り（50ms）で自発的に切断されることを確かめる
-    let deadline = std::time::Instant::now() + ikari_testtime::scaled(Duration::from_secs(2));
-    let mut disconnected = false;
-    while std::time::Instant::now() < deadline {
-        match stalled_writer.write_all(&[0]) {
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
-                disconnected = true;
-                break;
+    // 受け口を閉じる前に、詰まった接続がサーバー側の書きの締め切り（50ms）で自発的に切断されることを確かめる。
+    // クライアントからは何も送らない（送るとサーバーの読みの失敗でも切れてしまい、書きの締め切りを区別できない）。
+    // 切断は、クライアント側の読みで「溜まった分（上限 64 バイト以内）のあとに EOF が来る」ことで見る
+    // 読む前に、書きの締め切りを十分に過ぎるまで待つ（読み始めると空きができて詰まりが解ける）
+    thread::sleep(ikari_testtime::scaled(Duration::from_millis(500)));
+    let (done_tx, done_rx) = mpsc::channel();
+    let drain = thread::spawn(move || {
+        let mut total = 0usize;
+        let mut buf = [0u8; 16];
+        let result = loop {
+            match stalled_reader.read(&mut buf) {
+                Ok(0) => break Ok(total),
+                Ok(n) => total += n,
+                Err(e) => break Err(e),
             }
-            Err(_) => {
-                disconnected = true;
-                break;
-            }
-            Ok(()) => thread::sleep(Duration::from_millis(10)),
-        }
-    }
+        };
+        let _ = done_tx.send(result);
+    });
+    let total = done_rx
+        .recv_timeout(ikari_testtime::scaled(Duration::from_secs(2)))
+        .expect(
+            "stalled client connection should be closed by server write deadline before shutdown",
+        )
+        .expect("reading the stalled connection should end with EOF, not an error");
     assert!(
-        disconnected,
-        "stalled client connection should be closed by server write deadline before shutdown"
+        total <= 64,
+        "only what fits in the bounded pipe can have been written, got {total} bytes"
     );
+    drain.join().unwrap();
 
     // 受け口を閉じれば、詰まったクライアントがまだ開いたままでも serve は抜ける
     drop(good);
