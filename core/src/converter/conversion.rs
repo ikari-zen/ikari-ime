@@ -14,7 +14,6 @@ use crate::context::Context;
 use crate::dict::{Dictionary, Grammar, SYSTEM_SLOT, WordId};
 use crate::lattice::Lattice;
 use crate::nbest::{NBest, Path};
-use crate::pos::pos1;
 use crate::ranker::english_first;
 use crate::ranker::{RankInput, Ranker};
 use crate::rewriter::{Clock, RewriteInput, RewritePosition, Rewriter};
@@ -281,10 +280,8 @@ impl Conversion {
     /// 合成の部品になる（辞書の語で、助詞・助動詞でない）セグメントか
     fn is_composable_segment(&self, seg: &Segment) -> bool {
         seg.word.is_some()
-            && self
-                .grammar
-                .pos_name(seg.pos_id)
-                .is_some_and(|name| !NON_COMPOSITE_POS1.contains(&pos1(name)))
+            && self.grammar.pos_name(seg.pos_id).is_some()
+            && !NON_COMPOSITE_POS1.contains(&self.grammar.pos_attr(seg.pos_id).label())
     }
 
     /// 区間 `[start, end)` をちょうど覆う辞書のノードのうち、ノードのコストが最小のもの（未知語は除く）
