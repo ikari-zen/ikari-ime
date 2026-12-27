@@ -1792,6 +1792,18 @@
 | [ ] | guard-read-kokugo | こくご | 国語 | 守る |
 - 期待にしていないもの: くなしり は クナシリ が 1 位（国後 は 2 位）で、この変更の前から同じ。国後（地名）の期待はユーザーの判断が要る
 
+## Mozc の表記の方針: 数の無い所の かこく・かしょ（counters.tsv の追加 3 行）の確認用リスト（全件）
+
+- 対象: `eval/sets/counters.tsv` の `guard-no-num-*`。Mozc 版の `official_ka_counter`（`dict-builder/policy/mozc.tsv`）が、数詞のあと以外に漏れないことの守り
+- 方針（ユーザー確認済み 2026-12-27）: 数字のあとは か所・か月 などのひらがな、数字の無い所は 箇所
+- **確認済み（2026-12-27）。Sudachi 版（ADR 0019 §17）は数字の無い所も か所 になり、この方針と合わない**。下の 箇所 の 2 件は、Sudachi 版では不正解（2 位）になる
+
+| 確認 | id | 文脈 | 読み | 期待 | Mozc 版の1位 | Sudachi 版の1位 |
+| --- | --- | --- | --- | --- | --- | --- |
+| [ ] | guard-no-num-kakoku | | かこく | 過酷 | 過酷 | 過酷 |
+| [x] | guard-no-num-kasho | | かしょ | 箇所 | 箇所 | か所 |
+| [x] | guard-no-num-shuusei-kasho | 修正 | かしょ | 箇所 | 箇所 | か所 |
+
 ## #203: 住所 ↔ 郵便番号（postal.tsv の追加行の確認用。全 39 行を型ごとにまとめる）
 
 - 対象: `eval/sets/postal.tsv`（公開の地名だけ。ADR 0032）。合格は「期待が N 位以内」（`eval/scripts/rank-within.sh`。tags の within-N）
