@@ -60,7 +60,8 @@ ikari-ime 本体のソースコード・バイナリ（Apache License 2.0）と�
 Mozc 版の辞書（Google。オープンソース版）を元にする場合、その辞書ファイルには
 次の条件が適用されます。この場合、Sudachi 版（1-A）の SudachiDict・UniDic・
 NEologd に由来する表示は、`system.dict` の元データにそれらが含まれないかぎり
-適用されません（含まれるかどうかは採用時に確定）。
+適用されません（L8 を足しても、足すのは町字マスターと Wikipedia 由来の一覧だけで、
+Sudachi 系のデータは含まれない）。
 - 元のファイル: dictionary00.txt 〜 dictionary09.txt（辞書）
 - ライセンス（Mozc の LICENSE は `Files: src/data/dictionary*` として次の 2 つを
   示す。id.def と connection_single_column.txt がどちらの条件に当たるかは
@@ -82,8 +83,23 @@ NEologd に由来する表示は、`system.dict` の元データにそれらが�
   - 取得元の URL、完全なコミット ID、取得日
   - 同梱のファイル名と、各ファイルの sha256
   - 加工の内容（dict-builder での加工の有無と内容）
-  - system.dict に Mozc 以外（chiVe・町字マスター・webwords など）を組み込むか。
-    組み込む場合は、1-A の該当の表示と、system.dict 全体のライセンス
+  - system.dict に Mozc 以外を組み込む場合の表示（下の「L8 を足す場合」）の最終確認
+    と、配布するビルドが L8 入り（--require-extra）か素の Mozc（--no-extra）か
+
+L8 を足す場合（町名・住所の連なり・外来語を足した system.dict を配るとき）:
+- system.dict ファイル単体は CC BY-SA 4.0（Wikipedia 日本語版由来の外来語の一覧を
+  含むため）。ikari-ime 本体（Apache License 2.0）には及びません。
+- 町字マスター（アドレス・ベース・レジストリ。デジタル庁。公共データ利用規約
+  第1.0版。PDL1.0）: 1-A の 3) と同じ出典の表示と、ikari-ime が加工して作成した
+  旨（国等が作成した未加工のデータではない）の表示を付ける。
+- Wikipedia 日本語版由来の外来語の一覧: 1-A の 4) と同じ表示（CC BY-SA 4.0、
+  執筆者への帰属、加工の内容）を付ける。
+- 郵便番号データ（postal.tsv）: 足す場合に限り、THIRD_PARTY_NOTICES の「町字・
+  郵便番号変換表」の表示を付ける。足さなければ不要。
+- 素の Mozc（--no-extra。町名・連なり・外来語を足さない）を配る場合は、上の 3 点は
+  不要。1-B の Mozc 由来の 3 つの表示だけを付ける。
+- 絵文字は Mozc の辞書に含まれない。emoji.tsv は別ファイルで、別の表示（emoji-data）
+  による。
 
 ----------------------------------------------------------------------
 2. dict/grammar.bin（連接表・文法テーブル）

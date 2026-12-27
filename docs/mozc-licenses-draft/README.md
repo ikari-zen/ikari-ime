@@ -14,6 +14,8 @@ Mozc 版の辞書の採用は 2026-12-31 の判定のあとで決まる。決ま
 | `licenses/OKINAWA-DICT.txt` | 同上 |
 | `licenses/MOZC-BSD-3-CLAUSE.txt` | 同上 |
 
+採用時の差し替えでは、L8 入りか素の Mozc かで 1-B の表示が変わる。L8 入りなら Sudachi 版の 1-A の 3)・4)（町字マスター、Wikipedia）の表示を 1-B に残し、素の Mozc なら削る。
+
 下書きを書いた時点の `THIRD_PARTY_NOTICES.md` と `NOTICE.txt` は origin/main のものが元。採用の PR の時点で main が進んでいたら、差分を見て取り込む。
 
 ## 採用のときに直す、ほかの場所
@@ -27,7 +29,8 @@ Mozc 版の辞書の採用は 2026-12-31 の判定のあとで決まる。決ま
 - 取得元の URL、完全なコミット ID、取得日
 - 同梱のファイル名と、各ファイルの sha256
 - 加工の内容（dict-builder での加工の有無と内容）
-- `system.dict` に Mozc 以外（chiVe、町字マスター、webwords など）を組み込むか。組み込む場合は該当の表示と、`system.dict` 全体のライセンス
+- 配るビルドが L8 入り（`--require-extra`）か素の Mozc（`--no-extra`）か。L8 入りなら、`system.dict` 単体を CC BY-SA 4.0 として表示し、町字マスター（PDL1.0。出典と加工の表示）と Wikipedia（CC BY-SA 4.0）の表示を残す（`NOTICE-mozc.txt` の「L8 を足す場合」、`THIRD_PARTY_NOTICES-mozc.md` の Mozc 辞書の節）。`postal.tsv` を足すなら、郵便番号変換表の表示も残す。素の Mozc なら 3 つとも不要
+- L8 入りの場合の町字マスターと Wikipedia ダンプの版・取得日（ADR 0093 §10、§11 Q5 の固定と合わせる）
 - Mozc 版で Sudachi・UniDic・NEologd の表示（`SUDACHIDICT-LEGAL.txt`）が要らなくなるか
 
 ## 表示の方針（独立レビューの指摘を反映）

@@ -188,6 +188,7 @@ limitations under the License.
 - **出典**: Mozc（Google）のオープンソース版の辞書。取得元の URL、完全なコミット ID、取得日は**要記入**（採用時）。
 - **使用方法**: リポジトリには辞書の元データを含めません（採用時に確定。`scripts/fetch-data.sh` での取得を想定）。ビルド済み配布物で同梱する場合は、ビルド済み辞書と一緒に、そばに `NOTICE.txt` と `licenses/` を置きます（元ファイルは [docs/dist-notices/](../dist-notices/NOTICE.txt)）。同梱のファイル名は**要記入**。
 - **改変**: 各ファイルの sha256 と、dict-builder での加工の内容は**要記入**（採用時）。
+- **L8（町名・住所の連なり・外来語）を足す場合（ADR 0093 §10）**: 足したビルド（`--require-extra`）の `system.dict` には、Mozc に無い町名・住所の連なり（アドレス・ベース・レジストリ 町字マスター。上の節）と、外来語（Wikipedia 日本語版由来の一覧。上の節）の語を加えます。この場合、`system.dict` ファイル単体は CC BY-SA 4.0（Wikipedia 由来の外来語を含むため）として表示し、町字マスターは PDL1.0 の出典と加工の表示（国等が作成した未加工のデータではない旨）を、Wikipedia は CC BY-SA 4.0 の表示と執筆者への帰属を付けます。住所と郵便番号の表（`postal.tsv`）を足す場合に限り、上の「町字・郵便番号変換表」の表示も付けます。ikari-ime 本体のコード（Apache-2.0）は独立です。素の Mozc（`--no-extra`）を配る場合、この段落の表示は要りません。絵文字は Mozc の辞書に含まれず、`emoji.tsv` は別ファイルで、下の emoji-data の表示によります。
 
 #### IPAdic（mecab-ipadic-2.7.0-20070801）
 
