@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn spans_buffer_boundaries() {
-        // 8KB のバッファをまたぐ長さでも、一括と同じ値になる
+        // 読み込みバッファ（1 MiB）をまたぐ長さでも、一括と同じ値になる
         let data = vec![0x5au8; READ_BUFFER_BYTES * 3 + 17];
         let streamed = sha256_reader(&data[..]).unwrap();
         // sha2 0.11 のダイジェストは `LowerHex` を持たないので、1 バイトずつ十六進にする

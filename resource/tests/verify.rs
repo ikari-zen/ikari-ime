@@ -14,6 +14,8 @@ const DICT_FORMAT: u32 = ikari_dict_format::FORMAT_VERSION;
 const CREATED: &str = "2026-11-10T03:00:00Z";
 const MODEL_NAME: &str = "test-model.gguf";
 const MODEL_BYTES: &[u8] = b"pretend-gguf";
+/// 読み込みバッファ（1 MiB）を 2 回またぐ大きさ
+const SYSTEM_DICT_BYTES: usize = 2 * 1024 * 1024 + 17;
 
 fn entry(dir: &Path, name: &str, bytes: &[u8]) -> FileEntry {
     fs::write(dir.join(name), bytes).unwrap();
@@ -45,7 +47,7 @@ fn good_bundle(dir: &Path) -> Manifest {
             DICT_FORMAT,
             vec![
                 entry(dir, "grammar.bin", b"grammar-bytes"),
-                entry(dir, "system.dict", &vec![7u8; 20_000]), // 8KB のバッファをまたぐ
+                entry(dir, "system.dict", &vec![7u8; SYSTEM_DICT_BYTES]), // 1 MiB の読み込みバッファを 2 回またぐ
                 entry(dir, "vectors.bin", b"vectors-bytes"),
             ],
         ),
@@ -168,7 +170,7 @@ fn truncated_file() {
     f.set_len(100).unwrap();
     assert!(matches!(
         verify(dir.path(), None),
-        Err(ResourceError::Truncated { name, expected: 20_000, actual: 100 }) if name == "system.dict"
+        Err(ResourceError::Truncated { name, expected, actual: 100 }) if name == "system.dict" && expected == SYSTEM_DICT_BYTES as u64
     ));
 }
 
