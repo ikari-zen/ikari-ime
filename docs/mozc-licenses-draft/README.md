@@ -28,6 +28,7 @@ Mozc 版の辞書の採用は 2026-12-31 の判定のあとで決まる。決ま
 
 - 取得元の URL、完全なコミット ID、取得日
 - 同梱のファイル名と、各ファイルの sha256
+  - 記入済み: `boundary.def`（文頭のペナルティ。ADR 0093 §4.6）。取得元 `https://raw.githubusercontent.com/google/mozc/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data/rules/boundary.def`、完全なコミット ID `83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb`、取得日 2026-12-27、sha256 `756608fa8359c9a8c0af5661522412db860939f32833a4cb75ff63219d8dbd14`。`dict-builder/third_party/mozc/` に原文のまま置き、値の一部を加工して `grammar.bin` の連接表に足す
 - 加工の内容（dict-builder での加工の有無と内容）
 - 配るビルドが L8 入り（`--require-extra`）か素の Mozc（`--no-extra`）か。L8 入りなら、`system.dict` 単体を CC BY-SA 4.0 として表示し、町字マスター（PDL1.0。出典と加工の表示）と Wikipedia（CC BY-SA 4.0）の表示を残す（`NOTICE-mozc.txt` の「L8 を足す場合」、`THIRD_PARTY_NOTICES-mozc.md` の Mozc 辞書の節）。`postal.tsv` を足すなら、郵便番号変換表の表示も残す。素の Mozc なら 3 つとも不要
 - L8 入りの場合の町字マスターと Wikipedia ダンプの版・取得日（ADR 0093 §10、§11 Q5 の固定と合わせる）
@@ -36,6 +37,7 @@ Mozc 版の辞書の採用は 2026-12-31 の判定のあとで決まる。決ま
 ## 表示の方針（独立レビューの指摘を反映）
 
 - Mozc の LICENSE は `Files: src/data/dictionary*` として IPAdic/ICOT と Okinawa Dictionary の 2 つを示す。`id.def` と `connection_single_column.txt` がどちらに当たるかは読み取れないので、BSD 3 条項（Mozc 本体）を足した 3 つの表示をすべて付ける。
+- `boundary.def` は `src/data/rules/` にあり、上の `Files:` の範囲に入らない。当たるのは Mozc 本体の BSD 3 条項だけで、3 つの表示に含まれる。ただし、ファイルの頭の著作権の年は 2010-2021 で、LICENSE（2010-2018）と違う。採用時は両方の年を載せる。
 - macOS の「このソフトについて」は `THIRD_PARTY_NOTICES.md` だけを出すので、IPAdic/ICOT・Okinawa・BSD の全文もこのファイルに載せる（SudachiDict の LEGAL と同じ扱い）。
 - 原文の名前は「Okinawa Dictionary」「沖縄辞書」。
 - Web 由来の語彙: 大規模な語彙は含まれないが、カタカナ語と複合語は Web のデータから集めたものを含む。
