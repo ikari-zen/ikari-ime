@@ -1,4 +1,5 @@
 use super::*;
+use crate::pos::{ConjForm, PosScheme};
 
 /// 活用の扱い
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +61,73 @@ pub(super) fn mozc_map() -> &'static [(String, String)] {
             })
             .collect()
     })
+}
+
+/// IPA 品詞体系の表の 1 行（`user_pos_ipadic.tsv`）
+struct IpadicRow {
+    /// 簡略品詞（動詞は活用型まで）
+    simple: &'static str,
+    /// 読みの語尾。空ならどの読みでもよい
+    endings: Vec<&'static str>,
+    name: &'static str,
+}
+
+fn ipadic_rows() -> &'static [IpadicRow] {
+    static ROWS: OnceLock<Vec<IpadicRow>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        table_rows(IPADIC_TABLE)
+            .filter_map(|f| {
+                let [simple, endings, name] = f[..] else {
+                    return None;
+                };
+                let endings = match endings {
+                    ANY_ENDING => Vec::new(),
+                    list => list.split(ENDING_SEPARATOR).collect(),
+                };
+                Some(IpadicRow {
+                    simple,
+                    endings,
+                    name,
+                })
+            })
+            .collect()
+    })
+}
+
+/// 項目の、`scheme` の品詞表での品詞名。`simple` は `pos` のもとの簡略品詞。
+/// UniDic（Sudachi）では `ResolvedPos::name` のまま。IPA 品詞体系では読みの語尾でも分かれる（形容詞、サ変）。
+pub(super) fn scheme_pos_name<'a>(
+    scheme: PosScheme,
+    pos: &'a ResolvedPos,
+    simple: &str,
+    reading: &str,
+) -> Result<&'a str, UserDataError> {
+    match scheme {
+        PosScheme::UniDic => Ok(&pos.name),
+        PosScheme::IpaDic => ipadic_rows()
+            .iter()
+            .filter(|r| r.simple == simple)
+            .find(|r| r.endings.is_empty() || r.endings.iter().any(|e| reading.ends_with(e)))
+            .map(|r| r.name)
+            .ok_or_else(|| {
+                UserDataError::Invalid(format!(
+                    "この辞書では使えない品詞です: {simple}（読み「{reading}」）"
+                ))
+            }),
+    }
+}
+
+/// 簡略品詞が `scheme` の品詞表で取りうる品詞名のすべて。対応が無ければ空。
+/// `unidic_name` は同じ簡略品詞の UniDic の品詞名。
+fn scheme_pos_names<'a>(scheme: PosScheme, simple: &str, unidic_name: &'a str) -> Vec<&'a str> {
+    match scheme {
+        PosScheme::UniDic => vec![unidic_name],
+        PosScheme::IpaDic => ipadic_rows()
+            .iter()
+            .filter(|r| r.simple == simple)
+            .map(|r| r.name)
+            .collect(),
+    }
 }
 
 /// 同梱の表の行（注釈と空行を除く）をタブで分けたもの。
@@ -238,6 +306,11 @@ const VERB_CONJ_TYPE_CANDIDATES: &[&str] = &[
     "カ行変格",
 ];
 
+/// 活用型 `t` の動詞の簡略品詞（`動詞:五段-ラ行`）
+fn verb_simple(t: &str) -> String {
+    format!("{VERB_POS}{VERB_TYPE_SEPARATOR}{t}")
+}
+
 /// ユーザー辞書に書ける品詞の選択肢（表の順）。
 pub fn pos_options() -> Vec<PosOption> {
     pos_defs()
@@ -257,9 +330,9 @@ pub fn verb_conj_types(grammar: &dyn Grammar) -> Vec<String> {
     VERB_CONJ_TYPE_CANDIDATES
         .iter()
         .filter(|t| {
-            grammar
-                .pos_id(&def.template.replace(TYPE_PLACEHOLDER, t))
-                .is_some()
+            let unidic_name = def.template.replace(TYPE_PLACEHOLDER, t);
+            let names = scheme_pos_names(grammar.pos_scheme(), &verb_simple(t), &unidic_name);
+            !names.is_empty() && names.iter().all(|name| grammar.pos_id(name).is_some())
         })
         .map(|t| (*t).to_string())
         .collect()
@@ -320,19 +393,26 @@ pub fn check_pos_table(grammar: &dyn Grammar, extra_conj_types: &[String]) -> Po
         Some(id)
     };
 
-    let mut seen_names: Vec<String> = Vec::new();
+    let scheme = grammar.pos_scheme();
+    let mut seen_names: Vec<&str> = Vec::new();
     for def in pos_defs() {
         match def.conj {
             Conj::None | Conj::Auto => {
-                if seen_names.contains(&def.template) {
-                    continue;
+                let names = scheme_pos_names(scheme, &def.simple, &def.template);
+                if names.is_empty() {
+                    report.errors.push(no_mapping(&def.simple));
                 }
-                seen_names.push(def.template.clone());
-                let id = check_one(&def.simple, &def.template, &mut report);
-                if def.conj == Conj::Auto
-                    && let Some(id) = id
-                {
-                    check_conj_forms(grammar, &def.simple, &def.template, id, &mut report);
+                for name in names {
+                    if seen_names.contains(&name) {
+                        continue;
+                    }
+                    seen_names.push(name);
+                    let id = check_one(&def.simple, name, &mut report);
+                    if def.conj == Conj::Auto
+                        && let Some(id) = id
+                    {
+                        check_conj_forms(grammar, &def.simple, name, id, &mut report);
+                    }
                 }
             }
             Conj::Required => {}
@@ -350,23 +430,38 @@ pub fn check_pos_table(grammar: &dyn Grammar, extra_conj_types: &[String]) -> Po
     types.dedup();
     if let Some(def) = pos_defs().iter().find(|d| d.simple == VERB_POS) {
         for t in &types {
-            let name = def.template.replace(TYPE_PLACEHOLDER, t);
-            let label = format!("{VERB_POS}:{t}");
+            let unidic_name = def.template.replace(TYPE_PLACEHOLDER, t);
+            let label = verb_simple(t);
             let is_extra = extra_conj_types.contains(t);
-            let before = report.errors.len();
-            let id = check_one(&label, &name, &mut report);
-            // Mozc の対応表だけにある型は、Sudachi の品詞表になくても警告に留める
-            if !is_extra && report.errors.len() > before && id.is_none() {
-                let msg = report.errors.pop().unwrap_or_default();
-                report.warnings.push(msg);
-                continue;
+            let names = scheme_pos_names(scheme, &label, &unidic_name);
+            if names.is_empty() {
+                let problems = if is_extra {
+                    &mut report.errors
+                } else {
+                    &mut report.warnings
+                };
+                problems.push(no_mapping(&label));
             }
-            if let Some(id) = id {
-                check_conj_forms(grammar, &label, &name, id, &mut report);
+            for name in names {
+                let before = report.errors.len();
+                let id = check_one(&label, name, &mut report);
+                // Mozc の対応表だけにある型は、辞書の品詞表になくても警告に留める
+                if !is_extra && report.errors.len() > before && id.is_none() {
+                    let msg = report.errors.pop().unwrap_or_default();
+                    report.warnings.push(msg);
+                    continue;
+                }
+                if let Some(id) = id {
+                    check_conj_forms(grammar, &label, name, id, &mut report);
+                }
             }
         }
     }
     report
+}
+
+fn no_mapping(label: &str) -> String {
+    format!("{label}: この辞書の品詞体系に対応する品詞がありません")
 }
 
 /// 終止形から 連用形 と 未然形 を導く規則があるか。
@@ -377,6 +472,10 @@ fn check_conj_forms(
     base_id: u16,
     report: &mut PosCheckReport,
 ) {
+    if grammar.pos_scheme() == PosScheme::IpaDic {
+        check_ipadic_conj_forms(grammar, label, base_id, report);
+        return;
+    }
     let Some(prefix) = base_name.strip_suffix("終止形-一般") else {
         return;
     };
@@ -391,6 +490,29 @@ fn check_conj_forms(
         if !derived {
             report.errors.push(format!(
                 "{label}: 終止形から {form} を導く活用規則がありません"
+            ));
+        }
+    }
+}
+
+/// `check_conj_forms` の IPA 品詞体系の版。連用形と未然形は細かく分かれる（連用タ接続、未然ヌ接続など）ので、属性で見る。
+fn check_ipadic_conj_forms(
+    grammar: &dyn Grammar,
+    label: &str,
+    base_id: u16,
+    report: &mut PosCheckReport,
+) {
+    for (form, form_name) in [
+        (ConjForm::Continuative, "連用形"),
+        (ConjForm::Irrealis, "未然形"),
+    ] {
+        let derived = grammar
+            .conj_rules()
+            .iter()
+            .any(|r| r.base_pos == base_id && grammar.pos_attr(r.target_pos).tail.form == form);
+        if !derived {
+            report.errors.push(format!(
+                "{label}: 終止形から {form_name} を導く活用規則がありません"
             ));
         }
     }

@@ -6,7 +6,8 @@
 //! いかり<TAB>ikari-ime<TAB>短縮よみ<TAB>自作IME
 //! ```
 //! 列は 読み、表記、品詞（簡略名）、コメント。簡略名と内部の品詞名の対応は
-//! `core/assets/user_pos.tsv`、Mozc の品詞名との対応は `core/assets/user_pos_mozc.tsv`。
+//! `core/assets/user_pos.tsv`（IPA 品詞体系の辞書では `core/assets/user_pos_ipadic.tsv`）、
+//! Mozc の品詞名との対応は `core/assets/user_pos_mozc.tsv`。
 
 mod mozc;
 mod pack;
@@ -19,7 +20,7 @@ pub use pack::{
     IT_PACK_ID, PACK_LATIN_OFFSET, PACK_SCHEMA, PackEntry, PackForm, VocabularyPack,
     builtin_it_pack,
 };
-use pos::{Conj, check_ending, resolve_pos, validate_entry};
+use pos::{Conj, check_ending, resolve_pos, scheme_pos_name, validate_entry};
 pub use pos::{PosCheckReport, PosOption, check_pos_table, pos_options, verb_conj_types};
 
 use std::path::Path;
@@ -56,6 +57,10 @@ const REQUIRED_CONJ_FORMS: [&str; 2] = ["連用形-一般", "未然形-一般"];
 
 const POS_TABLE: &str = include_str!("../../../assets/user_pos.tsv");
 const MOZC_TABLE: &str = include_str!("../../../assets/user_pos_mozc.tsv");
+const IPADIC_TABLE: &str = include_str!("../../../assets/user_pos_ipadic.tsv");
+/// `user_pos_ipadic.tsv` の「どの読みでもよい」
+const ANY_ENDING: &str = "*";
+const ENDING_SEPARATOR: char = ',';
 
 /// 読み、表記、品詞（簡略名。動詞は `動詞:<活用型>`）、コメント
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,10 +225,11 @@ impl UserDictionary {
         for (index, e) in self.entries.iter().enumerate() {
             let pos = resolve_pos(&e.pos)?;
             check_ending(&pos, &e.reading, &e.surface)?;
-            let base_id = grammar.pos_id(&pos.name).ok_or_else(|| {
+            let pos_name = scheme_pos_name(grammar.pos_scheme(), &pos, &e.pos, &e.reading)?;
+            let base_id = grammar.pos_id(pos_name).ok_or_else(|| {
                 UserDataError::Invalid(format!(
-                    "文法に品詞がありません: {}（{}「{}」）",
-                    pos.name, e.pos, e.surface
+                    "文法に品詞がありません: {pos_name}（{}「{}」）",
+                    e.pos, e.surface
                 ))
             })?;
             let cost = |info: &PosInfo| cost_of(index, info);
@@ -240,8 +246,8 @@ impl UserDictionary {
                 .collect();
             if rules.is_empty() {
                 return Err(UserDataError::Invalid(format!(
-                    "活用規則がありません: {}（「{}」）。辞書を v2 で作り直してください",
-                    pos.name, e.surface
+                    "活用規則がありません: {pos_name}（「{}」）。辞書を v2 で作り直してください",
+                    e.surface
                 )));
             }
             for r in rules {
