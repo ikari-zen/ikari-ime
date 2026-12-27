@@ -190,7 +190,13 @@ message Reconvert { uint64 session_id = 1; string surface = 2; SurroundingText c
 // 文字列の扱い: ErrorReply.message にはユーザーの文字列を入れない。DataIssue.detail と UserDictListReply には利用者自身の
 // データが入る（画面に出すため）。エンジンのログにも殻のログにも書かない（ログは種類、所要時間、DataIssueKind だけ）。
 
-message UserDictEntry { string reading = 1; string surface = 2; string pos = 3; string comment = 4; }
+// 今の辞書で使えない（変換で飛ばされる）語の印と、理由の種類。エンジンが一覧の返事にだけ付ける（追加の要求では読まない）。
+// 知らない値も「使えない」として扱う。印を知らない古いエンジンの返事は UNSPECIFIED になる
+enum UserDictUnusable { USER_DICT_UNUSABLE_UNSPECIFIED = 0;   // 印なし
+                        USER_DICT_UNUSABLE_POS = 1;           // この辞書の品詞体系に、語の品詞が無い
+                        USER_DICT_UNUSABLE_OTHER = 2; }       // 活用形を作れないなど
+message UserDictEntry { string reading = 1; string surface = 2; string pos = 3; string comment = 4;
+                        UserDictUnusable unusable = 5; }
 message PosOption { string name = 1; bool needs_conj_type = 2; }       // 同梱の user_pos.tsv の簡略品詞
 message UserDictList {}
 message UserDictListReply { repeated UserDictEntry entries = 1; repeated PosOption pos_options = 2;

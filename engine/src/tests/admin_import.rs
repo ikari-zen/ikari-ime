@@ -423,6 +423,7 @@ fn broken_admin_requests_never_panic() {
                 surface: "亜".into(),
                 pos: "名詞".into(),
                 comment: "c".into(),
+                unusable: pb::UserDictUnusable::Pos as i32,
             }),
         }),
         envelope::Body::RemoveUserDict(pb::UserDictRemove {

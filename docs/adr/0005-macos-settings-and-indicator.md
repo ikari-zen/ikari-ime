@@ -380,6 +380,7 @@ message ProfileSet { repeated ProfileDomainState domains = 1; }     // 全体を
 
 - **文字列の扱い**: `ErrorReply.message` には今までどおりユーザーの文字列を入れない。一方、`DataIssue.detail` と `UserDictListReply` には、利用者自身のデータ（読み、表記、問題の行の説明）が入る。これは画面に出すためで、**エンジンのログにも殻のログにも書かない**（ログは種類、所要時間、DataIssueKind だけ。NFR-19）。
 - エクスポートの中身には原文がない（学習は特徴量のハッシュだけ。既存の形式のまま。NFR-19）。
+- **使えない語の印（#852 で追加）**: 一覧の返事の `UserDictEntry` に、任意の欄 `UserDictUnusable unusable = 5`（印なし、品詞が無い、そのほか）を足した。今の辞書で変換に使われない語を示す。判断の置き場所は Rust（core の `UserDictionary::unusable_entries`）で、設定画面は印と固定の説明を表示するだけ。欄の追加だけなので `schema_version` は 1 のまま（古い殻は欄を読まず、古いエンジンの返事は印なしになる）。
 
 ### 8.3 エンジンの処理（`engine/src/admin.rs`）
 - 管理の要求は1つの `admin` の Mutex で直列にする。変換の経路（`convert`、`prefetch`）はこの Mutex を取らないので、管理の処理中も変換は止まらない。

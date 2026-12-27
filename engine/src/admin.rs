@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use ikari_core::dict::Grammar;
 use ikari_core::user::{
     EXPORT_SCHEMA, ExportIssue, ExportIssueKind, ImportSummary, LayerSel, MAX_LEARNING_ROWS,
-    Profile, ProfileWeight, UserDataError, UserDictEntry, UserDictionary, UserDir, check_export,
-    create_private_dir_all, create_private_new, export_text, format_utc, import_text, pos_options,
-    validate_export, verb_conj_types,
+    Profile, ProfileWeight, UnusableReason, UserDataError, UserDictEntry, UserDictionary, UserDir,
+    check_export, create_private_dir_all, create_private_new, export_text, format_utc, import_text,
+    pos_options, validate_export, verb_conj_types,
 };
 use ikari_proto::v1 as pb;
 use ikari_proto::v1::{DataIssueKind, ErrorCode, envelope};
@@ -258,12 +259,29 @@ fn weight_kind(weight: ProfileWeight) -> pb::ProfileWeightKind {
     }
 }
 
+fn unusable_kind(reason: UnusableReason) -> pb::UserDictUnusable {
+    match reason {
+        UnusableReason::Pos => pb::UserDictUnusable::Pos,
+        UnusableReason::Other => pb::UserDictUnusable::Other,
+    }
+}
+
+/// 一覧の返事の語。今の辞書で使えない語には、理由の種類の印を付ける（#852）。
+fn pb_entries(dict: &UserDictionary, grammar: &dyn Grammar) -> Vec<pb::UserDictEntry> {
+    let mut entries: Vec<_> = dict.entries().iter().map(pb_entry).collect();
+    for unusable in dict.unusable_entries(grammar) {
+        entries[unusable.index].set_unusable(unusable_kind(unusable.reason));
+    }
+    entries
+}
+
 fn pb_entry(e: &UserDictEntry) -> pb::UserDictEntry {
     pb::UserDictEntry {
         reading: e.reading.clone(),
         surface: e.surface.clone(),
         pos: e.pos.clone(),
         comment: e.comment.clone(),
+        unusable: pb::UserDictUnusable::Unspecified as i32,
     }
 }
 
@@ -299,15 +317,15 @@ impl Inner {
 
     // ---- ユーザー辞書 ----
 
-    /// 辞書の一覧の返事。`entries` は変更後の一覧。
+    /// 辞書の一覧の返事。`dict` は変更後の辞書。
     fn user_dict_reply(
         &self,
-        entries: &[UserDictEntry],
+        dict: &UserDictionary,
         issue: Option<pb::DataIssue>,
     ) -> envelope::Body {
         let stack = self.stack();
         envelope::Body::UserDictListReply(pb::UserDictListReply {
-            entries: entries.iter().map(pb_entry).collect(),
+            entries: pb_entries(dict, &*stack.grammar),
             pos_options: pos_options()
                 .into_iter()
                 .map(|o| pb::PosOption {
@@ -327,7 +345,7 @@ impl Inner {
 
     fn list_user_dict(&self, dir: &UserDir) -> envelope::Body {
         match UserDictionary::open(&dir.user_dict_tsv()) {
-            Ok(dict) => self.user_dict_reply(dict.entries(), None),
+            Ok(dict) => self.user_dict_reply(&dict, None),
             Err(e) => self.user_dict_unreadable(&e),
         }
     }
@@ -362,7 +380,7 @@ impl Inner {
         };
         if !dict.remove(&remove.reading, &remove.surface) {
             let issue = simple_issue(DataIssueKind::NotFound, "");
-            return self.user_dict_reply(dict.entries(), Some(issue));
+            return self.user_dict_reply(&dict, Some(issue));
         }
         if let Err(e) = dict.save(&dir.user_dict_tsv()) {
             let current = UserDictionary::open(&dir.user_dict_tsv()).unwrap_or_default();
@@ -374,7 +392,7 @@ impl Inner {
     /// 追加や削除が失敗した返事。`current` はファイルに今ある辞書。
     fn user_dict_failed(&self, current: &UserDictionary, e: &UserDataError) -> envelope::Body {
         let issue = ExportIssue::from_error(Some(USER_DICT_SECTION), e);
-        self.user_dict_reply(current.entries(), Some(data_issue(issue)))
+        self.user_dict_reply(current, Some(data_issue(issue)))
     }
 
     /// 辞書ファイルを書いたあとの組み立て直しと、返事。
@@ -386,7 +404,7 @@ impl Inner {
         let reuse = Reuse::from_stack(&self.stack());
         let issue = (!self.reload_after_write(watch, &reuse))
             .then(|| simple_issue(DataIssueKind::Io, DETAIL_RELOAD_FAILED));
-        self.user_dict_reply(dict.entries(), issue)
+        self.user_dict_reply(dict, issue)
     }
 
     // ---- 学習 ----

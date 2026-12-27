@@ -163,6 +163,63 @@ fn the_cli_and_the_engine_do_not_overwrite_each_other() {
     assert_eq!(surfaces, ["伊", "宇"]);
 }
 
+/// 今の辞書で使えない語には、一覧・追加・削除のどの返事でも印が付く（#852）
+#[test]
+fn unusable_words_are_marked_in_every_list_reply() {
+    use pb::UserDictUnusable::{Pos, Unspecified};
+    let marks = |r: &pb::UserDictListReply| -> Vec<(String, pb::UserDictUnusable)> {
+        r.entries
+            .iter()
+            .map(|e| (e.surface.clone(), e.unusable()))
+            .collect()
+    };
+    let t = Real::new();
+    // 書式は正しいが、固定データの文法に無い品詞（登録では断られるので、ファイルに直接書く。別の辞書で登録した語にあたる）
+    let path = t.user().user_dict_tsv();
+    let text = "#ikari-user-dict\tschema=1\n\
+                いかり\tikari-ime\t名詞\t\n\
+                ひみつする\t秘密する\t動詞:サ行変格\t\n\
+                う\t宇\t名詞\t\n";
+    std::fs::write(&path, text).unwrap();
+
+    let listed = dict_list(t.e());
+    assert!(listed.issue.is_none(), "{listed:?}");
+    let expected = [
+        ("ikari-ime".to_owned(), Unspecified),
+        ("秘密する".to_owned(), Pos),
+        ("宇".to_owned(), Unspecified),
+    ];
+    assert_eq!(marks(&listed), expected);
+
+    let added = dict_add(t.e(), "あ", "亜", "名詞");
+    assert_eq!(marks(&added)[..3], expected);
+    assert_eq!(marks(&added)[3], ("亜".to_owned(), Unspecified));
+    // 断られた追加と、見つからない削除の返事も同じ
+    let refused = dict_add(t.e(), "abc", "x", "名詞");
+    assert_eq!(marks(&refused), marks(&added));
+    let missing = dict_remove(t.e(), "ない", "無い");
+    assert_eq!(marks(&missing), marks(&added));
+    // 前の語を消しても、印は語についたまま
+    let removed = dict_remove(t.e(), "いかり", "ikari-ime");
+    assert_eq!(
+        marks(&removed),
+        [
+            ("秘密する".to_owned(), Pos),
+            ("宇".to_owned(), Unspecified),
+            ("亜".to_owned(), Unspecified),
+        ]
+    );
+
+    // 印はファイルに書かない。語はログに出さない（NFR-19）
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("ひみつする\t秘密する\t動詞:サ行変格\t\n")
+    );
+    let log = t.log();
+    assert!(!log.contains("ひみつ") && !log.contains("秘密"), "{log}");
+}
+
 #[test]
 fn a_broken_user_dict_file_is_reported_and_left_alone() {
     let t = Real::new();

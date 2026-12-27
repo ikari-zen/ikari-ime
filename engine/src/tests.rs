@@ -747,7 +747,7 @@ fn dict_add(e: &Engine, reading: &str, surface: &str, pos: &str) -> pb::UserDict
                 reading: reading.into(),
                 surface: surface.into(),
                 pos: pos.into(),
-                comment: String::new(),
+                ..pb::UserDictEntry::default()
             }),
         }),
     ))

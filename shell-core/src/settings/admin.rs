@@ -140,6 +140,7 @@ pub fn dictionary_entry_from_draft(
         surface: surface.to_string(),
         pos,
         comment: comment.to_string(),
+        ..Default::default()
     })
 }
 
@@ -402,6 +403,7 @@ mod tests {
             surface: surface.into(),
             pos: pos.into(),
             comment: comment.into(),
+            ..Default::default()
         };
         let entries = [
             make("いかり", "怒り", "名詞", "ikari"),

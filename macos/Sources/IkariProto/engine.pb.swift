@@ -649,6 +649,50 @@ public nonisolated enum Ikari_Engine_V1_ErrorCode: SwiftProtobuf.Enum, Swift.Cas
 
 }
 
+/// 今の辞書で使えない（変換で飛ばされる）語の印と、理由の種類。エンジンが一覧の返事にだけ付ける（追加の要求では読まない）。
+/// 知らない値も「使えない」として扱う。印を知らない古いエンジンの返事は UNSPECIFIED になる
+public nonisolated enum Ikari_Engine_V1_UserDictUnusable: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+
+  /// 印なし
+  case unspecified // = 0
+
+  /// この辞書の品詞体系に、語の品詞が無い
+  case pos // = 1
+  case other // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .pos
+    case 2: self = .other
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .pos: return 1
+    case .other: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Ikari_Engine_V1_UserDictUnusable] = [
+    .unspecified,
+    .pos,
+    .other,
+  ]
+
+}
+
 public nonisolated enum Ikari_Engine_V1_LearningLayer: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
@@ -1911,6 +1955,8 @@ public nonisolated struct Ikari_Engine_V1_UserDictEntry: Sendable {
 
   public var comment: String = String()
 
+  public var unusable: Ikari_Engine_V1_UserDictUnusable = .unspecified
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2367,6 +2413,10 @@ nonisolated extension Ikari_Engine_V1_ShutdownReason: SwiftProtobuf._ProtoNamePr
 
 nonisolated extension Ikari_Engine_V1_ErrorCode: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0ERROR_CODE_UNSPECIFIED\0\u{1}SCHEMA_MISMATCH\0\u{1}BAD_REQUEST\0\u{1}UNKNOWN_SESSION\0\u{1}UNKNOWN_CONVERSION\0\u{1}ENGINE_NOT_READY\0\u{1}INTERNAL\0\u{1}STALE_LAYOUT\0")
+}
+
+nonisolated extension Ikari_Engine_V1_UserDictUnusable: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0USER_DICT_UNUSABLE_UNSPECIFIED\0\u{1}USER_DICT_UNUSABLE_POS\0\u{1}USER_DICT_UNUSABLE_OTHER\0")
 }
 
 nonisolated extension Ikari_Engine_V1_LearningLayer: SwiftProtobuf._ProtoNameProviding {
@@ -4613,7 +4663,7 @@ nonisolated extension Ikari_Engine_V1_Reconvert: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension Ikari_Engine_V1_UserDictEntry: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UserDictEntry"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}reading\0\u{1}surface\0\u{1}pos\0\u{1}comment\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}reading\0\u{1}surface\0\u{1}pos\0\u{1}comment\0\u{1}unusable\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4625,6 +4675,7 @@ nonisolated extension Ikari_Engine_V1_UserDictEntry: SwiftProtobuf.Message, Swif
       case 2: try { try decoder.decodeSingularStringField(value: &self.surface) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.pos) }()
       case 4: try { try decoder.decodeSingularStringField(value: &self.comment) }()
+      case 5: try { try decoder.decodeSingularEnumField(value: &self.unusable) }()
       default: break
       }
     }
@@ -4643,6 +4694,9 @@ nonisolated extension Ikari_Engine_V1_UserDictEntry: SwiftProtobuf.Message, Swif
     if !self.comment.isEmpty {
       try visitor.visitSingularStringField(value: self.comment, fieldNumber: 4)
     }
+    if self.unusable != .unspecified {
+      try visitor.visitSingularEnumField(value: self.unusable, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -4651,6 +4705,7 @@ nonisolated extension Ikari_Engine_V1_UserDictEntry: SwiftProtobuf.Message, Swif
     if lhs.surface != rhs.surface {return false}
     if lhs.pos != rhs.pos {return false}
     if lhs.comment != rhs.comment {return false}
+    if lhs.unusable != rhs.unusable {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
