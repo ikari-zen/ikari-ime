@@ -17,6 +17,7 @@ use crate::{
     write_atomically,
 };
 
+mod conj;
 mod id_def;
 mod lemma;
 mod lex;
@@ -92,11 +93,12 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
         matrix.cost(BOS_EOS_ID, left_id)
     });
     drop(matrix);
+    let (lemma_table, _) = lemma::derive(&ids, &lexicon.rows);
     let entries = lexicon
         .rows
         .iter()
-        .zip(&penalties)
-        .map(|(row, &ime_penalty)| {
+        .enumerate()
+        .map(|(i, row)| {
             Ok(DictEntryInput {
                 reading: &row.reading,
                 surface: &row.surface,
@@ -104,8 +106,8 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
                 right_id: row.right_id,
                 cost: row.cost,
                 pos_id: pos_table.pos_id(row.left_id, row.right_id)?,
-                ime_penalty,
-                lemma: lemma::lemma_of(&ids, row),
+                ime_penalty: penalties[i],
+                lemma: lemma_table.get(&ids, i, row),
             })
         })
         .collect::<Result<Vec<_>, BuildError>>()?;
