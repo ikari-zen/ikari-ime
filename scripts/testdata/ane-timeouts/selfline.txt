@@ -1,0 +1,4 @@
+Timestamp               Ty Process[PID:TID]
+2026-12-27 10:00:01.100 Df kernel[0:79c8e0] (AppleH16ANEInterface) ANE: program loaded for uuid: <private>
+2026-12-27 10:00:02.000 Df log[5678:79c8e0] (Foundation) predicate: process == "kernel" AND sender == "AppleH16ANEInterface" AND (composedMessage CONTAINS "SyncRequest timed out" OR composedMessage CONTAINS "RequestTimedout")
+2026-12-27 10:00:02.500 Df someapp[5679:79c8e0] (AppleH16ANEInterface) SyncRequest timed out

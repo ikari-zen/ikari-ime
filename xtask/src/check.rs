@@ -155,6 +155,8 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
         "scripts/test-diag-report.sh",
         "scripts/test-hooks.sh",
         "scripts/test-clean.sh",
+        // ANE のタイムアウトを数える道具の数え方（固定のログ。log は呼ばない）
+        "scripts/test-ane-timeouts.sh",
         // ikari-data の entitlement の検査が外れ方を落とすか（#489。plutil が無い OS では飛ばす）
         ENTITLEMENTS_TEST,
         PACKAGE_TEST,
