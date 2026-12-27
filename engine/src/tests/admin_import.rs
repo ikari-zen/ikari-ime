@@ -133,6 +133,25 @@ fn dry_run_validates_and_counts_without_writing() {
 }
 
 #[test]
+fn an_import_with_a_word_the_grammar_cannot_expand_is_not_refused() {
+    // 書式は正しいが、この辞書の文法では展開できない活用型。変換側と同じく語単位で飛ばすので、取り込みは拒まない（#853）
+    let t = engine_with_both_layers();
+    dict_add(t.e(), "いかり", "ikari-ime", "名詞");
+    let good = String::from_utf8(export(t.e()).content).unwrap();
+    let content = good
+        .replace(
+            "いかり\tikari-ime\t名詞",
+            "いかりする\tikari-imeする\t動詞:サ行変格",
+        )
+        .into_bytes();
+    let dry = import(t.e(), &content, true);
+    assert!(!dry.applied && dry.issue.is_none(), "{dry:?}");
+    assert_eq!(dry.counts.unwrap().user_dict_entries, 1);
+    let reply = import(t.e(), &content, false);
+    assert!(reply.applied && reply.issue.is_none(), "{reply:?}");
+}
+
+#[test]
 fn a_bad_import_file_changes_nothing_and_says_why() {
     use pb::DataIssueKind::{InvalidEntry, NotIkariExport, Parse, SchemaUnsupported};
     let t = engine_with_both_layers();
@@ -167,16 +186,6 @@ fn a_bad_import_file_changes_nothing_and_says_why() {
             good.replace("ikari-ime\t名詞", "ikari-ime\t謎の品詞")
                 .into_bytes(),
             Parse,
-        ),
-        (
-            // 書式は正しいが、この辞書の文法では展開できない活用型
-            "verb type missing in the grammar",
-            good.replace(
-                "いかり\tikari-ime\t名詞",
-                "いかりする\tikari-imeする\t動詞:サ行変格",
-            )
-            .into_bytes(),
-            InvalidEntry,
         ),
         (
             "missing section",
