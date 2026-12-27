@@ -1,8 +1,9 @@
 //! 実物の Mozc の辞書でビルドする（重い。`IKARI_MOZC_RAW` に元データのディレクトリを指定して `--release -- --ignored`）。
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use ikari_core::{Context, Converter, open_dir};
 use ikari_dict_builder::mozc::{
     SKIP_DECORATION, SKIP_DIGIT_READING, SKIP_HYPHEN, SKIP_KANA_EDIT, SKIP_KANJI_ADDED,
 };
@@ -77,6 +78,20 @@ const PRESENT: [(&str, &str); 16] = [
 
 const PARTICLE_NI: &str = "助詞,格助詞,一般,*,*,*,に";
 const NOUN: &str = "名詞,一般,*,*,*,*,*";
+
+/// 文頭の助詞が安すぎて崩れていた読みと、1 位の表記（に十四日 になっていた。ADR 0093 §4.6）
+const SENTENCE_HEAD_TOP: [(&str, &str); 1] = [("にじゅうよっか", "二十四日")];
+
+/// 辞書だけ（LM・学習なし、左文脈なし）の 1 位の表記
+fn top1(dict_dir: &Path, reading: &str) -> String {
+    let loaded = open_dir(dict_dir).unwrap();
+    let converter = Converter::builder(loaded.dict, loaded.grammar)
+        .build()
+        .unwrap();
+    let mut conversion = converter.convert_until(reading, &Context::new(), None);
+    let page = conversion.page_until(0, None).unwrap();
+    page.candidates[0].surface.clone()
+}
 
 /// 左右が同じ組の品詞の ID
 fn id_of(bytes: &[u8], g: &GrammarLayout, name: &str) -> u16 {
@@ -176,4 +191,8 @@ fn real_dictionary_builds_with_the_right_matrix_direction() {
         id_of(&bytes, &g, MASU),
     );
     assert!(cost(shi, masu) < cost(masu, shi));
+
+    for (reading, surface) in SENTENCE_HEAD_TOP {
+        assert_eq!(top1(out.path(), reading), surface, "{reading}");
+    }
 }

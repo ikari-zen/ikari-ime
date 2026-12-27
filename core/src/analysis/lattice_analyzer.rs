@@ -87,6 +87,8 @@ struct Node {
 
 /// 文字種ではカタカナに入る区切りの記号（箇条書きの頭、並列の区切り）
 const MIDDLE_DOTS: [char; 2] = ['・', '･'];
+/// 文字種では記号に入る漢数字のゼロ（U+3007）。二〇 のあとにも助数詞が続くので、区切りにしない
+const KANJI_ZERO: char = '〇';
 
 /// 左文脈の末尾が、語の続きでない（次の語が文節の頭に来る）文字か。
 ///
@@ -100,7 +102,7 @@ fn ends_at_a_break(text: &str) -> bool {
     let ends_with_digits = before_digits.len() < text.len();
     match CharClass::of(last) {
         CharClass::Alpha => true,
-        CharClass::Other => !ends_with_digits,
+        CharClass::Other => !ends_with_digits && last != KANJI_ZERO,
         _ => !ends_with_digits && MIDDLE_DOTS.contains(&last),
     }
 }
@@ -632,6 +634,9 @@ mod tests {
             "第3",
             "日程 3",
             "（3",
+            "〇",
+            "二〇",
+            "二〇二〇",
             "明日は",
             "東京",
             "サーバー",
@@ -660,6 +665,11 @@ mod tests {
         }
         let open = analyzer_of(PosScheme::IpaDic).analyze("春を", &[]);
         assert_eq!(open.bos_right_id, ID_PARTICLE);
+        // 漢数字のゼロのあとは助数詞が続くので、文頭に戻さない
+        for text in ["二〇", "二〇二〇"] {
+            let zero = analyzer_of(PosScheme::IpaDic).analyze(text, &[]);
+            assert_ne!(zero.bos_right_id, ID_BOS, "{text:?}");
+        }
     }
 
     /// 終止形と連体形のように、同じ表記で右IDだけが違う語。EOS への連接は終止形に有利
