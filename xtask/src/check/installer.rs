@@ -21,6 +21,7 @@
 //!   - 削除の情報の登録（`CreateUninstallRegKey`）が、置いたあとの検査に通ったときだけであること
 //!   - ファイアウォールとエラー報告の対象の exe が、helper の止める相手と同じ並びで、規則の名前に版が入らないこと
 //!   - 自動起動が HKLM の Run であること
+//!   - UAC が切られているとき、入れる前に知らせること（ADR 0067 §5。止めはしない）
 //!   - helper の終了コードが、helper の定義と同じ値であること
 
 use std::path::Path;
@@ -116,6 +117,17 @@ const ALLOWED_DEST: &[&str] = &["{app}", "{code:SetupWorkDir}"];
 const APP_CHECKS: &[&str] = &["AppDirReady", "TipNeedsCopy"];
 /// `RunTrusted` の最初の引数として許すもの
 const TRUSTED_EXES: &[&str] = &["SysTool(", "WorkHelper", "AppHelper", "Helper"];
+/// 入れる前の知らせ（`InitializeSetup`）に続けて要る 2 行。UAC が切られた環境では変換が動かない（ADR 0067 §5）
+const UAC_NOTICE: &[&str] = &[
+    "if RegQueryDWordValue(HKLM64, UacPolicyKey, UacPolicyValue, Uac) and (Uac = UacOff) then",
+    "if SuppressibleMsgBox(CustomMessage('UacOff'), mbInformation, MB_OKCANCEL, IDOK) = IDCANCEL then",
+];
+/// 上の 2 行が使う定数の値（`[Code]` の `const`）
+const UAC_CONSTS: &[&str] = &[
+    r"UacPolicyKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System';",
+    "UacPolicyValue = 'EnableLUA';",
+    "UacOff = 0;",
+];
 /// インストールの手順の順（ADR 0067 §3.2 の 3〜7）
 const INSTALL_ORDER: (&str, &[&str]) = (
     "FinishInstall",
@@ -392,6 +404,19 @@ fn problems(iss: &str, helper_lib: &str, helper_stop: &str, scan_macos: &str) ->
     // [Files]
     check_files(&lines, scan_macos, &mut found);
     check_data_removal(&code, &mut found);
+    if !procedure_body(&code, "InitializeSetup")
+        .is_some_and(|body| has_run(&trimmed_lines(&body), UAC_NOTICE))
+    {
+        found.push("InitializeSetup に、UAC が切られているときの知らせがありません".into());
+    }
+    let code_lines = trimmed_lines(&code);
+    for want in UAC_CONSTS {
+        if !code_lines.contains(want) {
+            found.push(format!(
+                "[Code] に、UAC の知らせの定数 `{want}` がありません"
+            ));
+        }
+    }
     for text in lines
         .iter()
         .filter(|l| l.section != "files")
@@ -1141,6 +1166,25 @@ mod tests {
             first_argument("RegWrite(A, 'x,)'), 0, 'Run')"),
             "RegWrite(A, 'x,)')"
         );
+    }
+
+    #[test]
+    fn the_uac_notice_is_required() {
+        for (from, to) in [
+            ("(Uac = UacOff)", "(Uac <> UacOff)"),
+            (
+                "CurrentVersion\\Policies\\System'",
+                "CurrentVersion\\Policies'",
+            ),
+            ("'EnableLUA'", "'EnableLUA2'"),
+            ("UacOff = 0;", "UacOff = 1;"),
+            (
+                "CustomMessage('UacOff'), mbInformation, MB_OKCANCEL, IDOK)",
+                "CustomMessage('UacOff'), mbInformation, MB_OKCANCEL, IDCANCEL)",
+            ),
+        ] {
+            assert!(has(&with(from, to), "UAC"), "{from}");
+        }
     }
 
     #[test]

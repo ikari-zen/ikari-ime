@@ -616,8 +616,8 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 
 #### 項目 52: Smart App Control の案内（ADR 0069 §3 の 5）
 
-- やること: (a) Smart App Control の状態（Windows セキュリティ → アプリとブラウザーの制御）と、`reg query HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy /v VerifiedAndReputablePolicyState` の値を並べて記録する（オン、評価、オフのそれぞれ。VM で作れる分だけ）。(b) オンのとき、インストーラそのものが起動できるか。起動できれば、案内（署名が付くまで使えない）が出ること。(c) 評価のとき、案内が出ないこと、TIP の DLL が読み込まれるか。
-- 期待する結果（**見込み**）: (a) オン = 1、評価 = 2、オフ = 0。(b) インストーラが止められる見込み（そのときは案内は README だけになる）。起動できれば案内が出る。(c) 出ない。読み込まれる。
+- やること: (a) Smart App Control の状態（Windows セキュリティ → アプリとブラウザーの制御）と、`reg query HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy /v VerifiedAndReputablePolicyState` の値を並べて記録する（オン、評価、オフのそれぞれ。VM で作れる分だけ）。(b) オンのとき、インストーラそのものが起動できるか。起動できれば、案内（署名が付くまで使えない）が出ること。(c) 評価のとき、案内が出ないこと、TIP の DLL が読み込まれるか。(d) UAC を切った使い捨ての VM で、変換が動かないことの知らせが出て、OK で続けられ、キャンセルで終わること。
+- 期待する結果（**見込み**）: (a) オン = 1、評価 = 2、オフ = 0。(b) インストーラが止められる見込み（そのときは案内は README だけになる）。起動できれば案内が出る。(c) 出ない。読み込まれる。(d) そのとおり。
 - うまくいかないとき: 止めたときの画面の文と、イベント ビューアーの CodeIntegrity の記録を残す。
 
 #### 項目 53: OS のエラー報告からの除外（ADR 0073 §4）
