@@ -75,6 +75,9 @@ const IPADIC_VOLITIONAL_BONUS: i32 = 1000;
 /// 読みの中の数字 → 号。号 と 合 の差は 488 で、500〜4000 は同じ結果。文脈（LM）で 合 に戻せるように小さくする。
 /// 4000 では 3号車 が 3号者、3合目 が 3号目 になる
 const IPADIC_GOU_BONUS: i32 = 1000;
+/// 三か所・数か所 などの 1 語。評価セットは 1200〜6000 で同じ結果。1150 以下は ごかしょ が ご箇所 のまま、1350 以上は
+/// さんかこく が 参加国 でなく 三か国 になる
+const IPADIC_KA_WORD_BONUS: i32 = 1250;
 /// 番号ラベル 1〜9 に合わせた1ページの件数の上限
 pub(super) const MAX_PAGE_SIZE: usize = 9;
 
@@ -372,6 +375,9 @@ pub struct NumeralCounterRule {
     /// か国（読み かこく の 助数詞可能）→ 語 の辺から引く値。3かこくご が 3か国後 になる（後が語より安い）のを直す。
     /// 0 でこの種類だけ止まる（ADR 0019 §18。#222）
     pub language_bonus: i32,
+    /// 数詞・数・何 と か所・か月・か国 が 1 語になった辞書の語（三か所、数か所）のコストから引く値。Mozc の辞書だけで使う
+    /// （さんかしょ が 参加書 に、すうかしょ が 数カ所 に負ける。#854）。既定 0 = 止めてある
+    pub ka_word_bonus: i32,
 }
 
 impl Default for NumeralCounterRule {
@@ -384,6 +390,7 @@ impl Default for NumeralCounterRule {
             address_kana_bonus: DEFAULT_NUMERAL_COUNTER_ADDRESS_KANA_BONUS,
             gou_bonus: 0,
             language_bonus: DEFAULT_NUMERAL_COUNTER_LANGUAGE_BONUS,
+            ka_word_bonus: 0,
         }
     }
 }
@@ -391,7 +398,7 @@ impl Default for NumeralCounterRule {
 impl NumeralCounterRule {
     /// `--ranker-config` のキーの接頭辞
     pub const CONFIG_PREFIX: &'static str = "lattice.numeral_counter";
-    const CONFIG_KEYS: [&'static str; 7] = [
+    const CONFIG_KEYS: [&'static str; 8] = [
         "bonus",
         "suffix_bonus",
         "ka_penalty",
@@ -399,6 +406,7 @@ impl NumeralCounterRule {
         "address_kana_bonus",
         "gou_bonus",
         "language_bonus",
+        "ka_word_bonus",
     ];
 
     pub fn disabled() -> Self {
@@ -410,6 +418,7 @@ impl NumeralCounterRule {
             address_kana_bonus: 0,
             gou_bonus: 0,
             language_bonus: 0,
+            ka_word_bonus: 0,
         }
     }
 
@@ -421,6 +430,7 @@ impl NumeralCounterRule {
             || self.address_kana_bonus != 0
             || self.gou_bonus != 0
             || self.language_bonus != 0
+            || self.ka_word_bonus != 0
     }
 
     /// `lattice.numeral_counter.bonus` で `self` を上書きする（`VolitionalRule::with_kv` と同じ扱い）。
@@ -434,6 +444,7 @@ impl NumeralCounterRule {
             address_kana_bonus: scope.get("address_kana_bonus", self.address_kana_bonus)?,
             gou_bonus: scope.get("gou_bonus", self.gou_bonus)?,
             language_bonus: scope.get("language_bonus", self.language_bonus)?,
+            ka_word_bonus: scope.get("ka_word_bonus", self.ka_word_bonus)?,
         })
     }
 }
@@ -523,7 +534,7 @@ impl ConvertOptions {
     /// 辺の補正を、辞書の品詞体系の既定値に置き換える。UniDic（Sudachi）では何も変えない。
     ///
     /// 補正の既定値は Sudachi の連接とコストで掃引したもの。IPAdic（Mozc）では、48 の評価セットで規則ごとに測り、
-    /// 1位が良くなって落ちるセットのないもの（サ変でない名詞＋する、名詞 → 接尾辞、しよう、号）だけを使う。
+    /// 1位が良くなって落ちるセットのないもの（サ変でない名詞＋する、名詞 → 接尾辞、しよう、号、三か所 などの 1 語）だけを使う。
     /// 副詞 → 名詞、数詞「数」、ほかの助数詞の補正は1位を良くしなかったので止める（docs/mozc-trial-sweeps.md）。
     pub fn with_scheme_defaults(self, scheme: PosScheme) -> Self {
         match scheme {
@@ -544,6 +555,7 @@ impl ConvertOptions {
                 },
                 numeral_counter: NumeralCounterRule {
                     gou_bonus: IPADIC_GOU_BONUS,
+                    ka_word_bonus: IPADIC_KA_WORD_BONUS,
                     ..NumeralCounterRule::disabled()
                 },
                 ..self
@@ -797,6 +809,12 @@ mod tests {
         assert_eq!(base.address_bonus, 4000);
         assert_eq!(base.address_kana_bonus, 6000);
         assert_eq!(base.language_bonus, 8000);
+        assert_eq!(base.ka_word_bonus, 0);
+        let ka_word = NumeralCounterRule::disabled()
+            .with_kv(&kv(&[("lattice.numeral_counter.ka_word_bonus", "7")]))
+            .unwrap();
+        assert_eq!(ka_word.ka_word_bonus, 7);
+        assert!(ka_word.is_enabled());
         assert!(!NumeralCounterRule::disabled().is_enabled());
         let r = base
             .with_kv(&kv(&[
@@ -880,6 +898,7 @@ mod tests {
             ipadic.numeral_counter,
             NumeralCounterRule {
                 gou_bonus: 1000,
+                ka_word_bonus: 1250,
                 ..NumeralCounterRule::disabled()
             }
         );
