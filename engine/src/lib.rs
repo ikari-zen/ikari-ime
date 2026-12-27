@@ -526,7 +526,7 @@ impl Engine {
             lm_budget,
             convert_wait,
             warming: Arc::new(AtomicBool::new(false)),
-            rewarm: rewarm::Rewarm::new(Instant::now()),
+            rewarm: rewarm::Rewarm::new(),
             log: Arc::new(log),
             diag: diag::DiagState::new(),
             data_dir: admin_dir,

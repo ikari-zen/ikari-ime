@@ -175,7 +175,7 @@ message DiagTag { string key = 1; string value = 2; }
 | `lm_reject` | `file=<モデルのファイル名>`、`reason=unknown_name` `size` `sha256` `unreadable` `manifest` `no_cage` `loading_mark`。起動時、モデルが既知の表（名前、大きさ、sha256）と合わず LM なしで起動したとき（#270）。自由指定のモデル（D-4）では、一覧が壊れている（`manifest`。既定に戻す）、段 2 が無い（`no_cage`。LM なし）、前の起動で読み込みが終わらなかった（`loading_mark`。既定に戻す）。ファイル名はエンジンの固定の定数か、sha256 から作った `user-<12 桁>.gguf` で、外部由来の文字列は書かない（NFR-19） | 5 |
 | `model_import` | `name=<自由指定の ID かプリセットの ID。ほかは other>`、`result=installed` `manifest` `rejected` `io`。起動時、inbox のモデルの束を取り込んだ結果（D-4） | 5 |
 | `stat` | `rss_kb=`、`sessions=`。前回の `stat` から要求があったときだけ、10 分ごと（見回りのスレッド） | 5 |
-| `dict_rewarm` | 所要（us）、`done=1` `0`（途中で止めた）、`cpu_us=` `minflt=` `majflt=`。入力の途切れに辞書のページを読み直したとき（#808） | 5 |
+| `dict_rewarm` | 所要（us）、`cause=load` `pause`、`done=1` `0`（途中で止めた）、`cpu_us=` `minflt=` `majflt=`。起動時と入力の途切れに辞書のページを読んだとき。secure の間は書かない（#808） | 5 |
 | `log_dropped` | `n=`（キューが満杯で捨てた行の数） | 健全性 |
 | `diag_reject` | `n=`（許可リストで捨てた値・行の数）。1 分ごとにまとめて | 健全性 |
 

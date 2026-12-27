@@ -504,6 +504,8 @@ fn engine_log_never_contains_the_text() {
         "minflt",
         "majflt",
         "fallback_us",
+        "cause",
+        "done",
     ];
     for line in text.lines() {
         for token in line.split_whitespace().skip(4) {
