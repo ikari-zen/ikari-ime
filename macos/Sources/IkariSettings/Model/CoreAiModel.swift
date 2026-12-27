@@ -18,6 +18,7 @@ final class CoreAiModel {
         var arch = ""
         var failure: Ikari_Engine_V1_CoreAiFailure = .unspecified
         var cacheKept = false
+        var lm: Ikari_Engine_V1_LmState = .unspecified
     }
 
     private let bridge: any SettingsBridge
@@ -31,7 +32,7 @@ final class CoreAiModel {
     /// 取得中の様子の文（Rust が作る）
     private(set) var progressText = ""
 
-    /// 置く・消すの間（エンジンの `core_ai` が INSTALLING・REMOVING）に、`Hello` で状態を見る間隔と、上限の回数
+    /// 状態が変わりつつある間（Rust の `should_watch_engine`。パネルの `watchEngine`）に、`Hello` で状態を見る間隔と、上限の回数
     var statePollInterval: Duration = .milliseconds(500)
     var statePollAttempts = 1200
     var fetchPollInterval: Duration = .milliseconds(300)
@@ -59,6 +60,7 @@ final class CoreAiModel {
             request.arch = runtime.arch
             request.coreAiFailure = runtime.failure
             request.coreAiCacheKept = runtime.cacheKept
+            request.lm = runtime.lm
         }
         request.operation = operation
         request.failureDetail = failureDetail
@@ -70,11 +72,27 @@ final class CoreAiModel {
     func reload() async {
         runtime = await readRuntime()
         // 設定画面を開いたときにエンジンが置き中・削除中なら、読み込みを待たせずに裏で見続ける
-        if isEngineBusy { watchTask = Task { await watchWhileEngineIsBusy() } }
+        if shouldWatch { watchTask = Task { await watchWhileEngineIsBusy() } }
     }
 
     private var watchTask: Task<Void, Never>?
-    private var isEngineBusy: Bool { runtime?.coreAi == .installing || runtime?.coreAi == .removing }
+    /// 見続けるかは Rust が決める（置く・消すの最中、と、置いたあと形が決まるまで）
+    private var shouldWatch: Bool { panelWatchesEngine() }
+
+    private func panelWatchesEngine() -> Bool {
+        guard runtime != nil else { return false }
+        var request = Ikari_Settings_V1_CoreAiPanelRequest()
+        request.editionOffline = capabilities.edition == .offline
+        request.coreAiFetch = capabilities.coreAiFetch
+        request.lmEnabled = true
+        if let runtime {
+            request.coreAi = runtime.coreAi
+            request.form = runtime.form
+            request.lm = runtime.lm
+            request.arch = runtime.arch
+        }
+        return SettingsCore.coreAiPanel(request)?.watchEngine ?? false
+    }
 
     /// 頼みを送ったあと、状態を読み直し、置き中・削除中の間は終わるまで見る
     private func refreshAfterRequest() async {
@@ -82,13 +100,11 @@ final class CoreAiModel {
         await watchWhileEngineIsBusy()
     }
 
-    /// エンジンが置いている・消している間（`Hello` の `core_ai` が INSTALLING・REMOVING）は、終わるまで状態を見続ける。
+    /// 置く・消すの最中、と、置いたあと LM の形が決まるまでは、終わるまで状態を見続ける（条件は Rust の `should_watch_engine`）。
     /// 置く・消すの頼みの返事は受け付けの `Ack` だけで、終わりと失敗の理由は `Hello` に出る（ADR 0091）
     private func watchWhileEngineIsBusy() async {
         var attempts = 0
-        while let current = runtime, current.coreAi == .installing || current.coreAi == .removing,
-            attempts < statePollAttempts
-        {
+        while shouldWatch, attempts < statePollAttempts {
             attempts += 1
             try? await Task.sleep(for: statePollInterval)
             if let now = await readRuntime() { runtime = now }
@@ -101,7 +117,7 @@ final class CoreAiModel {
             hello.shellVersion = bridge.shellVersion
             guard case .helloReply(let reply) = try await bridge.engine(.hello(hello)) else { return nil }
             return Runtime(coreAi: reply.coreAi, form: reply.lmForm, fallback: reply.lmFormFallback, arch: reply.lmArch,
-                failure: reply.coreAiFailure, cacheKept: reply.coreAiCacheKept)
+                failure: reply.coreAiFailure, cacheKept: reply.coreAiCacheKept, lm: reply.lm)
         } catch {
             return nil
         }

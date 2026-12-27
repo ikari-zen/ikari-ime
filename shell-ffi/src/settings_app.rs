@@ -196,6 +196,7 @@ fn core_ai_panel_reply(request: &app::CoreAiPanelRequest) -> app::CoreAiPanel {
         arch: &request.arch,
         operation,
         failure_detail: &request.failure_detail,
+        lm: lm_state_from_pb(request.lm),
     });
     let button = |b: Option<settings::CoreAiButton>| {
         b.map(|b| app::CoreAiButton {
@@ -212,6 +213,7 @@ fn core_ai_panel_reply(request: &app::CoreAiPanelRequest) -> app::CoreAiPanel {
         remove: button(panel.remove),
         model_id: panel.model_id,
         size_bytes: panel.size_bytes,
+        watch_engine: panel.watch_engine,
     }
 }
 
