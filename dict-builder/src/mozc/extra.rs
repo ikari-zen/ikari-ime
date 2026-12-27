@@ -22,14 +22,17 @@ use crate::{
     input_error, open_reader, read_line_at,
 };
 
-/// 町名の行のコスト
-pub const DEFAULT_TOWN_COST: i16 = crate::DEFAULT_TOWN_COST;
-/// 住所の連なりの行のコスト
-pub const DEFAULT_CHAIN_COST: i16 = crate::DEFAULT_CHAIN_COST;
-/// 「都道府県 + 市区町村」だけの連なりの行のコスト
-pub const DEFAULT_MUNICIPALITY_CHAIN_COST: i16 = crate::DEFAULT_MUNICIPALITY_CHAIN_COST;
-/// 外来語の行のコストの基準（df の段の差は Sudachi 版と同じ）
-pub const DEFAULT_WEBWORDS_COST: i16 = 15000;
+// コストの既定は 2026-12-27 の掃引で決めた暫定値（ユーザー確認待ち。LM なし）。決め方は ADR 0055 §4.5 と同じ:
+// 守る例（eval/sets の全セット、AJIMEE、Mozc の普通の語をつないだ乱数の 9,000 句）で 1 位の悪化が 0 になる最小の値に、1000 の余裕を足す。
+/// 町名の行のコスト。9500 で悪化 1（円山西町 → 丸山西町）、10000 以上で 0
+pub const DEFAULT_TOWN_COST: i16 = 11_000;
+/// 住所の連なりの行のコスト。4000〜16000 のどこでも悪化 0。足した連なりが 1 位になる割合は 4000 と 7000 が最も高く（997/1000）、
+/// 10000 から下がる
+pub const DEFAULT_CHAIN_COST: i16 = 7_000;
+/// 「都道府県 + 市区町村」だけの連なりの行のコスト。1000〜13000 で、4000 と 7000 が最も良い
+pub const DEFAULT_MUNICIPALITY_CHAIN_COST: i16 = 7_000;
+/// 外来語の行のコストの基準（df の段の差は Sudachi 版と同じ）。10000 で悪化 1、10500 以上で 0
+pub const DEFAULT_WEBWORDS_COST: i16 = 11_500;
 
 /// 出力するファイルの名前（Sudachi 版の `data/build/` と同じ）
 pub const TOWN_LEX_FILE: &str = "town_lex.csv";
