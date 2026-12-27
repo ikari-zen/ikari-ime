@@ -41,11 +41,11 @@ impl Fake {
             "Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-cage",
             &exe(b"cage"),
         );
-        // LM の子は llama.cpp を持ってよい
+        // 配る束の LM の子は llama.cpp を持たない（Core ML の子。ADR 0089 §9）
         write(
             &app,
             "Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-host",
-            &exe(b"llama_model_load ggml_backend"),
+            &exe(b"reranker"),
         );
         write(&app, "Contents/Resources/keymap/ms-ime.tsv", b"a\tb\n");
         // 今の実物と同じく、取得の印は ikari-data にだけある（設定アプリは取得の核をリンクしていない）
@@ -520,4 +520,78 @@ fn macho_magic_is_detected() {
     }
     assert!(!is_macho(&dir.path().join("none")).unwrap());
     assert!(!is_macho(dir.path()).unwrap());
+}
+
+const LM_HOST_EXE: &str = "Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-host";
+
+/// 配る束は LM の子にも llama.cpp が無いこと（zenz を入れた子は通さない）
+#[test]
+fn llama_in_the_lm_host_of_a_distribution_bundle_fails() {
+    let fake = Fake::new(Edition::Offline);
+    write(
+        &fake.app(),
+        LM_HOST_EXE,
+        &exe(b"reranker llama_model_load ggml_backend"),
+    );
+    let found = fake.problems(Edition::Offline);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|p| p.contains("ikari-lm-host") && p.contains("llama.cpp の印"))
+    );
+}
+
+/// エンジンが Core ML をリンクしていたら落ちる（子は持ってよい）
+#[test]
+fn an_engine_linking_core_ml_fails() {
+    let fake = Fake::new(Edition::Offline);
+    let load = b"/System/Library/Frameworks/CoreML.framework/Versions/A/CoreML";
+    write(
+        &fake.app(),
+        LM_HOST_EXE,
+        &exe(&[b"reranker ", &load[..]].concat()),
+    );
+    assert_eq!(fake.problems(Edition::Offline), Vec::<String>::new());
+    write(
+        &fake.app(),
+        ENGINE_EXE,
+        &exe(&[b"engine ", &load[..]].concat()),
+    );
+    let found = fake.problems(Edition::Offline);
+    assert_one(&found, "CoreML.framework");
+    assert!(found[0].contains("IkariEngine"));
+}
+
+/// エンジンに reranker の形式の識別子があったら落ちる（子の読み手だけが持つ）
+#[test]
+fn an_engine_with_the_reranker_format_identifier_fails() {
+    let fake = Fake::new(Edition::Offline);
+    write(
+        &fake.app(),
+        LM_HOST_EXE,
+        &exe(b"reranker ikari-reranker-coreml/1"),
+    );
+    assert_eq!(fake.problems(Edition::Offline), Vec::<String>::new());
+    write(
+        &fake.app(),
+        ENGINE_EXE,
+        &exe(b"engine ikari-reranker-coreml/1"),
+    );
+    assert_one(&fake.problems(Edition::Offline), "形式の識別子");
+}
+
+/// build.sh（配る束の作りと検査）が、この検査と同じ前置きを使い、排他と models/ の必須を持つ
+#[test]
+fn build_sh_matches_the_scan_and_enforces_distribution_rules() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../macos/scripts/build.sh");
+    let script = std::fs::read_to_string(path).unwrap();
+    assert!(script.contains(&format!("RERANKER_FORMAT_MARK=\"{RERANKER_FORMAT_MARK}\"")));
+    for rule in [
+        r#"[[ "$DISTRIBUTION" -eq 0 || "$LM_ZENZ" -eq 0 ]]"#,
+        r#"[[ "$DISTRIBUTION" -eq 0 || "$STAGE_MODELS" -eq 1 ]]"#,
+        "otool -L",
+    ] {
+        assert!(script.contains(rule), "build.sh に無い: {rule}");
+    }
 }
