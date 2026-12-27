@@ -309,10 +309,9 @@ const GODAN_FORMS: [(&str, [&str; 9]); 7] = [
     ),
 ];
 /// 表の外の語尾（`行く` の `行っ`、`乞う` の `乞う`、`ください` の `い`）。（活用形, 語尾, 基本形の語尾）
-const GODAN_EXTRA: [(&str, &str, char); 5] = [
+const GODAN_EXTRA: [(&str, &str, char); 4] = [
     ("連用タ接続", "っ", 'く'),
     ("連用タ接続", "う", 'う'),
-    ("連用タ接続", "い", 'る'),
     ("連用形", "い", 'る'),
     ("命令ｅ", "い", 'る'),
 ];
@@ -351,13 +350,38 @@ pub fn godan_candidates(
     Some(out)
 }
 
+/// 基本形の候補 `candidate` を作るために、`reading` `surface` から外した文字数（共通の先頭を除いた分）
+pub fn removed_chars(reading: &str, surface: &str, candidate: &(String, String)) -> usize {
+    let common = |a: &str, b: &str| a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+    (reading.chars().count() - common(reading, &candidate.0))
+        + (surface.chars().count() - common(surface, &candidate.1))
+}
+
 /// `サ変・スル` の語幹が空になる形（`し` `せ` `しろ` `すれ` など）の辞書形。表記がこの形のかなのときだけ `する`。
 /// 規則では読みも表記も語幹が空になり、導けない。
 pub fn suru_dictionary_form(surface: &str) -> Option<&'static str> {
-    const FORMS: [&str; 10] = [
-        "し", "さ", "せ", "しろ", "せよ", "せい", "しよ", "しょ", "すれ", "すん",
+    const FORMS: [&str; 11] = [
+        "し",
+        "さ",
+        "せ",
+        "しろ",
+        "せよ",
+        "せい",
+        "しよ",
+        "しょ",
+        "すれ",
+        "すん",
+        "すりゃ",
     ];
     FORMS.contains(&surface).then_some("する")
+}
+
+/// `カ変` の `やって来` `やって来い` `やって来よ`（読みが `やってき` `やってこい` `やってこよ` で、規則では導けない）の
+/// 辞書形（読み, 表記）
+pub fn kuru_dictionary_form(surface: &str) -> Option<(&'static str, &'static str)> {
+    ["やって来", "やって来い", "やって来よ"]
+        .contains(&surface)
+        .then_some(("やってくる", "やって来る"))
 }
 
 #[cfg(test)]

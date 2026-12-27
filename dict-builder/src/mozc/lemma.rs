@@ -24,6 +24,7 @@ const MAX_MISS_EXAMPLES: usize = 3;
 const GODAN_PREFIX: &str = "五段";
 const SURU_TYPE: &str = "サ変・スル";
 const SURU: &str = "する";
+const KURU_PREFIX: &str = "カ変";
 /// 実在する候補が複数あるとき、基本形の行のコストの差がこれ未満なら決めない
 const MIN_COST_GAP: i32 = 1000;
 /// 規則で作る候補は、最初に適用できる規則の票のこの分の 1 以上の規則のものだけ
@@ -212,6 +213,12 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
                 (all, n)
             } else if conj_type == SURU_TYPE && conj::suru_dictionary_form(&row.surface).is_some() {
                 (vec![(SURU.to_owned(), SURU.to_owned())], 1)
+            } else if let Some((r, s)) = conj_type
+                .starts_with(KURU_PREFIX)
+                .then(|| conj::kuru_dictionary_form(&row.surface))
+                .flatten()
+            {
+                (vec![(r.to_owned(), s.to_owned())], 1)
             } else if conj_type == SURU_TYPE {
                 // 語幹が空になる形以外は、行が 1〜2 行しかなく規則を導けない
                 (Vec::new(), 0)
@@ -241,10 +248,21 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
             }
             // 型の語尾が決まっている五段で、その語尾の候補が実在するなら、ほかの候補は見ない
             let typed = nominal.is_some() && existing.first().is_some_and(|(rank, _)| *rank == 0);
-            let mut surfaces: Vec<&str> = existing.iter().map(|(_, (_, s))| s.as_str()).collect();
-            surfaces.sort_unstable();
-            surfaces.dedup();
-            if !typed && surfaces.len() > 1 {
+            let distinct = |existing: &[(usize, (String, String))]| {
+                let mut surfaces: Vec<&str> =
+                    existing.iter().map(|(_, (_, s))| s.as_str()).collect();
+                surfaces.sort_unstable();
+                surfaces.dedup();
+                surfaces.len()
+            };
+            // 外す語尾が最短の候補どうしだけを比べる（`白っぺえ` は `白っぽい`。`白い` は外す語尾が長い）
+            if !typed && distinct(&existing) > 1 {
+                let removed =
+                    |c: &(String, String)| conj::removed_chars(&row.reading, &row.surface, c);
+                let shortest = existing.iter().map(|(_, c)| removed(c)).min().unwrap_or(0);
+                existing.retain(|(_, c)| removed(c) == shortest);
+            }
+            if !typed && distinct(&existing) > 1 {
                 // 実在する候補が複数ある（`分かっ` -> `分かる` と `分かつ`）。基本形の行のコストが最小のものを採る。
                 // 差が小さいときは決められないので表記のまま
                 stat.multi += 1;
@@ -409,6 +427,32 @@ mod tests {
         assert_eq!(lemmas.get(&table, 2, &rows[2]), "分かる");
         let stat = stats.iter().find(|s| s.id == 2).unwrap();
         assert_eq!((stat.multi, stat.multi_gaps.clone()), (1, vec![2637]));
+    }
+
+    #[test]
+    fn ra_row_ta_form_is_not_i_and_cost_compares_only_the_shortest_removal() {
+        let table = ids(&[
+            "動詞,自立,*,*,五段動詞,基本形,*",
+            "動詞,自立,*,*,五段動詞,連用タ接続,*",
+            "形容詞,自立,*,*,形容詞・アウオ段,基本形,*",
+            "形容詞,自立,*,*,形容詞・アウオ段,口語基本形,*",
+        ]);
+        let mut cheap_short = row("しろっぽい", 3, "白っぽい");
+        cheap_short.cost = 6000;
+        let mut cheap_long = row("しろい", 3, "白い");
+        cheap_long.cost = 1000;
+        let rows = vec![
+            row("あおぐ", 1, "煽ぐ"),
+            row("あおる", 1, "煽る"),
+            row("あおい", 2, "煽い"),
+            cheap_short,
+            cheap_long,
+            row("しろっぺえ", 4, "白っぺえ"),
+        ];
+        let (lemmas, _) = derive(&table, &rows);
+        assert_eq!(lemmas.get(&table, 2, &rows[2]), "煽ぐ");
+        // 白い のほうが安くても、外す語尾が長いので比べない
+        assert_eq!(lemmas.get(&table, 5, &rows[5]), "白っぽい");
     }
 
     #[test]
