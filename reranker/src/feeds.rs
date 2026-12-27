@@ -406,15 +406,16 @@ impl Tables {
                         (p + r, Some(j), b.cands.get(j).is_some_and(|c| r < c.len()))
                     }
                 };
+                // 割り算を含む `slot` は、行ごとに引き直さず 1 度だけ全位置分を作る（出力は同じ）
+                let slots: Vec<_> = (0..t).map(slot).collect();
                 // 並びは [k, q]
                 for (kk, row) in out.chunks_exact_mut(t).enumerate() {
                     if kk < p && !local {
                         row.fill(0);
                         continue;
                     }
-                    let (kpos, kblk, kreal) = slot(kk);
-                    for (q, o) in row.iter_mut().enumerate() {
-                        let (qpos, qblk, _) = slot(q);
+                    let (kpos, kblk, kreal) = slots[kk];
+                    for (o, &(qpos, qblk, _)) in row.iter_mut().zip(&slots) {
                         let allow = kk < p || (kreal && qblk.is_some() && qblk == kblk);
                         let allow = allow && (!local || qpos.abs_diff(kpos) <= win);
                         *o = if allow { 0 } else { neg };
