@@ -18,9 +18,10 @@ pub const SKIP_DIGIT_READING: &str = "mozc_digit_in_reading";
 pub const SKIP_SPELLING_CORRECTION: &str = "mozc_spelling_correction";
 
 /// 読みに無い文字を足した・抜いた・別の文字にした行（`ややこしい` → `ややっこしい`、`れごーるど` → `ゴールド`、`しげ` → `志げ子`）。
-/// 入力に忠実であるため、候補に出さない。かなは読みと順に合わせ、許容表（`TOLERANCE_*`。`ず`/`づ`、`ば`/`ヴ` など）の置き換えだけ残す
+/// 入力に忠実であるため、候補に出さない。かなは読みと順に合わせ、許容表（`TOLERANCE_*`。今は `え`/`ゑ`、`い`/`ゐ` だけ）の置き換えだけ残す。
+/// `づ`/`ず`、`ヴ`/`ば` は入力できるので許容しない
 pub const SKIP_KANA_EDIT: &str = "mozc_surface_kana_edit";
-/// 読みに無い飾りの記号（`♪★☆！？。…`、`~`）を含む表記の行（`恋しよう♪`、`L'Arc~en~Ciel`）
+/// 読みに無い飾りの記号（`！？!?。、…‥♪♫♬★☆♡♥~`）を含む表記の行（`恋しよう♪`、`L'Arc~en~Ciel`）
 pub const SKIP_DECORATION: &str = "mozc_decoration_mark";
 
 const DICTIONARY_FILES: usize = 10;
@@ -40,6 +41,14 @@ const POS1_SYMBOL: &str = "記号";
 const POS2_PROPER_NOUN: &str = "固有名詞";
 
 impl IdClass {
+    /// 左右どちらかの品詞が固有名詞・記号なら、行もそうみなす（`元モー娘。` は右 ID だけが固有名詞）
+    pub fn either(self, other: Self) -> Self {
+        Self {
+            proper_noun: self.proper_noun || other.proper_noun,
+            symbol: self.symbol || other.symbol,
+        }
+    }
+
     /// id.def の品詞名（`名詞,固有名詞,地域,一般,*,*,県名`）から
     pub fn of(pos_name: &str) -> Self {
         let mut fields = pos_name.split(POS_SEPARATOR);
@@ -135,7 +144,8 @@ fn parse_line(line: &str, ids: &[IdClass]) -> Result<Result<MozcRow, &'static st
         cost: cost
             .parse()
             .map_err(|_| format!("cost `{cost}` does not fit in i16"))?,
-        surface: (*surface).to_owned(),
+        // 末尾などの空白（`日泰寺 `）は表記の一部ではない。読みには影響しない
+        surface: surface.trim().to_owned(),
     };
     if row.surface.is_empty() {
         return Err("empty surface".into());
@@ -147,9 +157,12 @@ fn parse_line(line: &str, ids: &[IdClass]) -> Result<Result<MozcRow, &'static st
         _ => return Err(format!("unknown tag {tags:?}")),
     }
     Ok(
-        match skip_reason(&row.reading)
-            .or_else(|| fidelity_skip_reason(&row, ids[usize::from(row.left_id)]))
-        {
+        match skip_reason(&row.reading).or_else(|| {
+            fidelity_skip_reason(
+                &row,
+                ids[usize::from(row.left_id)].either(ids[usize::from(row.right_id)]),
+            )
+        }) {
             Some(reason) => Err(reason),
             None => Ok(row),
         },
@@ -208,8 +221,9 @@ fn to_hiragana(c: char) -> char {
 
 /// 読みと表記の整合（入力に忠実）で入れない理由。読みは `skip_reason` を通ったあとのもの。
 ///
-/// 飾りの記号・波ダッシュ・ハイフンの規則は、Sudachi 版の `ExclusionRule` と同じ意味（2 文字以上、記号の品詞は対象外、
-/// 飾りの記号は固有名詞なら対象外、波ダッシュとハイフンは読みに長音記号があれば対象外）。品詞は左 ID で決める。
+/// 飾りの記号・波ダッシュ・ハイフンの規則は、Sudachi 版の `ExclusionRule` に倣う（ただし飾りの記号の集合は
+/// `DECORATION_MARKS` で、`★☆♡♥~、` の 6 字が多い）（2 文字以上、記号の品詞は対象外、
+/// 飾りの記号は固有名詞なら対象外、波ダッシュとハイフンは読みに長音記号があれば対象外）。品詞は左右の ID のどちらかで決める。
 fn fidelity_skip_reason(row: &MozcRow, class: IdClass) -> Option<&'static str> {
     let multi_char = row.surface.chars().nth(1).is_some();
     if multi_char && !class.symbol {
@@ -259,6 +273,8 @@ enum Piece {
     Gap,
     /// ハイフンの類。読みの長音 1 つに当たるか、何にも当たらない
     Hyphen,
+    /// `ケ`。読みの `け`（ケーキ）か、地名のつなぎの `か`/`が`（`ひばりケ丘`）に当たる
+    Ke,
 }
 
 fn pieces(surface: &str) -> Vec<Piece> {
@@ -273,6 +289,8 @@ fn pieces(surface: &str) -> Vec<Piece> {
             Piece::Hyphen
         } else if KANJI_LINK_KATAKANA.contains(&c) && out.last() == Some(&Piece::Gap) {
             continue;
+        } else if c == 'ケ' {
+            Piece::Ke
         } else if is_kana(c) {
             Piece::Kana(to_hiragana(c))
         } else if out.last() == Some(&Piece::Gap) {
@@ -317,6 +335,11 @@ fn surface_fits_reading(reading: &str, surface: &str) -> bool {
             match piece {
                 Piece::Kana(s) => {
                     if i < n && kana_matches(&reading, i, s) {
+                        next[i + 1] = true;
+                    }
+                }
+                Piece::Ke => {
+                    if i < n && matches!(reading[i], 'け' | 'か' | 'が') {
                         next[i + 1] = true;
                     }
                 }
@@ -437,6 +460,9 @@ mod tests {
             ("みかづき", "三ヶ月", None),
             ("あげ", "上ケ", None),
             ("あげ", "あげケ", Some(SKIP_KANA_EDIT)),
+            ("ひばりがおか", "ひばりケ丘", None),
+            ("かげつ", "ケ月", None),
+            ("けーき", "ケーキ", None),
             ("ちじまっ", "ちぢまっ", Some(SKIP_KANA_EDIT)),
             ("あまがすか", "天カ須賀", None),
             ("けーじ", "ケ−ジ", None),
@@ -485,6 +511,14 @@ mod tests {
         assert_eq!(got.err(), Some(SKIP_HYPHEN));
         let got = parse("せぶんいれぶん\t1\t1\t0\tセブン‐イレブン").unwrap();
         assert!(got.is_ok());
+    }
+
+    #[test]
+    fn right_id_proper_noun_keeps_marks_and_surface_is_trimmed() {
+        let got = parse(&format!("もとももーむす\t1\t{PROPER_ID}\t0\t元モー娘。")).unwrap();
+        assert!(got.is_ok());
+        let got = parse("にったいじ\t1\t1\t0\t日泰寺 ").unwrap().unwrap();
+        assert_eq!(got.surface, "日泰寺");
     }
 
     #[test]
