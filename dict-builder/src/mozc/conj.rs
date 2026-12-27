@@ -17,6 +17,12 @@ const MAX_AFFIX_CHARS: usize = 4;
 const MIN_VOTE_DIVISOR: usize = 1000;
 /// 残す規則の数の上限
 const MAX_RULES: usize = 200;
+/// 最初に適用できる規則の票のこの分の 1 未満の規則は、候補にしない（偶然の一致）
+const WEAK_DIVISOR: usize = 50;
+/// 規則に必要な最低の票数（行の少ない活用形を除く）
+const MIN_VOTES: usize = 3;
+/// この行数以下の活用形は、1 票の規則も認める
+const SMALL_FORM_ROWS: usize = 3;
 
 /// 語尾の変換規則
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -64,6 +70,7 @@ pub struct RuleSet {
 
 impl RuleSet {
     /// 適用できる規則を票の多い順に、基本形の（読み, 表記）にして返す
+    #[cfg(test)]
     pub fn candidates<'s>(
         &'s self,
         reading: &'s str,
@@ -74,11 +81,31 @@ impl RuleSet {
             .filter_map(move |(rule, _)| rule.apply(reading, surface))
     }
 
-    /// 最も票の多い、適用できる規則で基本形を作る。規則が無い、または適用できる規則が無ければ `None`
-    pub fn apply(&self, reading: &str, surface: &str) -> Option<(String, String)> {
-        self.rules
-            .iter()
-            .find_map(|(rule, _)| rule.apply(reading, surface))
+    /// 適用できる規則の候補を票の多い順に返す。あわせて、先頭から何個が「強い」か（最初に適用できる規則の票の
+    /// `1 / divisor` 以上の規則のもの）。票の少ない規則は偶然の一致のことが多く、複数の候補をコストで選ぶときに混ぜると誤る
+    pub fn candidates_with_strength(
+        &self,
+        reading: &str,
+        surface: &str,
+        divisor: usize,
+    ) -> (Vec<(String, String)>, usize) {
+        let mut top = None;
+        let mut strong = 0;
+        let mut out = Vec::new();
+        for (rule, votes) in &self.rules {
+            let Some(base) = rule.apply(reading, surface) else {
+                continue;
+            };
+            let top = *top.get_or_insert(*votes);
+            if votes * WEAK_DIVISOR < top {
+                break;
+            }
+            if votes * divisor >= top {
+                strong = out.len() + 1;
+            }
+            out.push(base);
+        }
+        (out, strong)
     }
 }
 
@@ -88,25 +115,36 @@ type Pair<'a> = (&'a str, &'a str);
 pub struct BaseIndex<'a> {
     /// 語幹の組 -> 基本形の語尾の組
     stems: HashMap<Pair<'a>, Vec<Pair<'a>>>,
-    words: HashSet<Pair<'a>>,
+    /// 基本形の行の（読み, 表記）-> コスト（同じ組が複数あれば最小）
+    words: HashMap<Pair<'a>, i16>,
 }
 
 impl<'a> BaseIndex<'a> {
+    /// コストを持たない（0 とみなす）基本形の行から作る
+    #[cfg(test)]
     pub fn new(base: &[Pair<'a>]) -> Self {
+        Self::with_costs(base.iter().map(|&pair| (pair, 0)).collect())
+    }
+
+    pub fn with_costs(words: HashMap<Pair<'a>, i16>) -> Self {
         let mut stems: HashMap<Pair<'a>, Vec<Pair<'a>>> = HashMap::new();
-        for &(reading, surface) in base {
+        let mut keys: Vec<Pair<'a>> = words.keys().copied().collect();
+        keys.sort_unstable();
+        for (reading, surface) in keys {
             for (stem, add) in splits(reading, surface) {
                 stems.entry(stem).or_default().push(add);
             }
         }
-        Self {
-            stems,
-            words: base.iter().copied().collect(),
-        }
+        Self { stems, words }
     }
 
     pub fn contains(&self, reading: &str, surface: &str) -> bool {
-        self.words.contains(&(reading, surface))
+        self.words.contains_key(&(reading, surface))
+    }
+
+    /// 基本形の行のコスト（最小）。行が無ければ `None`
+    pub fn cost(&self, reading: &str, surface: &str) -> Option<i16> {
+        self.words.get(&(reading, surface)).copied()
     }
 }
 
@@ -165,9 +203,17 @@ pub fn learn(base: &BaseIndex<'_>, forms: &[Pair<'_>]) -> RuleSet {
                     ))
             })
     });
+    // 語尾の規則は、かな以外を外したり足したりしない（漢字を別の語に替える規則は偶然の一致）
+    ranked.retain(|(rule, _)| rule.non_kana() == 0);
     drop_redundant(&mut ranked);
     let top = ranked.first().map_or(0, |(_, n)| *n);
-    ranked.retain(|(_, n)| *n * MIN_VOTE_DIVISOR >= top);
+    // 1 票だけの規則は偶然の一致のことが多い。行が少ない活用形（`サ変` の 1〜2 行など）だけは 1 票を認める
+    let min_votes = if forms.len() <= SMALL_FORM_ROWS {
+        1
+    } else {
+        MIN_VOTES
+    };
+    ranked.retain(|(_, n)| *n * MIN_VOTE_DIVISOR >= top && *n >= min_votes);
     ranked.truncate(MAX_RULES);
     RuleSet { rules: ranked }
 }
@@ -324,7 +370,7 @@ mod tests {
         let forms = [("たべ", "食べ"), ("み", "見"), ("おき", "起き")];
         let rules = learn(&BaseIndex::new(&base), &forms);
         assert_eq!(
-            rules.apply("かけ", "掛け"),
+            rules.candidates("かけ", "掛け").next(),
             Some(("かける".into(), "掛ける".into()))
         );
     }
@@ -335,11 +381,11 @@ mod tests {
         let forms = [("かき", "書き"), ("きき", "聞き"), ("き", "来")];
         let rules = learn(&BaseIndex::new(&base), &forms);
         assert_eq!(
-            rules.apply("あるき", "歩き"),
+            rules.candidates("あるき", "歩き").next(),
             Some(("あるく".into(), "歩く".into()))
         );
         assert_eq!(
-            rules.apply("き", "来"),
+            rules.candidates("き", "来").next(),
             Some(("くる".into(), "来る".into()))
         );
     }

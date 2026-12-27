@@ -6,7 +6,7 @@
 //! 五段は語尾の表、`サ変・スル` の語幹が空の形は固定の `する`（`conj.rs`）。活用型が `*` の活用語は対象外（`Lemmas::excluded_rows`）。
 //! どちらでもなければ表記のまま（左右の ID が違う行は複合で、片側の語彙は語全体の辞書形ではない）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::MozcRow;
 use super::conj;
@@ -24,6 +24,10 @@ const MAX_MISS_EXAMPLES: usize = 3;
 const GODAN_PREFIX: &str = "五段";
 const SURU_TYPE: &str = "サ変・スル";
 const SURU: &str = "する";
+/// 実在する候補が複数あるとき、基本形の行のコストの差がこれ未満なら決めない
+const MIN_COST_GAP: i32 = 1000;
+/// 規則で作る候補は、最初に適用できる規則の票のこの分の 1 以上の規則のものだけ
+const STRONG_RULE_DIVISOR: usize = 3;
 
 /// 五段の活用型の、基本形の語尾。`五段動詞`（行を問わない型）は `None`
 fn godan_nominal_ending(conj_type: &str) -> Option<char> {
@@ -88,6 +92,14 @@ pub struct FormStat {
     pub no_rule: usize,
     /// 外れの例（読み, 表記, 作った表記）
     pub miss_examples: Vec<(String, String, String)>,
+    /// 実在する候補が複数あった行の数（コストの差で選ぶ）
+    pub multi: usize,
+    /// 複数の候補のコストの差（小さい方から 2 番目 - 最小）
+    pub multi_gaps: Vec<i32>,
+    /// 差が小さくて決められず、lemma=表記にした行の数
+    pub ambiguous: usize,
+    /// その例（読み, 表記, 候補）
+    pub multi_examples: Vec<(String, String, String)>,
     /// 規則が適用できなかった行の例（読み, 表記）
     pub no_rule_examples: Vec<(String, String)>,
 }
@@ -140,14 +152,14 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
         derived: vec![None; rows.len()],
         excluded_rows: 0,
     };
-    for id in 0..id_count {
+    for (id, members) in by_id.iter().enumerate() {
         let cols: Vec<&str> = ids.name(id as u16).splitn(COLUMNS, ',').collect();
         if cols.len() == COLUMNS
             && cols[GROUP_COLUMNS - 1] == NO_VALUE
             && cols[COL_FORM] != NO_VALUE
             && cols[COL_LEXEME] == NO_VALUE
         {
-            lemmas.excluded_rows += by_id[id].len();
+            lemmas.excluded_rows += members.len();
         }
     }
     let mut stats = Vec::new();
@@ -158,14 +170,14 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
             continue;
         };
         let base = base_cache.entry(group.as_str()).or_insert_with(|| {
-            let mut pairs: Vec<(&str, &str)> = bases
-                .iter()
-                .flat_map(|b| &by_id[usize::from(*b)])
-                .map(|&i| (rows[i].reading.as_str(), rows[i].surface.as_str()))
-                .collect();
-            pairs.sort_unstable();
-            pairs.dedup();
-            conj::BaseIndex::new(&pairs)
+            let mut words: HashMap<(&str, &str), i16> = HashMap::new();
+            for &i in bases.iter().flat_map(|b| &by_id[usize::from(*b)]) {
+                let cost = words
+                    .entry((rows[i].reading.as_str(), rows[i].surface.as_str()))
+                    .or_insert(rows[i].cost);
+                *cost = (*cost).min(rows[i].cost);
+            }
+            conj::BaseIndex::with_costs(words)
         });
         let members = &by_id[usize::from(*id)];
         let forms: Vec<(&str, &str)> = members
@@ -193,13 +205,18 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
         };
         for &i in members {
             let row = &rows[i];
-            let candidates: Vec<(String, String)> = if godan {
-                conj::godan_candidates(form, nominal, &row.reading, &row.surface)
-                    .unwrap_or_default()
+            let (candidates, strong): (Vec<(String, String)>, usize) = if godan {
+                let all = conj::godan_candidates(form, nominal, &row.reading, &row.surface)
+                    .unwrap_or_default();
+                let n = all.len();
+                (all, n)
             } else if conj_type == SURU_TYPE && conj::suru_dictionary_form(&row.surface).is_some() {
-                vec![(SURU.to_owned(), SURU.to_owned())]
+                (vec![(SURU.to_owned(), SURU.to_owned())], 1)
+            } else if conj_type == SURU_TYPE {
+                // 語幹が空になる形以外は、行が 1〜2 行しかなく規則を導けない
+                (Vec::new(), 0)
             } else {
-                rules.candidates(&row.reading, &row.surface).collect()
+                rules.candidates_with_strength(&row.reading, &row.surface, STRONG_RULE_DIVISOR)
             };
             let Some(first) = candidates.first().cloned() else {
                 stat.no_rule += 1;
@@ -209,13 +226,46 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
                 }
                 continue;
             };
-            // 先頭の候補（最多票の規則、五段は型の語尾）で実在すれば ok。ほかの候補で実在するものは rescued
+            // 実在する候補を残す。先頭（最多票の規則、五段は型の語尾）で実在すれば ok、ほかの候補で実在すれば rescued
             // （`五段動詞` のように語尾が一意に決まらない型）
-            let found = candidates
+            let mut existing: Vec<(usize, (String, String))> = candidates
                 .into_iter()
                 .enumerate()
-                .find(|(_, (r, s))| base.contains(r, s));
-            match found {
+                .filter(|(_, (r, s))| base.contains(r, s))
+                .collect();
+            // 複数の候補をコストで選ぶのは強い候補だけ。強い候補で実在するものが無ければ、弱い候補の先頭（rescued）
+            if existing.iter().any(|(rank, _)| *rank < strong) {
+                existing.retain(|(rank, _)| *rank < strong);
+            } else {
+                existing.truncate(1);
+            }
+            // 型の語尾が決まっている五段で、その語尾の候補が実在するなら、ほかの候補は見ない
+            let typed = nominal.is_some() && existing.first().is_some_and(|(rank, _)| *rank == 0);
+            let mut surfaces: Vec<&str> = existing.iter().map(|(_, (_, s))| s.as_str()).collect();
+            surfaces.sort_unstable();
+            surfaces.dedup();
+            if !typed && surfaces.len() > 1 {
+                // 実在する候補が複数ある（`分かっ` -> `分かる` と `分かつ`）。基本形の行のコストが最小のものを採る。
+                // 差が小さいときは決められないので表記のまま
+                stat.multi += 1;
+                existing.sort_by_key(|(rank, (r, s))| (base.cost(r, s), *rank));
+                let cost =
+                    |(r, s): &(String, String)| i32::from(base.cost(r, s).unwrap_or(i16::MAX));
+                let gap = cost(&existing[1].1) - cost(&existing[0].1);
+                stat.multi_gaps.push(gap);
+                if stat.multi_examples.len() < MAX_MISS_EXAMPLES {
+                    stat.multi_examples.push((
+                        row.reading.clone(),
+                        row.surface.clone(),
+                        format!("{} / {} gap={gap}", existing[0].1.1, existing[1].1.1),
+                    ));
+                }
+                if gap < MIN_COST_GAP && existing[0].1.1 != existing[1].1.1 {
+                    stat.ambiguous += 1;
+                    continue;
+                }
+            }
+            match existing.into_iter().next() {
                 Some((rank, (_, surface))) => {
                     if rank == 0 {
                         stat.ok += 1;
@@ -345,6 +395,23 @@ mod tests {
     }
 
     #[test]
+    fn several_existing_candidates_are_chosen_by_base_form_cost() {
+        let table = ids(&[
+            "動詞,自立,*,*,五段動詞,基本形,*",
+            "動詞,自立,*,*,五段動詞,連用タ接続,*",
+        ]);
+        let mut cheap = row("わかる", 1, "分かる");
+        cheap.cost = 2398;
+        let mut dear = row("わかつ", 1, "分かつ");
+        dear.cost = 5035;
+        let rows = vec![cheap, dear, row("わかっ", 2, "分かっ")];
+        let (lemmas, stats) = derive(&table, &rows);
+        assert_eq!(lemmas.get(&table, 2, &rows[2]), "分かる");
+        let stat = stats.iter().find(|s| s.id == 2).unwrap();
+        assert_eq!((stat.multi, stat.multi_gaps.clone()), (1, vec![2637]));
+    }
+
+    #[test]
     fn counts_rows_of_untyped_inflecting_ids_as_excluded() {
         let table = ids(&["形容詞,自立,*,*,*,文語基本形,*"]);
         let rows = vec![row("よろし", 1, "宜し")];
@@ -363,21 +430,36 @@ mod tests {
         };
         let raw = std::path::Path::new(&raw);
         let table = IdTable::read(&raw.join("id.def")).unwrap();
-        let lexicon = crate::mozc::lex::read_dictionaries(raw, table.len()).unwrap();
+        let classes: Vec<crate::mozc::lex::IdClass> = (0..table.len())
+            .map(|id| crate::mozc::lex::IdClass::of(table.name(id as u16)))
+            .collect();
+        let lexicon = crate::mozc::lex::read_dictionaries(raw, &classes).unwrap();
+        let started = std::time::Instant::now();
         let (lemmas, stats) = derive(&table, &lexicon.rows);
+        println!("derive took {:?}", started.elapsed());
+        let mut gaps: Vec<i32> = Vec::new();
+        let (mut multi, mut ambiguous) = (0, 0);
         let (mut rows, mut ok) = (0, 0);
         for s in &stats {
             if s.rows == 0 {
                 continue;
             }
             rows += s.rows;
-            ok += s.ok + s.rescued;
+            ok += s.ok + s.rescued + s.ambiguous;
+            multi += s.multi;
+            ambiguous += s.ambiguous;
+            gaps.extend(&s.multi_gaps);
+            if s.multi > 0 {
+                println!("multi examples {} {:?}", s.name, s.multi_examples);
+            }
             let note = format!("{:?} {:?}", s.miss_examples.first(), s.no_rule_examples);
             println!(
-                "{:.2}% ok={} rescued={} miss={} norule={} rows={} {} {}",
-                100.0 * (s.ok + s.rescued) as f64 / s.rows as f64,
+                "{:.2}% ok={} rescued={} ambiguous={} multi={} miss={} norule={} rows={} {} {}",
+                100.0 * (s.ok + s.rescued + s.ambiguous) as f64 / s.rows as f64,
                 s.ok,
                 s.rescued,
+                s.ambiguous,
+                s.multi,
                 s.miss,
                 s.no_rule,
                 s.rows,
@@ -385,11 +467,38 @@ mod tests {
                 note
             );
         }
+        // 偶然の一致で誤って辞書形にしていた行（1 票の規則、語幹が短い規則）は表記のまま
+        for (i, row) in lexicon.rows.iter().enumerate() {
+            if ["すんすん", "やぼう", "やぼぅ"].contains(&row.surface.as_str())
+                && row.left_id == row.right_id
+            {
+                let lemma = lemmas.get(&table, i, row);
+                assert!(
+                    lemma == row.surface
+                        || lemma == table.inflected_lexeme(row.left_id).unwrap_or(""),
+                    "{} -> {lemma}",
+                    row.surface
+                );
+            }
+        }
+        gaps.sort_unstable();
+        let below = |limit: i32| gaps.iter().filter(|g| **g < limit).count();
+        println!(
+            "multi={multi} ambiguous={ambiguous} gaps<1={} <100={} <300={} <500={} <1000={} <2000={} all={}",
+            below(1),
+            below(100),
+            below(300),
+            below(500),
+            below(1000),
+            below(2000),
+            gaps.len()
+        );
         println!("excluded (conj type *) rows={}", lemmas.excluded_rows);
         println!(
             "TOTAL ok={ok} rows={rows} {:.2}%",
             100.0 * ok as f64 / rows as f64
         );
-        assert!(ok * 100 >= rows * 98, "agreement fell below 98%");
+        // 率は「作った辞書形が基本形の行に実在する割合」で、正解率ではない（実在しても別の語の形のことがある）
+        assert!(ok * 100 >= rows * 99, "agreement fell below 99%");
     }
 }
