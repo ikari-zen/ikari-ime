@@ -1,7 +1,8 @@
 //! Mozc の辞書（dictionary_oss）から grammar.bin / system.dict を作る（`DictSource::Mozc`）。
 //!
 //! 流れ: id.def -> 連接表 -> dictionary00〜09.txt（行フィルタ）-> 品詞表（左右 ID の組ごと）-> エンコード -> 書き出し。
-//! Sudachi 用の判断（ポリシー、異字同訓、連接表の補正など）はここからは呼ばない。コストは Mozc の値のまま使う。
+//! Sudachi 用の判断（ポリシー、連接表の補正など）はここからは呼ばない。コストは Mozc の値のまま使い、表記の方針
+//! （`policy/mozc.tsv`）は `ime_penalty` に入れる。
 //! 活用規則はまだ作らない（空）。
 
 use std::fmt;
@@ -20,6 +21,7 @@ mod id_def;
 mod lemma;
 mod lex;
 mod matrix;
+mod policy;
 mod postable;
 
 pub use lex::MozcRow;
@@ -73,10 +75,13 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
     drop(matrix);
     let grammar_id = parse_grammar_layout(&grammar_bytes)?.grammar_id;
 
+    let policy = policy::MozcPolicy::builtin()?;
+    let penalties = policy.penalties(&ids, &lexicon.rows);
     let entries = lexicon
         .rows
         .iter()
-        .map(|row| {
+        .zip(&penalties)
+        .map(|(row, &ime_penalty)| {
             Ok(DictEntryInput {
                 reading: &row.reading,
                 surface: &row.surface,
@@ -84,7 +89,7 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
                 right_id: row.right_id,
                 cost: row.cost,
                 pos_id: pos_table.pos_id(row.left_id, row.right_id)?,
-                ime_penalty: 0,
+                ime_penalty,
                 lemma: lemma::lemma_of(&ids, row),
             })
         })
@@ -103,7 +108,7 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
         pos_count: pos_table.len(),
         lemma_count: lemmas.len(),
         policy: PolicyStats::default(),
-        policy_fingerprint: 0,
+        policy_fingerprint: policy.fingerprint(),
         conj_rules: 0,
         conj_stats: ConjStats::default(),
         connection: None,
@@ -146,6 +151,10 @@ fn make_meta(cfg: &BuildConfig, report: &BuildReport) -> String {
     line("pos_count", &report.pos_count);
     line("lemma_count", &report.lemma_count);
     line("conj_rules", &report.conj_rules);
+    line(
+        "policy",
+        &format_args!("{:016x}", report.policy_fingerprint),
+    );
     for (reason, count) in &report.skipped {
         line(&format!("skipped.{reason}"), count);
     }
