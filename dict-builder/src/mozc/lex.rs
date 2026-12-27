@@ -175,79 +175,26 @@ const HYPHENS: [char; 9] = [
 const SMALL_VOWELS: [char; 10] = ['ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ'];
 const VU: [char; 2] = ['ヴ', 'ゔ'];
 
-// 読み（左）と表記（右）のかなの許容される置き換え。ひらがなに直したあとの文字で、向きは問わない。
-// 種類ごとに名前を付けてあるので、ユーザーの決定で外せる（`KANA_TOLERANCES` から抜く）。
-/// づ/ず、ぢ/じ（四つ仮名）
-const TOLERANCE_ZU_JI: &[(char, char)] = &[('ず', 'づ'), ('じ', 'ぢ')];
-/// ヴ とば行（`ヴァ` は `ば` と同じ 1 音に畳んである）
-const TOLERANCE_VU: &[(char, char)] = &[
-    ('ば', 'ゔ'),
-    ('び', 'ゔ'),
-    ('ぶ', 'ゔ'),
-    ('べ', 'ゔ'),
-    ('ぼ', 'ゔ'),
-];
-/// ゑ/え、ゐ/い（歴史的仮名遣い）
+// 読み（左）と表記（右）のかなの許容される置き換え。ひらがなに直したあと（ひらがな・カタカナの違いは見ない）の文字で、
+// 向きは問わない。ユーザーの決定（2026-12-27）: これ以外の置き換え（づ/ず、ヴ/ば行、を・ヲ/お、は/わ、大小のかな、
+// ちゃあ/ちゃー のような長音、別の語や旧仮名）は除く。種類ごとに名前を付けてあるので、決定が変わったら表に足す。
+//
+// 原則（ユーザーの決定、2026-12-27）: ユーザーの意図に忠実であるべき。ただし、入力が直接できないものは候補として出す。
+// ゑ・ゐ・ゞ・ゝ・ヶ・ヵ・々・〆 は直接打てないので残す。づ/ぢ・ヴ・ヲ は直接打てる（du、vu、wo）ので、読みと違えば除く。
+/// ゑ/え、ゐ/い（普通は打てない文字なので、表記として残す）
 const TOLERANCE_OLD_KANA: &[(char, char)] = &[('え', 'ゑ'), ('い', 'ゐ')];
-/// を/お
-const TOLERANCE_WO: &[(char, char)] = &[('お', 'を')];
-/// 助詞の は/わ、へ/え
-const TOLERANCE_PARTICLE: &[(char, char)] = &[('わ', 'は'), ('え', 'へ')];
-/// ヶ・ケ・ヵ は、地名で か・が・こ・げ・の を表す（`三ヶ月`/`みかづき`、`上ケ`/`あげ`、`三ケ瀬`/`さのせ`）
-const TOLERANCE_KE: &[(char, char)] = &[
-    ('か', 'ゖ'),
-    ('か', 'け'),
-    ('か', 'ゕ'),
-    ('が', 'ゖ'),
-    ('が', 'け'),
-    ('が', 'ゕ'),
-    ('こ', 'ゖ'),
-    ('こ', 'け'),
-    ('こ', 'ゕ'),
-    ('げ', 'ゖ'),
-    ('げ', 'け'),
-    ('げ', 'ゕ'),
-    ('の', 'ゖ'),
-    ('の', 'け'),
-    ('の', 'ゕ'),
-];
-/// 大小のかな（っ/つ、ゃ/や など）
-const TOLERANCE_SMALL: &[(char, char)] = &[
-    ('ぁ', 'あ'),
-    ('ぃ', 'い'),
-    ('ぅ', 'う'),
-    ('ぇ', 'え'),
-    ('ぉ', 'お'),
-    ('っ', 'つ'),
-    ('ゃ', 'や'),
-    ('ゅ', 'ゆ'),
-    ('ょ', 'よ'),
-    ('ゎ', 'わ'),
-    ('ゕ', 'か'),
-    ('ゖ', 'け'),
-];
-const KANA_TOLERANCES: &[&[(char, char)]] = &[
-    TOLERANCE_ZU_JI,
-    TOLERANCE_VU,
-    TOLERANCE_OLD_KANA,
-    TOLERANCE_WO,
-    TOLERANCE_PARTICLE,
-    TOLERANCE_KE,
-    TOLERANCE_SMALL,
-];
+const KANA_TOLERANCES: &[&[(char, char)]] = &[TOLERANCE_OLD_KANA];
 /// 繰り返し記号（ゝ ゞ）。読みの任意の 1 音に当たる
 const ITERATION_MARKS: [char; 2] = ['ゝ', 'ゞ'];
-/// 母音ごとのかな（長音記号が直前の音の母音を表すかの判定）
-const VOWEL_ROWS: [(char, &str); 5] = [
-    ('あ', "ぁあかがさざただなはばぱまゃやらゎわ"),
-    ('い', "ぃいきぎしじちぢにひびぴみりゐ"),
-    ('う', "ぅうくぐすずっつづぬふぶぷむゅゆるゔ"),
-    ('え', "ぇえけげせぜてでねへべぺめれゑ"),
-    ('お', "ぉおこごそぞとどのほぼぽもょよろを"),
-];
+/// 漢字と同じに扱う（読みの 1 音以上に当たる）小書きの字。`霞ヶ関`、`三ヵ月`
+const KANJI_LIKE_KANA: [char; 2] = ['\u{30F5}', '\u{30F6}'];
+
+/// 漢字のあとにある、地名のつなぎのカタカナ（`駒ケ森`/`こまがもり`、`池ノ谷`、`三ッ子島`）。漢字の連なりの一部として扱う
+const KANJI_LINK_KATAKANA: [char; 4] = ['ケ', 'カ', 'ノ', 'ッ'];
 
 fn is_kana(c: char) -> bool {
     matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ' | 'ー')
+        && !KANJI_LIKE_KANA.contains(&c)
 }
 
 fn to_hiragana(c: char) -> char {
@@ -257,13 +204,6 @@ fn to_hiragana(c: char) -> char {
         'ヾ' => 'ゞ',
         _ => c,
     }
-}
-
-fn vowel_of(c: char) -> Option<char> {
-    VOWEL_ROWS
-        .iter()
-        .find(|(_, row)| row.contains(c))
-        .map(|(v, _)| *v)
 }
 
 /// 読みと表記の整合（入力に忠実）で入れない理由。読みは `skip_reason` を通ったあとのもの。
@@ -331,6 +271,8 @@ fn pieces(surface: &str) -> Vec<Piece> {
             continue;
         } else if HYPHENS.contains(&c) {
             Piece::Hyphen
+        } else if KANJI_LINK_KATAKANA.contains(&c) && out.last() == Some(&Piece::Gap) {
+            continue;
         } else if is_kana(c) {
             Piece::Kana(to_hiragana(c))
         } else if out.last() == Some(&Piece::Gap) {
@@ -352,14 +294,6 @@ fn kana_matches(reading: &[char], i: usize, s: char) -> bool {
     if ITERATION_MARKS.contains(&s) {
         return r != PROLONGED_SOUND_MARK;
     }
-    // 長音記号と、直前の音の母音
-    let previous_vowel = i.checked_sub(1).and_then(|p| vowel_of(reading[p]));
-    if s == PROLONGED_SOUND_MARK {
-        return previous_vowel.is_some() && previous_vowel == vowel_of(r) && r != 'ー';
-    }
-    if r == PROLONGED_SOUND_MARK {
-        return previous_vowel == Some(s);
-    }
     KANA_TOLERANCES.iter().any(|table| {
         table
             .iter()
@@ -369,7 +303,7 @@ fn kana_matches(reading: &[char], i: usize, s: char) -> bool {
 
 /// 表記を読みに位置合わせできるか。
 ///
-/// かなは読みと順に一致する（許容表の置き換えを除く）。かな以外の連なりは、読みの 1 音以上の部分に当たる。
+/// かなは読みと順に一致する（許容表 `KANA_TOLERANCES` の置き換えを除く）。かな以外の連なりは、読みの 1 音以上の部分に当たる。
 /// かなの足し・抜き・許容表にない置き換えは合わなくなる。
 fn surface_fits_reading(reading: &str, surface: &str) -> bool {
     let reading: Vec<char> = sounds(reading).map(to_hiragana).collect();
@@ -490,13 +424,21 @@ mod tests {
             ("せつこ", "せつ子", None),
             ("いやみったらしい", "嫌味ったらしい", None),
             ("らるくあんしえる", "L'Arc～en～Ciel", Some(SKIP_DECORATION)),
-            ("やばい", "ヤヴァイ", None),
-            ("ことずかれ", "ことづかれ", None),
-            ("たけお", "タケヲ", None),
-            ("ちゃあ", "ちゃー", None),
-            ("あおい", "あをい", None),
-            ("こんにちは", "こんにちわ", None),
+            ("やばい", "ヤヴァイ", Some(SKIP_KANA_EDIT)),
+            ("ことずかれ", "ことづかれ", Some(SKIP_KANA_EDIT)),
+            ("たけお", "タケヲ", Some(SKIP_KANA_EDIT)),
+            ("ちゃあ", "ちゃー", Some(SKIP_KANA_EDIT)),
+            ("あおい", "あをい", Some(SKIP_KANA_EDIT)),
+            ("こんにちは", "こんにちわ", Some(SKIP_KANA_EDIT)),
             ("すず", "すゞ", None),
+            ("ふみえ", "フミヱ", None),
+            ("いずみ", "ゐずみ", None),
+            ("かすみがせき", "霞ヶ関", None),
+            ("みかづき", "三ヶ月", None),
+            ("あげ", "上ケ", None),
+            ("あげ", "あげケ", Some(SKIP_KANA_EDIT)),
+            ("ちじまっ", "ちぢまっ", Some(SKIP_KANA_EDIT)),
+            ("あまがすか", "天カ須賀", None),
             ("けーじ", "ケ−ジ", None),
             ("せぶんいれぶんじゃぱん", "セブン−イレブン・ジャパン", None),
             ("こいしよう", "恋しよう♪", Some(SKIP_DECORATION)),
@@ -508,9 +450,9 @@ mod tests {
             ),
             ("おはよう", "おはよう！", Some(SKIP_DECORATION)),
             // 同じ長さのかなの置き換え、ヴァ、区切り、漢字は残す
-            ("かず", "かづ", None),
+            ("かず", "かづ", Some(SKIP_KANA_EDIT)),
             ("みえ", "ミヱ", None),
-            ("ばいおりん", "ヴァイオリン", None),
+            ("ばいおりん", "ヴァイオリン", Some(SKIP_KANA_EDIT)),
             ("ゔぁいおりん", "ヴァイオリン", None),
             ("みっきーまうす", "ミッキー・マウス", None),
             ("あまーい", "あま〜い", None),
