@@ -222,14 +222,18 @@ fn is_numeral_left(grammar: &dyn Grammar, pos_id: u16) -> bool {
 }
 
 /// 条件 1: 複合語の左の語の品詞か（名詞、または 形状詞の一般・タリ。助動詞の語幹のそう、よう、みたいは除く）。
-/// 次の語とのつながりなので、語の右側の品詞を見る。名詞的な接尾辞で終わる 1 語（障害物、五百円）は全体が名詞なので含める
-/// （接尾辞だけの語 物、円 は含めない）
+/// 次の語とのつながりなので、語の右側の品詞を見る。名詞的な接尾辞で終わる 1 語は、名詞・接頭詞・形状詞で始まるとき
+/// （障害物、五百円、未就学児）だけ含める。接尾辞だけの語（物、円）と、用言で始まる語（書き方）は含めない
 fn is_compound_left(grammar: &dyn Grammar, pos_id: u16) -> bool {
     let attr = grammar.pos_attr(pos_id);
     let side = attr.tail;
     side.class == PosClass::Noun
         || (side.class == PosClass::AdjectivalNoun && !side.has(PosFlags::AUX_STEM))
-        || (side.has(PosFlags::NOMINAL_SUFFIX) && attr.head.class != PosClass::Suffix)
+        || (side.has(PosFlags::NOMINAL_SUFFIX)
+            && matches!(
+                attr.head.class,
+                PosClass::Noun | PosClass::Prefix | PosClass::AdjectivalNoun
+            ))
 }
 
 /// 条件 2: 辞書の候補で、ちょうど 1つの辞書の語（未知語でない）でできている
@@ -1179,6 +1183,9 @@ mod compound_tests {
         );
         let suffixed = pair(NOUN, SUFFIX);
         let suffix_only = pair(SUFFIX, SUFFIX);
+        let prefixed = pair("接頭詞,名詞接続,*,*,*,*,*", SUFFIX);
+        let from_adjective = pair("形容詞,自立,*,*,形容詞・アウオ段,ガル接続,*", SUFFIX);
+        let from_verb = pair("動詞,自立,*,*,五段動詞,連用形,*", SUFFIX);
         let with_particle = pair(NOUN, "助詞,格助詞,一般,*,*,*,に");
         assert!(!is_numeral_left(&g, rank));
         assert!(!is_numeral_left(&g, fishing));
@@ -1186,7 +1193,10 @@ mod compound_tests {
         assert!(is_compound_left(&g, fishing));
         // 障害物（名詞で始まり名詞的な接尾辞で終わる）は全体が名詞。接尾辞だけの語と、助詞で終わる語は違う
         assert!(is_compound_left(&g, suffixed));
+        assert!(is_compound_left(&g, prefixed));
         assert!(!is_compound_left(&g, suffix_only));
+        assert!(!is_compound_left(&g, from_adjective));
+        assert!(!is_compound_left(&g, from_verb));
         assert!(!is_compound_left(&g, with_particle));
     }
 }
