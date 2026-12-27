@@ -137,6 +137,9 @@ impl PosFlags {
     pub const AUX_STEM: Self = Self(1 << 10);
     /// 内容語（学習や文脈の対象）
     pub const CONTENT: Self = Self(1 << 11);
+    /// 助詞に続けて補助的にも使う、内容語の動詞（IPAdic の 動詞,自立 の ある・なる・いる）。UniDic では、これらは
+    /// `DEPENDENT` で内容語ではないので付けない
+    pub const AUXILIARY_USE: Self = Self(1 << 12);
 
     /// `other` の性質をすべて持つか
     pub const fn contains(self, other: Self) -> bool {
@@ -168,22 +171,22 @@ impl PosSide {
         self.flags.contains(flag)
     }
 
-    /// 後ろの語に付く、または後ろの語を修飾する語か（接頭詞、連体詞、「いい」などの非自立の形容詞）
-    fn is_prepositive(self) -> bool {
+    /// 複合語の右端として語全体を名詞（または形状詞）にするなら、その大分類。活用しない接尾辞（高「さ」、書き「方」、
+    /// 科学「的」）は、付いた全体を名詞とみなす。助動詞の語幹（食べ「そう」）は名詞にしない
+    fn nominal_class(self) -> Option<PosClass> {
         match self.class {
-            PosClass::Prefix | PosClass::Adnominal => true,
-            PosClass::Adjective => self.has(PosFlags::DEPENDENT),
-            _ => false,
+            PosClass::Noun => Some(PosClass::Noun),
+            PosClass::AdjectivalNoun if !self.has(PosFlags::AUX_STEM) => {
+                Some(PosClass::AdjectivalNoun)
+            }
+            PosClass::Suffix if self.form == ConjForm::None => Some(PosClass::Noun),
+            _ => None,
         }
     }
 
-    /// 複合語の右端として、語全体を内容語にするか。接尾辞は、それより前に内容語を含む（未就学「児」）。
-    /// 補助の動詞も同じ（お預かり「する」、お帰り「なさい」）。
-    /// 助数詞は除く（「何度」「数回」は「3回」と同じく数量）
-    fn makes_compound_content(self) -> bool {
-        self.has(PosFlags::CONTENT)
-            || self.class == PosClass::Verb
-            || (self.class == PosClass::Suffix && !self.has(PosFlags::COUNTER_SUFFIX))
+    /// 数量を表す語の右端か（第「一」、何「度」）
+    fn is_quantity(self) -> bool {
+        self.has(PosFlags::NUMERAL) || self.has(PosFlags::COUNTER_SUFFIX)
     }
 
     /// 普通名詞か（固有名詞、数詞、非自立、助動詞の語幹を除く名詞）
@@ -201,9 +204,9 @@ impl PosSide {
 /// Mozc の辞書には左右の ID の品詞が違う語（複合語）があるので、両側を分けて持つ。左側とのつながり（文節の先頭か、
 /// 内容語か、大分類）は `head`、右側とのつながり（活用形、後ろに名詞が付くか）は `tail` を見る。UniDic では同じ値。
 ///
-/// 例外は、左端が前置きの語（接頭詞、連体詞、非自立の形容詞）で、それが修飾する語まで含む複合語（再＋起動、同じ＋場所、
-/// イイ＋感じ）。語の中心は右側にあり、左端だけを見ると、語全体が接頭詞や連体詞に見えてしまう。内容語か（`is_content`）は
-/// 右側で決め、大分類（`label`、`same_word_role`）と文節での役割（`segment_role`）も前置きの語のものにしない。
+/// 例外は、語の中心が右側にある複合語（再＋起動、同じ＋場所、いい＋勝負、書き＋方、二次＋創作）。左端だけを見ると、語全体が
+/// 接頭詞や用言や数詞に見えてしまう。大分類（`label`、`same_word_role`）と内容語か（`is_content`）は右側も見て決める。
+/// 用言の自立・非自立では分けない（Mozc では「いい」が自立、「イイ」が非自立で、表記だけで割れてしまう）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PosAttr {
     /// 左 ID 由来
@@ -237,19 +240,36 @@ impl PosAttr {
         }
     }
 
-    /// 語全体の大分類。左端が前置きの語なら、内容語か（`is_content`）と同じく右側で決める（再起動は名詞、お問い合わせは動詞）。
-    /// 右端が接尾辞なら名詞（未就学児、何度）。右端が助詞・助動詞などで、中の語の品詞が分からなければ左端のまま（お読みに）
+    /// 語全体の大分類。
+    ///
+    /// - 左端が接頭詞・連体詞・用言で、右端が名詞・接尾辞なら名詞（再起動、同じ場所、いい勝負、こげ茶、書き方）
+    /// - 左端が接頭詞・連体詞・形容詞で、右端がほかの内容語や動詞なら右端（お問い合わせ、イイ感じ）。動詞は、右端が補助の用言の
+    ///   ことが多い（読みやすい、食べている）ので、左端のまま
+    /// - 接頭詞のあとに助詞・助動詞などが来る語は、接頭詞が付いた語が間にある（お読み＋に、不健康＋そう）ので名詞
     fn word_class(self) -> PosClass {
-        if !self.head.is_prepositive() {
-            return self.head.class;
+        let head = self.head.class;
+        let modifies = matches!(
+            head,
+            PosClass::Prefix | PosClass::Adnominal | PosClass::Adjective
+        );
+        if !modifies && head != PosClass::Verb {
+            return head;
         }
-        if self.tail.class == PosClass::Suffix {
-            PosClass::Noun
-        } else if self.tail.makes_compound_content() || self.tail.has(PosFlags::NUMERAL) {
-            self.tail.class
-        } else {
-            self.head.class
+        if let Some(class) = self.tail.nominal_class() {
+            return class;
         }
+        if modifies && (self.tail.has(PosFlags::CONTENT) || self.tail.class == PosClass::Verb) {
+            return self.tail.class;
+        }
+        if self.is_prefixed_word() {
+            return PosClass::Noun;
+        }
+        head
+    }
+
+    /// 接頭詞で始まる複合語か（接頭詞だけの語ではない）
+    fn is_prefixed_word(self) -> bool {
+        self.head.class == PosClass::Prefix && self.tail.class != PosClass::Prefix
     }
 
     /// 語全体の大分類の名前。UniDic では品詞1 と同じ（`pos1`）
@@ -257,10 +277,32 @@ impl PosAttr {
         self.word_class().label()
     }
 
-    /// 内容語か（`is_content_word`）。左端が前置きの語なら右側で決める
+    /// 内容語か（`is_content_word`）。左端が内容語でなくても、後ろに内容語を含む複合語は内容語にする。
+    /// 数量だけの語（第一、何度、三年後、二十県）は「3回」と同じ扱いで、内容語にしない
     pub fn is_content(self) -> bool {
-        self.head.has(PosFlags::CONTENT)
-            || (self.head.is_prepositive() && self.tail.makes_compound_content())
+        if self.head.has(PosFlags::CONTENT) {
+            return true;
+        }
+        match self.head.class {
+            PosClass::Prefix => self.is_prefixed_word() && !self.tail.is_quantity(),
+            // 右端が接尾辞なら、それより前に内容語を含む
+            PosClass::Adnominal | PosClass::Adjective => {
+                self.tail.has(PosFlags::CONTENT)
+                    || self.tail.class == PosClass::Verb
+                    || (self.tail.class == PosClass::Suffix && !self.tail.is_quantity())
+            }
+            // 二次創作、二足歩行
+            PosClass::Noun if self.head.has(PosFlags::NUMERAL) => self.tail.has(PosFlags::CONTENT),
+            _ => false,
+        }
+    }
+
+    /// 助詞に続けて補助的に使う、内容語の動詞か（に「なる」、が「あった」）。後ろに別の内容語を含む語
+    /// （あるカード、なりがち、いなくなる）は除く
+    pub fn is_auxiliary_use(self) -> bool {
+        self.head.has(PosFlags::AUXILIARY_USE)
+            && self.word_class() == PosClass::Verb
+            && (self.tail.has(PosFlags::AUXILIARY_USE) || !self.tail.has(PosFlags::CONTENT))
     }
 
     /// 学習の word の加点で「同じ役割の語」とみなすか（`same_word_role`。ADR 0044 §4）。語全体の大分類と右端の活用形で比べる
@@ -382,6 +424,7 @@ mod tests {
         const ADNOMINAL: &str = "連体詞,*,*,*,*,*,同じ";
         const DEPENDENT_ADJECTIVE: &str = "形容詞,非自立,*,*,不変化型,基本形,イイ";
         const VERB: &str = "動詞,自立,*,*,五段動詞,連用形,*";
+        const NUMERAL: &str = "名詞,数,漢数字,*,*,*,*";
         for (word, left, right, role, content) in [
             ("再", PREFIX, PREFIX, Prefix, false),
             ("再起動", PREFIX, SAHEN, Compound, true),
@@ -396,12 +439,22 @@ mod tests {
                 Start,
                 true,
             ),
+            // 間の「読み」は品詞が分からないが、内容語
+            ("お読みに", PREFIX, "助詞,格助詞,一般,*,*,*,に", Start, true),
             (
-                "お読みに",
+                "お元気そう",
                 PREFIX,
-                "助詞,格助詞,一般,*,*,*,に",
+                "名詞,接尾,助動詞語幹,*,*,*,そう",
                 Start,
-                false,
+                true,
+            ),
+            // 「科学的」（名詞>的）と同じ
+            (
+                "非科学的",
+                PREFIX,
+                "名詞,接尾,形容動詞語幹,*,*,*,的",
+                Compound,
+                true,
             ),
             ("同じ", ADNOMINAL, ADNOMINAL, Start, false),
             ("同じ場所", ADNOMINAL, NOUN, Start, true),
@@ -427,6 +480,15 @@ mod tests {
                 Dependent,
                 false,
             ),
+            ("二次創作", NUMERAL, SAHEN, Compound, true),
+            ("二十", NUMERAL, NUMERAL, Compound, false),
+            (
+                "三年後",
+                NUMERAL,
+                "名詞,接尾,副詞可能,*,*,*,後",
+                Compound,
+                false,
+            ),
         ] {
             let attr = PosAttr {
                 head: PosAttr::classify(PosScheme::IpaDic, left).head,
@@ -438,13 +500,16 @@ mod tests {
     }
 
     #[test]
-    fn prepositive_head_takes_the_label_from_the_tail() {
+    fn compound_takes_the_label_from_its_center() {
         let classify = |name: &str| PosAttr::classify(PosScheme::IpaDic, name);
         const PREFIX: &str = "接頭詞,名詞接続,*,*,*,*,*";
         const SAHEN: &str = "名詞,サ変接続,*,*,*,*,*";
         const VERB: &str = "動詞,自立,*,*,五段動詞,連用形,*";
         const ADNOMINAL: &str = "連体詞,*,*,*,*,*,同じ";
         const DEPENDENT_ADJECTIVE: &str = "形容詞,非自立,*,*,不変化型,基本形,イイ";
+        const ADJECTIVE: &str = "形容詞,自立,*,*,形容詞・イイ,基本形,いい";
+        const ADJECTIVAL_SUFFIX: &str = "名詞,接尾,形容動詞語幹,*,*,*,的";
+        const APPEARANCE: &str = "名詞,接尾,助動詞語幹,*,*,*,そう";
         for (word, left, right, label) in [
             ("再", PREFIX, PREFIX, "接頭辞"),
             ("再起動", PREFIX, SAHEN, "名詞"),
@@ -459,13 +524,31 @@ mod tests {
                 "動詞,自立,*,*,サ変・スル,基本形,*",
                 "動詞",
             ),
-            ("お読みに", PREFIX, "助詞,格助詞,一般,*,*,*,に", "接頭辞"),
+            ("お読みに", PREFIX, "助詞,格助詞,一般,*,*,*,に", "名詞"),
+            ("非科学的", PREFIX, ADJECTIVAL_SUFFIX, "名詞"),
+            ("科学的", SAHEN, ADJECTIVAL_SUFFIX, "名詞"),
             ("同じ", ADNOMINAL, ADNOMINAL, "連体詞"),
             ("同じ場所", ADNOMINAL, SAHEN, "名詞"),
             ("イイ", DEPENDENT_ADJECTIVE, DEPENDENT_ADJECTIVE, "形容詞"),
             ("イイ話", DEPENDENT_ADJECTIVE, SAHEN, "名詞"),
-            // 左端が前置きの語でなければ、左端のまま
-            ("書き方", VERB, "名詞,接尾,特殊,*,*,*,方", "動詞"),
+            ("いい話", ADJECTIVE, SAHEN, "名詞"),
+            ("イイ感じ", DEPENDENT_ADJECTIVE, VERB, "動詞"),
+            ("いい感じ", ADJECTIVE, VERB, "動詞"),
+            ("高さ", ADJECTIVE, "名詞,接尾,特殊,*,*,*,さ", "名詞"),
+            ("美味しそう", ADJECTIVE, APPEARANCE, "形容詞"),
+            ("よさそう", DEPENDENT_ADJECTIVE, APPEARANCE, "形容詞"),
+            ("こげ茶", VERB, "名詞,一般,*,*,*,*,*", "名詞"),
+            // 前は左端のまま動詞だった。「焦げ茶」（名詞）と「こげ茶」（動詞>名詞）のように、同じ語が表記で名詞と動詞に
+            // 割れるので、動詞で始まる名詞も右端で決める
+            ("書き方", VERB, "名詞,接尾,特殊,*,*,*,方", "名詞"),
+            // 右端が名詞でなければ、動詞のまま
+            ("読みそう", VERB, APPEARANCE, "動詞"),
+            (
+                "読みやすい",
+                VERB,
+                "形容詞,非自立,*,*,形容詞・イ段,基本形,やすい",
+                "動詞",
+            ),
         ] {
             assert_eq!(
                 classify(&format!("{left}>{right}")).label(),
@@ -477,6 +560,10 @@ mod tests {
         let reboot = classify(&format!("{PREFIX}>{SAHEN}"));
         assert!(reboot.same_word_role(classify(SAHEN)));
         assert!(!reboot.same_word_role(classify(PREFIX)));
+        // 自立（いい勝負）と非自立（イイ勝負）、動詞で始まる名詞（こげ茶）と 1 つの品詞の名詞（焦げ茶）で割れない
+        for left in [ADJECTIVE, DEPENDENT_ADJECTIVE, VERB] {
+            assert!(classify(&format!("{left}>{SAHEN}")).same_word_role(classify(SAHEN)));
+        }
         // 右端の活用形も比べる
         let inquiry = classify(&format!("{PREFIX}>{VERB}"));
         assert!(inquiry.same_word_role(classify(VERB)));
