@@ -151,7 +151,14 @@ pub fn run_learn(args: &LearnArgs) -> Result<(), Box<dyn Error>> {
                 LayerArg::Initial => initial,
                 LayerArg::All => usage + initial,
             };
+            // 学習は消えているので、退避ファイルの削除に失敗しても先に伝える
             println!("{removed} 行を消しました");
+            if sel == LayerSel::All {
+                // エンジンのリセットと同じ
+                store.remove_quarantined().map_err(|e| {
+                    format!("学習は消しました。退避した学習ファイル（.bad）を消せません: {e}")
+                })?;
+            }
         }
     }
     Ok(())

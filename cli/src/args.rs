@@ -296,7 +296,7 @@ pub enum LearnCommand {
         #[arg(long, default_value_t = DEFAULT_LEARN_SHOW_LIMIT)]
         limit: usize,
     },
-    /// 層ごとに学習を消す（initial は取り込みの層、usage は実際の使用の層）
+    /// 層ごとに学習を消す（initial は取り込みの層、usage は実際の使用の層。all は退避した学習ファイル（.bad）も消す）
     Reset {
         #[arg(long, value_enum)]
         layer: LayerArg,

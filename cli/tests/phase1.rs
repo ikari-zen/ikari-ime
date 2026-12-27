@@ -379,6 +379,28 @@ fn learn_show_and_reset_by_layer() {
     assert!(env.ok(&["learn", "show"]).contains("initial=0"));
 }
 
+/// 全部のリセットは、退避した学習ファイル（`.bad`）も消す。層を選んだリセットでは残す
+#[test]
+fn learn_reset_all_removes_quarantined_files() {
+    let env = Env::new();
+    seed_learning(&env);
+    let names = ["learning.tsv.bad", "learning.tsv.bad.1"];
+    for name in names {
+        fs::write(env.user().join(name), "garbage\n").unwrap();
+    }
+    for layer in ["usage", "initial"] {
+        env.ok(&["learn", "reset", "--layer", layer]);
+        for name in names {
+            assert!(env.user().join(name).exists(), "{layer} {name}");
+        }
+    }
+    env.ok(&["learn", "reset", "--layer", "all"]);
+    for name in names {
+        assert!(!env.user().join(name).exists(), "{name}");
+    }
+    assert!(env.user().join("learning.tsv").exists());
+}
+
 #[test]
 fn corrupt_learning_file_is_an_error_and_is_left_alone() {
     let env = Env::new();
