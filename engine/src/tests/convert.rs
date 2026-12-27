@@ -459,7 +459,7 @@ fn engine_log_never_contains_the_text() {
         assert!(!text.contains(secret), "{secret} leaked: {text}");
     }
     // 注記は固定の語（key=value）だけ
-    const KEYS: [&str; 44] = [
+    const KEYS: [&str; 46] = [
         "session",
         "conv",
         "app",
