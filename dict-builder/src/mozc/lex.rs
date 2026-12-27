@@ -17,6 +17,12 @@ pub const SKIP_DIGIT_READING: &str = "mozc_digit_in_reading";
 /// 誤った読みから正しい表記を出すための行。読みに無い表記を出すので入れない
 pub const SKIP_SPELLING_CORRECTION: &str = "mozc_spelling_correction";
 
+/// 読みに無い文字を表記に足した行（`ややこしい` → `ややっこしい`、`れごーるど` → `ゴールド`、`しげ` → `志げ子`）。
+/// 入力に忠実であるため、候補に出さない（同じ長さのかなの置き換え `ず`/`づ`、`ば`/`ヴ` は表記の揺れなので残す）
+pub const SKIP_KANA_EDIT: &str = "mozc_surface_kana_edit";
+/// 読みに無い飾りの記号（`♪★☆！？。…`、`~`）を含む表記の行（`恋しよう♪`、`L'Arc~en~Ciel`）
+pub const SKIP_DECORATION: &str = "mozc_decoration_mark";
+
 const DICTIONARY_FILES: usize = 10;
 const SPELLING_CORRECTION_TAG: &str = "SPELLING_CORRECTION";
 
@@ -114,10 +120,81 @@ fn parse_line(line: &str, id_count: usize) -> Result<Result<MozcRow, &'static st
         // 意味の分からない印の行を、ふつうの語として入れない
         _ => return Err(format!("unknown tag {tags:?}")),
     }
-    Ok(match skip_reason(&row.reading) {
-        Some(reason) => Err(reason),
-        None => Ok(row),
+    Ok(
+        match skip_reason(&row.reading).or_else(|| fidelity_skip_reason(&row)) {
+            Some(reason) => Err(reason),
+            None => Ok(row),
+        },
+    )
+}
+
+/// 読みに無い飾りの記号。波ダッシュは、読みに長音記号があるとき（`あま〜い`/`あまーい`）は長音の表記なので対象にしない
+const DECORATION_MARKS: [char; 15] = [
+    '！', '？', '!', '?', '。', '…', '‥', '♪', '♫', '♬', '★', '☆', '♡', '♥', '~',
+];
+const WAVE_DASHES: [char; 2] = ['\u{301C}', '\u{FF5E}'];
+const PROLONGED_SOUND_MARK: char = 'ー';
+/// 読みに音が無い区切り（語の一部として読みから落ちる）。読みの数えから外す
+const SILENT_SEPARATORS: [char; 10] = ['・', ' ', '　', '·', '.', '．', '、', ',', '-', '‐'];
+/// 「ヴ」の直後の小さい母音（`ヴァ` は `ば`・`ゔぁ` と同じ 1 音）
+const SMALL_VOWELS: [char; 10] = ['ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ'];
+const VU: [char; 2] = ['ヴ', 'ゔ'];
+/// 最低 1 音ある、かな以外の連なり（漢字・英字・記号）が読みに持つ音数
+const MIN_READING_PER_NON_KANA_RUN: usize = 1;
+
+fn is_kana(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ' | 'ー')
+}
+
+/// 読みと表記の整合（入力に忠実）で入れない理由。読みは `skip_reason` を通ったあとのもの。
+fn fidelity_skip_reason(row: &MozcRow) -> Option<&'static str> {
+    let multi_char = row.surface.chars().nth(1).is_some();
+    let has_wave = row.surface.chars().any(|c| WAVE_DASHES.contains(&c));
+    let has_mark = row.surface.chars().any(|c| DECORATION_MARKS.contains(&c));
+    if multi_char && (has_mark || (has_wave && !row.reading.contains(PROLONGED_SOUND_MARK))) {
+        Some(SKIP_DECORATION)
+    } else if !surface_fits_reading(&row.reading, &row.surface) {
+        Some(SKIP_KANA_EDIT)
+    } else {
+        None
+    }
+}
+
+/// 「ヴ」＋小さい母音を 1 音として数える文字列
+fn sounds(text: &str) -> impl Iterator<Item = char> + '_ {
+    let mut prev = ' ';
+    text.chars().filter(move |&c| {
+        let absorbed = SMALL_VOWELS.contains(&c) && VU.contains(&prev);
+        if !absorbed {
+            prev = c;
+        }
+        !absorbed
     })
+}
+
+/// 表記のかな部分の音数が、読みの音数と合うか。
+///
+/// かな以外の連なり（漢字・英字など）は、読みの 1 音以上に当たる。同じ長さのかなの置き換えは通す
+/// （内容は見ない）。かなの足し・抜きは、音数が合わなくなるので落ちる。
+fn surface_fits_reading(reading: &str, surface: &str) -> bool {
+    let reading_sounds = sounds(reading).count();
+    let (mut kana, mut runs, mut in_run) = (0, 0, false);
+    for c in sounds(surface).filter(|c| !SILENT_SEPARATORS.contains(c)) {
+        if is_kana(c) {
+            kana += 1;
+            in_run = false;
+        } else {
+            if !in_run {
+                runs += 1;
+            }
+            in_run = true;
+        }
+    }
+    if runs == 0 {
+        kana == reading_sounds
+    } else {
+        kana + runs * MIN_READING_PER_NON_KANA_RUN <= reading_sounds
+    }
 }
 
 /// 読みから見て、辞書に入れない理由。
@@ -182,6 +259,36 @@ mod tests {
             parse("あ\t1\t1\t0\t語\tSPELLING_CORRECTION").unwrap(),
             Err(SKIP_SPELLING_CORRECTION)
         );
+    }
+
+    #[test]
+    fn skips_surfaces_that_add_what_the_reading_lacks() {
+        for (reading, surface, reason) in [
+            ("ややこしい", "ややっこしい", Some(SKIP_KANA_EDIT)),
+            ("れごーるど", "ゴールド", Some(SKIP_KANA_EDIT)),
+            ("せつ", "せつ子", Some(SKIP_KANA_EDIT)),
+            ("こいしよう", "恋しよう♪", Some(SKIP_DECORATION)),
+            ("あきえだ", "秋★枝", Some(SKIP_DECORATION)),
+            (
+                "えるあーくあんしえる",
+                "L'Arc~en~Ciel",
+                Some(SKIP_DECORATION),
+            ),
+            ("おはよう", "おはよう！", Some(SKIP_DECORATION)),
+            // 同じ長さのかなの置き換え、ヴァ、区切り、漢字は残す
+            ("かず", "かづ", None),
+            ("みえ", "ミヱ", None),
+            ("ばいおりん", "ヴァイオリン", None),
+            ("ゔぁいおりん", "ヴァイオリン", None),
+            ("みっきーまうす", "ミッキー・マウス", None),
+            ("あまーい", "あま〜い", None),
+            ("ほし", "★", None),
+            ("かんじ", "漢字", None),
+            ("てぃーしゃつ", "Tシャツ", None),
+        ] {
+            let got = parse(&format!("{reading}\t1\t1\t0\t{surface}")).unwrap();
+            assert_eq!(got.err(), reason, "{reading} {surface}");
+        }
     }
 
     #[test]

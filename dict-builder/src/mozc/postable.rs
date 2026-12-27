@@ -50,21 +50,33 @@ impl PosTable {
                 .or_default()
                 .push(row.cost);
         }
+        for costs in costs.values_mut() {
+            costs.sort_unstable();
+        }
+        // 行のない ID の user_cost。0 だと「最も安い語」になってしまうので、行のある品詞の中央値にする
+        let mut tenths: Vec<i16> = costs
+            .values()
+            .filter(|c| !c.is_empty())
+            .map(|c| percentile_10(c))
+            .collect();
+        tenths.sort_unstable();
+        let fallback_user_cost = tenths.get(tenths.len() / 2).copied().unwrap_or(0);
         let mut entries: Vec<PosEntry> = costs
             .into_iter()
-            .map(|((left_id, right_id), mut costs)| {
-                costs.sort_unstable();
-                PosEntry {
-                    name: pos_pair_name(ids.name(left_id), ids.name(right_id)).into_owned(),
-                    left_id,
-                    right_id,
-                    user_cost: percentile_10(&costs),
-                    share_permille: if costs.is_empty() {
-                        0
-                    } else {
-                        FULL_SHARE_PERMILLE
-                    },
-                }
+            .map(|((left_id, right_id), costs)| PosEntry {
+                name: pos_pair_name(ids.name(left_id), ids.name(right_id)).into_owned(),
+                left_id,
+                right_id,
+                user_cost: if costs.is_empty() {
+                    fallback_user_cost
+                } else {
+                    percentile_10(&costs)
+                },
+                share_permille: if costs.is_empty() {
+                    0
+                } else {
+                    FULL_SHARE_PERMILLE
+                },
             })
             .collect();
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));

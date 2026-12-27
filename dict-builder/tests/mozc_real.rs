@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ikari_dict_builder::{BuildConfig, BuildOptions, DictSource, build_with, mozc, verify};
+use ikari_dict_builder::{
+    BuildConfig, BuildOptions, DictSource, SKIP_DUPLICATE, build_with, mozc, verify,
+};
 use ikari_dict_format::{
     GRAMMAR_FILE_NAME, GrammarLayout, matrix_cost, parse_grammar_layout, read_pos_record,
 };
@@ -42,8 +44,16 @@ fn real_dictionary_builds_with_the_right_matrix_direction() {
     let report = build_with(&cfg, &opts).unwrap();
     println!("{report}");
     assert_eq!(verify(out.path()).unwrap().entries, report.entries);
-    // 除いた行はごく一部（元データの約 128 万行のうち 660 行ほど）
-    assert!(report.entries * 1000 > report.rows_read * 999);
+    // 読んだ行は、入れた行・重複・それ以外の除外のどれかになる（約 128 万行のうち、重複が約 6.5 万）
+    let skipped = |reason: &str| report.skipped.get(reason).copied().unwrap_or(0);
+    let duplicates = skipped(SKIP_DUPLICATE);
+    let skipped_total: usize = report.skipped.values().sum();
+    assert_eq!(report.entries + skipped_total, report.rows_read);
+    assert!(duplicates > 0);
+    // 重複を除いた除外（読みと印、読みに無い文字）は、読んだ行の 1% 未満
+    let removed = skipped_total - duplicates;
+    assert!(removed * 100 < report.rows_read, "removed {removed} rows");
+    assert!(report.entries * 100 > report.rows_read * 94);
 
     let bytes = fs::read(out.path().join(GRAMMAR_FILE_NAME)).unwrap();
     let g = parse_grammar_layout(&bytes).unwrap();
