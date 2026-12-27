@@ -197,12 +197,8 @@ fn proper_kind_of(class: PosClass, f: &Fields<'_>) -> ProperKind {
     }
 }
 
-/// 補助的に使われうる語か。非自立のほか、UniDic が 非自立可能 とする自立の用言も含む。
-/// 形式名詞（名詞,非自立 の こと、とき）は UniDic では普通名詞なので含めない（「食べる｜こと」と文節を分ける）
+/// 補助的に使われうる語か。非自立のほか、UniDic が 非自立可能 とする自立の用言も含む
 fn is_dependent(class: PosClass, f: &Fields<'_>) -> bool {
-    if class == PosClass::Noun {
-        return false;
-    }
     if f.pos2 == DEPENDENT_POS2 {
         return true;
     }
@@ -338,7 +334,7 @@ mod tests {
             ),
             row("名詞,数,区切り文字,*,*,*,*", C::Punctuation, F::None, NONE),
             // 非自立の名詞
-            row(KOTO, C::Noun, F::None, CONTENT),
+            row(KOTO, C::Noun, F::None, DEPENDENT.union(CONTENT)),
             row(NO_NOMINALIZER, C::Particle, F::None, DEPENDENT),
             row(
                 "名詞,非自立,助動詞語幹,*,*,*,よう",
@@ -622,8 +618,8 @@ mod tests {
         assert_eq!(clauses(&[VERB_CONTINUATIVE, TE, IRU]), [3]);
         // 食べるのだ
         assert_eq!(clauses(&[VERB, NO_NOMINALIZER, DA]), [3]);
-        // 食べる | こと
-        assert_eq!(clauses(&[VERB, KOTO]), [1, 1]);
+        // 食べること
+        assert_eq!(clauses(&[VERB, KOTO]), [2]);
         // 食べる | 人
         assert_eq!(clauses(&[VERB, NOUN]), [1, 1]);
         // 開発者名簿 / 科学的 | 方法 / 新方式
