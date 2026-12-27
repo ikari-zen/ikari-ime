@@ -74,6 +74,17 @@ impl IdTable {
         self.names.get(usize::from(id)).map_or("", String::as_str)
     }
 
+    /// 品詞名から ID を引く
+    pub fn find(&self, name: &str) -> Option<u16> {
+        let index = self.names.iter().position(|n| n == name)?;
+        u16::try_from(index).ok()
+    }
+
+    #[cfg(test)]
+    pub fn from_names(names: Vec<String>) -> Self {
+        Self { names }
+    }
+
     /// 活用する品詞の語彙（7 列目）。活用しない品詞と、語彙の無い（`*`）品詞は `None`。
     ///
     /// 活用しない品詞の 7 列目は、語とは限らない（`県名`、`何Xか`、`助数詞接続可能` のような分類もある）ので返さない。
