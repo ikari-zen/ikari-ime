@@ -181,6 +181,12 @@ enum Command {
         /// ABR の mt_town_all.csv。省略すると町名と住所の連なりを作らない
         #[arg(long, value_name = "FILE")]
         town_csv: Option<PathBuf>,
+        /// ABR「町字・郵便番号変換表」の CSV。`--postal-out` と一緒に指定すると `postal.tsv` を作る
+        #[arg(long, value_name = "FILE", requires_all = ["postal_out", "town_csv"])]
+        postal_csv: Option<PathBuf>,
+        /// 出力する postal.tsv のパス
+        #[arg(long, value_name = "FILE", requires = "postal_csv")]
+        postal_out: Option<PathBuf>,
         /// 外来語の一覧（schema=2）。省略すると作らない
         #[arg(long, value_name = "FILE")]
         webwords_list: Option<PathBuf>,
@@ -451,6 +457,8 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(Command::MozcExtra {
         mozc_raw,
         town_csv,
+        postal_csv,
+        postal_out,
         webwords_list,
         out_dir,
         town_cost,
@@ -459,9 +467,12 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         webwords_cost,
     }) = args.command
     {
-        let report = mozc::build_extra_lex(&mozc::ExtraConfig {
+        let report = mozc::build_extra_lex(mozc::ExtraConfig {
             mozc_raw,
             town_csv,
+            postal: postal_csv
+                .zip(postal_out)
+                .map(|(csv, out)| PostalConfig { csv, out }),
             webwords_list,
             out_dir,
             town_cost,

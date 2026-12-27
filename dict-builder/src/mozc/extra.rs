@@ -13,11 +13,12 @@ use ikari_dict_format::reading::{is_indexable_with_digits, normalize_key};
 
 use super::id_def::IdTable;
 use super::lex::{IdClass, MozcLexicon, MozcRow, fidelity_skip_reason, skip_reason};
+use super::unread::{has_unread_word, lacks_term_reading};
 use super::{ID_DEF_FILE, id_classes, lex};
 use crate::lex::{is_short_proper_noun, unescape_unicode};
 use crate::webwords::{self, LexConfig};
 use crate::{
-    BuildError, ChainConfig, SKIP_DUPLICATE, SKIP_NOTCORE_PROPER_HOMOPHONE,
+    BuildError, ChainConfig, PostalConfig, SKIP_DUPLICATE, SKIP_NOTCORE_PROPER_HOMOPHONE,
     SKIP_NOTCORE_PROPER_SHORT, SKIP_READING_NOT_INDEXABLE, TownConfig, TownReport, build_town_lex,
     input_error, open_reader, read_line_at,
 };
@@ -71,6 +72,8 @@ pub struct ExtraConfig {
     pub mozc_raw: PathBuf,
     /// ABR の mt_town_all.csv。`None` なら町名と連なりを作らない
     pub town_csv: Option<PathBuf>,
+    /// 住所と郵便番号の表 `postal.tsv` の入出力（`town_csv` が要る）。Sudachi 版と同じ内容になる
+    pub postal: Option<PostalConfig>,
     /// 外来語の一覧（schema=2）。`None` なら作らない
     pub webwords_list: Option<PathBuf>,
     /// 出力先のディレクトリ
@@ -84,6 +87,9 @@ pub struct ExtraConfig {
 #[derive(Debug, Default)]
 pub struct ExtraReport {
     pub town: Option<TownReport>,
+    /// 読みに無い語が表記にあるので除いた、町名と連なりの行数
+    pub unread_towns: usize,
+    pub unread_chains: usize,
     /// 外来語の行数
     pub webwords: Option<u64>,
 }
@@ -92,6 +98,11 @@ impl fmt::Display for ExtraReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(town) = &self.town {
             writeln!(f, "{town}")?;
+            writeln!(
+                f,
+                "  dropped (surface has a word the reading lacks): town {} / chain {}",
+                self.unread_towns, self.unread_chains
+            )?;
         }
         if let Some(rows) = self.webwords {
             writeln!(f, "webwords lex rows: {rows}")?;
@@ -110,7 +121,12 @@ impl Drop for RemoveOnDrop {
 }
 
 /// Mozc に無い町名・住所の連なり・外来語の lex.csv を `out_dir` に書く。
-pub fn build_extra_lex(cfg: &ExtraConfig) -> Result<ExtraReport, BuildError> {
+pub fn build_extra_lex(cfg: ExtraConfig) -> Result<ExtraReport, BuildError> {
+    if cfg.town_csv.is_none() && cfg.postal.is_some() {
+        return Err(BuildError::Config(
+            "the postal table needs the town master".into(),
+        ));
+    }
     if cfg.town_csv.is_none() && cfg.webwords_list.is_none() {
         return Err(BuildError::Config(
             "nothing to add: give the town master and/or the web word list".into(),
@@ -127,18 +143,34 @@ pub fn build_extra_lex(cfg: &ExtraConfig) -> Result<ExtraReport, BuildError> {
     let mut known_files = vec![known.0.clone()];
     if let Some(csv) = &cfg.town_csv {
         let out = cfg.out_dir.join(TOWN_LEX_FILE);
+        let chain_out = cfg.out_dir.join(CHAIN_LEX_FILE);
         report.town = Some(build_town_lex(&TownConfig {
             csv: csv.clone(),
             sudachi_lex: known_files.clone(),
             out: out.clone(),
             cost: cfg.town_cost,
             chain: Some(ChainConfig {
-                out: cfg.out_dir.join(CHAIN_LEX_FILE),
+                out: chain_out.clone(),
                 cost: cfg.chain_cost,
                 municipality_cost: cfg.chain_municipality_cost,
             }),
-            postal: None,
+            postal: cfg.postal,
         })?);
+        // 町名の lex.csv には Mozc に無い組だけがある。ここで当たった町名の連なりも除く
+        let mut unread: Vec<(String, String)> = Vec::new();
+        report.unread_towns = retain_rows(&out, |reading, surface| {
+            let drop = has_unread_word(reading, surface);
+            if drop {
+                unread.push((reading.to_owned(), surface.to_owned()));
+            }
+            !drop
+        })?;
+        report.unread_chains = retain_rows(&chain_out, |reading, surface| {
+            !lacks_term_reading(reading, surface)
+                && !unread
+                    .iter()
+                    .any(|(r, s)| surface.ends_with(s.as_str()) && reading.ends_with(r.as_str()))
+        })?;
         known_files.push(out);
     }
     if let Some(list) = &cfg.webwords_list {
@@ -156,6 +188,30 @@ pub fn build_extra_lex(cfg: &ExtraConfig) -> Result<ExtraReport, BuildError> {
         report.webwords = Some(rows);
     }
     Ok(report)
+}
+
+/// lex.csv の行を（読み, 表記）で選んで書き直す。除いた行数を返す
+fn retain_rows(path: &Path, mut keep: impl FnMut(&str, &str) -> bool) -> Result<usize, BuildError> {
+    let text = fs::read_to_string(path)?;
+    let mut kept = String::with_capacity(text.len());
+    let mut dropped = 0;
+    for line in text.split_inclusive('\n') {
+        let cols: Vec<&str> = line.trim_end().split(CSV_SEPARATOR).collect();
+        if cols.len() != COLUMNS {
+            return Err(BuildError::Config(format!(
+                "{}: expected {COLUMNS} columns, found {}",
+                path.display(),
+                cols.len()
+            )));
+        }
+        if keep(&normalize_key(cols[COL_READING]), cols[COL_SURFACE]) {
+            kept.push_str(line);
+        } else {
+            dropped += 1;
+        }
+    }
+    fs::write(path, kept)?;
+    Ok(dropped)
 }
 
 /// id.def の品詞名を、lex.csv の 6 列の品詞にする

@@ -18,6 +18,7 @@ const ID_DEF: &str = "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n\
                       2 名詞,固有名詞,地域,一般,*,*,*\n3 名詞,固有名詞,地域,一般,*,*,県名\n";
 /// 町名と同じ組、町名と同じ読みの普通名詞、外来語の部品になるカタカナ語
 const ROWS: &str = "ちよだまち\t2\t2\t6000\t千代田町\nこうえんちょう\t1\t1\t5000\t講演調\n\
+                    しめ\t2\t2\t6000\t七五三場\n\
                     らーめん\t1\t1\t5000\tラーメン\nすーぷ\t1\t1\t5000\tスープ\n";
 const TOWN_HEADER: &str = "machiaza_type,status_flg,oaza_cho,oaza_cho_kana,pref,pref_kana,\
                            county,county_kana,city,city_kana,ward,ward_kana";
@@ -52,7 +53,10 @@ impl Fixture {
             ("千代田町", "チヨダマチ"),   // Mozc にある
             ("公園町", "コウエンチョウ"), // Mozc の普通名詞と同じ読み
             ("旭ケ丘", "アサヒガオカ"),
-            ("北１条", "キタ１ジョウ"), // 数字を含む町名は、連なりだけ
+            ("作手荒原不明", "ツクデアワラ"), // 「不明」の読みが無い
+            ("片瀬目白山", "カメイ"),         // 漢字が音より多い
+            ("七五三場", "シメ"),             // 同じ形だが、Mozc にある（連なりには残す）
+            ("北１条", "キタ１ジョウ"),       // 数字を含む町名は、連なりだけ
         ];
         let mut csv = format!("{TOWN_HEADER}\n");
         for (surface, kana) in towns {
@@ -83,9 +87,10 @@ impl Fixture {
     }
 
     fn extra(&self) -> mozc::ExtraReport {
-        build_extra_lex(&ExtraConfig {
+        build_extra_lex(ExtraConfig {
             mozc_raw: self.path("raw"),
             town_csv: Some(self.path("town.csv")),
+            postal: None,
             webwords_list: Some(self.path("words.tsv")),
             out_dir: self.path("extra"),
             town_cost: TOWN_COST,
@@ -155,8 +160,8 @@ fn lookup(dir: &Path, reading: &str) -> Vec<(String, u16, i16)> {
 fn adds_only_what_mozc_lacks_with_mozc_ids() {
     let f = Fixture::new();
     let report = f.extra();
-    // 公園町 と 旭ケ丘（千代田町 は Mozc にあり、北１条 は連なりだけ）
-    assert_eq!(report.town.as_ref().unwrap().written, 2);
+    // 公園町、旭ケ丘と、このあと除く 2 つ（千代田町 と 七五三場 は Mozc にあり、北１条 は連なりだけ）
+    assert_eq!(report.town.as_ref().unwrap().written, 4);
     assert_eq!(report.webwords, Some(1));
     let mut files: Vec<_> = fs::read_dir(f.path("extra"))
         .unwrap()
@@ -184,6 +189,20 @@ fn adds_only_what_mozc_lacks_with_mozc_ids() {
     assert_eq!(lookup(&dict, "ちよだまち"), one("千代田町", PLACE, 6000));
     assert_eq!(lookup(&dict, "こうえんちょう"), one("講演調", NOUN, 5000));
     assert_eq!(lookup(&dict, "らーめんすーぷ"), []);
+    // 表記に読みの無い語がある町名は、町名も連なりも足さない。Mozc にある組の連なりは残る
+    assert_eq!((report.unread_towns, report.unread_chains), (2, 4));
+    for reading in [
+        "つくであわら",
+        "みほんしつくであわら",
+        "かめい",
+        "とうきょうとみほんしかめい",
+    ] {
+        assert_eq!(lookup(&dict, reading), [], "{reading}");
+    }
+    assert_eq!(
+        lookup(&dict, "みほんししめ"),
+        one("見本市七五三場", PLACE, CHAIN_COST)
+    );
     // 数字を含む町名は、連なりだけ。読みは数字のままでも引ける
     assert_eq!(lookup(&dict, "きたいちじょう"), []);
     for reading in ["みほんしきたいちじょう", "みほんしきた1じょう"] {
@@ -240,9 +259,10 @@ fn rows_with_foreign_ids_are_rejected_and_unfaithful_rows_skipped() {
 #[test]
 fn an_empty_request_is_an_error() {
     let f = Fixture::new();
-    let result = build_extra_lex(&ExtraConfig {
+    let result = build_extra_lex(ExtraConfig {
         mozc_raw: f.path("raw"),
         town_csv: None,
+        postal: None,
         webwords_list: None,
         out_dir: f.path("extra"),
         town_cost: 0,
