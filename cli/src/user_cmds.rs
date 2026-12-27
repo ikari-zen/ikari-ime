@@ -5,7 +5,7 @@ use std::path::Path;
 
 use ikari_core::user::{
     LayerSel, MAX_LEARNING_ROWS, UserDictEntry, UserDictionary, UserDir, export_text, import_text,
-    normalize_reading,
+    normalize_reading, read_export_file,
 };
 use ikari_core::{LearningStore, Profile};
 
@@ -205,8 +205,7 @@ pub fn run_data(args: &DataArgs) -> Result<(), Box<dyn Error>> {
         }
         DataCommand::Import { file } => {
             crate::engine_lock::ensure_engine_stopped(&dir, args.force)?;
-            let text =
-                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let text = read_export_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
             let summary = import_text(&dir, &text)?;
             println!(
                 "取り込みました（プロファイル {} 分野、ユーザー辞書 {} 語、学習 {} 行、取り込み元 {} 件）。既存のデータは上書きしました",

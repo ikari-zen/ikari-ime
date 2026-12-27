@@ -618,6 +618,16 @@ fn ingest_run_list_candidates_accept_remove() {
         "{list}"
     );
     assert!(list.contains("ingest-prompt-v1"));
+    // 台帳にはファイル名だけ。対応表がなければ「元ファイルなし」
+    let ledger = fs::read_to_string(env.user().join("ingest_sources.tsv")).unwrap();
+    assert!(!ledger.contains(file.parent().unwrap().to_str().unwrap()));
+    assert!(!list.contains("元ファイルなし"), "{list}");
+    fs::remove_file(env.user().join("ingest_paths.tsv")).unwrap();
+    assert!(env.ok(&["ingest", "list"]).contains("元ファイルなし"));
+    fs::write(env.user().join("ingest_paths.tsv"), "broken").unwrap();
+    let (code, _) = env.fails(&["ingest", "list"]);
+    assert_eq!(code, Some(1));
+    fs::remove_file(env.user().join("ingest_paths.tsv")).unwrap();
 
     // 同じファイルは二重に取り込まない
     let (code, stderr) = env.fails(&["ingest", "run", file.to_str().unwrap()]);
