@@ -18,7 +18,7 @@
 #   --edition normal|offline  版（ADR 0080 §7.3）。既定は normal。offline は取得の部品（ikari-data）を作らず置かず、Rust の online の feature も付けない。
 #                    束の中のどこにも network.* の entitlement が無いことを検査する。出力先は <…>-offline/、dmg の名前に -offline が付く
 #   --data-dir <data>  同梱するデータ（辞書とモデル）の元（cargo xtask data install の --src と同じ並び。<data>/build/dict/、<data>/raw/zenz/）。
-#                    束の中のエンジンの XPC の Resources/data/ に置き、署名のあと、封印とモデルの sha256 を検査する（ADR 0080 §3.4）。
+#                    束の中のエンジンの XPC の Resources/data/ に置き、署名のあと、封印を検査する（zenz の gguf は --lm-zenz のときだけ置き、sha256 も検査する。配る束には置かない）（ADR 0080 §3.4）。
 #                    付けなければデータなしの束（開発用。今までどおり）。--distribution のときは必須
 #   --stage-models   ikari-reranker のモデルを、檻役の束の Resources/models/<ID>/ へ写す（--data-dir が要る。元は <data>/raw/models/<ID>/、
 #                    `cargo xtask data fetch --only reranker` で取る。表との照合と写しは `cargo xtask model stage`。ADR 0089 §7。シェルは判断しない）

@@ -94,7 +94,7 @@ if [[ "$(pinned_model_sha256)" =~ ^[0-9a-f]{64}$ ]]; then echo "ok: 表のモデ
 # ---- 正しい束
 app="$(fresh good)"
 expect_ok "正しい束（モデルの sha256 を合わせる）" "$app" "$FAKE_MODEL_SHA"
-expect_ng "モデルの sha256 が表の値と違う（既定は表の値）" "表の値と違います" "$app"
+expect_ng "モデルの sha256 が表の値と違う（表の値を指定）" "表の値と違います" "$app" "$(pinned_model_sha256)"
 expect_ng "モデルの sha256 を別の値で指定" "表の値と違います" "$app" "$(printf '%064d' 0)"
 [[ -f "$app/$BUNDLED_DATA_REL/NOTICE.txt" ]] && echo "ok: NOTICE.txt を置いた" || fail "NOTICE.txt を置いていない"
 
@@ -109,6 +109,10 @@ printf 'x' >"$app/$BUNDLED_DATA_REL/models/$MODEL_NAME"
 resign "$app"
 printf '%s  models/%s\n' "$(sha256_file "$app/$BUNDLED_DATA_REL/models/$MODEL_NAME")" "$MODEL_NAME" >>"$app.sha256"
 expect_ng "配る束に gguf を足して署名し直す（一覧も揃える）" "gguf を置かない" "$app" none
+app="$(fresh dist-empty-models 0)"
+mkdir -p "$app/$BUNDLED_DATA_REL/models"
+resign "$app"
+expect_ng "配る束に空の models/ を足して署名し直す" "models/ があります" "$app" none
 
 # ---- 署名のあとの変更（署名し直さない）
 app="$(fresh flip)"
