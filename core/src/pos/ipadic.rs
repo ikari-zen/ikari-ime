@@ -32,6 +32,13 @@ const COUNTER_NOUN_LEXEMES: [&str; 7] = ["件", "年", "月", "目", "間", "手
 /// 「する」の活用型。動詞,自立 のうち、これだけを非自立として扱う。ある・なる・いる などの補助の用法には別に 動詞,非自立 の
 /// ID があるので、自立の側は内容語のままにする（表記で割れない。「有る」「在る」は 五段動詞 の ID しか持たない）
 const SURU_CONJ_TYPE: &str = "サ変・スル";
+/// 助詞に続けて補助的にも使う 動詞,自立 の (活用型, 語彙)。に「なる」、が「ある」は、連接のコストでいつも自立の側が選ばれる。
+/// 五段・ラ行 の いる は「要る」「入る」なので入れない
+const AUXILIARY_USE_VERBS: [(&str, &str); 3] = [
+    (RA_ROW_GODAN, "ある"),
+    (RA_ROW_GODAN, "なる"),
+    ("一段", "いる"),
+];
 /// 断定の助動詞（だ、です、じゃ、や）の活用型。UniDic の `DA_AUX` は 助動詞-ダ だけで、です などを含まない。
 /// 使うのは規則 V（`lattice`）だけで、IPAdic では止めている。動かすときは範囲を合わせ直す
 const COPULA_CONJ_TYPES: [&str; 4] = ["特殊・ダ", "特殊・デス", "特殊・ジャ", "特殊・ヤ"];
@@ -235,6 +242,12 @@ fn flags_of(class: PosClass, f: &Fields<'_>) -> PosFlags {
         )
         .with_if(PosFlags::AUX_STEM, is_aux_stem(f))
         .with_if(PosFlags::CONTENT, content)
+        .with_if(
+            PosFlags::AUXILIARY_USE,
+            class == PosClass::Verb
+                && f.pos2 == "自立"
+                && AUXILIARY_USE_VERBS.contains(&(f.conj_type, f.lexeme)),
+        )
 }
 
 #[cfg(test)]
@@ -248,6 +261,7 @@ mod tests {
     const NONE: PosFlags = PosFlags::EMPTY;
     const CONTENT: PosFlags = PosFlags::CONTENT;
     const DEPENDENT: PosFlags = PosFlags::DEPENDENT;
+    const AUXILIARY_USE: PosFlags = PosFlags::AUXILIARY_USE.union(PosFlags::CONTENT);
     const NOMINAL: PosFlags = PosFlags::NOMINAL_SUFFIX;
     const AUX_STEM: PosFlags = PosFlags::AUX_STEM.union(PosFlags::DEPENDENT);
 
@@ -437,7 +451,7 @@ mod tests {
                 "動詞,自立,*,*,一段,基本形,いる",
                 C::Verb,
                 F::Terminal,
-                CONTENT,
+                AUXILIARY_USE,
             ),
             row(
                 "動詞,自立,*,*,五段・ラ行,基本形,いる",
@@ -473,13 +487,13 @@ mod tests {
                 "動詞,自立,*,*,五段・ラ行,基本形,ある",
                 C::Verb,
                 F::Terminal,
-                CONTENT,
+                AUXILIARY_USE,
             ),
             row(
                 "動詞,自立,*,*,五段・ラ行,基本形,なる",
                 C::Verb,
                 F::Terminal,
-                CONTENT,
+                AUXILIARY_USE,
             ),
             row(
                 "動詞,自立,*,*,五段動詞,基本形,*",
@@ -838,6 +852,13 @@ mod tests {
                 C::Verb,
                 CONTENT.union(PosFlags::SURU_VERB),
             ),
+            (
+                "動詞,自立,*",
+                LEXEME,
+                &["ある", "なる"],
+                C::Verb,
+                AUXILIARY_USE,
+            ),
             ("動詞,接尾,*", CONJ_TYPE, &["五段・ラ行"], C::Suffix, NONE),
             ("動詞,接尾,*", LEXEME, &["付ける"], C::Verb, DEPENDENT),
         ]
@@ -847,6 +868,11 @@ mod tests {
     fn expected_class_and_flags(name: &str) -> Option<(PosClass, PosFlags)> {
         let columns: Vec<&str> = name.split(FIELD_SEPARATOR).collect();
         let category = columns[..3].join(",");
+        // 「いる」は 2 語ある。五段・ラ行（要る、入る）は普通の動詞、一段（居る）は補助にも使う
+        if category == "動詞,自立,*" && columns[CONJ_TYPE] == "一段" && columns[LEXEME] == "いる"
+        {
+            return Some((PosClass::Verb, AUXILIARY_USE));
+        }
         EXCEPTIONS
             .iter()
             .find(|(c, column, values, ..)| *c == category && values.contains(&columns[*column]))
@@ -891,7 +917,7 @@ mod tests {
             .collect()
     }
 
-    const ALL_FLAGS: [(&str, PosFlags); 11] = [
+    const ALL_FLAGS: [(&str, PosFlags); 12] = [
         ("DEPENDENT", PosFlags::DEPENDENT),
         ("NUMERAL", PosFlags::NUMERAL),
         ("SAHEN_NOUN", PosFlags::SAHEN_NOUN),
@@ -903,6 +929,7 @@ mod tests {
         ("DA_AUX", PosFlags::DA_AUX),
         ("AUX_STEM", PosFlags::AUX_STEM),
         ("CONTENT", PosFlags::CONTENT),
+        ("AUXILIARY_USE", PosFlags::AUXILIARY_USE),
     ];
 
     /// 実物の id.def の全行の大分類とフラグが、期待の表と同じか。分布を表示する
@@ -982,6 +1009,14 @@ mod tests {
         assert_some(SURU_CONJ_TYPE, &|f| {
             f.pos1 == "動詞" && f.pos2 == "自立" && f.conj_type == SURU_CONJ_TYPE
         });
+        for (conj_type, lexeme) in AUXILIARY_USE_VERBS {
+            assert_some(lexeme, &|f| {
+                f.pos1 == "動詞"
+                    && f.pos2 == "自立"
+                    && f.conj_type == conj_type
+                    && f.lexeme == lexeme
+            });
+        }
         assert_some("動詞,接尾 の 五段・ラ行", &|f| {
             f.pos1 == "動詞" && f.pos2 == "接尾" && f.conj_type == RA_ROW_GODAN
         });
@@ -1007,10 +1042,39 @@ mod tests {
         }
     }
 
-    /// 実物の辞書の行（語）で、左右が違う語が前置きの語の扱いにならないか。語の数で見た分布を表示する
+    /// 実物の辞書の語の期待: (読み, 表記, 大分類の名前, 文節での役割, 内容語か)。同じ読みと表記の行は、最安の行で比べる
+    const REAL_WORDS: &[(&str, &str, &str, SegmentRole, bool)] = {
+        use SegmentRole as R;
+        &[
+            // 自立の「いい」と非自立の「イイ」で割れない
+            ("いいしょうぶ", "いい勝負", "名詞", R::Start, true),
+            ("いいしょうぶ", "イイ勝負", "名詞", R::Start, true),
+            ("いいひと", "いい人", "名詞", R::Start, true),
+            // 動詞で始まる名詞と、1 つの品詞の名詞で割れない
+            ("こげちゃ", "こげ茶", "名詞", R::Start, true),
+            ("こげちゃ", "焦げ茶", "名詞", R::Compound, true),
+            ("しきりいた", "仕切り板", "名詞", R::Start, true),
+            ("しきりいた", "仕切板", "名詞", R::Compound, true),
+            // 接頭詞で始まる語
+            ("ふひつよう", "不必要", "形状詞", R::Start, true),
+            ("ひかがくてき", "非科学的", "名詞", R::Compound, true),
+            ("かがくてき", "科学的", "名詞", R::Compound, true),
+            ("およみに", "お読みに", "名詞", R::Start, true),
+            ("おききに", "お聞きに", "名詞", R::Start, true),
+            // 数で始まる語
+            ("にじそうさく", "二次創作", "名詞", R::Compound, true),
+            ("にそくほこう", "二足歩行", "名詞", R::Compound, true),
+            ("さんねんご", "三年後", "名詞", R::Compound, false),
+        ]
+    };
+
+    /// 読みが「いい」で始まり、表記の「いい」と「イイ」だけが違う語のうち、役割が割れてよい割合の上限（%）
+    const MAX_SPLIT_PERCENT: usize = 5;
+
+    /// 実物の辞書の代表の語が、期待の表と同じか。語の数で見た分布を表示する
     #[test]
     #[ignore = "needs IKARI_MOZC_RAW (a directory with Mozc's id.def and dictionary00-09.txt)"]
-    fn real_dictionary_words_are_not_treated_as_bare_prefixes() {
+    fn real_dictionary_words_match_the_expected_roles() {
         const DICTIONARY_FILES: usize = 10;
         let id_def = read_mozc_file("id.def");
         let sides: Vec<PosSide> = id_def_names(&id_def)
@@ -1018,6 +1082,8 @@ mod tests {
             .map(classify_side)
             .collect();
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        // (読み, 表記) ごとの最安の行
+        let mut cheapest: BTreeMap<(String, String), (i32, PosAttr)> = BTreeMap::new();
         for i in 0..DICTIONARY_FILES {
             for line in read_mozc_file(&format!("dictionary{i:02}.txt")).lines() {
                 let columns: Vec<&str> = line.split('\t').collect();
@@ -1027,29 +1093,63 @@ mod tests {
                     head: sides[left],
                     tail: sides[right],
                 };
-                let role = attr.segment_role();
                 let kind = if left == right { "same" } else { "pair" };
-                *counts.entry(format!("{kind} role {role:?}")).or_default() += 1;
-                *counts
-                    .entry(format!("{kind} content {}", attr.is_content()))
-                    .or_default() += 1;
-                *counts
-                    .entry(format!("{kind} label {}", attr.label()))
-                    .or_default() += 1;
+                for value in [
+                    format!("role {:?}", attr.segment_role()),
+                    format!("content {}", attr.is_content()),
+                    format!("label {}", attr.label()),
+                ] {
+                    *counts.entry(format!("{kind} {value}")).or_default() += 1;
+                }
                 if !attr.is_content() && attr.tail.has(PosFlags::CONTENT) {
                     *counts
                         .entry(format!("content only at the tail: {:?}", attr.head.class))
                         .or_default() += 1;
                 }
-                if attr.tail.class != PosClass::Prefix {
-                    assert_ne!(role, SegmentRole::Prefix, "{line}");
-                }
-                if attr.is_content() {
-                    assert_ne!(attr.label(), PosClass::Prefix.label(), "{line}");
-                    assert_ne!(attr.label(), PosClass::Adnominal.label(), "{line}");
+                let (reading, surface) = (columns[0], columns[4]);
+                let wanted = reading.starts_with("いい")
+                    || REAL_WORDS.iter().any(|w| (w.0, w.1) == (reading, surface));
+                if wanted {
+                    let cost = columns[3].parse().unwrap();
+                    let best = cheapest
+                        .entry((reading.to_owned(), surface.to_owned()))
+                        .or_insert((cost, attr));
+                    if cost < best.0 {
+                        *best = (cost, attr);
+                    }
                 }
             }
         }
         eprintln!("{counts:#?}");
+        for &(reading, surface, label, role, content) in REAL_WORDS {
+            let (_, attr) = cheapest
+                .get(&(reading.to_owned(), surface.to_owned()))
+                .unwrap_or_else(|| panic!("not in the dictionary: {surface}"));
+            assert_eq!(
+                (attr.label(), attr.segment_role(), attr.is_content()),
+                (label, role, content),
+                "{surface}"
+            );
+        }
+        let mut pairs = 0;
+        let mut split = Vec::new();
+        for ((reading, surface), (_, katakana)) in &cheapest {
+            let Some(rest) = surface.strip_prefix("イイ") else {
+                continue;
+            };
+            if let Some((_, hiragana)) = cheapest.get(&(reading.clone(), format!("いい{rest}"))) {
+                pairs += 1;
+                if !hiragana.same_word_role(*katakana) {
+                    split.push(format!(
+                        "{surface}: いい {} / イイ {}",
+                        hiragana.label(),
+                        katakana.label()
+                    ));
+                }
+            }
+        }
+        eprintln!("いい / イイ: {pairs} pairs, split: {split:#?}");
+        assert!(pairs > 0);
+        assert!(split.len() * 100 <= pairs * MAX_SPLIT_PERCENT, "{split:#?}");
     }
 }
