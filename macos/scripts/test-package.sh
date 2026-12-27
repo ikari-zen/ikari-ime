@@ -401,6 +401,22 @@ for var in IKARI_NOTICE_DIR IKARI_SPM_SRC; do
   fi
 done
 
+# --distribution は --lm-zenz と一緒に使えない（配る束に llama.cpp を入れない。ADR 0089 §17）。--stage-models が無いと通さない（models/ の無い配布物）
+if out="$("$IKARI_SCRIPTS_DIR/build.sh" --signing adhoc --distribution --lm-zenz --data-dir "$TMP" --stage-models 2>&1)"; then
+  fail "--distribution --lm-zenz が通ってしまった"
+elif [[ "$out" == *"--distribution は --lm-zenz と一緒に使えません"* ]]; then
+  echo "ok: --distribution --lm-zenz は落ちる"
+else
+  fail "--distribution --lm-zenz の理由が想定と違う: $out"
+fi
+if out="$("$IKARI_SCRIPTS_DIR/build.sh" --signing adhoc --distribution --data-dir "$TMP" 2>&1)"; then
+  fail "--distribution が --stage-models なしで通ってしまった"
+elif [[ "$out" == *"--distribution は --stage-models が要ります"* ]]; then
+  echo "ok: --distribution は --stage-models なしでは落ちる"
+else
+  fail "--distribution の --stage-models なしの理由が想定と違う: $out"
+fi
+
 if out="$("$IKARI_SCRIPTS_DIR/build.sh" --edition nope 2>&1)"; then
   fail "--edition nope が通ってしまった"
 elif [[ "$out" == *"--edition は normal か offline"* ]]; then

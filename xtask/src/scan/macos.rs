@@ -37,15 +37,16 @@ const DATA_NAME: &str = "ikari-data";
 const DATA_HELPER: &str = "Contents/Helpers/ikari-data";
 /// 殻の署名（取得の部品はこれが封印する）
 const APP_CODE_RESOURCES: &str = "Contents/_CodeSignature/CodeResources";
-/// LM の子（llama.cpp が入っていて正しい。ADR 0072 §5）
+/// LM の子（配る束では llama.cpp が無く、Core ML の reranker を持つ。ADR 0089 §9）
 const LM_HOST_NAME: &str = "ikari-lm-host";
 /// エンジン（推論を持たない。ADR 0089 §9）の実行ファイル
 const ENGINE_EXECUTABLE: &str = "Contents/XPCServices/IkariEngine.xpc/Contents/MacOS/IkariEngine";
 /// エンジンがリンクしてはいけない Core ML（`otool -L` の行にある framework の名前。Mach-O のバイト列にも残る）
 const COREML_MARK: &str = "CoreML.framework";
-/// reranker の形式の識別子の前置き（`reranker/src/spec.rs` の `MANIFEST_FORMAT`。読み手の crate だけが持つ。ADR 0089 §9 の 3）
-/// `macos/scripts/build.sh` の `RERANKER_FORMAT_MARK` と同じ（テストで照らす）
-const RERANKER_FORMAT_MARK: &str = "ikari-reranker-coreml/";
+/// reranker の形式の識別子（`ikari-reranker-coreml/1`）を照合する読み手のコードの印（`reranker/src/reranker.rs` の誤りの文）。
+/// 識別子そのものは短い定数で、命令の即値になって文字列として残らない（実物の束の子で 0 件）ので、読み手の文を印にする。
+/// エンジンに無く、LM の子にあること（無ければ印が古く、エンジンの検査が空振りしうる）。`build.sh` の `RERANKER_READER_MARK` と同じ（テストで照らす）
+const RERANKER_READER_MARK: &str = ": unknown format";
 /// Mach-O として見たことを確かめる実行ファイル（殻、エンジン、設定アプリ）。見ていなければ、検査が空振りしている
 const REQUIRED_EXECUTABLES: &[&str] = &[
     "Contents/MacOS/ikari",
@@ -275,6 +276,7 @@ fn executable_problems(
     let mut problems = Vec::new();
     let mut seen_marks: Vec<&str> = Vec::new();
     let mut seen_files: Vec<&str> = Vec::new();
+    let mut reader_in_host = false;
     for entry in entries.iter().filter(|e| e.kind == Kind::File) {
         if !is_macho(&entry.path)? {
             continue;
@@ -304,6 +306,9 @@ fn executable_problems(
                 "{file}: llama.cpp の印 `{word}` が入っています（配る束には、LM の子の {LM_HOST_NAME} を含めて llama.cpp を入れない。ADR 0089 §9）"
             ));
         }
+        if entry.name() == LM_HOST_NAME && contains(&bytes, RERANKER_READER_MARK.as_bytes()) {
+            reader_in_host = true;
+        }
         // エンジンに推論が無い: Core ML をリンクせず、reranker の形式の識別子も持たない
         if entry.rel == ENGINE_EXECUTABLE {
             if contains(&bytes, COREML_MARK.as_bytes()) {
@@ -311,9 +316,9 @@ fn executable_problems(
                     "{file}: エンジンが `{COREML_MARK}` をリンクしています（推論は LM の子だけが持つ。ADR 0089 §9）"
                 ));
             }
-            if contains(&bytes, RERANKER_FORMAT_MARK.as_bytes()) {
+            if contains(&bytes, RERANKER_READER_MARK.as_bytes()) {
                 problems.push(format!(
-                    "{file}: エンジンに reranker の形式の識別子 `{RERANKER_FORMAT_MARK}` があります（ADR 0089 §9）"
+                    "{file}: エンジンに reranker の形式を読むコードの印 `{RERANKER_READER_MARK}` があります（ADR 0089 §9）"
                 ));
             }
         }
@@ -336,6 +341,12 @@ fn executable_problems(
                 ));
             }
         }
+    }
+    if !reader_in_host {
+        problems.push(format!(
+            "{}: LM の子（{LM_HOST_NAME}）に形式を読むコードの印 `{RERANKER_READER_MARK}` がありません（印が古く、エンジンの検査が空振りしうる。xtask/src/scan/macos.rs の RERANKER_READER_MARK を直す）",
+            app.display()
+        ));
     }
     for required in REQUIRED_EXECUTABLES {
         if !seen_files.contains(required) {
