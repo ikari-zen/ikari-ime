@@ -1962,7 +1962,6 @@ mod tests {
         const EXIT: &'static str = "exit 0";
 
         fn new(arch: &str, core_ai: &[Reply], then: &str) -> FormRig {
-            use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let file = |name: &str, replies: &[Reply]| {
                 let path = dir.path().join(name);
@@ -1983,8 +1982,7 @@ mod tests {
                 "#!/bin/sh\ncase \"$*\" in\n*--print-arch*) cat '{arch}';;\n\
                  *core-ai*) cat '{ai}'; {then};;\n*) cat '{ml}'; {stay};;\nesac\n"
             );
-            std::fs::write(&program, text).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ikari_testtime::write_executable(&program, &text);
             let mut health = HostHealth::new(2, false);
             health.form = FormHealth::new(Some(form::tests::V27_3));
             FormRig {
