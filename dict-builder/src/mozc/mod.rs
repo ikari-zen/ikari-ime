@@ -72,11 +72,13 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
         pos: &pos_table.records(),
         conj: &[],
     })?;
-    drop(matrix);
     let grammar_id = parse_grammar_layout(&grammar_bytes)?.grammar_id;
 
     let policy = policy::MozcPolicy::builtin()?;
-    let penalties = policy.penalties(&ids, &lexicon.rows);
+    let penalties = policy.penalties(&ids, &lexicon.rows, |left_id| {
+        matrix.cost(BOS_EOS_ID, left_id)
+    });
+    drop(matrix);
     let entries = lexicon
         .rows
         .iter()

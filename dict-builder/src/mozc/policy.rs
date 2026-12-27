@@ -2,6 +2,9 @@
 //!
 //! 結果は行の `ime_penalty`。変換では `cost + penalty`、文脈の解析では `cost` だけが使われる。行は落とさない。
 //! Mozc の行には lemma が一部しか無いので、読み・表記・id.def の品詞だけで判定する。
+//!
+//! 方針の表記を先に出す述語は、決まった値を足さず、同じ語のほかの表記のうち最も安いものの少し下（[`MARGIN`]）に置く。
+//! 語としての安さは変わらないので、別の語（過酷 と か国、近々 と きんきん）との順は、もとの辞書のまま保たれる。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -16,7 +19,7 @@ use crate::policy::is_han;
 
 const POLICY_TEXT: &str = include_str!("../../policy/mozc.tsv");
 
-const MIMETIC_KATAKANA: &str = "mimetic_katakana";
+const MIMETIC_HIRAGANA: &str = "mimetic_hiragana";
 const OFFICIAL_KA_COUNTER: &str = "official_ka_counter";
 const KUN_READING_DEFAULT: &str = "kun_reading_default";
 const OKURIGANA_ZUKE: &str = "okurigana_zuke";
@@ -25,8 +28,8 @@ const WORD: &str = "word";
 
 /// 値の絶対値の上限（コストとの和が i16 を超えないように、値の側でも抑える）
 const MAX_ADD: i16 = 10_000;
-/// 読みの組の既定を、いちばん安いほかの表記より安くする差（Sudachi 版の `kun_lemma_default` と同じ）
-const KUN_MARGIN: i16 = 50;
+/// 方針の表記を、最も安いほかの表記より安くする差（Sudachi 版の `kun_lemma_default` と同じ）
+const MARGIN: i32 = 50;
 
 const POS1_NOUN: &str = "名詞";
 const POS1_VERB: &str = "動詞";
@@ -34,10 +37,19 @@ const POS1_ADJECTIVE: &str = "形容詞";
 const POS2_MAIN: &str = "自立";
 const POS_COUNTER_SUFFIX: &str = "名詞,接尾,助数詞,";
 
+const POS_PROPER_NOUN: &str = "名詞,固有名詞,";
+/// ひらがなの行があっても、擬音語・擬態語とはみなさない品詞1（ちゃう + ちゃう、たる + たる、から + から）
+const NOT_MIMETIC_POS1: [&str; 3] = [POS1_VERB, "助動詞", "助詞"];
+
 const KA_COUNTER_HEAD: char = 'か';
+/// か月 の「か」の、ほかの表記
+const KA_COUNTER_OTHER_HEADS: [char; 6] = ['カ', 'ヵ', 'ヶ', 'ケ', '箇', '個'];
 const KA_COUNTER_KANJI: [char; 3] = ['月', '国', '所'];
 
 const ZUKE: &str = "づけ";
+const TSUKE_KANJI: &str = "付け";
+/// 読みの中の「づけ」（Mozc には「ずけ」の読みの行もある）
+const ZUKE_READINGS: [&str; 2] = [ZUKE, "ずけ"];
 /// 「づける」のままにする語の漢字。近づく・基づく は公用文でも仮名。気づく は五段の形に当てないので、気づける だけを変えない
 const ZUKE_KANA_KANJI: [char; 3] = ['近', '基', '気'];
 
@@ -78,7 +90,7 @@ const ADJECTIVE_ENDINGS: [&str; 11] = [
 /// 述語ごとの値。書かれていない述語は `None`（何もしない）
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct MozcPolicy {
-    mimetic_katakana: Option<i16>,
+    mimetic_hiragana: Option<i16>,
     official_ka_counter: Option<i16>,
     kun_reading_default: Option<i16>,
     okurigana_zuke: Option<i16>,
@@ -118,14 +130,14 @@ impl MozcPolicy {
                 .is_some(),
             [name, value] => {
                 let slot = match *name {
-                    MIMETIC_KATAKANA => &mut self.mimetic_katakana,
+                    MIMETIC_HIRAGANA => &mut self.mimetic_hiragana,
                     OFFICIAL_KA_COUNTER => &mut self.official_ka_counter,
                     KUN_READING_DEFAULT => &mut self.kun_reading_default,
                     OKURIGANA_ZUKE => &mut self.okurigana_zuke,
                     _ => return Err(format!("unknown predicate `{name}`")),
                 };
                 let value = parse_value(value)?;
-                if *name == KUN_READING_DEFAULT && value < 0 {
+                if *name != OKURIGANA_ZUKE && value < 0 {
                     return Err(format!(
                         "`{name}` is a cost gap and must not be negative: {value}"
                     ));
@@ -149,7 +161,7 @@ impl MozcPolicy {
     pub fn fingerprint(&self) -> u64 {
         let mut text = String::new();
         for (name, value) in [
-            (MIMETIC_KATAKANA, self.mimetic_katakana),
+            (MIMETIC_HIRAGANA, self.mimetic_hiragana),
             (OFFICIAL_KA_COUNTER, self.official_ka_counter),
             (KUN_READING_DEFAULT, self.kun_reading_default),
             (OKURIGANA_ZUKE, self.okurigana_zuke),
@@ -169,53 +181,171 @@ impl MozcPolicy {
         h.finish()
     }
 
-    /// 行ごとの `ime_penalty`（`rows` と同じ並び）。`rows` は読みで整列していること。
-    pub fn penalties(&self, ids: &IdTable, rows: &[MozcRow]) -> Vec<i16> {
-        let hiragana: HashSet<&str> = rows
-            .iter()
-            .filter(|r| r.reading == r.surface)
-            .map(|r| r.reading.as_str())
-            .collect();
-        let mut penalties: Vec<i16> = rows
-            .iter()
-            .map(|row| self.row_penalty(ids, row, &hiragana))
-            .collect();
+    /// 行ごとの `ime_penalty`（`rows` と同じ並び）。`bos_cost` は、文頭から左 ID への連接コスト。
+    pub fn penalties(
+        &self,
+        ids: &IdTable,
+        rows: &[MozcRow],
+        bos_cost: impl Fn(u16) -> i16,
+    ) -> Vec<i16> {
+        let mut penalties = vec![0i16; rows.len()];
+        let mut add = |index: usize, value: i16| {
+            penalties[index] = penalties[index].saturating_add(value);
+        };
+        if let Some(max_gap) = self.mimetic_hiragana {
+            for (index, boost) in mimetic_boosts(ids, rows, bos_cost, max_gap) {
+                add(index, boost);
+            }
+        }
+        if let Some(max_gap) = self.official_ka_counter {
+            for (index, boost) in ka_counter_boosts(ids, rows, max_gap) {
+                add(index, boost);
+            }
+        }
         if let Some(max_gap) = self.kun_reading_default {
             let kun = KunIndex::new(&KunTable::builtin());
             for (index, boost) in kun_reading_boosts(&kun, ids, rows, max_gap) {
-                penalties[index] = penalties[index].saturating_add(boost);
+                add(index, boost);
+            }
+        }
+        if let Some(penalty) = self.okurigana_zuke {
+            for index in zuke_rows(ids, rows) {
+                add(index, penalty);
+            }
+        }
+        if !self.words.is_empty() {
+            for (index, row) in rows.iter().enumerate() {
+                if let Some(v) = self.words.get(&(row.reading.clone(), row.surface.clone())) {
+                    add(index, *v);
+                }
             }
         }
         penalties
     }
+}
 
-    /// 1 行だけで決まる述語の合計
-    fn row_penalty(&self, ids: &IdTable, row: &MozcRow, hiragana: &HashSet<&str>) -> i16 {
-        let mut total: i16 = 0;
-        let mut add = |value: Option<i16>, hit: &dyn Fn() -> bool| {
-            if let Some(v) = value
-                && hit()
-            {
-                total = total.saturating_add(v);
-            }
-        };
-        add(self.mimetic_katakana, &|| {
-            is_repeated(&row.reading)
-                && row.surface == to_katakana(&row.reading)
-                && hiragana.contains(row.reading.as_str())
-        });
-        add(self.official_ka_counter, &|| {
-            ids.name(row.left_id).starts_with(POS_COUNTER_SUFFIX)
-                && starts_with_ka_counter(&row.surface)
-        });
-        add(self.okurigana_zuke, &|| {
-            is_noun_or_ichidan(ids.name(row.left_id)) && has_kanji_before_zuke(&row.surface)
-        });
-        if let Some(v) = self.words.get(&(row.reading.clone(), row.surface.clone())) {
-            total = total.saturating_add(*v);
+/// 同じ語の、方針の表記の行（コストと添字）と、ほかの表記の行のコストの、それぞれの最小
+#[derive(Default)]
+struct Rivals {
+    preferred: Option<(i32, usize)>,
+    other: Option<i32>,
+}
+
+impl Rivals {
+    fn add(&mut self, is_preferred: bool, cost: i32, index: usize) {
+        if is_preferred {
+            let row = (cost, index);
+            self.preferred = Some(self.preferred.map_or(row, |p| p.min(row)));
+        } else {
+            self.other = Some(self.other.map_or(cost, |c| c.min(cost)));
         }
-        total
     }
+
+    /// 方針の表記が `max_gap` 以下の差で負けている（同じを含む）とき、[`MARGIN`] だけ安くする値（負）
+    fn boost(&self, max_gap: i16) -> Option<(usize, i16)> {
+        let (cost, index) = self.preferred?;
+        let gap = cost - self.other?;
+        if !(0..=i32::from(max_gap)).contains(&gap) {
+            return None;
+        }
+        Some((index, i16::try_from(-gap - MARGIN).ok()?))
+    }
+}
+
+fn boosts<K>(groups: BTreeMap<K, Rivals>, max_gap: i16) -> Vec<(usize, i16)> {
+    groups
+        .into_values()
+        .filter_map(|g| g.boost(max_gap))
+        .collect()
+}
+
+/// 擬音語・擬態語のひらがなの行に足す値。
+///
+/// ひらがなとカタカナで品詞が違うことが多い（副詞と名詞）ので、文頭からの連接を含めて比べる（文末への連接は、
+/// Mozc ではすべて 0）。カタカナの行を後ろに回すと、間にある漢字の語（諤々、羊蹄）が 1 位になるので、ひらがなを前に出す。
+fn mimetic_boosts(
+    ids: &IdTable,
+    rows: &[MozcRow],
+    bos_cost: impl Fn(u16) -> i16,
+    max_gap: i16,
+) -> Vec<(usize, i16)> {
+    let mut groups: BTreeMap<&str, Rivals> = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        if !is_repeated(&row.reading) {
+            continue;
+        }
+        let pos = ids.name(row.left_id);
+        let is_hiragana = row.surface == row.reading;
+        let is_target = if is_hiragana {
+            !NOT_MIMETIC_POS1.contains(&pos.split(',').next().unwrap_or(""))
+        } else {
+            row.surface == to_katakana(&row.reading) && !pos.starts_with(POS_PROPER_NOUN)
+        };
+        if is_target {
+            let cost = i32::from(row.cost) + i32::from(bos_cost(row.left_id));
+            groups
+                .entry(&row.reading)
+                .or_default()
+                .add(is_hiragana, cost, index);
+        }
+    }
+    boosts(groups, max_gap)
+}
+
+/// か月・か国・か所 で始まる行に足す値。同じ読み・同じ ID・同じ続きの ヶ月・カ月・箇月 などとだけ比べる。
+///
+/// 助数詞の接尾は数詞のあとで安く、ほかの所では高い連接なので、数の無い所の語（過酷、名詞の 箇所）には勝たない。
+fn ka_counter_boosts(ids: &IdTable, rows: &[MozcRow], max_gap: i16) -> Vec<(usize, i16)> {
+    let mut groups: BTreeMap<(&str, u16, u16, &str), Rivals> = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        let mut chars = row.surface.chars();
+        let Some(head) = chars.next() else {
+            continue;
+        };
+        let rest = chars.as_str();
+        let is_official = head == KA_COUNTER_HEAD;
+        if (is_official || KA_COUNTER_OTHER_HEADS.contains(&head))
+            && rest.starts_with(KA_COUNTER_KANJI)
+            && ids.name(row.left_id).starts_with(POS_COUNTER_SUFFIX)
+        {
+            groups
+                .entry((&row.reading, row.left_id, row.right_id, rest))
+                .or_default()
+                .add(is_official, i32::from(row.cost), index);
+        }
+    }
+    boosts(groups, max_gap)
+}
+
+/// 「づけ」を「付け」より後ろに回す行。同じ語の「付け」の行（結論付けよう など、どの活用形でもよい）が辞書にあるものだけ。
+fn zuke_rows(ids: &IdTable, rows: &[MozcRow]) -> Vec<usize> {
+    // (「づけ」の前の読み, 「付け」の前の表記)
+    let with_kanji: HashSet<(&str, &str)> = rows
+        .iter()
+        .filter_map(|row| {
+            let (surface, _) = row.surface.split_once(TSUKE_KANJI)?;
+            Some((reading_before_zuke(&row.reading)?, surface))
+        })
+        .collect();
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            row.surface.split_once(ZUKE).is_some_and(|(before, _)| {
+                ends_with_zuke_kanji(before)
+                    && is_noun_or_ichidan(ids.name(row.left_id))
+                    && reading_before_zuke(&row.reading)
+                        .is_some_and(|reading| with_kanji.contains(&(reading, before)))
+            })
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn reading_before_zuke(reading: &str) -> Option<&str> {
+    ZUKE_READINGS
+        .iter()
+        .find_map(|zuke| reading.split_once(zuke))
+        .map(|(before, _)| before)
 }
 
 fn parse_value(text: &str) -> Result<i16, String> {
@@ -245,17 +375,11 @@ fn to_katakana(hiragana: &str) -> String {
         .collect()
 }
 
-fn starts_with_ka_counter(surface: &str) -> bool {
-    let mut chars = surface.chars();
-    chars.next() == Some(KA_COUNTER_HEAD)
-        && chars.next().is_some_and(|c| KA_COUNTER_KANJI.contains(&c))
-}
-
-/// 「漢字 + づけ」を含み、その漢字が仮名の「づける」の語（近づける）でないか
-fn has_kanji_before_zuke(surface: &str) -> bool {
-    surface
-        .split_once(ZUKE)
-        .and_then(|(before, _)| before.chars().next_back())
+/// 漢字で終わり、その漢字が仮名の「づける」の語（近づける）でないか
+fn ends_with_zuke_kanji(before: &str) -> bool {
+    before
+        .chars()
+        .next_back()
         .is_some_and(|c| is_han(c) && !ZUKE_KANA_KANJI.contains(&c))
 }
 
@@ -369,44 +493,24 @@ fn inflects(tail: &str, conj_type: &str, okurigana: &str) -> bool {
     }
 }
 
-/// 読みの組の既定の行に足す値（負）。同じ読み・同じ ID の表のほかの表記のうち最も安いものに、差が `max_gap` 以下で
-/// 負けている既定の行だけが対象で、`KUN_MARGIN` だけ安くする。
+/// 読みの組の既定の行に足す値。同じ読み・同じ ID の、表のほかの表記とだけ比べる。
 fn kun_reading_boosts(
     kun: &KunIndex,
     ids: &IdTable,
     rows: &[MozcRow],
     max_gap: i16,
 ) -> Vec<(usize, i16)> {
-    /// 同じ読み・同じ ID の、既定の行（コストと添字）と、ほかの表記の行のコストの最小
-    #[derive(Default)]
-    struct Group {
-        default: Option<(i16, usize)>,
-        other: Option<i16>,
-    }
-    let mut groups: BTreeMap<(&str, u16), Group> = BTreeMap::new();
-    for (i, row) in rows.iter().enumerate() {
-        let Some(is_group_default) = kun.classify(ids, row) else {
-            continue;
-        };
-        let group = groups.entry((&row.reading, row.left_id)).or_default();
-        if is_group_default {
-            let candidate = (row.cost, i);
-            group.default = Some(group.default.map_or(candidate, |d| d.min(candidate)));
-        } else {
-            group.other = Some(group.other.map_or(row.cost, |c| c.min(row.cost)));
+    let mut groups: BTreeMap<(&str, u16), Rivals> = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        if let Some(is_group_default) = kun.classify(ids, row) {
+            groups.entry((&row.reading, row.left_id)).or_default().add(
+                is_group_default,
+                i32::from(row.cost),
+                index,
+            );
         }
     }
-    groups
-        .into_values()
-        .filter_map(|group| {
-            let (cost, index) = group.default?;
-            let gap = i32::from(cost) - i32::from(group.other?);
-            if !(0..=i32::from(max_gap)).contains(&gap) {
-                return None;
-            }
-            Some((index, i16::try_from(-gap - i32::from(KUN_MARGIN)).ok()?))
-        })
-        .collect()
+    boosts(groups, max_gap)
 }
 
 #[cfg(test)]
@@ -419,13 +523,21 @@ mod tests {
         3 動詞,自立,*,*,五段動詞,連用タ接続,*\n\
         4 動詞,自立,*,*,一段,連用形,*\n\
         5 動詞,非自立,*,*,五段動詞,連用タ接続,*\n\
-        6 動詞,自立,*,*,五段動詞,連用形,*\n";
+        6 動詞,自立,*,*,五段動詞,連用形,*\n\
+        7 副詞,一般,*,*,*,*,*\n\
+        8 名詞,固有名詞,一般,*,*,*,*\n\
+        9 助動詞,*,*,*,文語・ナリ,体言接続,*\n";
     const NOUN: u16 = 1;
     const COUNTER: u16 = 2;
     const GODAN_TA: u16 = 3;
     const ICHIDAN_CONT: u16 = 4;
     const AUX: u16 = 5;
     const GODAN_CONT: u16 = 6;
+    const ADVERB: u16 = 7;
+    const PROPER: u16 = 8;
+    const AUXILIARY: u16 = 9;
+    /// 副詞の、文頭からの連接コスト（ほかは 0）
+    const ADVERB_BOS_COST: i16 = 100;
 
     fn ids() -> IdTable {
         let dir = tempfile::tempdir().unwrap();
@@ -445,14 +557,22 @@ mod tests {
     }
 
     fn penalties(policy: &str, rows: &[MozcRow]) -> Vec<i16> {
-        MozcPolicy::parse(policy).unwrap().penalties(&ids(), rows)
+        MozcPolicy::parse(policy)
+            .unwrap()
+            .penalties(
+                &ids(),
+                rows,
+                |id| {
+                    if id == ADVERB { ADVERB_BOS_COST } else { 0 }
+                },
+            )
     }
 
     #[test]
     fn the_builtin_policy_sets_every_predicate() {
         let p = MozcPolicy::builtin().unwrap();
-        assert!(p.mimetic_katakana.is_some_and(|v| v > 0));
-        assert!(p.official_ka_counter.is_some_and(|v| v < 0));
+        assert!(p.mimetic_hiragana.is_some_and(|v| v > 0));
+        assert!(p.official_ka_counter.is_some_and(|v| v > 0));
         assert!(p.kun_reading_default.is_some_and(|v| v > 0));
         assert!(p.okurigana_zuke.is_some_and(|v| v > 0));
         assert!(!p.words.is_empty());
@@ -462,10 +582,10 @@ mod tests {
     fn parse_rejects_bad_lines() {
         for bad in [
             "unknown\t1",
-            "mimetic_katakana",
-            "mimetic_katakana\tx",
-            "mimetic_katakana\t10001",
-            "mimetic_katakana\t1\nmimetic_katakana\t2",
+            "mimetic_hiragana",
+            "mimetic_hiragana\tx",
+            "mimetic_hiragana\t10001",
+            "mimetic_hiragana\t1\nmimetic_hiragana\t2",
             "kun_reading_default\t-1",
             "word\tあ\t1",
             "word\tあ\t亜\t1\nword\tあ\t亜\t2",
@@ -478,45 +598,101 @@ mod tests {
     #[test]
     fn fingerprint_ignores_comments_but_not_values() {
         let print = |text: &str| MozcPolicy::parse(text).unwrap().fingerprint();
-        let base = print("mimetic_katakana\t1");
-        assert_eq!(base, print("# c\nmimetic_katakana\t1"));
-        assert_ne!(base, print("mimetic_katakana\t2"));
-        assert_ne!(base, print("mimetic_katakana\t1\nword\tあ\t亜\t1"));
+        let base = print("mimetic_hiragana\t1");
+        assert_eq!(base, print("# c\nmimetic_hiragana\t1"));
+        assert_ne!(base, print("mimetic_hiragana\t2"));
+        assert_ne!(base, print("mimetic_hiragana\t1\nword\tあ\t亜\t1"));
     }
 
     #[test]
-    fn mimetic_katakana_needs_a_repeated_reading_and_a_hiragana_row() {
+    fn mimetic_hiragana_overtakes_the_cheapest_katakana_row() {
         let rows = [
-            row("ぷぷぷ", NOUN, 0, "ぷぷぷ"),
-            row("ぷぷぷ", NOUN, 0, "プププ"),
-            row("ぺらぺら", NOUN, 0, "ぺらぺら"),
-            row("ぺらぺら", NOUN, 0, "ペラペラ"),
-            // ひらがなの行が無い
-            row("うぃきうぃき", NOUN, 0, "ウィキウィキ"),
+            row("ぷぷぷ", NOUN, 300, "ぷぷぷ"),
+            row("ぷぷぷ", NOUN, 100, "プププ"),
+            // 文頭からの連接を含めて比べる
+            row("ぺらぺら", ADVERB, 200, "ぺらぺら"),
+            row("ぺらぺら", NOUN, 200, "ペラペラ"),
+            row("ぺらぺら", NOUN, 250, "ペラペラ"),
+            // 差が値を超える
+            row("ぽれぽれ", NOUN, 1101, "ぽれぽれ"),
+            row("ぽれぽれ", NOUN, 100, "ポレポレ"),
             // 繰り返しでない、短い
-            row("ふぐ", NOUN, 0, "ふぐ"),
-            row("ふぐ", NOUN, 0, "フグ"),
-            row("まま", NOUN, 0, "まま"),
-            row("まま", NOUN, 0, "ママ"),
+            row("ふぐ", NOUN, 200, "ふぐ"),
+            row("ふぐ", NOUN, 100, "フグ"),
+            row("まま", NOUN, 200, "まま"),
+            row("まま", NOUN, 100, "ママ"),
         ];
         assert_eq!(
-            penalties("mimetic_katakana\t7", &rows),
-            [0, 7, 0, 7, 0, 0, 0, 0, 0]
+            penalties("mimetic_hiragana\t1000", &rows),
+            [-250, 0, -150, 0, 0, 0, 0, 0, 0, 0, 0]
         );
     }
 
+    /// カタカナを後ろに回すと、間にある漢字の語（近々）が 1 位になる。ひらがなは、その語より安くなること
     #[test]
-    fn official_ka_counter_hits_only_counter_suffixes_in_the_official_notation() {
+    fn mimetic_hiragana_does_not_let_a_kanji_word_come_first() {
         let rows = [
-            row("かげつ", COUNTER, 0, "か月"),
-            row("かげつ", COUNTER, 0, "ヶ月"),
-            row("かこくご", COUNTER, 0, "か国語"),
-            row("かじょう", COUNTER, 0, "か条"),
-            row("かしょ", NOUN, 0, "か所"),
+            row("きんきん", ADVERB, 4768, "キンキン"),
+            row("きんきん", ADVERB, 5554, "近々"),
+            row("きんきん", ADVERB, 6046, "きんきん"),
+        ];
+        let p = penalties("mimetic_hiragana\t1500", &rows);
+        let cheapest = (0..rows.len())
+            .min_by_key(|&i| rows[i].cost + p[i])
+            .map(|i| rows[i].surface.as_str());
+        assert_eq!(cheapest, Some("きんきん"));
+        assert_eq!(p[..2], [0, 0]);
+    }
+
+    #[test]
+    fn mimetic_hiragana_ignores_proper_nouns_and_repeated_function_words() {
+        let rows = [
+            // 固有名詞のカタカナだけ
+            row("きれいきれい", NOUN, 200, "きれいきれい"),
+            row("きれいきれい", PROPER, 100, "キレイキレイ"),
+            // ひらがなが動詞・助動詞だけ
+            row("ちゃうちゃう", AUX, 200, "ちゃうちゃう"),
+            row("ちゃうちゃう", NOUN, 100, "チャウチャウ"),
+            row("たるたる", AUXILIARY, 200, "たるたる"),
+            row("たるたる", NOUN, 100, "タルタル"),
+        ];
+        assert_eq!(penalties("mimetic_hiragana\t1000", &rows), [0; 6]);
+    }
+
+    #[test]
+    fn official_ka_counter_overtakes_only_the_other_notations_of_the_counter() {
+        let rows = [
+            row("かげつ", COUNTER, 300, "か月"),
+            row("かげつ", COUNTER, 100, "ヶ月"),
+            row("かげつ", COUNTER, 200, "箇月"),
+            row("かこくご", COUNTER, 100, "か国語"),
+            row("かこくご", COUNTER, 100, "カ国語"),
+            // もう安い
+            row("かしょ", COUNTER, 90, "か所"),
+            row("かしょ", COUNTER, 100, "箇所"),
+            // 対象でない助数詞
+            row("かじょう", COUNTER, 200, "か条"),
+            row("かじょう", COUNTER, 100, "箇条"),
         ];
         assert_eq!(
-            penalties("official_ka_counter\t-7", &rows),
-            [-7, 0, -7, 0, 0]
+            penalties("official_ka_counter\t500", &rows),
+            [-250, 0, 0, -50, 0, 0, 0, 0, 0]
+        );
+    }
+
+    /// 数の無い所で勝つべき語（過酷、名詞の 箇所）とは比べず、助数詞の最も安い表記より [`MARGIN`] 安いだけにする
+    #[test]
+    fn official_ka_counter_does_not_compete_with_other_words() {
+        let rows = [
+            row("かこく", COUNTER, 3674, "カ国"),
+            row("かこく", NOUN, 3000, "過酷"),
+            row("かこく", COUNTER, 4006, "か国"),
+            row("かしょ", NOUN, 3000, "箇所"),
+            row("かしょ", COUNTER, 3381, "か所"),
+        ];
+        assert_eq!(
+            penalties("official_ka_counter\t500", &rows),
+            [0, 0, -382, 0, 0]
         );
     }
 
@@ -524,18 +700,24 @@ mod tests {
     fn okurigana_zuke_needs_the_ichidan_verb_or_its_noun_with_a_kanji_before_it() {
         let rows = [
             row("けつろんづけ", ICHIDAN_CONT, 0, "結論づけ"),
-            row("けつろんづけ", ICHIDAN_CONT, 0, "結論付け"),
-            row("ちかづけ", ICHIDAN_CONT, 0, "近づけ"),
-            row("とりかたづけ", ICHIDAN_CONT, 0, "取りかたづけ"),
-            row("づけ", ICHIDAN_CONT, 0, "づけ"),
+            // 別の活用形の「付け」があればよい
+            row("けつろんづけよう", ICHIDAN_CONT, 0, "結論付けよう"),
             row("いちづけ", NOUN, 0, "位置づけ"),
+            row("いちずけ", NOUN, 0, "位置づけ"),
+            row("いちづけ", NOUN, 0, "位置付け"),
+            // 「付け」の行が無い
+            row("こころづけ", NOUN, 0, "心づけ"),
+            row("ちかづけ", ICHIDAN_CONT, 0, "近づけ"),
+            row("ちかづけ", ICHIDAN_CONT, 0, "近付け"),
             row("きづけ", ICHIDAN_CONT, 0, "気づけ"),
+            row("きづけ", ICHIDAN_CONT, 0, "気付け"),
             // 五段の「づく」
             row("いろづけ", GODAN_CONT, 0, "色づけ"),
+            row("いろづけ", NOUN, 0, "色付け"),
         ];
         assert_eq!(
             penalties("okurigana_zuke\t7", &rows),
-            [7, 0, 0, 0, 0, 7, 0, 0]
+            [7, 0, 7, 7, 0, 0, 0, 0, 0, 0, 0, 0]
         );
     }
 
