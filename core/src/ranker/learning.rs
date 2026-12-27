@@ -17,7 +17,8 @@ use std::sync::Arc;
 use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
 use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin};
-use crate::pos::{is_content_word, same_word_role};
+use crate::dict::Grammar;
+use crate::pos::PosAttr;
 use crate::user::features::UNCONDITIONAL_WEIGHT;
 use crate::user::{
     FeatureKind, Layer, LearningRecord, LearningStore, RecordPolicy, Unit, extract_named,
@@ -388,12 +389,17 @@ fn span_rivals(cands: &[Candidate]) -> HashMap<Span, SpanRivals<'_>> {
     table
 }
 
-/// word の share にかける、役割の違いによる係数。品詞名が両方あり `same_word_role` が偽なら `factor`、それ以外は 1.0
-fn word_role_factor(own: Option<&str>, rival: Option<&str>, factor: f32) -> f32 {
+/// word の share にかける、役割の違いによる係数。品詞が両方あり `same_word_role` が偽なら `factor`、それ以外は 1.0
+fn word_role_factor(own: Option<PosAttr>, rival: Option<PosAttr>, factor: f32) -> f32 {
     match (own, rival) {
-        (Some(a), Some(b)) if !same_word_role(a, b) => factor,
+        (Some(a), Some(b)) if !a.same_word_role(b) => factor,
         _ => 1.0,
     }
+}
+
+/// 品詞の属性。品詞表に無い（品詞名がない）ときは None
+fn pos_attr_of(grammar: &dyn Grammar, pos_id: u16) -> Option<PosAttr> {
+    grammar.pos_name(pos_id).map(|_| grammar.pos_attr(pos_id))
 }
 
 /// 候補ごとの加点（正の値）
@@ -498,8 +504,8 @@ impl LearningRanker {
                 for seg in &cand.segments {
                     let span = (seg_start, seg_start + seg.reading.len());
                     seg_start = span.1;
-                    let own_pos = input.grammar.pos_name(seg.pos_id);
-                    let content = own_pos.is_some_and(is_content_word);
+                    let own_pos = pos_attr_of(input.grammar, seg.pos_id);
+                    let content = own_pos.is_some_and(PosAttr::is_content);
                     let contested = variants.get(&seg.reading).is_some_and(|v| v.len() >= 2);
                     if !content || !contested {
                         continue;
@@ -519,7 +525,7 @@ impl LearningRanker {
                         .map_or(1.0, |rival| {
                             word_role_factor(
                                 own_pos,
-                                input.grammar.pos_name(rival.pos_id),
+                                pos_attr_of(input.grammar, rival.pos_id),
                                 self.cfg.word_role_mismatch_factor,
                             )
                         });
@@ -1555,11 +1561,13 @@ mod tests {
 
     #[test]
     fn role_factor_depends_on_the_pos_names() {
-        const NOUN: &str = "名詞,普通名詞,一般,*,*,*";
-        assert_eq!(word_role_factor(Some(WORK_VERB), Some(NOUN), 0.25), 0.25);
-        assert_eq!(word_role_factor(Some(NOUN), Some(NOUN), 0.25), 1.0);
-        assert_eq!(word_role_factor(Some(NOUN), None, 0.25), 1.0);
-        assert_eq!(word_role_factor(None, Some(NOUN), 0.25), 1.0);
+        let attr = |name: &str| PosAttr::classify(crate::pos::PosScheme::UniDic, name);
+        let noun = attr("名詞,普通名詞,一般,*,*,*");
+        let verb = attr(WORK_VERB);
+        assert_eq!(word_role_factor(Some(verb), Some(noun), 0.25), 0.25);
+        assert_eq!(word_role_factor(Some(noun), Some(noun), 0.25), 1.0);
+        assert_eq!(word_role_factor(Some(noun), None, 0.25), 1.0);
+        assert_eq!(word_role_factor(None, Some(noun), 0.25), 1.0);
     }
 
     #[test]

@@ -2,7 +2,6 @@
 
 use crate::candidate::{Candidate, CandidateOrigin, Segment};
 use crate::dict::{Dictionary, Grammar};
-use crate::pos::is_content_word;
 
 /// 加点（正の値）を score から引く。
 pub(super) fn apply_bonus(cand: &mut Candidate, bonus: i32) {
@@ -19,7 +18,8 @@ pub(super) fn content_segments<'a>(
     cand.segments.iter().filter(move |seg| {
         dictionary_origin
             && seg.word.is_some()
-            && grammar.pos_name(seg.pos_id).is_some_and(is_content_word)
+            && grammar.pos_name(seg.pos_id).is_some()
+            && grammar.pos_attr(seg.pos_id).is_content()
     })
 }
 
