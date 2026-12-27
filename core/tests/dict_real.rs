@@ -23,10 +23,24 @@ fn dict_dir() -> PathBuf {
         })
 }
 
+/// Sudachi（pos_scheme=0）の辞書か。このファイルの 品詞 / 瀕死 の期待は Sudachi 専用で、
+/// Mozc など pos_scheme が 0 以外の辞書ではスキップする。
+fn is_sudachi(dir: &std::path::Path) -> bool {
+    let bytes = std::fs::read(dir.join(GRAMMAR_FILE_NAME)).unwrap();
+    let sudachi = parse_grammar_layout(&bytes).unwrap().pos_scheme == PosScheme::UniDic;
+    if !sudachi {
+        eprintln!("skip: not a Sudachi (pos_scheme=UniDic) dictionary");
+    }
+    sudachi
+}
+
 #[test]
 #[ignore = "needs IKARI_DICT_DIR (a real dictionary built by ikari-dict-builder)"]
 fn real_dictionary_has_hinshi_and_hinshi_candidates() {
     let dir = dict_dir();
+    if !is_sudachi(&dir) {
+        return;
+    }
     let started = Instant::now();
     let loaded = open_dir(&dir).unwrap();
     eprintln!("open_dir: {:?}", started.elapsed());
@@ -153,13 +167,18 @@ fn real_dictionary_reading_index_inverts_lookup_exact() {
     );
 }
 
-/// 実物の grammar.bin を読んで書き直すと、バイト単位で同じになる（`pos_scheme` を足しても Sudachi 版の形式は変わらない）。
+/// 今あるファイルを読んで書き直すと同じバイトになる（読み書きが対称であることだけを示す）。
+/// 旧版の builder の出力と同じであること（`pos_scheme` を足しても Sudachi 版の形式が変わらないこと）は、
+/// このテストでは示さない（それは `ikari-dict-format` の grammar のテスト）。
 #[test]
 #[ignore = "needs IKARI_DICT_DIR (a real dictionary built by ikari-dict-builder)"]
 fn real_grammar_reencodes_to_the_same_bytes() {
     let bytes = std::fs::read(dict_dir().join(GRAMMAR_FILE_NAME)).unwrap();
     let layout = parse_grammar_layout(&bytes).unwrap();
-    assert_eq!(layout.pos_scheme, PosScheme::UniDic);
+    if layout.pos_scheme != PosScheme::UniDic {
+        eprintln!("skip: not a Sudachi (pos_scheme=UniDic) dictionary");
+        return;
+    }
     let matrix: Vec<i16> = bytes[layout.matrix.clone()]
         .as_chunks::<2>()
         .0

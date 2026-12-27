@@ -295,8 +295,10 @@ impl LatticeContextAnalyzer {
 
     fn token_of(&self, node: &Node, sentence: &str, byte_at: &[usize]) -> ContextToken {
         let surface = &sentence[byte_at[node.start as usize]..byte_at[node.end as usize]];
-        let pos_is_content = self.grammar.pos_name(node.pos_id).is_some()
-            && self.grammar.pos_attr(node.pos_id).is_content();
+        let pos_is_content = self
+            .grammar
+            .known_pos_attr(node.pos_id)
+            .is_some_and(|a| a.is_content());
         match node.word {
             Some(word) => {
                 let lemma = self.dict.lemma(word);

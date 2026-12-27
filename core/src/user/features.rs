@@ -150,8 +150,8 @@ pub fn extract_named(
 }
 
 fn pos_label(token: &ContextToken, grammar: Option<&dyn Grammar>) -> String {
-    match grammar.filter(|g| g.pos_name(token.pos_id).is_some()) {
-        Some(g) => g.pos_attr(token.pos_id).label().to_string(),
+    match grammar.and_then(|g| g.known_pos_attr(token.pos_id)) {
+        Some(attr) => attr.label().to_string(),
         None => format!("{UNKNOWN_POS_PREFIX}{}", token.pos_id),
     }
 }
