@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use ikari_dict_builder::{BuildConfig, build};
+use ikari_dict_builder::{BuildConfig, BuildError, BuildOptions, DictSource, build, build_with};
 use ikari_dict_format::{GRAMMAR_FILE_NAME, SYSTEM_DICT_FILE_NAME, parse_dict_layout};
 use sha2::{Digest, Sha256};
 
@@ -21,23 +21,38 @@ fn sha256_hex(path: &Path) -> String {
         .collect()
 }
 
-#[test]
-fn sudachi_output_bytes_are_unchanged() {
+fn fixture_config(out_dir: &Path) -> BuildConfig {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE_DIR);
-    let out = tempfile::tempdir().unwrap();
-    build(&BuildConfig {
+    BuildConfig {
         lex: vec![fixture.join("lex.csv")],
         matrix: fixture.join("matrix.def"),
-        out_dir: out.path().to_path_buf(),
+        out_dir: out_dir.to_path_buf(),
         unk_pos: "名詞,普通名詞,一般,*,*,*".to_string(),
         unk_cost: 10000,
         label: "sudachi-mini".to_string(),
-    })
-    .unwrap();
+    }
+}
+
+#[test]
+fn sudachi_output_bytes_are_unchanged() {
+    let out = tempfile::tempdir().unwrap();
+    build(&fixture_config(out.path())).unwrap();
     assert_eq!(
         sha256_hex(&out.path().join(GRAMMAR_FILE_NAME)),
         GRAMMAR_SHA256
     );
     let dict = fs::read(out.path().join(SYSTEM_DICT_FILE_NAME)).unwrap();
     assert_eq!(parse_dict_layout(&dict).unwrap().dict_id, SYSTEM_DICT_ID);
+}
+
+#[test]
+fn mozc_source_is_an_error_until_it_is_implemented() {
+    let out = tempfile::tempdir().unwrap();
+    let opts = BuildOptions {
+        source: DictSource::Mozc,
+        ..BuildOptions::default()
+    };
+    let result = build_with(&fixture_config(out.path()), &opts);
+    assert!(matches!(result, Err(BuildError::Config(_))), "{result:?}");
+    assert!(!out.path().join(GRAMMAR_FILE_NAME).exists());
 }
