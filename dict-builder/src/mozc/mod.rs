@@ -1,7 +1,7 @@
 //! Mozc の辞書（dictionary_oss）から grammar.bin / system.dict を作る（`DictSource::Mozc`）。
 //!
 //! 流れ: id.def -> 連接表 -> dictionary00〜09.txt（行フィルタ）-> 品詞表（左右 ID の組ごと）-> エンコード -> 書き出し。
-//! Sudachi 用の判断（ポリシー、異字同訓、連接表の補正など）はここからは呼ばない。コストは Mozc の値のまま使う。
+//! Sudachi 用の判断（ポリシー、異字同訓、連接表の補正など）はここからは呼ばない。コストは、数字の表記の優先（`numeral`）のほかは Mozc の値のまま使う。
 //! 活用規則はまだ作らない（空）。
 
 use std::fmt;
@@ -20,6 +20,7 @@ mod id_def;
 mod lemma;
 mod lex;
 mod matrix;
+mod numeral;
 mod postable;
 
 pub use lex::MozcRow;
@@ -48,7 +49,8 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
 
     let ids = id_def::IdTable::read(&raw.join(ID_DEF_FILE))?;
     let matrix = matrix::read_connection(&raw.join(CONNECTION_FILE), ids.len())?;
-    let lexicon = lex::read_dictionaries(raw, ids.len())?;
+    let mut lexicon = lex::read_dictionaries(raw, ids.len())?;
+    numeral::prefer_kanji(&mut lexicon.rows, &ids);
     let pos_table = postable::PosTable::new(&ids, &lexicon.rows)?;
 
     let unk = pos_table.find(&cfg.unk_pos).ok_or_else(|| {
