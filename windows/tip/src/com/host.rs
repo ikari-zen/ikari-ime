@@ -166,3 +166,22 @@ pub fn create_shell() -> Option<Shell> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 環境変数を変えても、データの場所は変わらない（エンジンの `core/src/user/dir.rs` の試験と同じ条件）
+    #[test]
+    fn the_data_location_ignores_environment_variables() {
+        let before = local_app_data().expect("the profile folder");
+        assert!(deploy::is_local_absolute_dir(&before));
+        assert!(before.ends_with(LOCAL_APP_DATA_SUFFIX));
+        // SAFETY: この crate のほかの試験は、この 2 つの変数を読まない
+        unsafe {
+            std::env::set_var("LOCALAPPDATA", r"D:\other");
+            std::env::set_var("USERPROFILE", r"D:\other");
+        }
+        assert_eq!(local_app_data(), Some(before));
+    }
+}

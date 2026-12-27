@@ -1,8 +1,8 @@
 //! Win32 の名前付きパイプで `Duplex` と `Listener` を実装する（ADR 0040 §2.2。W1-b）。
 //!
-//! - サーバー（`NamedPipeListener`）: `FILE_FLAG_FIRST_PIPE_INSTANCE`（先に別のプロセスが同じ名前で作っていたら
-//!   失敗する。なりすましの対策）、`PIPE_REJECT_REMOTE_CLIENTS`、自分のユーザーと SYSTEM だけの DACL。
-//!   受け付けのたびに次のインスタンスを先に作り、名前を手放さない。
+//! - サーバー（`NamedPipeListener`）: `FILE_FLAG_FIRST_PIPE_INSTANCE`（同じ名前のパイプがすでに
+//!   あれば失敗する）、`PIPE_REJECT_REMOTE_CLIENTS`、自分のユーザーと SYSTEM だけの DACL。
+//!   インスタンスは上限の数だけ最初に全部作り、受け口を落とすまで手放さずに使い回す。
 //! - クライアント（`connect`）: `CreateFileW` で開き、`GetNamedPipeServerProcessId` で相手の PID を取って
 //!   `Client::server_pid()` に返す。返す前に、パイプそのものの持ち主の SID（主）と、受ける側のプロセスの利用者と
 //!   セッションが自分と同じかを確かめ、違えば・取れなければ断つ（`peer::verify_pipe_owner`。ADR 0068 §2 の 2）。
@@ -13,20 +13,23 @@
 //!   進行中の操作を `CancelIoEx` で取り消してから、ハンドルを閉じる（相手には切断が伝わる）。
 //!
 //! `unsafe` はこのファイルだけに置く。ハンドルは `OwnedHandle`（標準ライブラリ）で包み、閉じ忘れを防ぐ。
-//! 重ね合わせの操作は `run_overlapped` の中で始めて、終わるまで戻らない（`OVERLAPPED` とバッファが、
+//! 読みと書きの重ね合わせの操作は `run_overlapped` の中で始めて、終わるまで戻らない（`OVERLAPPED` とバッファが、
 //! 操作の間ずっと同じ場所で生きていることを、この 1 か所で保証する）。
+//! 接続の待ちだけは `accept` をまたぐので、`Listening` が `OVERLAPPED` を持ち、落とすときに操作の終わりを待つ。
 
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::mem::ManuallyDrop;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_NO_DATA,
     ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
-    GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_FAILED,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -39,15 +42,14 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_SHARE_NONE, GetLongPathNameW, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
+    FILE_SHARE_NONE, GetLongPathNameW, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, READ_CONTROL, ReadFile,
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
     GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, NAMED_PIPE_MODE, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-    WaitNamedPipeW,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
@@ -59,8 +61,9 @@ use windows_sys::Win32::System::Threading::{
 use crate::client::Client;
 use crate::duplex::{Duplex, Halves, Listener, Shutdown, WRITE_DEADLINE};
 use crate::elevation::{self, Refusal};
+use crate::limits::{Port, pipe_instances};
 use crate::name::pipe_name;
-use crate::peer::{PeerRejection, SessionUser, verify_pipe_owner};
+use crate::peer::{NameHolder, PeerRejection, SessionUser, name_holder_of, verify_pipe_owner};
 
 /// サーバーのインスタンスの開き方。読み書きの両方向、重ね合わせの I/O。
 const SERVER_OPEN_MODE: FILE_FLAGS_AND_ATTRIBUTES = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
@@ -69,8 +72,6 @@ const SERVER_OPEN_MODE: FILE_FLAGS_AND_ATTRIBUTES = PIPE_ACCESS_DUPLEX | FILE_FL
 /// 枠を `read_exact` で読む今の形と合わない。ネットワークの向こうのクライアントは受けない。
 const PIPE_MODE: NAMED_PIPE_MODE =
     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
-/// インスタンスの数の上限。アプリごとに TIP が 1 本つなぐので、決めた数で切らない（相手は自分のユーザーだけ）。
-const MAX_INSTANCES: u32 = PIPE_UNLIMITED_INSTANCES;
 /// パイプの送りと受けのバッファの大きさ（OS への目安。上限ではなく、超えた書きは相手が読むまで待つ）。
 /// キー 1 回の要求と返事（数 KiB）が 1 回で収まる大きさ。計測で決めた値ではない（S1 で見直す）。
 const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
@@ -256,13 +257,31 @@ unsafe fn run_overlapped(
     Ok(Completion::Done(transferred))
 }
 
-/// パイプのハンドルと、受け口に「まだ生きている接続がある」ことを知らせる印。
+/// パイプのハンドル。サーバー側のインスタンスは、落とすときに閉じず、切り離して受け口（`home`）に返す
+/// （インスタンスを手放さず、使い回す。`NamedPipeListener`）。
 struct PipeSlot {
-    // 宣言の順に落ちる。印を先に落とし、ハンドルをあとで閉じる。逆だと、ハンドルが閉じて名前が空いたのに
-    // 受け口が「生きている接続がある」と見て、FIRST_PIPE_INSTANCE なしで作る隙ができる。この順なら、隙は
-    // 「印が消えたのにハンドルが残っている」側になり、FIRST_PIPE_INSTANCE つきの作成が失敗するだけで済む。
-    _alive: Option<Arc<()>>,
-    handle: OwnedHandle,
+    handle: ManuallyDrop<OwnedHandle>,
+    /// サーバー側のインスタンスを返す先。クライアント側は `None`（閉じるだけ）
+    home: Option<Arc<ListenerShared>>,
+}
+
+impl PipeSlot {
+    fn new(handle: OwnedHandle, home: Option<Arc<ListenerShared>>) -> PipeSlot {
+        PipeSlot {
+            handle: ManuallyDrop::new(handle),
+            home,
+        }
+    }
+}
+
+impl Drop for PipeSlot {
+    fn drop(&mut self) {
+        // SAFETY: handle を取り出すのはここだけで、このあと self.handle には触れない（Drop は 1 回だけ呼ばれる）
+        let handle = unsafe { ManuallyDrop::take(&mut self.handle) };
+        if let Some(home) = &self.home {
+            home.give_back(handle);
+        }
+    }
 }
 
 /// 名前付きパイプの接続 1 本（サーバー側、クライアント側のどちらにも使う）。
@@ -274,12 +293,9 @@ pub struct NamedPipeDuplex {
 }
 
 impl NamedPipeDuplex {
-    fn new(handle: OwnedHandle, alive: Option<Arc<()>>) -> io::Result<NamedPipeDuplex> {
+    fn new(slot: PipeSlot) -> io::Result<NamedPipeDuplex> {
         Ok(NamedPipeDuplex {
-            slot: PipeSlot {
-                _alive: alive,
-                handle,
-            },
+            slot,
             cancel: Event::new()?,
             read_event: Event::new()?,
             write_event: Event::new()?,
@@ -313,7 +329,7 @@ impl Shutdown for Conn {
         // 先に起こす。待っている読みと書きは取り消して共有のロックを手放すので、下の排他のロックが取れる
         self.cancel.set();
         let slot = self.pipe.write().unwrap_or_else(|e| e.into_inner()).take();
-        // ハンドルを閉じる。相手の読みは EOF（ERROR_BROKEN_PIPE）、書きは誤りになる
+        // ハンドルを閉じる（サーバー側は、切り離して受け口に返す）。相手の読みは EOF、書きは誤りになる
         drop(slot);
     }
 }
@@ -461,11 +477,64 @@ impl SecurityDescriptor {
 }
 
 /// 受け口を閉じる手段（別のスレッドから呼べる）。`accept` の待ちを起こし、以降の `accept` は `Ok(None)`。
-pub struct ListenerCloser(Arc<ListenerClose>);
+pub struct ListenerCloser(Arc<ListenerShared>);
 
-struct ListenerClose {
+/// 受け口、受け付けた接続、閉じる手段が共有するもの。
+struct ListenerShared {
     cancel: Event,
     closed: AtomicBool,
+    /// 空いているインスタンス（切り離してある。最初の 1 つだけは、作ったときから待っている）。
+    /// 前から取り、後ろに戻す（使えなくなったものがあっても、続けて選ばない）。`None` は受け口を落としたあと
+    idle: Mutex<Option<VecDeque<OwnedHandle>>>,
+    /// インスタンスが返ってきた（`idle` のロックの中で立て、戻す）
+    returned: Event,
+}
+
+impl ListenerShared {
+    fn idle(&self) -> MutexGuard<'_, Option<VecDeque<OwnedHandle>>> {
+        self.idle.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 使い終わったインスタンスを切り離して、次の接続に使えるように戻す。受け口がもう無ければ閉じる。
+    /// 切り離すと、相手がまだ読んでいないデータは捨てられる。
+    fn give_back(&self, handle: OwnedHandle) {
+        let mut idle = self.idle();
+        if let Some(instances) = idle.as_mut() {
+            // SAFETY: handle は開いたサーバーのインスタンス。失敗しても、次の ConnectNamedPipe が誤りで知らせる
+            unsafe { DisconnectNamedPipe(handle.as_raw_handle()) };
+            instances.push_back(handle);
+            self.returned.set();
+        }
+    }
+
+    /// 空いているインスタンスがあれば、1 つ取り出す（待たない）。
+    fn pop_idle(&self) -> Option<OwnedHandle> {
+        self.idle().as_mut().and_then(VecDeque::pop_front)
+    }
+
+    /// 空いているインスタンスを 1 つ取り出す。無ければ、返ってくるまで待つ。閉じられたら `None`。
+    fn take_idle(&self) -> io::Result<Option<OwnedHandle>> {
+        loop {
+            if self.closed.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            {
+                let mut idle = self.idle();
+                if let Some(handle) = idle.as_mut().and_then(VecDeque::pop_front) {
+                    return Ok(Some(handle));
+                }
+                self.returned.reset()?;
+            }
+            let events = [self.returned.raw(), self.cancel.raw()];
+            // SAFETY: events は 2 つの開いたイベントのハンドルで、self がこの呼び出しの間持っている
+            let woke = unsafe {
+                WaitForMultipleObjects(events.len() as u32, events.as_ptr(), FALSE, INFINITE)
+            };
+            if woke == WAIT_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
 }
 
 impl Shutdown for ListenerCloser {
@@ -475,21 +544,123 @@ impl Shutdown for ListenerCloser {
     }
 }
 
+/// 相手を待っているインスタンス（`ConnectNamedPipe` を始めたもの）。`accept` をまたいで持てる。
+/// 落とすと、待ちを取り消してから、インスタンスを受け口に戻す。
+struct Listening {
+    /// `wait` で渡したあとは `None`
+    slot: Option<PipeSlot>,
+    event: Event,
+    /// `Box` から作ったもの。操作が進行中の間は OS が使うので、`Drop` で操作が終わってから解放する
+    ov: *mut OVERLAPPED,
+    /// 操作が進行中（OS が `ov` を使っている）
+    pending: bool,
+}
+
+// SAFETY: ov は自分だけが持つ割り当てを指し、ほかのスレッドと共有しない。重ね合わせの操作は、始めたスレッドと
+// 別のスレッドから待っても取り消してもよい（CancelIoEx、GetOverlappedResult）。
+unsafe impl Send for Listening {}
+
+impl Listening {
+    fn start(slot: PipeSlot) -> io::Result<Listening> {
+        let event = Event::new()?;
+        let ov = Box::into_raw(Box::new(OVERLAPPED {
+            hEvent: event.raw(),
+            ..Default::default()
+        }));
+        let handle = slot.handle.as_raw_handle();
+        let mut listening = Listening {
+            slot: Some(slot),
+            event,
+            ov,
+            pending: false,
+        };
+        // SAFETY: handle は listening が持つ、開いたサーバーのインスタンス。ov は listening が持つ割り当てで、
+        // 操作が終わるまで解放しない（Drop）。
+        if unsafe { ConnectNamedPipe(handle, ov) } == FALSE {
+            let err = io::Error::last_os_error();
+            if is_code(&err, ERROR_IO_PENDING) {
+                listening.pending = true;
+            } else if !is_code(&err, ERROR_PIPE_CONNECTED) {
+                // 相手がつないですぐ閉じた（ERROR_NO_DATA）場合を含む
+                return Err(err);
+            }
+            // ERROR_PIPE_CONNECTED は、始める前に相手がつないだ（最初のインスタンス）。つながっている
+        }
+        Ok(listening)
+    }
+
+    /// 相手がつなぐまで待つ。`cancel` が立ったら `None`。
+    fn wait(mut self, cancel: &Event) -> io::Result<Option<PipeSlot>> {
+        if self.pending {
+            let events = [self.event.raw(), cancel.raw()];
+            // SAFETY: events は、self と cancel が持つ、開いたイベントのハンドル
+            let woke = unsafe {
+                WaitForMultipleObjects(events.len() as u32, events.as_ptr(), FALSE, INFINITE)
+            };
+            if woke == WAIT_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            if woke != WAIT_OBJECT_0 {
+                return Ok(None);
+            }
+            self.finish()?;
+        }
+        Ok(self.slot.take())
+    }
+
+    /// 進行中の操作が終わるのを待ち、結果を受ける。
+    fn finish(&mut self) -> io::Result<()> {
+        let Some(slot) = &self.slot else {
+            return Ok(());
+        };
+        let mut transferred = 0u32;
+        // SAFETY: handle は slot が持つ開いたハンドル、ov はこの操作の OVERLAPPED。bWait が TRUE なので、操作が
+        // 終わるまで戻らない。ここを抜けたあと、OS は ov に触れない。
+        let ok = unsafe {
+            GetOverlappedResult(slot.handle.as_raw_handle(), self.ov, &mut transferred, TRUE)
+        };
+        let result = if ok == FALSE {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        self.pending = false;
+        result
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        if self.pending {
+            if let Some(slot) = &self.slot {
+                // SAFETY: handle は開いていて、ov は進行中の操作の OVERLAPPED。すでに終わっていれば失敗するだけ
+                unsafe { CancelIoEx(slot.handle.as_raw_handle(), self.ov) };
+            }
+            let _ = self.finish();
+        }
+        // SAFETY: ov は start の Box::into_raw が返したもので、解放はここだけ。操作は終わっている
+        drop(unsafe { Box::from_raw(self.ov) });
+    }
+}
+
 /// 名前付きパイプの受け口（サーバー側）。
 ///
-/// 待っているインスタンスを常に 1 つ持ち、名前を手放さない（別のプロセスに同じ名前で作らせない）。
-/// 閉じたあとも、そのインスタンスは受け口を落とすまで残る。
+/// **この名前のインスタンスは、すべてこの受け口が持つ。** 作れる数の上限（`limits::pipe_instances`）まで `bind` で
+/// 作り、接続が終わっても閉じずに使い回し、受け口を落とすまで持ち続ける（ADR 0068 の 2026-12-27 の追記）。
 pub struct NamedPipeListener {
-    name: Vec<u16>,
-    sddl: Vec<u16>,
-    /// 次の接続を待つインスタンス
-    next: Option<OwnedHandle>,
-    connect_event: Event,
-    close: Arc<ListenerClose>,
-    /// 受け付けた接続が持つ印。数が 1（自分だけ）なら、この名前のインスタンスは `next` のほかにない
-    alive: Arc<()>,
+    /// 次の相手を待っているインスタンス（接続を渡す前に用意する）
+    next: Option<Listening>,
+    shared: Arc<ListenerShared>,
     /// つないできた相手の実行ファイルのパスを照らす規則（`require_client`。無ければ照らさない）
     client_rule: Option<ClientRule>,
+}
+
+impl Drop for NamedPipeListener {
+    fn drop(&mut self) {
+        // 空いているインスタンスを閉じる。まだ使われているものは、接続が終わったときに閉じる（`give_back`）
+        let instances = self.shared.idle().take();
+        drop(instances);
+    }
 }
 
 /// 受け口が、つないできた相手の実行ファイルのパス（OS が起動のときに記録したフルパス。8.3 の短い名前は展開済み）を
@@ -497,28 +668,29 @@ pub struct NamedPipeListener {
 pub type ClientRule = Box<dyn Fn(&str) -> Result<(), PeerRejection> + Send>;
 
 impl NamedPipeListener {
-    /// `name`（`\\.\pipe\…`）で受け口を作る。最初のインスタンスを `FILE_FLAG_FIRST_PIPE_INSTANCE` で作るので、
-    /// 同じ名前のパイプがすでにあれば（別のプロセスが先に作っていれば）失敗する（`ERROR_ACCESS_DENIED`）。
+    /// `name`（`\\.\pipe\…`）で、口 `port` の受け口を作る。最初のインスタンスを `FILE_FLAG_FIRST_PIPE_INSTANCE` で
+    /// 作るので、同じ名前のパイプがすでにあれば失敗する（`ERROR_ACCESS_DENIED`）。
+    /// 上限の数（`limits::pipe_instances`）のインスタンスを全部作れなければ、失敗にする。
     /// DACL は、このプロセスのユーザーと SYSTEM だけに読み書きを許す。
-    pub fn bind(name: &str) -> io::Result<NamedPipeListener> {
+    pub fn bind(name: &str, port: Port) -> io::Result<NamedPipeListener> {
         let sid = current_user_sid()?;
         let sddl = super::pipe_dacl_sddl(&sid).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "unexpected user SID format")
         })?;
-        let mut listener = NamedPipeListener {
-            name: to_wide(name)?,
-            sddl: to_wide(&sddl)?,
+        Ok(NamedPipeListener {
             next: None,
-            connect_event: Event::new()?,
-            close: Arc::new(ListenerClose {
+            shared: Arc::new(ListenerShared {
                 cancel: Event::new()?,
                 closed: AtomicBool::new(false),
+                idle: Mutex::new(Some(create_instances(
+                    &to_wide(name)?,
+                    &to_wide(&sddl)?,
+                    pipe_instances(port),
+                )?)),
+                returned: Event::new()?,
             }),
-            alive: Arc::new(()),
             client_rule: None,
-        };
-        listener.next = Some(listener.create_instance(true)?);
-        Ok(listener)
+        })
     }
 
     /// 受け付けるたびに、最初の枠を読む前に、相手の実行ファイルのパスを `rule` で照らす（設定の口の S3。
@@ -528,50 +700,69 @@ impl NamedPipeListener {
         self
     }
 
-    /// このプロセスのユーザーとセッションの名前（`current_pipe_name`）で受け口を作る。
+    /// このプロセスのユーザーとセッションの名前（`current_pipe_name`）で、エンジンの口の受け口を作る。
     pub fn bind_current_user() -> io::Result<NamedPipeListener> {
-        NamedPipeListener::bind(&current_pipe_name()?)
+        NamedPipeListener::bind(&current_pipe_name()?, Port::Engine)
     }
 
     /// 受け口を閉じる手段。
     pub fn closer(&self) -> ListenerCloser {
-        ListenerCloser(Arc::clone(&self.close))
+        ListenerCloser(Arc::clone(&self.shared))
     }
+}
 
-    fn has_live_connections(&self) -> bool {
-        Arc::strong_count(&self.alive) > 1
+/// `name` のインスタンスを `count` 個作る（作れる数の上限も `count` にする）。
+/// 最初の 1 つは待っている状態のまま先頭に置き（`take_idle` が最初に取り出す。`accept` の前に来た相手も受けられる）、
+/// 残りは切り離しておく（`accept` が見ていないインスタンスに、相手がつながらないように）。
+fn create_instances(name: &[u16], sddl: &[u16], count: u32) -> io::Result<VecDeque<OwnedHandle>> {
+    let mut instances = VecDeque::with_capacity(count as usize);
+    instances.push_back(create_instance(name, sddl, count, true)?);
+    for _ in 1..count {
+        let instance = create_instance(name, sddl, count, false)?;
+        // SAFETY: instance は開いたサーバーのインスタンス
+        if unsafe { DisconnectNamedPipe(instance.as_raw_handle()) } == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        instances.push_back(instance);
     }
+    Ok(instances)
+}
 
-    /// インスタンスを 1 つ作る。`first` なら `FILE_FLAG_FIRST_PIPE_INSTANCE` を付ける（同じ名前のインスタンスが
-    /// 1 つでもあれば失敗する）。
-    fn create_instance(&self, first: bool) -> io::Result<OwnedHandle> {
-        let sd = SecurityDescriptor::from_sddl(&self.sddl)?;
-        let attrs = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd.as_ptr(),
-            bInheritHandle: FALSE,
-        };
-        let open_mode = if first {
-            SERVER_OPEN_MODE | FILE_FLAG_FIRST_PIPE_INSTANCE
-        } else {
-            SERVER_OPEN_MODE
-        };
-        // SAFETY: self.name は NUL で終わる UTF-16。attrs と、それが指す sd は、この呼び出しの間生きている
-        // （OS は中身を写すので、呼び出しのあとは要らない）。返り値は own_handle が確かめて所有する。
-        let raw = unsafe {
-            CreateNamedPipeW(
-                self.name.as_ptr(),
-                open_mode,
-                PIPE_MODE,
-                MAX_INSTANCES,
-                PIPE_BUFFER_BYTES,
-                PIPE_BUFFER_BYTES,
-                PIPE_DEFAULT_TIMEOUT_MS,
-                &attrs,
-            )
-        };
-        own_handle(raw)
-    }
+/// インスタンスを 1 つ作る。`first` なら `FILE_FLAG_FIRST_PIPE_INSTANCE` を付ける（同じ名前のインスタンスが
+/// 1 つでもあれば失敗する）。`name` と `sddl` は NUL で終わる UTF-16。
+fn create_instance(
+    name: &[u16],
+    sddl: &[u16],
+    max_instances: u32,
+    first: bool,
+) -> io::Result<OwnedHandle> {
+    debug_assert_eq!(name.last(), Some(&0));
+    let sd = SecurityDescriptor::from_sddl(sddl)?;
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.as_ptr(),
+        bInheritHandle: FALSE,
+    };
+    let open_mode = if first {
+        SERVER_OPEN_MODE | FILE_FLAG_FIRST_PIPE_INSTANCE
+    } else {
+        SERVER_OPEN_MODE
+    };
+    // SAFETY: name は NUL で終わる UTF-16。attrs と、それが指す sd は、この呼び出しの間生きている
+    // （OS は中身を写すので、呼び出しのあとは要らない）。返り値は own_handle が確かめて所有する。
+    let raw = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            open_mode,
+            PIPE_MODE,
+            max_instances,
+            PIPE_BUFFER_BYTES,
+            PIPE_BUFFER_BYTES,
+            PIPE_DEFAULT_TIMEOUT_MS,
+            &attrs,
+        )
+    };
+    own_handle(raw)
 }
 
 impl Listener for NamedPipeListener {
@@ -597,54 +788,40 @@ enum Accepted {
 }
 
 impl NamedPipeListener {
+    /// 受け口のインスタンス。どこで落としても、切り離されて受け口に戻る
+    fn slot(&self, instance: OwnedHandle) -> PipeSlot {
+        PipeSlot::new(instance, Some(Arc::clone(&self.shared)))
+    }
+
     /// 1 回の受け付け。高い権限の相手は、何も読まずに切る（ADR 0068 §2 の 5）。
     fn accept_one(&mut self) -> io::Result<Accepted> {
-        if self.close.closed.load(Ordering::SeqCst) {
+        if self.shared.closed.load(Ordering::SeqCst) {
+            self.next = None;
             return Ok(Accepted::Stopped);
         }
-        let instance = match self.next.take() {
-            Some(handle) => handle,
-            // 前の受け付けで次のインスタンスを作れなかった。ほかに生きたインスタンスがなければ、名前が空いて
-            // いるので、FIRST_PIPE_INSTANCE で作り直す（その間に別のプロセスが作っていたら失敗にする）
-            None => self.create_instance(!self.has_live_connections())?,
+        let listening = match self.next.take() {
+            Some(listening) => listening,
+            // 最初の受け付けか、前の受け付けのときに空きがなかった
+            None => match self.shared.take_idle()? {
+                Some(instance) => Listening::start(self.slot(instance))?,
+                None => return Ok(Accepted::Stopped),
+            },
         };
-        let handle = instance.as_raw_handle();
-        // SAFETY: handle は開いたサーバーのインスタンス。ov は run_overlapped が渡すもの。
-        let start = |ov| unsafe { ConnectNamedPipe(handle, ov) };
-        // SAFETY: handle は instance が持っていて、この呼び出しの間閉じない。バッファは渡さない。
-        // connect_event はこの受け付け専用（&mut self で直列）。
-        let connected = unsafe {
-            run_overlapped(
-                handle,
-                &self.connect_event,
-                &self.close.cancel,
-                NO_DEADLINE_MS,
-                start,
-            )
-        };
-        match connected {
-            Ok(Completion::Done(_)) => {}
-            // CreateNamedPipeW と ConnectNamedPipe の間に相手がつないだ。つながっている
-            Err(e) if is_code(&e, ERROR_PIPE_CONNECTED) => {}
-            Ok(Completion::Cancelled | Completion::TimedOut) => {
-                self.next = Some(instance);
-                return Ok(Accepted::Stopped);
-            }
-            Err(e) if is_code(&e, ERROR_NO_DATA) => {
-                // 相手がつないですぐ閉じた。切り離して、このインスタンスを次に使う（名前を手放さない）。
-                // SAFETY: handle は開いたサーバーのインスタンス。失敗しても、次の ConnectNamedPipe が誤りで知らせる
-                unsafe { DisconnectNamedPipe(handle) };
-                self.next = Some(instance);
-                return Err(e);
-            }
-            Err(e) => return Err(e),
-        }
-        if self.close.closed.load(Ordering::SeqCst) {
+        let connected = listening.wait(&self.shared.cancel);
+        if self.shared.closed.load(Ordering::SeqCst) {
             return Ok(Accepted::Stopped);
         }
+        // 相手を確かめて渡す前に、次の相手を待たせておく（次の `accept` までの間に来た相手も受けられる）。空きが
+        // なければ（上限 + 1 本がすべて使われている）、次の `accept` が、返ってくるのを待つ
+        if let Some(instance) = self.shared.pop_idle() {
+            self.next = Listening::start(self.slot(instance)).ok();
+        }
+        let Some(slot) = connected? else {
+            return Ok(Accepted::Stopped);
+        };
         // 相手のプロセスは 1 回だけ開き、権限とパスの両方をそのハンドルで見る（PID の使い回しで、別々のプロセスを
         // 見ないため。ADR 0068 §10）
-        let client = open_client_process(&instance);
+        let client = open_client_process(&slot.handle);
         let refusal = match check_client(client.as_ref()) {
             Err(refusal) => Some(refusal.as_str()),
             Ok(()) => self
@@ -657,15 +834,9 @@ impl NamedPipeListener {
         if let Some(reason) = refusal {
             // 理由の語だけを書く（番号やパスは出さない）
             eprintln!("ikari-pipe: refused a connection ({reason})");
-            // SAFETY: handle は開いたサーバーのインスタンス。失敗しても、次の ConnectNamedPipe が誤りで知らせる
-            unsafe { DisconnectNamedPipe(handle) };
-            self.next = Some(instance);
             return Ok(Accepted::Refused);
         }
-        // 渡す前に次のインスタンスを作り、名前を手放さない。作れなければ、この接続も渡さない（相手には切断に
-        // 見える）。次の accept が作り直す
-        self.next = Some(self.create_instance(false)?);
-        NamedPipeDuplex::new(instance, Some(Arc::clone(&self.alive))).map(Accepted::Conn)
+        NamedPipeDuplex::new(slot).map(Accepted::Conn)
     }
 }
 
@@ -846,17 +1017,17 @@ pub fn connect(name: &str) -> io::Result<Client> {
     Ok(Client::new(duplex, server.pid))
 }
 
-/// `connect` の、流れと相手のプロセスの情報（PID、実行ファイルのパス）を返す形（`Client` を作らない）。
-pub fn connect_duplex(name: &str) -> io::Result<(NamedPipeDuplex, ServerProcess)> {
+/// `name` のパイプを、クライアントとして `access` の権利で開く。ふさがっていたら、少し待ってやり直す。
+fn open_pipe(name: &str, access: u32) -> io::Result<OwnedHandle> {
     let wide = to_wide(name)?;
     let mut busy_retries = 0u32;
-    let handle = loop {
+    loop {
         // SAFETY: wide は NUL で終わる UTF-16 で、この呼び出しの間生きている。セキュリティ属性とテンプレートは
         // null（使わない）。返り値は own_handle が確かめて所有する。
         let raw = unsafe {
             CreateFileW(
                 wide.as_ptr(),
-                CLIENT_ACCESS,
+                access,
                 FILE_SHARE_NONE,
                 ptr::null(),
                 OPEN_EXISTING,
@@ -865,7 +1036,7 @@ pub fn connect_duplex(name: &str) -> io::Result<(NamedPipeDuplex, ServerProcess)
             )
         };
         match own_handle(raw) {
-            Ok(handle) => break handle,
+            Ok(handle) => return Ok(handle),
             Err(e) if is_code(&e, ERROR_PIPE_BUSY) && busy_retries < CONNECT_BUSY_RETRIES => {
                 busy_retries += 1;
                 // SAFETY: wide は NUL で終わる UTF-16。待ちの失敗（時間切れ、パイプが消えた）は、次の
@@ -874,7 +1045,12 @@ pub fn connect_duplex(name: &str) -> io::Result<(NamedPipeDuplex, ServerProcess)
             }
             Err(e) => return Err(e),
         }
-    };
+    }
+}
+
+/// `connect` の、流れと相手のプロセスの情報（PID、実行ファイルのパス）を返す形（`Client` を作らない）。
+pub fn connect_duplex(name: &str) -> io::Result<(NamedPipeDuplex, ServerProcess)> {
+    let handle = open_pipe(name, CLIENT_ACCESS)?;
     // 相手のプロセスは 1 回だけ開き、トークンとパスの両方をそのハンドルで見る（PID の使い回しで、別々のプロセスを
     // 見ないため。ADR 0068 §10）
     let server_pid = server_process_id(&handle);
@@ -893,12 +1069,23 @@ pub fn connect_duplex(name: &str) -> io::Result<(NamedPipeDuplex, ServerProcess)
         pid: server_pid,
         image_path,
     };
-    Ok((NamedPipeDuplex::new(handle, None)?, server))
+    Ok((NamedPipeDuplex::new(PipeSlot::new(handle, None))?, server))
 }
 
 /// `connect` と `connect_duplex` が、パイプの持ち主の確認で断ったときの理由。ほかの誤りは `None`。
 pub fn owner_rejection(e: &io::Error) -> Option<PeerRejection> {
     e.get_ref()?.downcast_ref::<PeerRejection>().copied()
+}
+
+/// 受け口を作れなかった `name` を、いまだれが持っているか（起動の失敗の記録用）。持ち主を読む権利だけで開いて、
+/// すぐ閉じる（何も読み書きしない）。
+pub fn name_holder(name: &str) -> NameHolder {
+    let own = current_user_sid().ok();
+    let owner = open_pipe(name, READ_CONTROL).and_then(|handle| pipe_owner_sid(&handle));
+    name_holder_of(
+        own.as_deref(),
+        owner.as_deref().map_err(std::io::Error::kind),
+    )
 }
 
 /// つないだパイプの持ち主が自分と同じかを確かめる（ADR 0068 §2 の 2）。判断は `peer::verify_pipe_owner` で、
@@ -948,10 +1135,15 @@ fn pipe_owner_sid(handle: &OwnedHandle) -> io::Result<String> {
         return Err(io::Error::from_raw_os_error(status as i32));
     }
     if owner.is_null() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "pipe has no owner"));
+        return Err(no_owner());
     }
     // SAFETY: owner は有効な SID で、sd（_sd が落ちるまで生きている）の中を指す。
     unsafe { sid_to_string(owner) }
+}
+
+/// パイプはあるが、持ち主が付いていない（「無い」ではないので、`NotFound` にしない。`name_holder`）
+fn no_owner() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "pipe has no owner")
 }
 
 /// 相手（サーバー）のセッション番号。取れなければ `None`。
@@ -1097,7 +1289,7 @@ mod tests {
 
     /// 本体をそのまま返すサーバー。閉じる手段と、受け付けのスレッドを返す。
     fn echo_server(name: &str) -> (ListenerCloser, thread::JoinHandle<io::Result<()>>) {
-        let listener = NamedPipeListener::bind(name).unwrap();
+        let listener = NamedPipeListener::bind(name, Port::Engine).unwrap();
         let closer = listener.closer();
         let thread = thread::spawn(move || {
             Server::new(listener).serve(|| |body: &[u8]| Some(body.to_vec()))
@@ -1107,7 +1299,7 @@ mod tests {
 
     /// 受け付けを 1 回だけ行うスレッド。
     fn accept_once(name: &str) -> thread::JoinHandle<NamedPipeDuplex> {
-        let mut listener = NamedPipeListener::bind(name).unwrap();
+        let mut listener = NamedPipeListener::bind(name, Port::Engine).unwrap();
         thread::spawn(move || listener.accept().unwrap().unwrap())
     }
 
@@ -1152,16 +1344,245 @@ mod tests {
     #[test]
     fn first_instance_rejects_a_second_listener_with_the_same_name() {
         let name = unique_name();
-        let _first = NamedPipeListener::bind(&name).unwrap();
-        let err = NamedPipeListener::bind(&name).err().unwrap();
+        let _first = NamedPipeListener::bind(&name, Port::Engine).unwrap();
+        let err = NamedPipeListener::bind(&name, Port::Engine).err().unwrap();
         assert!(is_code(&err, ERROR_ACCESS_DENIED), "{err:?}");
+    }
+
+    /// 同じ名前のインスタンスを、もう 1 つ作ってみる
+    fn create_one_more(name: &str) -> io::Result<OwnedHandle> {
+        let sddl = crate::os::pipe_dacl_sddl(&current_user_sid().unwrap()).unwrap();
+        create_instance(
+            &to_wide(name).unwrap(),
+            &to_wide(&sddl).unwrap(),
+            pipe_instances(Port::Settings),
+            false,
+        )
+    }
+
+    fn assert_all_instances_exist(name: &str) {
+        let err = create_one_more(name).expect_err("the count is at the limit");
+        assert!(is_code(&err, ERROR_PIPE_BUSY), "{err:?}");
+    }
+
+    /// この名前のインスタンスは、つなぐ前、つないでいる間、切れたあとのどれでも、すべて受け口が持っている
+    #[test]
+    fn the_listener_keeps_every_instance() {
+        let name = unique_name();
+        let mut listener = NamedPipeListener::bind(&name, Port::Settings).unwrap();
+        assert_all_instances_exist(&name);
+        let client = connect_duplex(&name).unwrap();
+        let served = listener.accept().unwrap().unwrap();
+        assert_all_instances_exist(&name);
+        drop(client);
+        drop(served);
+        assert_all_instances_exist(&name);
+        // 閉じる指示のあとも、受け口を落とすまでは持っている
+        listener.closer().shutdown();
+        assert!(listener.accept().unwrap().is_none());
+        assert_all_instances_exist(&name);
+        drop(listener);
+        assert_eq!(name_holder(&name), NameHolder::Free);
+    }
+
+    /// 上限より多い回数つないでも、インスタンスを使い回して受け続ける
+    #[test]
+    fn instances_are_reused_beyond_the_limit() {
+        let name = unique_name();
+        let mut listener = NamedPipeListener::bind(&name, Port::Settings).unwrap();
+        let rounds = pipe_instances(Port::Settings) * 3;
+        let server = thread::spawn(move || {
+            for _ in 0..rounds {
+                // 相手が確認を終えて閉じるのを待ってから、インスタンスを返す
+                let (mut reader, _writer, _shutdown) = listener.accept().unwrap().unwrap().split();
+                let mut rest = Vec::new();
+                reader.read_to_end(&mut rest).unwrap();
+                assert!(rest.is_empty());
+            }
+        });
+        for _ in 0..rounds {
+            drop(connect_duplex(&name).unwrap());
+        }
+        server.join().unwrap();
+    }
+
+    /// 全部のインスタンスが使われている間の受け付けは、1 つ返ってくるまで待つ。閉じる指示でも起きる
+    #[test]
+    fn accept_waits_for_an_instance_to_come_back() {
+        let name = unique_name();
+        let mut listener = NamedPipeListener::bind(&name, Port::Settings).unwrap();
+        let closer = listener.closer();
+        let count = pipe_instances(Port::Settings);
+        let (served_tx, served_rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            while let Some(conn) = listener.accept().unwrap() {
+                served_tx.send(conn).unwrap();
+            }
+        });
+        let mut pairs = Vec::new();
+        for _ in 0..count {
+            let client = connect_duplex(&name).unwrap();
+            pairs.push((client, served_rx.recv_timeout(long()).unwrap()));
+        }
+        let busy = connect_duplex(&name).err().unwrap();
+        assert!(is_code(&busy, ERROR_PIPE_BUSY), "{busy:?}");
+        drop(pairs.pop());
+        let again = connect_duplex(&name).unwrap();
+        pairs.push((again, served_rx.recv_timeout(long()).unwrap()));
+        closer.shutdown();
+        server.join().unwrap();
+    }
+
+    /// 接続を渡す前に次を待たせてあるので、次の `accept` を呼ぶ前に来た相手もつながる
+    #[test]
+    fn the_next_client_can_connect_before_accept_is_called_again() {
+        let name = unique_name();
+        let mut listener = NamedPipeListener::bind(&name, Port::Settings).unwrap();
+        let mut held = Vec::new();
+        for _ in 0..pipe_instances(Port::Settings) {
+            // `open_pipe` のやり直し（ふさがっているとき）に頼らず、1 回でつながること
+            // SAFETY: 名前は NUL で終わる UTF-16。ほかは null。返り値は own_handle が所有する
+            let client = own_handle(unsafe {
+                CreateFileW(
+                    to_wide(&name).unwrap().as_ptr(),
+                    CLIENT_ACCESS,
+                    FILE_SHARE_NONE,
+                    ptr::null(),
+                    OPEN_EXISTING,
+                    CLIENT_FLAGS,
+                    ptr::null_mut(),
+                )
+            })
+            .expect("an instance is waiting");
+            held.push((client, listener.accept().unwrap().unwrap()));
+        }
+    }
+
+    /// ふさがっている間はやり直して、つながるまで待つ
+    fn connect_patiently(name: &str) -> Client {
+        let started = std::time::Instant::now();
+        loop {
+            match connect(name) {
+                Ok(client) => return client,
+                Err(e) if is_code(&e, ERROR_PIPE_BUSY) && started.elapsed() < long() => {}
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+    }
+
+    /// 同時につなぐ相手が、全員つながって返事を受け取る
+    #[test]
+    fn simultaneous_clients_are_all_served() {
+        const CLIENTS: usize = 32;
+        let name = unique_name();
+        let (closer, server) = echo_server(&name);
+        let gate = Arc::new(std::sync::Barrier::new(CLIENTS));
+        let clients: Vec<_> = (0..CLIENTS)
+            .map(|i| {
+                let (name, gate) = (name.clone(), Arc::clone(&gate));
+                thread::spawn(move || {
+                    gate.wait();
+                    let client = connect_patiently(&name);
+                    let body = i.to_string().into_bytes();
+                    assert_eq!(client.request(&body, long()).unwrap(), body);
+                    // 全員がつながっている状態を作ってから閉じる
+                    gate.wait();
+                })
+            })
+            .collect();
+        for client in clients {
+            client.join().unwrap();
+        }
+        closer.shutdown();
+        server.join().unwrap().unwrap();
+    }
+
+    /// 上限を超えた接続は断り、つながっている相手と、そのあとの相手は受け続ける（実際のパイプと `Server`）
+    #[test]
+    fn a_connection_over_the_limit_is_refused_and_the_server_goes_on() {
+        let name = unique_name();
+        let listener = NamedPipeListener::bind(&name, Port::Settings).unwrap();
+        let closer = listener.closer();
+        let (refused_tx, refused_rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            Server::for_port(listener, Port::Settings)
+                .on_refuse(move |reason| refused_tx.send(reason).unwrap())
+                .serve(|| |body: &[u8]| Some(body.to_vec()))
+        });
+        let mut clients: Vec<Client> = (0..crate::limits::SETTINGS_MAX_CONNECTIONS)
+            .map(|_| {
+                let client = connect_patiently(&name);
+                assert_eq!(client.request(b"in", long()).unwrap(), b"in");
+                client
+            })
+            .collect();
+        for _ in 0..2 {
+            // 切られるのが、相手の確認の途中か、つながったあとかは決まらない。どちらでも使えない
+            if let Ok(over) = connect(&name) {
+                assert!(over.request(b"over", long()).is_err());
+            }
+            assert_eq!(
+                refused_rx.recv_timeout(long()).unwrap(),
+                crate::limits::Refusal::TooManyConnections
+            );
+        }
+        for client in &clients {
+            assert_eq!(client.request(b"still", long()).unwrap(), b"still");
+        }
+        drop(clients.pop());
+        // 1 本空けば、また受ける（サーバーが切断に気づくまでの間は断られうる）
+        let started = std::time::Instant::now();
+        while !connect(&name).is_ok_and(|c| c.request(b"again", long()).is_ok()) {
+            assert!(started.elapsed() < long(), "never accepted again");
+        }
+        closer.shutdown();
+        drop(clients);
+        server.join().unwrap().unwrap();
+    }
+
+    /// 受け口を先に落としても、残った接続は使え、それが終われば名前が空く
+    #[test]
+    fn the_name_is_released_after_the_last_connection_outlives_the_listener() {
+        let name = unique_name();
+        let mut listener = NamedPipeListener::bind(&name, Port::Settings).unwrap();
+        let (client, _) = connect_duplex(&name).unwrap();
+        let served = listener.accept().unwrap().unwrap();
+        drop(listener);
+        assert_ne!(name_holder(&name), NameHolder::Free);
+        let (mut reader, _w, _s) = served.split();
+        let (client_reader, mut writer, closer) = client.split();
+        writer.write_all(b"x").unwrap();
+        let mut got = [0u8; 1];
+        reader.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"x");
+        closer.shutdown();
+        drop((reader, _w, _s, client_reader, writer));
+        assert_eq!(name_holder(&name), NameHolder::Free);
+        drop(NamedPipeListener::bind(&name, Port::Settings).unwrap());
+    }
+
+    /// 持ち主が付いていないパイプは、「だれも持っていない」にしない
+    #[test]
+    fn a_pipe_without_an_owner_is_not_free() {
+        assert_eq!(
+            name_holder_of(Some("S-1-5-21-1"), Err(no_owner().kind())),
+            NameHolder::Unknown
+        );
+    }
+
+    #[test]
+    fn name_holder_tells_free_and_own_names_apart() {
+        let name = unique_name();
+        assert_eq!(name_holder(&name), NameHolder::Free);
+        let _listener = NamedPipeListener::bind(&name, Port::Settings).unwrap();
+        assert_eq!(name_holder(&name), NameHolder::SameUser);
     }
 
     #[test]
     fn rejects_remote_clients() {
         assert_ne!(PIPE_MODE & PIPE_REJECT_REMOTE_CLIENTS, 0);
         let name = unique_name();
-        let _listener = NamedPipeListener::bind(&name).unwrap();
+        let _listener = NamedPipeListener::bind(&name, Port::Engine).unwrap();
         // 同じ機械でも、`\\localhost\pipe\…` は SMB を通るのでリモートとして扱われ、拒まれる。
         // （SMB のサーバーが止まっている機械でも、開けないことに変わりはない）
         let remote = name.replacen(r"\\.\", r"\\localhost\", 1);
@@ -1263,7 +1684,7 @@ mod tests {
         let calls = Arc::new(AtomicU32::new(0));
         let seen = Arc::clone(&calls);
         let expected = own.clone();
-        let mut listener = NamedPipeListener::bind(&name)
+        let mut listener = NamedPipeListener::bind(&name, Port::Engine)
             .unwrap()
             .require_client(Box::new(move |peer| {
                 assert!(peer.eq_ignore_ascii_case(&expected), "{peer} vs {expected}");
@@ -1319,7 +1740,7 @@ mod tests {
     #[test]
     fn closer_ends_a_waiting_accept() {
         let name = unique_name();
-        let mut listener = NamedPipeListener::bind(&name).unwrap();
+        let mut listener = NamedPipeListener::bind(&name, Port::Engine).unwrap();
         let closer = listener.closer();
         let waiting = thread::spawn(move || listener.accept().map(|c| c.is_none()));
         thread::sleep(ikari_testtime::ms(100));

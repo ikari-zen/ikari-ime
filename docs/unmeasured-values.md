@@ -12,6 +12,7 @@
 | --- | --- | --- |
 | `fetch/src/limits.rs` | 取得の転送の回数、接続と無通信の締め切り、版の確認の締め切りと本文の上限、ディスクの余裕、進み具合の間隔、書く先の大きさを見る間隔 | 仮置き。VM の確認で見直す（2026-11-17 ユーザー決定） |
 | `pipe/src/limits.rs`、`pipe/src/duplex.rs` | 口ごとの同時の接続数、枠の途中の締め切り、枠の大きさ、書きの締め切り | 仮置き（ADR 0068 §7）。実機で接続数を数えて決める |
+| `windows/engine-host/src/run.rs`（`BIND_ATTEMPTS`、`BIND_RETRY_INTERVAL`） | 受け口を作れなかったときの、作り直しの回数と間隔 | 仮置き（#765） |
 | `windows/candidate/src/limits.rs`、`windows/candidate/src/metrics.rs` | 候補窓の行数と文字列の上限、座標と倍率の範囲、行の高さ（macOS の値を写した） | 仮置き。見た目の値はユーザーに見せて決める |
 | `shell-core/src/panel_limits.rs` | 候補の行数と文字列の長さの上限 | 仮置き |
 | `shell-core/src/engine/mod.rs` | 返事の時間切れが続いたら休む回数 | 仮置き（落ちた回数の上限と同じ値を流用） |
