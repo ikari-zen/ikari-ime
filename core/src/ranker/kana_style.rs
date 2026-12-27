@@ -41,6 +41,9 @@ const CLASS_PHRASE: &str = "phrase";
 const CLASS_FORMAL_NOUN: &str = "formal_noun";
 const CLASS_AUX_VERB: &str = "aux_verb";
 const CLASS_AUX_VERB_TE_ONLY: &str = "aux_verb_te_only";
+/// IPAdic（Mozc）の語彙（かな書きが多い）だけに足す行。Sudachi 版（UniDic）の表引きには使わない
+const CLASS_AUX_VERB_IPADIC: &str = "aux_verb@ipadic";
+const CLASS_AUX_VERB_TE_ONLY_IPADIC: &str = "aux_verb_te_only@ipadic";
 const CLASS_ANIMAL_KANA: &str = "animal_kana";
 const CONFIG_PREFIX: &str = names::KANA_STYLE;
 const CONFIG_KEYS: [&str; 7] = [
@@ -87,6 +90,10 @@ pub struct KanaStyleTable {
     aux_verbs: HashSet<String>,
     /// 「て／で」の直後だけひらがなを優先する lemma
     aux_verbs_te_only: HashSet<String>,
+    /// `aux_verbs` に足す、IPAdic（Mozc）の語彙のかな形
+    aux_verbs_ipadic: HashSet<String>,
+    /// `aux_verbs_te_only` に足す、IPAdic（Mozc）の語彙のかな形
+    aux_verbs_te_only_ipadic: HashSet<String>,
     /// ひらがな -> 常用漢字表にない動物名の漢字（lemma。ひらがなを優先する）
     animal_kana: HashMap<String, String>,
 }
@@ -144,6 +151,12 @@ impl KanaStyleTable {
                     .extend(items.iter().map(|s| (*s).to_owned())),
                 CLASS_AUX_VERB_TE_ONLY => table
                     .aux_verbs_te_only
+                    .extend(items.iter().map(|s| (*s).to_owned())),
+                CLASS_AUX_VERB_IPADIC => table
+                    .aux_verbs_ipadic
+                    .extend(items.iter().map(|s| (*s).to_owned())),
+                CLASS_AUX_VERB_TE_ONLY_IPADIC => table
+                    .aux_verbs_te_only_ipadic
                     .extend(items.iter().map(|s| (*s).to_owned())),
                 CLASS_ANIMAL_KANA => {
                     for item in items {
@@ -387,8 +400,15 @@ impl KanaStyleRanker {
             Some(l) => l.text,
             None => return Bonus::default(),
         };
-        let listed = self.table.aux_verbs.contains(lemma);
-        if !listed && !self.table.aux_verbs_te_only.contains(lemma) {
+        // Sudachi 版（UniDic）は従来の表だけを引く。IPAdic（Mozc）は、かな形の行も足して引く
+        let ipadic = input.grammar.pos_scheme() == PosScheme::IpaDic;
+        let table = &self.table;
+        let listed =
+            table.aux_verbs.contains(lemma) || (ipadic && table.aux_verbs_ipadic.contains(lemma));
+        if !listed
+            && !table.aux_verbs_te_only.contains(lemma)
+            && !(ipadic && table.aux_verbs_te_only_ipadic.contains(lemma))
+        {
             return Bonus::default();
         }
         match before {
@@ -735,6 +755,116 @@ mod tests {
         // 左文脈がなければ何もしない
         let mut c = make();
         f.rank(None, "みる", &mut c);
+        assert_eq!(scores(&c), vec![5000, 5000]);
+    }
+
+    // --- IPAdic（Mozc）の語彙（かな書きの lemma）---
+
+    const IPADIC_TE: &str = "助詞,接続助詞,*,*,*,*,て";
+    const IPADIC_WO: &str = "助詞,格助詞,一般,*,*,*,を";
+    const IPADIC_VERB_AUX: &str = "動詞,非自立,*,*,一段,基本形,*";
+    const IPADIC_VERB_MAIN: &str = "動詞,自立,*,*,一段,基本形,*";
+    const IPADIC_ADJ_AUX: &str = "形容詞,非自立,*,*,形容詞・アウオ段,基本形,*";
+
+    struct IpaFx {
+        fx: Fx,
+        te: u16,
+        wo: u16,
+        verb_aux: u16,
+        verb_main: u16,
+        adj_aux: u16,
+    }
+
+    fn ipadic_fx() -> IpaFx {
+        let mut fx = fx();
+        fx.env.grammar.set_pos_scheme(PosScheme::IpaDic);
+        let te = fx.env.grammar.add_pos(IPADIC_TE);
+        let wo = fx.env.grammar.add_pos(IPADIC_WO);
+        let verb_aux = fx.env.grammar.add_pos(IPADIC_VERB_AUX);
+        let verb_main = fx.env.grammar.add_pos(IPADIC_VERB_MAIN);
+        let adj_aux = fx.env.grammar.add_pos(IPADIC_ADJ_AUX);
+        IpaFx {
+            fx,
+            te,
+            wo,
+            verb_aux,
+            verb_main,
+            adj_aux,
+        }
+    }
+
+    /// 漢字の表記は、同じ形の組の比較のために、かな形の読みに別の漢字を当てる（lemma は Mozc のかな書き）
+    fn ipadic_pair(f: &mut IpaFx, lemma: &str, pos: u16) -> (Segment, Segment) {
+        let kana = f.fx.seg(lemma, lemma, lemma, pos);
+        let kanji = f.fx.seg(lemma, "漢", lemma, pos);
+        (kana, kanji)
+    }
+
+    #[test]
+    fn ipadic_kana_lemmas_get_the_aux_verb_rules() {
+        let table = KanaStyleTable::builtin();
+        let mut f = ipadic_fx();
+        for lemma in &table.aux_verbs_ipadic {
+            let is_adjective = lemma == "ほしい";
+            let pos = if is_adjective { f.adj_aux } else { f.verb_aux };
+            let (kana, kanji) = ipadic_pair(&mut f, lemma, pos);
+            let make = || {
+                vec![
+                    cand(vec![kana.clone()], 5000),
+                    cand(vec![kanji.clone()], 5000),
+                ]
+            };
+            if !is_adjective {
+                // 直前が「て」: ひらがなに加点
+                let mut c = make();
+                f.fx.rank(Some(("て", f.te)), lemma, &mut c);
+                assert_eq!(scores(&c), vec![5000 - 4000, 5000], "after te: {lemma}");
+            }
+            // 直前が「を」: 本動詞なので漢字に加点
+            let mut c = make();
+            f.fx.rank(Some(("を", f.wo)), lemma, &mut c);
+            assert_eq!(scores(&c), vec![5000 + 3500, 5000], "main verb: {lemma}");
+        }
+        assert!(!table.aux_verbs_ipadic.is_empty());
+    }
+
+    #[test]
+    fn ipadic_te_only_lemmas_are_kana_after_te_and_untouched_as_main_verbs() {
+        let table = KanaStyleTable::builtin();
+        let mut f = ipadic_fx();
+        for lemma in &table.aux_verbs_te_only_ipadic {
+            let verb_aux = f.verb_aux;
+            let (kana, kanji) = ipadic_pair(&mut f, lemma, verb_aux);
+            let make = || {
+                vec![
+                    cand(vec![kana.clone()], 5000),
+                    cand(vec![kanji.clone()], 5000),
+                ]
+            };
+            let mut c = make();
+            f.fx.rank(Some(("て", f.te)), lemma, &mut c);
+            assert_eq!(scores(&c), vec![5000 - 4000, 5000], "after te: {lemma}");
+            // 本動詞の「いる」「ある」（直前が「て」でない）は、自立でも非自立でも何もしない
+            for pos in [f.verb_aux, f.verb_main] {
+                let (kana, kanji) = ipadic_pair(&mut f, lemma, pos);
+                let mut c = vec![cand(vec![kana], 5000), cand(vec![kanji], 5000)];
+                f.fx.rank(Some(("を", f.wo)), lemma, &mut c);
+                assert_eq!(scores(&c), vec![5000, 5000], "main verb: {lemma}");
+                f.fx.rank(None, lemma, &mut c);
+                assert_eq!(scores(&c), vec![5000, 5000], "no context: {lemma}");
+            }
+        }
+        assert!(!table.aux_verbs_te_only_ipadic.is_empty());
+    }
+
+    #[test]
+    fn ipadic_rows_do_not_change_the_unidic_behaviour() {
+        // UniDic の体系では、かな形の lemma（みる、いる）は表に当たらない
+        let mut f = fx();
+        let kana = f.seg("みる", "みる", "みる", f.verb_aux_end);
+        let kanji = f.seg("みる", "漢", "みる", f.verb_aux_end);
+        let mut c = vec![cand(vec![kana], 5000), cand(vec![kanji], 5000)];
+        f.rank(Some(("て", f.conj_particle)), "みる", &mut c);
         assert_eq!(scores(&c), vec![5000, 5000]);
     }
 
