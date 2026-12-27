@@ -35,6 +35,7 @@
 | `lm/src/host/scorer.rs` | LM の子の起動と採点 1 回の締め切り（取り消した要求の待ちの合計にも同じ値を使う）、取り消して返事のない要求の数の上限、失敗で諦める回数、全部読む締め切り | 仮置き（ADR 0060 Q4 の (3)）。`MAX_ABANDONED`: 取り消しの間隔が約 470ms より短いと 30 秒より先に回収する。一時的に詰まった正常な子も対象になりうる |
 | `core/src/converter/options.rs` | A* の取り出し回数の上限（`DEFAULT_MAX_ASTAR_POPS`） | 測った範囲は、評価の全 48 セットと人工の長い読みで打ち切り 0 回（#794）。値は掃引していない。`ikari-eval` の「A* 打ち切り」で回数を見る |
 | `engine/src/settings.rs` | GPU に載せているときのアイドル解放までの時間 | 計測なしの暫定値。ユーザー了承済み（2026-11-14。ADR 0059） |
+| `engine/src/rewarm.rs`、`core/src/mapped.rs` | 辞書の温め直しの、入力の途切れ、間隔、最後の入力からの上限（`QUIET` `INTERVAL` `ACTIVE_WINDOW`）と、1 度に読む大きさ（`CHUNK_BYTES`） | 暫定・未計測（#808）。メモリ圧をかけた再生の前後比較と、`dict_rewarm` の行を見て決める |
 | `core/src/dict/system.rs`、`core/src/postal.rs`、`core/src/user/util.rs` | 索引のキー数の上限、郵便番号の表を読む量の上限、学習・ユーザー辞書などの TSV を読む量の上限 | 仮置き（余裕をもたせた値）。郵便番号の性能も未計測（`core/src/postal.rs` の冒頭） |
 | `core/src/user/learning.rs` | 学習を保存する大きさの上限（バイト）、上限を超えたときに刈る余裕、インポートで受け取る 1 行の長さの上限、残す退避ファイル（`.bad`）の数 | 暫定・未計測。大きさの上限と余裕は [learning-retention-20261225.md](../eval/reports/learning-retention-20261225.md) の続き（長い左文脈の流れ、行の大きさの分布、余裕を並べる）で掃引して決める。1 行の長さは今の版が書ける行を断らない値、`.bad` の数は最大のディスクの量を示してユーザーに確認する（#761） |
 | `resource/src/app_version.rs`、`resource/src/manifest.rs`、`resource/src/model_list.rs` | 版の各数字の桁の上限、束の記録を読む量の上限、自由指定のモデルの大きさの上限 | 仮置き。モデルの大きさの上限は ADR 0060 §4 の値が未定 |

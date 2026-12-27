@@ -18,8 +18,17 @@ unsafe extern "C" {
     ) -> libc::c_int;
 }
 
+/// `QOS_CLASS_UTILITY`（利用者が待っていない仕事）
+#[cfg(target_os = "macos")]
+const QOS_CLASS_UTILITY: libc::c_uint = 0x11;
+
 #[cfg(target_os = "macos")]
 impl ThreadQos {
+    /// 利用者が待っていない裏の仕事の QoS
+    pub(crate) fn utility() -> ThreadQos {
+        ThreadQos(QOS_CLASS_UTILITY)
+    }
+
     pub(crate) fn current() -> ThreadQos {
         ThreadQos(qos_class_self())
     }
@@ -34,6 +43,10 @@ impl ThreadQos {
 /// macOS 以外では何もしない
 #[cfg(not(target_os = "macos"))]
 impl ThreadQos {
+    pub(crate) fn utility() -> ThreadQos {
+        ThreadQos()
+    }
+
     pub(crate) fn current() -> ThreadQos {
         ThreadQos()
     }
@@ -43,10 +56,8 @@ impl ThreadQos {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::ThreadQos;
-
-    /// `QOS_CLASS_UTILITY`（既定と違い、テストのスレッドを上げない）
-    const UTILITY: libc::c_uint = 0x11;
+    // 既定と違い、テストのスレッドを上げない
+    use super::{QOS_CLASS_UTILITY as UTILITY, ThreadQos};
 
     #[test]
     fn a_spawned_thread_can_take_over_the_class() {
