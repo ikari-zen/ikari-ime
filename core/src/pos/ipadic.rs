@@ -1033,6 +1033,9 @@ mod tests {
                 *counts
                     .entry(format!("{kind} content {}", attr.is_content()))
                     .or_default() += 1;
+                *counts
+                    .entry(format!("{kind} label {}", attr.label()))
+                    .or_default() += 1;
                 if !attr.is_content() && attr.tail.has(PosFlags::CONTENT) {
                     *counts
                         .entry(format!("content only at the tail: {:?}", attr.head.class))
@@ -1040,6 +1043,10 @@ mod tests {
                 }
                 if attr.tail.class != PosClass::Prefix {
                     assert_ne!(role, SegmentRole::Prefix, "{line}");
+                }
+                if attr.is_content() {
+                    assert_ne!(attr.label(), PosClass::Prefix.label(), "{line}");
+                    assert_ne!(attr.label(), PosClass::Adnominal.label(), "{line}");
                 }
             }
         }

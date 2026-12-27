@@ -201,7 +201,7 @@ impl PosSide {
 ///
 /// 例外は、左端が前置きの語（接頭詞、連体詞、非自立の形容詞）で、それが修飾する語まで含む複合語（再＋起動、同じ＋場所、
 /// イイ＋感じ）。語の中心は右側にあり、左端だけを見ると、語全体が接頭詞や連体詞に見えてしまう。内容語か（`is_content`）は
-/// 右側で決め、文節での役割（`segment_role`）も前置きの語のものにしない。
+/// 右側で決め、大分類（`label`、`same_word_role`）と文節での役割（`segment_role`）も前置きの語のものにしない。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PosAttr {
     /// 左 ID 由来
@@ -235,9 +235,24 @@ impl PosAttr {
         }
     }
 
-    /// 大分類の名前。UniDic では品詞1 と同じ（`pos1`）
-    pub const fn label(self) -> &'static str {
-        self.head.class.label()
+    /// 語全体の大分類。左端が前置きの語なら、内容語か（`is_content`）と同じく右側で決める（再起動は名詞、お問い合わせは動詞）。
+    /// 右端が接尾辞なら名詞（未就学児、何度）。右端が助詞・助動詞などで、中の語の品詞が分からなければ左端のまま（お読みに）
+    fn word_class(self) -> PosClass {
+        if !self.head.is_prepositive() {
+            return self.head.class;
+        }
+        if self.tail.class == PosClass::Suffix {
+            PosClass::Noun
+        } else if self.tail.has(PosFlags::CONTENT) || self.tail.has(PosFlags::NUMERAL) {
+            self.tail.class
+        } else {
+            self.head.class
+        }
+    }
+
+    /// 語全体の大分類の名前。UniDic では品詞1 と同じ（`pos1`）
+    pub fn label(self) -> &'static str {
+        self.word_class().label()
     }
 
     /// 内容語か（`is_content_word`）。左端が前置きの語なら右側で決める
@@ -246,9 +261,9 @@ impl PosAttr {
             || (self.head.is_prepositive() && self.tail.makes_compound_content())
     }
 
-    /// 学習の word の加点で「同じ役割の語」とみなすか（`same_word_role`。ADR 0044 §4）
+    /// 学習の word の加点で「同じ役割の語」とみなすか（`same_word_role`。ADR 0044 §4）。語全体の大分類と右端の活用形で比べる
     pub fn same_word_role(self, other: Self) -> bool {
-        self.head.class == other.head.class && self.tail.form == other.tail.form
+        self.word_class() == other.word_class() && self.tail.form == other.tail.form
     }
 
     /// 文節の中での役割（`segment_role`。ADR 0006 §2.2）。未知語は呼ぶ側が `Compound` として扱う
@@ -411,6 +426,46 @@ mod tests {
             assert_eq!(attr.segment_role(), role, "{word}");
             assert_eq!(attr.is_content(), content, "{word}");
         }
+    }
+
+    #[test]
+    fn prepositive_head_takes_the_label_from_the_tail() {
+        let classify = |name: &str| PosAttr::classify(PosScheme::IpaDic, name);
+        const PREFIX: &str = "接頭詞,名詞接続,*,*,*,*,*";
+        const SAHEN: &str = "名詞,サ変接続,*,*,*,*,*";
+        const VERB: &str = "動詞,自立,*,*,五段動詞,連用形,*";
+        const ADNOMINAL: &str = "連体詞,*,*,*,*,*,同じ";
+        const DEPENDENT_ADJECTIVE: &str = "形容詞,非自立,*,*,不変化型,基本形,イイ";
+        for (word, left, right, label) in [
+            ("再", PREFIX, PREFIX, "接頭辞"),
+            ("再起動", PREFIX, SAHEN, "名詞"),
+            ("未就学児", PREFIX, "名詞,接尾,一般,*,*,*,*", "名詞"),
+            ("何度", PREFIX, "名詞,接尾,助数詞,*,*,*,*", "名詞"),
+            ("第一", PREFIX, "名詞,数,漢数字,*,*,*,*", "名詞"),
+            ("不必要", PREFIX, "名詞,形容動詞語幹,*,*,*,*,*", "形状詞"),
+            ("お問い合わせ", PREFIX, VERB, "動詞"),
+            ("お読みに", PREFIX, "助詞,格助詞,一般,*,*,*,に", "接頭辞"),
+            ("同じ", ADNOMINAL, ADNOMINAL, "連体詞"),
+            ("同じ場所", ADNOMINAL, SAHEN, "名詞"),
+            ("イイ", DEPENDENT_ADJECTIVE, DEPENDENT_ADJECTIVE, "形容詞"),
+            ("イイ話", DEPENDENT_ADJECTIVE, SAHEN, "名詞"),
+            // 左端が前置きの語でなければ、左端のまま
+            ("書き方", VERB, "名詞,接尾,特殊,*,*,*,方", "動詞"),
+        ] {
+            assert_eq!(
+                classify(&format!("{left}>{right}")).label(),
+                label,
+                "{word}"
+            );
+        }
+        // 「再起動」は名詞と同じ役割、接頭詞だけの語とは違う役割
+        let reboot = classify(&format!("{PREFIX}>{SAHEN}"));
+        assert!(reboot.same_word_role(classify(SAHEN)));
+        assert!(!reboot.same_word_role(classify(PREFIX)));
+        // 右端の活用形も比べる
+        let inquiry = classify(&format!("{PREFIX}>{VERB}"));
+        assert!(inquiry.same_word_role(classify(VERB)));
+        assert!(!inquiry.same_word_role(classify("動詞,自立,*,*,五段動詞,基本形,*")));
     }
 
     #[test]
