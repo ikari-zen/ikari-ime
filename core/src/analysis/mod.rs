@@ -111,8 +111,8 @@ fn token_of_segment(
     dict: &dyn Dictionary,
 ) -> ContextToken {
     let pos_is_content = grammar
-        .pos_name(segment.pos_id)
-        .is_some_and(crate::pos::is_content_word);
+        .known_pos_attr(segment.pos_id)
+        .is_some_and(|a| a.is_content());
     match segment.word {
         Some(word) => {
             let lemma = dict.lemma(word);
@@ -154,7 +154,7 @@ pub struct ContextToken {
     pub left_id: u16,
     pub right_id: u16,
     pub pos_id: u16,
-    /// `crate::pos::is_content_word`
+    /// 品詞属性の `is_content`（品詞名がないときは false）
     pub is_content: bool,
     /// 左文脈の末尾からの距離（文字）。キャッシュの減衰に使う
     pub char_end: u32,
