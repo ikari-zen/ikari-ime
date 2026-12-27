@@ -95,7 +95,7 @@ pub struct FormStat {
     pub miss_examples: Vec<(String, String, String)>,
     /// 実在する候補が複数あった行の数（コストの差で選ぶ）
     pub multi: usize,
-    /// 複数の候補のコストの差（小さい方から 2 番目 - 最小）
+    /// 複数の候補のコストの差（最小と違う表記のうち最も安いもの - 最小）
     pub multi_gaps: Vec<i32>,
     /// 差が小さくて決められず、lemma=表記にした行の数
     pub ambiguous: usize,
@@ -269,18 +269,22 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
                 existing.sort_by_key(|(rank, (r, s))| (base.cost(r, s), *rank));
                 let cost =
                     |(r, s): &(String, String)| i32::from(base.cost(r, s).unwrap_or(i16::MAX));
-                let gap = cost(&existing[1].1) - cost(&existing[0].1);
-                stat.multi_gaps.push(gap);
-                if stat.multi_examples.len() < MAX_MISS_EXAMPLES {
-                    stat.multi_examples.push((
-                        row.reading.clone(),
-                        row.surface.clone(),
-                        format!("{} / {} gap={gap}", existing[0].1.1, existing[1].1.1),
-                    ));
-                }
-                if gap < MIN_COST_GAP && existing[0].1.1 != existing[1].1.1 {
-                    stat.ambiguous += 1;
-                    continue;
+                // 差は、表記が違う最初の候補と比べる。同じ表記が続くとき、2 番目との差では別の表記との近さが分からない
+                let best = &existing[0].1;
+                if let Some((_, rival)) = existing.iter().find(|(_, (_, s))| *s != best.1) {
+                    let gap = cost(rival) - cost(best);
+                    stat.multi_gaps.push(gap);
+                    if stat.multi_examples.len() < MAX_MISS_EXAMPLES {
+                        stat.multi_examples.push((
+                            row.reading.clone(),
+                            row.surface.clone(),
+                            format!("{} / {} gap={gap}", best.1, rival.1),
+                        ));
+                    }
+                    if gap < MIN_COST_GAP {
+                        stat.ambiguous += 1;
+                        continue;
+                    }
                 }
             }
             match existing.into_iter().next() {
@@ -427,6 +431,34 @@ mod tests {
         assert_eq!(lemmas.get(&table, 2, &rows[2]), "分かる");
         let stat = stats.iter().find(|s| s.id == 2).unwrap();
         assert_eq!((stat.multi, stat.multi_gaps.clone()), (1, vec![2637]));
+    }
+
+    /// 同じ表記の候補（読みの切り方が違うだけ）が先頭に 2 つ並んでも、3 つ目の別の表記との差で決める
+    #[test]
+    fn the_cost_gap_is_measured_against_a_different_surface() {
+        let table = ids(&[
+            "形容詞,自立,*,*,形容詞・アウオ段,基本形,*",
+            "形容詞,自立,*,*,形容詞・アウオ段,連用テ接続,*",
+        ]);
+        let priced = |reading: &str, surface: &str, cost: i16| {
+            let mut row = row(reading, 1, surface);
+            row.cost = cost;
+            row
+        };
+        // 語尾「く」を外して「い」「しい」「ぃい」のどれかを足す規則が、同じ票になる
+        let lemma_with_rival_cost = |rival: i16| {
+            let mut rows = Vec::new();
+            for stem in ["あ", "か", "さ", "た"] {
+                rows.push(priced(&format!("{stem}い"), &format!("{stem}イ"), 100));
+                rows.push(priced(&format!("{stem}ぃ"), &format!("{stem}イ"), 200));
+                rows.push(priced(&format!("{stem}う"), &format!("{stem}ウ"), rival));
+                rows.push(row(&format!("{stem}く"), 2, &format!("{stem}ク")));
+            }
+            let (lemmas, _) = derive(&table, &rows);
+            lemmas.get(&table, 3, &rows[3]).to_owned()
+        };
+        assert_eq!(lemma_with_rival_cost(500), "あク");
+        assert_eq!(lemma_with_rival_cost(5000), "あイ");
     }
 
     #[test]
