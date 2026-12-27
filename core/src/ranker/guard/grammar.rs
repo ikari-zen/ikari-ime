@@ -16,7 +16,7 @@
 
 use crate::candidate::{Candidate, CandidateOrigin, Segment};
 use crate::dict::Grammar;
-use crate::pos::is_content_word;
+use crate::pos::{ConjForm, PosAttr, PosClass};
 
 const DEFAULT_MARGIN: i32 = 1;
 
@@ -92,15 +92,7 @@ impl GrammarGuard {
     }
 }
 
-/// 活用形の列（品詞名の6番目）。
-const POS_FORM_FIELD: usize = 5;
-/// 単独では単位を終えない活用形の接頭辞
-const CONTINUING_FORMS: [&str; 4] = ["連用形", "未然形", "語幹", "仮定形"];
-
 /// 「助詞 + 非自立の動詞」の候補に付ける印（`GrammarGuard` は負の値を文法候補とみなす）
-const POS1_PARTICLE: &str = "助詞";
-const POS1_VERB: &str = "動詞";
-const POS1_AUX_VERB: &str = "助動詞";
 pub(in crate::ranker) const PARTICLE_AUX_MARK: i32 = -1;
 
 /// 「助詞 + 非自立の動詞や助動詞」（に + する、と + なる など）の候補か。辞書の語だけでできていて、
@@ -114,17 +106,17 @@ pub(in crate::ranker) fn is_particle_plus_auxiliary(
     }
     let pos_of = |seg: &Segment| {
         seg.word
-            .and_then(|_| grammar.pos_name(seg.pos_id))
-            .filter(|name| !is_content_word(name))
+            .map(|_| grammar.pos_attr(seg.pos_id))
+            .filter(|attr| !attr.is_content())
     };
-    let names: Option<Vec<&str>> = cand.segments.iter().map(pos_of).collect();
-    let Some(names) = names else {
+    let attrs: Option<Vec<PosAttr>> = cand.segments.iter().map(pos_of).collect();
+    let Some(attrs) = attrs else {
         return false;
     };
-    names[0].starts_with(POS1_PARTICLE)
-        && names[1..]
+    attrs[0].head.class == PosClass::Particle
+        && attrs[1..]
             .iter()
-            .all(|n| n.starts_with(POS1_VERB) || n.starts_with(POS1_AUX_VERB))
+            .all(|a| matches!(a.head.class, PosClass::Verb | PosClass::AuxVerb))
 }
 
 /// 1語でできた候補が、連用形などの「続く形」か。
@@ -132,10 +124,10 @@ pub(in crate::ranker) fn is_continuing_form(grammar: &dyn Grammar, cand: &Candid
     let [seg] = cand.segments.as_slice() else {
         return false;
     };
-    grammar
-        .pos_name(seg.pos_id)
-        .and_then(|name| name.split(',').nth(POS_FORM_FIELD))
-        .is_some_and(|form| CONTINUING_FORMS.iter().any(|f| form.starts_with(f)))
+    matches!(
+        grammar.pos_attr(seg.pos_id).tail.form,
+        ConjForm::Continuative | ConjForm::Irrealis | ConjForm::Stem | ConjForm::Conditional
+    )
 }
 
 #[cfg(test)]
