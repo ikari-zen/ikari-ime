@@ -181,19 +181,20 @@ impl MozcPolicy {
         h.finish()
     }
 
-    /// 行ごとの `ime_penalty`（`rows` と同じ並び）。`bos_cost` は、文頭から左 ID への連接コスト。
+    /// 行ごとの `ime_penalty`（`rows` と同じ並び）。`edge_cost` は、（左 ID, 右 ID）の語を
+    /// 1 語だけで変換するときの、文頭からと文末への連接コストの和。
     pub fn penalties(
         &self,
         ids: &IdTable,
         rows: &[MozcRow],
-        bos_cost: impl Fn(u16) -> i16,
+        edge_cost: impl Fn(u16, u16) -> i32,
     ) -> Vec<i16> {
         let mut penalties = vec![0i16; rows.len()];
         let mut add = |index: usize, value: i16| {
             penalties[index] = penalties[index].saturating_add(value);
         };
         if let Some(max_gap) = self.mimetic_hiragana {
-            for (index, boost) in mimetic_boosts(ids, rows, bos_cost, max_gap) {
+            for (index, boost) in mimetic_boosts(ids, rows, edge_cost, max_gap) {
                 add(index, boost);
             }
         }
@@ -261,12 +262,11 @@ fn boosts<K>(groups: BTreeMap<K, Rivals>, max_gap: i16) -> Vec<(usize, i16)> {
 
 /// 擬音語・擬態語のひらがなの行に足す値。
 ///
-/// ひらがなとカタカナで品詞が違うことが多い（副詞と名詞）ので、文頭からの連接を含めて比べる（文末への連接は、
-/// Mozc ではすべて 0）。カタカナの行を後ろに回すと、間にある漢字の語（諤々、羊蹄）が 1 位になるので、ひらがなを前に出す。
+/// ひらがなとカタカナで品詞が違うことが多い（副詞と名詞）ので、文頭からと文末への連接を含めて比べる。カタカナの行を後ろに回すと、間にある漢字の語（諤々、羊蹄）が 1 位になるので、ひらがなを前に出す。
 fn mimetic_boosts(
     ids: &IdTable,
     rows: &[MozcRow],
-    bos_cost: impl Fn(u16) -> i16,
+    edge_cost: impl Fn(u16, u16) -> i32,
     max_gap: i16,
 ) -> Vec<(usize, i16)> {
     let mut groups: BTreeMap<&str, Rivals> = BTreeMap::new();
@@ -282,7 +282,7 @@ fn mimetic_boosts(
             row.surface == to_katakana(&row.reading) && !pos.starts_with(POS_PROPER_NOUN)
         };
         if is_target {
-            let cost = i32::from(row.cost) + i32::from(bos_cost(row.left_id));
+            let cost = i32::from(row.cost) + edge_cost(row.left_id, row.right_id);
             groups
                 .entry(&row.reading)
                 .or_default()
@@ -559,13 +559,13 @@ mod tests {
     fn penalties(policy: &str, rows: &[MozcRow]) -> Vec<i16> {
         MozcPolicy::parse(policy)
             .unwrap()
-            .penalties(
-                &ids(),
-                rows,
-                |id| {
-                    if id == ADVERB { ADVERB_BOS_COST } else { 0 }
-                },
-            )
+            .penalties(&ids(), rows, |left_id, _| {
+                if left_id == ADVERB {
+                    i32::from(ADVERB_BOS_COST)
+                } else {
+                    0
+                }
+            })
     }
 
     #[test]

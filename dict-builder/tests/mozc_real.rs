@@ -75,6 +75,9 @@ const PRESENT: [(&str, &str); 16] = [
     ("みよこ", "美代子"),
 ];
 
+const PARTICLE_NI: &str = "助詞,格助詞,一般,*,*,*,に";
+const NOUN: &str = "名詞,一般,*,*,*,*,*";
+
 /// 左右が同じ組の品詞の ID
 fn id_of(bytes: &[u8], g: &GrammarLayout, name: &str) -> u16 {
     (0..g.pos_count)
@@ -152,10 +155,16 @@ fn real_dictionary_builds_with_the_right_matrix_direction() {
             next,
         )
     };
-    // Mozc は文末への連接をすべて 0 にしている。向きを取り違えると、これが文頭からの連接になる
+    // 連接表は文末への連接がすべて 0 なので、EOS の列には末尾のペナルティ（boundary.def の SUFFIX）だけが残る。
+    // 向きを取り違えると、これが文頭からの連接になる
     let ids = 1..g.prev_right_size;
-    assert!(ids.clone().all(|id| cost(id, g.bos_eos_id) == 0));
+    assert!(ids.clone().all(|id| cost(id, g.bos_eos_id) >= 0));
+    let (ni, noun) = (id_of(&bytes, &g, PARTICLE_NI), id_of(&bytes, &g, NOUN));
+    assert_eq!(cost(ni, g.bos_eos_id), 52);
+    assert_eq!(cost(noun, g.bos_eos_id), 300);
     assert!(ids.clone().all(|id| cost(g.bos_eos_id, id) > 0));
+    // 先頭のペナルティで、文頭の「に」は名詞よりずっと高い
+    assert!(cost(g.bos_eos_id, ni) > cost(g.bos_eos_id, noun) + 2000);
     // 「し → ます」は「ます → し」より安い
     let (shi, masu) = (
         id_of(&bytes, &g, SURU_CONTINUATIVE),
