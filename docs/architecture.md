@@ -85,12 +85,13 @@ ikari.app（殻。Swift、InputMethodKit、Sandbox なし。~/Library/Input Meth
   └─ IkariProto      生成した protobuf（engine、bridge、shell、settings の .pb.swift。macos/scripts/gen-proto.sh）
         │ XPC（Envelope。署名要件で相互に相手を確かめる）
 IkariEngine.xpc（同梱の XPC サービス。App Sandbox、ネットワークなし）
-  └─ IkariEngineService（Swift は FFI を呼ぶだけ）→ engine-ffi（Rust のエンジン）
+  └─ IkariEngineService（XPC の受け口。エンジンの開き直しと寿命の門は、まだ Swift にもある）→ engine-ffi（Rust のエンジン）
         │ 標準入出力のパイプ（枠 + 採点の要求と NLL。lm の host::proto）
 IkariLMCage.xpc（同梱の XPC サービス。App Sandbox だけ。檻役 `ikari-lm-cage`。殻が仲立ちする匿名の口でエンジンとつながる。ADR 0077）
   └─ ikari-lm-host（IkariLMCage.xpc/Contents/MacOS/ に同梱。LM の推論だけ。llama.cpp、Metal。檻役が起動し、檻役の Sandbox を引き継ぐ。ADR 0060 Q4）
 ```
 
+- エンジンの宿主の判断（開き直し、寿命の門、開けない間の返事）は、今は `IkariEngineService`（Swift）と `windows/engine-host`（Rust。門は `shell-core`）の 2 か所にある。`engine` の 1 か所に集める案が [ADR 0094](adr/0094-engine-host-single-place.md)（提案。未実装）。
 - LM の推論は `ikari-lm-host` が持つ。macOS の製品では、子の起動は檻役が行い、エンジンは自分では起動しない（[ADR 0077](adr/0077-macos-lm-cage.md) §6）。Windows と開発のビルドでは、エンジンは自分の実行ファイルの隣にそれがあれば子として起動し、採点を頼む（`engine` の `LmHostChoice::Beside`）。子が落ちても固まっても、エンジンは LM なしの順位で返し続け、次の要求で起動し直し、続けて失敗したら諦める（エンジンを起動し直すまで）。隣に無ければ、同じプロセスで動かす（llama.cpp を入れたビルドだけ。`--no-lm` のビルドは LM なし）。
 
 - `ikari.app/Contents/Helpers/ikari-data`（取得の部品。通常版だけ。App Sandbox で `network.client` を持つのはこれだけ。設定アプリのボタンから起こす。ADR 0079、0080）。
