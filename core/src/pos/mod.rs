@@ -113,7 +113,7 @@ pub struct PosFlags(u16);
 
 impl PosFlags {
     pub const EMPTY: Self = Self(0);
-    /// 非自立（補助的に使われうる語。UniDic の 非自立可能 は普通の「行く」「ある」も含む）
+    /// 非自立（補助的に使われうる語。UniDic の 非自立可能 は普通の「行く」「ある」も含む。IPAdic では自立と別の品詞）
     pub const DEPENDENT: Self = Self(1 << 0);
     /// 数詞
     pub const NUMERAL: Self = Self(1 << 1);
@@ -168,6 +168,22 @@ impl PosSide {
         self.flags.contains(flag)
     }
 
+    /// 後ろの語に付く、または後ろの語を修飾する語か（接頭詞、連体詞、「いい」などの非自立の形容詞）
+    fn is_prepositive(self) -> bool {
+        match self.class {
+            PosClass::Prefix | PosClass::Adnominal => true,
+            PosClass::Adjective => self.has(PosFlags::DEPENDENT),
+            _ => false,
+        }
+    }
+
+    /// 複合語の右端として、語全体を内容語にするか。接尾辞は、それより前に内容語を含む（未就学「児」）。
+    /// 助数詞は除く（「何度」「数回」は「3回」と同じく数量）
+    fn makes_compound_content(self) -> bool {
+        self.has(PosFlags::CONTENT)
+            || (self.class == PosClass::Suffix && !self.has(PosFlags::COUNTER_SUFFIX))
+    }
+
     /// 普通名詞か（固有名詞、数詞、非自立、助動詞の語幹を除く名詞）
     pub fn is_common_noun(self) -> bool {
         self.class == PosClass::Noun
@@ -182,6 +198,10 @@ impl PosSide {
 ///
 /// Mozc の辞書には左右の ID の品詞が違う語（複合語）があるので、両側を分けて持つ。左側とのつながり（文節の先頭か、
 /// 内容語か、大分類）は `head`、右側とのつながり（活用形、後ろに名詞が付くか）は `tail` を見る。UniDic では同じ値。
+///
+/// 例外は、左端が前置きの語（接頭詞、連体詞、非自立の形容詞）で、それが修飾する語まで含む複合語（再＋起動、同じ＋場所、
+/// イイ＋感じ）。語の中心は右側にあり、左端だけを見ると、語全体が接頭詞や連体詞に見えてしまう。内容語か（`is_content`）は
+/// 右側で決め、文節での役割（`segment_role`）も前置きの語のものにしない。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PosAttr {
     /// 左 ID 由来
@@ -220,9 +240,10 @@ impl PosAttr {
         self.head.class.label()
     }
 
-    /// 内容語か（`is_content_word`）
-    pub const fn is_content(self) -> bool {
+    /// 内容語か（`is_content_word`）。左端が前置きの語なら右側で決める
+    pub fn is_content(self) -> bool {
         self.head.has(PosFlags::CONTENT)
+            || (self.head.is_prepositive() && self.tail.makes_compound_content())
     }
 
     /// 学習の word の加点で「同じ役割の語」とみなすか（`same_word_role`。ADR 0044 §4）
@@ -238,13 +259,29 @@ impl PosAttr {
             | PosClass::Suffix
             | PosClass::Punctuation
             | PosClass::Whitespace => SegmentRole::Attach,
-            PosClass::Noun | PosClass::Verb | PosClass::Adjective
+            PosClass::Prefix => self.prefixed_role(),
+            // 「イイ感じ」は補助の形容詞ではなく、形容詞が名詞を修飾する句。前の語に付けない
+            PosClass::Adjective if self.head.has(PosFlags::DEPENDENT) && self.is_content() => {
+                SegmentRole::Start
+            }
+            PosClass::Noun | PosClass::Verb | PosClass::Adjective | PosClass::AdjectivalNoun
                 if self.head.has(PosFlags::DEPENDENT) =>
             {
                 SegmentRole::Dependent
             }
             PosClass::Noun => SegmentRole::Compound,
+            // 連体詞で始まる複合語（同じ場所）も、連体詞が文節の先頭になるのでここ
+            _ => SegmentRole::Start,
+        }
+    }
+
+    /// 左端が接頭詞の語の役割。`Prefix` は次の語を同じ文節に取り込むので、接頭詞だけの語に限る。複合語は、
+    /// 同じ語が 1 つの品詞で載っている場合（名詞の「再起動」）と同じ役割にする。右端が助詞や補助の動詞でも
+    /// （お読みに、お帰りなさい）、前の語には付けない
+    fn prefixed_role(self) -> SegmentRole {
+        match self.tail.class {
             PosClass::Prefix => SegmentRole::Prefix,
+            PosClass::Noun | PosClass::Suffix => SegmentRole::Compound,
             _ => SegmentRole::Start,
         }
     }
@@ -317,6 +354,63 @@ mod tests {
         assert_eq!(pair.label(), "名詞");
         assert!(!pair.joins_following_noun());
         assert!(pair.closes_phrase());
+    }
+
+    #[test]
+    fn prepositive_head_takes_the_word_from_the_tail() {
+        use SegmentRole::{Compound, Dependent, Prefix, Start};
+        const PREFIX: &str = "接頭詞,名詞接続,*,*,*,*,*";
+        const SAHEN: &str = "名詞,サ変接続,*,*,*,*,*";
+        const NOUN: &str = "名詞,一般,*,*,*,*,*";
+        const ADNOMINAL: &str = "連体詞,*,*,*,*,*,同じ";
+        const DEPENDENT_ADJECTIVE: &str = "形容詞,非自立,*,*,不変化型,基本形,イイ";
+        const VERB: &str = "動詞,自立,*,*,五段動詞,連用形,*";
+        for (word, left, right, role, content) in [
+            ("再", PREFIX, PREFIX, Prefix, false),
+            ("再起動", PREFIX, SAHEN, Compound, true),
+            ("未就学児", PREFIX, "名詞,接尾,一般,*,*,*,*", Compound, true),
+            ("何度", PREFIX, "名詞,接尾,助数詞,*,*,*,*", Compound, false),
+            ("第一", PREFIX, "名詞,数,漢数字,*,*,*,*", Compound, false),
+            ("お問い合わせ", PREFIX, VERB, Start, true),
+            (
+                "お読みに",
+                PREFIX,
+                "助詞,格助詞,一般,*,*,*,に",
+                Start,
+                false,
+            ),
+            ("同じ", ADNOMINAL, ADNOMINAL, Start, false),
+            ("同じ場所", ADNOMINAL, NOUN, Start, true),
+            (
+                "同じよう",
+                ADNOMINAL,
+                "名詞,非自立,助動詞語幹,*,*,*,よう",
+                Start,
+                false,
+            ),
+            (
+                "イイ",
+                DEPENDENT_ADJECTIVE,
+                DEPENDENT_ADJECTIVE,
+                Dependent,
+                false,
+            ),
+            ("イイ感じ", DEPENDENT_ADJECTIVE, NOUN, Start, true),
+            (
+                "よかった",
+                DEPENDENT_ADJECTIVE,
+                "助動詞,*,*,*,特殊・タ,基本形,た",
+                Dependent,
+                false,
+            ),
+        ] {
+            let attr = PosAttr {
+                head: PosAttr::classify(PosScheme::IpaDic, left).head,
+                tail: PosAttr::classify(PosScheme::IpaDic, right).tail,
+            };
+            assert_eq!(attr.segment_role(), role, "{word}");
+            assert_eq!(attr.is_content(), content, "{word}");
+        }
     }
 
     #[test]

@@ -3,8 +3,9 @@
 //! 品詞名は (左 ID, 右 ID) の組ごとで、`split_pos_pair_name` で左右に分けて、左を `PosAttr::head`、右を `PosAttr::tail` にする。
 //! 片側の名前は id.def の 1 行（`品詞1,品詞2,品詞3,品詞4,活用型,活用形,語彙`）。
 //!
-//! 基本は IPAdic の品詞の区分に従う。IPAdic と UniDic（Sudachi）で区分が違う語は、`PosAttr` の判定（文節の区切り、内容語など）が
-//! Sudachi 版と同じになる側に寄せる。例: IPAdic の「する」は 動詞,自立 だが、「変換する」を 1 文節にするため非自立として扱う。
+//! IPAdic の品詞の区分に従う。UniDic（Sudachi）と区分が違う語があっても、文節の区切りや内容語の判定を Sudachi 版に
+//! 合わせることはしない（2026-12-27 ユーザー決定）。非自立にするのは、品詞2 が 非自立 の語、動詞の接尾、助動詞の語幹と、
+//! 例外の「する」だけ（IPAdic では 動詞,自立 だが、「変換する」を 1 文節にする）。
 
 use ikari_dict_format::split_pos_pair_name;
 
@@ -15,7 +16,7 @@ const FIELD_SEPARATOR: char = ',';
 const EMPTY_FIELD: &str = "*";
 /// 補助的な語の品詞2
 const DEPENDENT_POS2: &str = "非自立";
-/// 助動詞の語幹（よう、そう）の品詞3
+/// 助動詞の語幹（よう、そう）の品詞3。品詞2 は 非自立（よう）、接尾（食べ「そう」）、特殊（食べる「そう」）
 const AUX_STEM_POS3: &str = "助動詞語幹";
 /// 形容動詞の語幹。名詞の品詞2（静か）、または 接尾・非自立 の品詞3（的、みたい）
 const ADJECTIVAL_STEM: &str = "形容動詞語幹";
@@ -28,32 +29,11 @@ pub(super) const NUMERAL_POS_NAME: Option<&str> = Some("名詞,数,アラビア�
 const NOMINALIZER_LEXEMES: [&str; 4] = ["の", "のん", "ん", "ン"];
 /// 助数詞にもなる普通名詞（UniDic の 助数詞可能）。語彙つきの ID を持つものだけ
 const COUNTER_NOUN_LEXEMES: [&str; 7] = ["件", "年", "月", "目", "間", "手", "時間"];
-/// 動詞,自立・形容詞,自立 のうち、UniDic では 非自立可能 の語
-const DEPENDENT_CAPABLE_LEXEMES: [&str; 12] = [
-    "いる",
-    "おける",
-    "できる",
-    "出来る",
-    "行く",
-    "ある",
-    "なる",
-    "来る",
-    "ない",
-    "無い",
-    "よい",
-    "良い",
-];
-/// 属する語が（ほぼ）すべて UniDic の 非自立可能 になる活用型:
-/// する／くれる／うる／くださる・なさる・いらっしゃる・ござる（おっしゃる だけ違う）／あり／いい
-const DEPENDENT_CAPABLE_CONJ_TYPES: [&str; 6] = [
-    "サ変・スル",
-    "一段・クレル",
-    "一段・得ル",
-    "五段・ラ行特殊",
-    "ラ変",
-    "形容詞・イイ",
-];
-/// 断定の助動詞（だ、です、じゃ、や）の活用型
+/// 「する」の活用型。動詞,自立 のうち、これだけを非自立として扱う。ある・なる・いる などの補助の用法には別に 動詞,非自立 の
+/// ID があるので、自立の側は内容語のままにする（表記で割れない。「有る」「在る」は 五段動詞 の ID しか持たない）
+const SURU_CONJ_TYPE: &str = "サ変・スル";
+/// 断定の助動詞（だ、です、じゃ、や）の活用型。UniDic の `DA_AUX` は 助動詞-ダ だけで、です などを含まない。
+/// 使うのは規則 V（`lattice`）だけで、IPAdic では止めている。動かすときは範囲を合わせ直す
 const COPULA_CONJ_TYPES: [&str; 4] = ["特殊・ダ", "特殊・デス", "特殊・ジャ", "特殊・ヤ"];
 /// 文語の活用型の頭。仮定形の列には已然形が入っている
 const LITERARY_CONJ_TYPE_PREFIXES: [&str; 4] = ["文語", "ラ変", "四段・", "下二・"];
@@ -132,13 +112,17 @@ fn noun_class_of(f: &Fields<'_>) -> PosClass {
         ("代名詞", _) => PosClass::Pronoun,
         // 桁区切りと小数点（, . 、 ・）。数詞にすると読点のあとの区切りが変わる
         ("数", "区切り文字") => PosClass::Punctuation,
-        (ADJECTIVAL_STEM, _)
-        | (DEPENDENT_POS2, ADJECTIVAL_STEM)
-        | ("接尾" | DEPENDENT_POS2, AUX_STEM_POS3) => PosClass::AdjectivalNoun,
+        (ADJECTIVAL_STEM, _) => PosClass::AdjectivalNoun,
+        _ if is_aux_stem(f) => PosClass::AdjectivalNoun,
         ("接尾", _) => PosClass::Suffix,
         (DEPENDENT_POS2, _) if NOMINALIZER_LEXEMES.contains(&f.lexeme) => PosClass::Particle,
         _ => PosClass::Noun,
     }
+}
+
+/// だ が付いて助動詞（ようだ、そうだ、みたいだ、ふうだ）になる語幹か。みたい・ふう の品詞3 は 形容動詞語幹
+fn is_aux_stem(f: &Fields<'_>) -> bool {
+    f.pos3 == AUX_STEM_POS3 || (f.pos2 == DEPENDENT_POS2 && f.pos3 == ADJECTIVAL_STEM)
 }
 
 /// 動詞,接尾 の分類。UniDic では れる・られる・せる・させる・しめる・す が助動詞、がる・がかる が接尾辞
@@ -154,7 +138,8 @@ fn verbal_suffix_class_of(f: &Fields<'_>) -> PosClass {
 
 fn conj_form_of(f: &Fields<'_>) -> ConjForm {
     let form = f.conj_form;
-    // 意志形は「書こ」（未然ウ接続）＋「う」。語の右端は「う」なので、UniDic の「書こう」と同じ意志形にする
+    // 意志形は「書こ」（未然ウ接続）＋「う」。語の右端は「う」なので、UniDic の「書こう」と同じ意志形にする。
+    // 「がんばろー」の「ー」「～」も 助動詞 だが、「おいしー」のような意志形でない語にも付くので、基本形（終止形）のままにする
     if f.pos1 == "助動詞" && f.lexeme == "う" {
         return ConjForm::Volitional;
     }
@@ -197,19 +182,14 @@ fn proper_kind_of(class: PosClass, f: &Fields<'_>) -> ProperKind {
     }
 }
 
-/// 補助的に使われうる語か。非自立のほか、UniDic が 非自立可能 とする自立の用言も含む
+/// 補助的に使われうる語か。左の語が言い切っていなければ、同じ文節に付ける（`SegmentRole::Dependent`）。
+///
+/// 助動詞の語幹は、品詞2 によらずすべて含める。ようだ・そうだ・みたいだ は助動詞なので、「食べること」と同じく
+/// 「食べるよう」「食べるみたい」「食べそう」も 1 文節にする
 fn is_dependent(class: PosClass, f: &Fields<'_>) -> bool {
-    if f.pos2 == DEPENDENT_POS2 {
-        return true;
-    }
-    if !matches!(class, PosClass::Verb | PosClass::Adjective) {
-        return false;
-    }
-    // 五段の いる は 要る・入る で、補助動詞にならない
-    let godan_iru = f.lexeme == "いる" && f.conj_type == RA_ROW_GODAN;
-    f.pos2 == "接尾"
-        || DEPENDENT_CAPABLE_CONJ_TYPES.contains(&f.conj_type)
-        || (DEPENDENT_CAPABLE_LEXEMES.contains(&f.lexeme) && !godan_iru)
+    f.pos2 == DEPENDENT_POS2
+        || is_aux_stem(f)
+        || (class == PosClass::Verb && (f.pos2 == "接尾" || f.conj_type == SURU_CONJ_TYPE))
 }
 
 fn flags_of(class: PosClass, f: &Fields<'_>) -> PosFlags {
@@ -218,10 +198,11 @@ fn flags_of(class: PosClass, f: &Fields<'_>) -> PosFlags {
     let dependent = is_dependent(class, f);
     let numeral = is_noun && f.pos2 == "数";
     let content = match class {
-        // 形式名詞（こと、とき）は UniDic では普通名詞なので内容語
+        // 形式名詞（こと、とき、ため）だけは、非自立でも内容語。文節では前の語に付くが、「事／こと」「時／とき」の
+        // 書き分けは書き手の好みなので、学習の対象に残す。ほかの非自立（補助の用言、助動詞の語幹）は助動詞と同じ働きなので外す
         PosClass::Noun => !numeral,
-        PosClass::Verb | PosClass::Adjective => !dependent,
-        PosClass::AdjectivalNoun | PosClass::Adverb => true,
+        PosClass::Verb | PosClass::Adjective | PosClass::AdjectivalNoun => !dependent,
+        PosClass::Adverb => true,
         _ => false,
     };
     PosFlags::EMPTY
@@ -252,10 +233,7 @@ fn flags_of(class: PosClass, f: &Fields<'_>) -> PosFlags {
             PosFlags::DA_AUX,
             class == PosClass::AuxVerb && COPULA_CONJ_TYPES.contains(&f.conj_type),
         )
-        .with_if(
-            PosFlags::AUX_STEM,
-            f.pos3 == AUX_STEM_POS3 || (f.pos2 == DEPENDENT_POS2 && f.pos3 == ADJECTIVAL_STEM),
-        )
+        .with_if(PosFlags::AUX_STEM, is_aux_stem(f))
         .with_if(PosFlags::CONTENT, content)
 }
 
@@ -271,6 +249,7 @@ mod tests {
     const CONTENT: PosFlags = PosFlags::CONTENT;
     const DEPENDENT: PosFlags = PosFlags::DEPENDENT;
     const NOMINAL: PosFlags = PosFlags::NOMINAL_SUFFIX;
+    const AUX_STEM: PosFlags = PosFlags::AUX_STEM.union(PosFlags::DEPENDENT);
 
     const NOUN: &str = "名詞,一般,*,*,*,*,*";
     const SAHEN: &str = "名詞,サ変接続,*,*,*,*,*";
@@ -340,19 +319,19 @@ mod tests {
                 "名詞,非自立,助動詞語幹,*,*,*,よう",
                 C::AdjectivalNoun,
                 F::None,
-                DEPENDENT.union(CONTENT).union(PosFlags::AUX_STEM),
+                AUX_STEM,
             ),
             row(
                 "名詞,接尾,助動詞語幹,*,*,*,そう",
                 C::AdjectivalNoun,
                 F::None,
-                CONTENT.union(PosFlags::AUX_STEM),
+                AUX_STEM,
             ),
             row(
                 "名詞,特殊,助動詞語幹,*,*,*,*",
-                C::Noun,
+                C::AdjectivalNoun,
                 F::None,
-                CONTENT.union(PosFlags::AUX_STEM),
+                AUX_STEM,
             ),
             // 接尾
             row("名詞,接尾,一般,*,*,*,者", C::Suffix, F::None, NOMINAL),
@@ -440,7 +419,7 @@ mod tests {
                 CONTENT,
             ),
             row("動詞,自立,*,*,文語,仮定形,*", C::Verb, F::Realis, CONTENT),
-            // 補助にもなる用言
+            // する だけが、自立でも非自立の扱い
             row(
                 SURU,
                 C::Verb,
@@ -458,11 +437,89 @@ mod tests {
                 "動詞,自立,*,*,一段,基本形,いる",
                 C::Verb,
                 F::Terminal,
-                DEPENDENT,
+                CONTENT,
             ),
             row(
                 "動詞,自立,*,*,五段・ラ行,基本形,いる",
                 C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "動詞,自立,*,*,カ変・来ル,基本形,来る",
+                C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "動詞,自立,*,*,カ変・クル,基本形,来る",
+                C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "動詞,自立,*,*,五段・カ行促音便,基本形,行く",
+                C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "動詞,自立,*,*,五段・カ行促音便ユク,基本形,*",
+                C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "動詞,自立,*,*,五段・ラ行,基本形,ある",
+                C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "動詞,自立,*,*,五段・ラ行,基本形,なる",
+                C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "動詞,自立,*,*,五段動詞,基本形,*",
+                C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "動詞,自立,*,*,一段,基本形,できる",
+                C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "動詞,自立,*,*,一段・クレル,基本形,*",
+                C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "動詞,自立,*,*,五段・ラ行特殊,基本形,*",
+                C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "動詞,自立,*,*,ラ変,体言接続,*",
+                C::Verb,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "形容詞,自立,*,*,形容詞・アウオ段,基本形,よい",
+                C::Adjective,
+                F::Terminal,
+                CONTENT,
+            ),
+            row(
+                "形容詞,自立,*,*,形容詞・イイ,基本形,いい",
+                C::Adjective,
                 F::Terminal,
                 CONTENT,
             ),
@@ -483,7 +540,7 @@ mod tests {
                 "形容詞,自立,*,*,形容詞・アウオ段,基本形,ない",
                 C::Adjective,
                 F::Terminal,
-                DEPENDENT,
+                CONTENT,
             ),
             row(
                 "形容詞,非自立,*,*,形容詞・イ段,連用テ接続,ほしい",
@@ -606,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn clauses_follow_the_same_rules_as_unidic() {
+    fn words_are_grouped_into_clauses() {
         let suffix = "名詞,接尾,一般,*,*,*,者";
         let adjectival_suffix = "名詞,接尾,形容動詞語幹,*,*,*,的";
         let prefix = "接頭詞,名詞接続,*,*,*,*,*";
@@ -620,77 +677,372 @@ mod tests {
         assert_eq!(clauses(&[VERB, NO_NOMINALIZER, DA]), [3]);
         // 食べること
         assert_eq!(clauses(&[VERB, KOTO]), [2]);
+        // 助動詞の語幹も、形式名詞と同じく前の用言に付く: 食べるよう / 食べるみたい / 食べそう / 食べるそう
+        for stem in [
+            "名詞,非自立,助動詞語幹,*,*,*,よう",
+            "名詞,非自立,形容動詞語幹,*,*,*,みたい",
+            "名詞,特殊,助動詞語幹,*,*,*,*",
+        ] {
+            assert_eq!(clauses(&[VERB, stem, DA]), [3], "{stem}");
+        }
+        let appearance = "名詞,接尾,助動詞語幹,*,*,*,そう";
+        assert_eq!(clauses(&[VERB_CONTINUATIVE, appearance, DA]), [3]);
+        // 自立の用言は前の語に付かない: 変換 | できる
+        let dekiru = "動詞,自立,*,*,一段,基本形,できる";
+        assert_eq!(clauses(&[SAHEN, dekiru]), [1, 1]);
         // 食べる | 人
         assert_eq!(clauses(&[VERB, NOUN]), [1, 1]);
         // 開発者名簿 / 科学的 | 方法 / 新方式
         assert_eq!(clauses(&[NOUN, suffix, NOUN]), [3]);
         assert_eq!(clauses(&[NOUN, adjectival_suffix, NOUN]), [2, 1]);
         assert_eq!(clauses(&[prefix, NOUN]), [2]);
+        // 何度 | 見る / 最優先 | 考える。接頭詞で始まる複合語は、次の語を取り込まない
+        let how_many = "接頭詞,数接続,*,*,*,*,何>名詞,接尾,助数詞,*,*,*,*";
+        let top_priority = "接頭詞,名詞接続,*,*,*,*,最>名詞,サ変接続,*,*,*,*,*";
+        assert_eq!(clauses(&[how_many, VERB]), [1, 1]);
+        assert_eq!(clauses(&[top_priority, VERB]), [1, 1]);
+        // 最優先する
+        assert_eq!(clauses(&[top_priority, SURU]), [2]);
+        // 昨日 | 同じ場所
+        let same_place = "連体詞,*,*,*,*,*,同じ>名詞,一般,*,*,*,*,*";
+        assert_eq!(clauses(&[NOUN, same_place]), [1, 1]);
     }
 
-    /// Mozc の実物の id.def の全行が分類でき、`Other` は BOS/EOS だけか。分布を表示する
+    /// (品詞1, 品詞2, 品詞3) ごとの期待。ここにない組が id.def にあれば失敗する。同じ組の中で違う語は `EXCEPTIONS`
+    const CATEGORIES: &[(&str, PosClass, PosFlags)] = {
+        use PosClass as C;
+        const COUNTER: PosFlags = NOMINAL.union(PosFlags::COUNTER_SUFFIX);
+        const FORMAL_NOUN: PosFlags = DEPENDENT.union(CONTENT);
+        &[
+            ("BOS/EOS,*,*", C::Other, NONE),
+            ("その他,間投,*", C::Interjection, NONE),
+            ("フィラー,*,*", C::Interjection, NONE),
+            ("感動詞,*,*", C::Interjection, NONE),
+            ("接続詞,*,*", C::Conjunction, NONE),
+            ("連体詞,*,*", C::Adnominal, NONE),
+            ("助動詞,*,*", C::AuxVerb, NONE),
+            (
+                "助詞,接続助詞,*",
+                C::Particle,
+                PosFlags::CONNECTIVE_PARTICLE,
+            ),
+            (
+                "助詞,接続助詞,一般",
+                C::Particle,
+                PosFlags::CONNECTIVE_PARTICLE,
+            ),
+            ("副詞,一般,*", C::Adverb, CONTENT),
+            ("副詞,助詞類接続,*", C::Adverb, CONTENT),
+            ("接頭詞,動詞接続,*", C::Prefix, NONE),
+            ("接頭詞,名詞接続,*", C::Prefix, NONE),
+            ("接頭詞,形容詞接続,*", C::Prefix, NONE),
+            ("接頭詞,数接続,*", C::Prefix, NONE),
+            ("記号,アルファベット,*", C::Symbol, NONE),
+            ("記号,一般,*", C::Punctuation, NONE),
+            ("記号,句点,*", C::Punctuation, NONE),
+            ("記号,読点,*", C::Punctuation, NONE),
+            ("記号,括弧開,*", C::Punctuation, NONE),
+            ("記号,括弧閉,*", C::Punctuation, NONE),
+            ("動詞,自立,*", C::Verb, CONTENT),
+            ("動詞,非自立,*", C::Verb, DEPENDENT),
+            ("動詞,接尾,*", C::AuxVerb, NONE),
+            ("形容詞,自立,*", C::Adjective, CONTENT),
+            ("形容詞,非自立,*", C::Adjective, DEPENDENT),
+            ("形容詞,接尾,*", C::Suffix, NONE),
+            ("名詞,一般,*", C::Noun, CONTENT),
+            ("名詞,副詞可能,*", C::Noun, CONTENT),
+            (
+                "名詞,サ変接続,*",
+                C::Noun,
+                CONTENT.union(PosFlags::SAHEN_NOUN),
+            ),
+            ("名詞,形容動詞語幹,*", C::AdjectivalNoun, CONTENT),
+            ("名詞,ナイ形容詞語幹,*", C::Noun, CONTENT),
+            ("名詞,動詞非自立的,*", C::Noun, CONTENT),
+            ("名詞,接続詞的,*", C::Noun, CONTENT),
+            ("名詞,引用文字列,*", C::Noun, CONTENT),
+            ("名詞,接尾可能,人名", C::Noun, CONTENT),
+            ("名詞,固有名詞,一般", C::Noun, CONTENT),
+            ("名詞,固有名詞,人名", C::Noun, CONTENT),
+            ("名詞,固有名詞,地域", C::Noun, CONTENT),
+            ("名詞,固有名詞,組織", C::Noun, CONTENT),
+            ("名詞,代名詞,一般", C::Pronoun, NONE),
+            ("名詞,代名詞,副詞可能", C::Pronoun, NONE),
+            ("名詞,代名詞,場所", C::Pronoun, NONE),
+            ("名詞,代名詞,対象", C::Pronoun, NONE),
+            ("名詞,代名詞,対象・場所", C::Pronoun, NONE),
+            ("名詞,代名詞,縮約", C::Pronoun, NONE),
+            ("名詞,数,*", C::Noun, PosFlags::NUMERAL),
+            ("名詞,数,アラビア数字", C::Noun, PosFlags::NUMERAL),
+            ("名詞,数,漢数字", C::Noun, PosFlags::NUMERAL),
+            ("名詞,数,区切り文字", C::Punctuation, NONE),
+            ("名詞,非自立,一般", C::Noun, FORMAL_NOUN),
+            ("名詞,非自立,副詞可能", C::Noun, FORMAL_NOUN),
+            ("名詞,非自立,助動詞語幹", C::AdjectivalNoun, AUX_STEM),
+            ("名詞,非自立,形容動詞語幹", C::AdjectivalNoun, AUX_STEM),
+            ("名詞,接尾,助動詞語幹", C::AdjectivalNoun, AUX_STEM),
+            ("名詞,特殊,助動詞語幹", C::AdjectivalNoun, AUX_STEM),
+            ("名詞,接尾,形容動詞語幹", C::Suffix, NONE),
+            ("名詞,接尾,一般", C::Suffix, NOMINAL),
+            ("名詞,接尾,サ変接続", C::Suffix, NOMINAL),
+            ("名詞,接尾,人名", C::Suffix, NOMINAL),
+            ("名詞,接尾,副詞可能", C::Suffix, NOMINAL),
+            ("名詞,接尾,地域", C::Suffix, NOMINAL),
+            ("名詞,接尾,特殊", C::Suffix, NOMINAL),
+            ("名詞,接尾,助数詞", C::Suffix, COUNTER),
+        ]
+    };
+
+    /// 活用型の列と語彙の列の位置
+    const CONJ_TYPE: usize = 4;
+    const LEXEME: usize = 6;
+
+    /// 同じ (品詞1, 品詞2, 品詞3) の中で期待が違う語: (組, 列, 値, 大分類, フラグ)。分類の側の定数は使わず、書き下す
+    const EXCEPTIONS: &[(&str, usize, &[&str], PosClass, PosFlags)] = {
+        use PosClass as C;
+        const COUNTER_NOUN: PosFlags = CONTENT.union(PosFlags::COUNTER_NOUN);
+        &[
+            (
+                "名詞,一般,*",
+                LEXEME,
+                &["件", "年", "月", "目", "間", "手"],
+                C::Noun,
+                COUNTER_NOUN,
+            ),
+            ("名詞,副詞可能,*", LEXEME, &["時間"], C::Noun, COUNTER_NOUN),
+            (
+                "名詞,非自立,一般",
+                LEXEME,
+                &["の", "のん", "ん", "ン"],
+                C::Particle,
+                DEPENDENT,
+            ),
+            (
+                "助動詞,*,*",
+                CONJ_TYPE,
+                &["特殊・ダ", "特殊・デス", "特殊・ジャ", "特殊・ヤ"],
+                C::AuxVerb,
+                PosFlags::DA_AUX,
+            ),
+            (
+                "動詞,自立,*",
+                CONJ_TYPE,
+                &["サ変・スル"],
+                C::Verb,
+                DEPENDENT.union(PosFlags::SURU_VERB),
+            ),
+            (
+                "動詞,自立,*",
+                CONJ_TYPE,
+                &["サ変"],
+                C::Verb,
+                CONTENT.union(PosFlags::SURU_VERB),
+            ),
+            ("動詞,接尾,*", CONJ_TYPE, &["五段・ラ行"], C::Suffix, NONE),
+            ("動詞,接尾,*", LEXEME, &["付ける"], C::Verb, DEPENDENT),
+        ]
+    };
+
+    /// id.def の行の期待。助詞は品詞2・品詞3 の種類が多く、接続助詞のほかは同じなので、品詞1 だけで決める
+    fn expected_class_and_flags(name: &str) -> Option<(PosClass, PosFlags)> {
+        let columns: Vec<&str> = name.split(FIELD_SEPARATOR).collect();
+        let category = columns[..3].join(",");
+        EXCEPTIONS
+            .iter()
+            .find(|(c, column, values, ..)| *c == category && values.contains(&columns[*column]))
+            .map(|&(.., class, flags)| (class, flags))
+            .or_else(|| {
+                CATEGORIES
+                    .iter()
+                    .find(|(c, ..)| *c == category)
+                    .map(|&(_, class, flags)| (class, flags))
+            })
+            .or_else(|| (columns[0] == "助詞").then_some((PosClass::Particle, NONE)))
+    }
+
+    #[test]
+    fn representative_rows_match_the_category_table() {
+        for (name, class, _, _, flags) in expected_sides() {
+            assert_eq!(
+                expected_class_and_flags(name),
+                Some((class, flags)),
+                "{name}"
+            );
+        }
+    }
+
+    /// Mozc の実物のディレクトリのファイル
+    fn read_mozc_file(file_name: &str) -> String {
+        let dir = std::env::var_os("IKARI_MOZC_RAW")
+            .expect("IKARI_MOZC_RAW is required (a directory with Mozc's raw dictionary)");
+        std::fs::read_to_string(Path::new(&dir).join(file_name)).unwrap()
+    }
+
+    /// id.def の品詞名（添字が ID）
+    fn id_def_names(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter(|line| !line.is_empty())
+            .enumerate()
+            .map(|(i, line)| {
+                let (id, name) = line.split_once(' ').expect("`ID name`");
+                assert_eq!(id.parse(), Ok(i));
+                name
+            })
+            .collect()
+    }
+
+    const ALL_FLAGS: [(&str, PosFlags); 11] = [
+        ("DEPENDENT", PosFlags::DEPENDENT),
+        ("NUMERAL", PosFlags::NUMERAL),
+        ("SAHEN_NOUN", PosFlags::SAHEN_NOUN),
+        ("SURU_VERB", PosFlags::SURU_VERB),
+        ("COUNTER_NOUN", PosFlags::COUNTER_NOUN),
+        ("COUNTER_SUFFIX", PosFlags::COUNTER_SUFFIX),
+        ("NOMINAL_SUFFIX", PosFlags::NOMINAL_SUFFIX),
+        ("CONNECTIVE_PARTICLE", PosFlags::CONNECTIVE_PARTICLE),
+        ("DA_AUX", PosFlags::DA_AUX),
+        ("AUX_STEM", PosFlags::AUX_STEM),
+        ("CONTENT", PosFlags::CONTENT),
+    ];
+
+    /// 実物の id.def の全行の大分類とフラグが、期待の表と同じか。分布を表示する
     #[test]
     #[ignore = "needs IKARI_MOZC_RAW (a directory with Mozc's id.def)"]
-    fn real_id_def_is_fully_classified() {
-        const BOS_EOS_ID: &str = "0";
-        let dir = std::env::var_os("IKARI_MOZC_RAW")
-            .expect("IKARI_MOZC_RAW is required (a directory with Mozc's id.def)");
-        let text = std::fs::read_to_string(Path::new(&dir).join("id.def")).unwrap();
-        let rows: Vec<(&str, &str)> = text
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(|line| line.split_once(' ').expect("`ID name`"))
-            .collect();
-
-        let mut classes: BTreeMap<String, usize> = BTreeMap::new();
-        let mut forms: BTreeMap<String, usize> = BTreeMap::new();
-        let mut others = Vec::new();
-        for (id, name) in &rows {
+    fn real_id_def_matches_the_category_table() {
+        let text = read_mozc_file("id.def");
+        let names = id_def_names(&text);
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut mismatches = Vec::new();
+        for name in &names {
             let attr = classify(name);
-            assert_eq!(attr.head, attr.tail, "{id} {name}");
+            assert_eq!(attr.head, attr.tail, "{name}");
             let side = attr.head;
-            *classes.entry(format!("{:?}", side.class)).or_default() += 1;
-            *forms.entry(format!("{:?}", side.form)).or_default() += 1;
-            if side.class == PosClass::Other {
-                others.push(*id);
+            if expected_class_and_flags(name) != Some((side.class, side.flags)) {
+                mismatches.push(format!("{name}: {:?} {:?}", side.class, side.flags));
             }
             // 活用形の列がある行は、必ずどれかの活用形になる
             let conj_form = Fields::parse(name).conj_form;
             assert_eq!(
                 conj_form == EMPTY_FIELD,
                 side.form == ConjForm::None,
-                "{id} {name}"
+                "{name}"
             );
+            *counts.entry(format!("class {:?}", side.class)).or_default() += 1;
+            *counts.entry(format!("form {:?}", side.form)).or_default() += 1;
+            for (flag_name, flag) in ALL_FLAGS {
+                if side.has(flag) {
+                    *counts.entry(format!("flag {flag_name}")).or_default() += 1;
+                }
+            }
         }
-        eprintln!(
-            "rows: {}\nclasses: {classes:?}\nforms: {forms:?}",
-            rows.len()
+        eprintln!("rows: {}\n{counts:#?}", names.len());
+        assert!(
+            mismatches.is_empty(),
+            "{} rows:\n{}",
+            mismatches.len(),
+            mismatches.join("\n")
         );
-        for (what, flag) in [
-            ("DEPENDENT", PosFlags::DEPENDENT),
-            ("NUMERAL", PosFlags::NUMERAL),
-            ("SAHEN_NOUN", PosFlags::SAHEN_NOUN),
-            ("SURU_VERB", PosFlags::SURU_VERB),
-            ("COUNTER_NOUN", PosFlags::COUNTER_NOUN),
-            ("COUNTER_SUFFIX", PosFlags::COUNTER_SUFFIX),
-            ("NOMINAL_SUFFIX", PosFlags::NOMINAL_SUFFIX),
-            ("CONNECTIVE_PARTICLE", PosFlags::CONNECTIVE_PARTICLE),
-            ("DA_AUX", PosFlags::DA_AUX),
-            ("AUX_STEM", PosFlags::AUX_STEM),
-            ("CONTENT", PosFlags::CONTENT),
-        ] {
-            let count = rows
-                .iter()
-                .filter(|(_, n)| classify(n).head.has(flag))
-                .count();
-            eprintln!("{what}: {count}");
-        }
-        assert_eq!(others, [BOS_EOS_ID]);
         // 代表の行が、実物の id.def にそのままある
-        let names: Vec<&str> = rows.iter().map(|(_, name)| *name).collect();
         assert!(names.contains(&NUMERAL_POS_NAME.unwrap()));
         for (name, ..) in expected_sides() {
             assert!(names.contains(&name), "{name}");
         }
+    }
+
+    /// 分類が名指しする語彙・活用型と、期待の表の組が、実物の id.def にある（綴りの誤りや、Mozc の側の変更に気づくため）
+    #[test]
+    #[ignore = "needs IKARI_MOZC_RAW (a directory with Mozc's id.def)"]
+    fn real_id_def_has_every_named_value() {
+        let text = read_mozc_file("id.def");
+        let names = id_def_names(&text);
+        let rows: Vec<Fields<'_>> = names.iter().map(|name| Fields::parse(name)).collect();
+        let assert_some = |what: &str, found: &dyn Fn(&Fields<'_>) -> bool| {
+            assert!(rows.iter().any(found), "not in id.def: {what}");
+        };
+        for lexeme in NOMINALIZER_LEXEMES {
+            assert_some(lexeme, &|f| {
+                f.pos1 == "名詞" && f.pos2 == DEPENDENT_POS2 && f.lexeme == lexeme
+            });
+        }
+        for lexeme in COUNTER_NOUN_LEXEMES {
+            assert_some(lexeme, &|f| {
+                f.pos1 == "名詞" && matches!(f.pos2, "一般" | "副詞可能") && f.lexeme == lexeme
+            });
+        }
+        for conj_type in COPULA_CONJ_TYPES {
+            assert_some(conj_type, &|f| {
+                f.pos1 == "助動詞" && f.conj_type == conj_type
+            });
+        }
+        for prefix in LITERARY_CONJ_TYPE_PREFIXES {
+            assert_some(prefix, &|f| {
+                f.conj_type.starts_with(prefix) && f.conj_form.starts_with("仮定")
+            });
+        }
+        assert_some(SURU_CONJ_TYPE, &|f| {
+            f.pos1 == "動詞" && f.pos2 == "自立" && f.conj_type == SURU_CONJ_TYPE
+        });
+        assert_some("動詞,接尾 の 五段・ラ行", &|f| {
+            f.pos1 == "動詞" && f.pos2 == "接尾" && f.conj_type == RA_ROW_GODAN
+        });
+        assert_some("付ける", &|f| f.pos2 == "接尾" && f.lexeme == "付ける");
+        assert_some("う", &|f| f.pos1 == "助動詞" && f.lexeme == "う");
+
+        let has_row = |category: &str, column: usize, value: Option<&str>| {
+            names.iter().any(|name| {
+                let columns: Vec<&str> = name.split(FIELD_SEPARATOR).collect();
+                columns[..3].join(",") == category && value.is_none_or(|v| columns[column] == v)
+            })
+        };
+        for (category, ..) in CATEGORIES {
+            assert!(has_row(category, 0, None), "not in id.def: {category}");
+        }
+        for (category, column, values, ..) in EXCEPTIONS {
+            for value in *values {
+                assert!(
+                    has_row(category, *column, Some(value)),
+                    "not in id.def: {category} {value}"
+                );
+            }
+        }
+    }
+
+    /// 実物の辞書の行（語）で、左右が違う語が前置きの語の扱いにならないか。語の数で見た分布を表示する
+    #[test]
+    #[ignore = "needs IKARI_MOZC_RAW (a directory with Mozc's id.def and dictionary00-09.txt)"]
+    fn real_dictionary_words_are_not_treated_as_bare_prefixes() {
+        const DICTIONARY_FILES: usize = 10;
+        let id_def = read_mozc_file("id.def");
+        let sides: Vec<PosSide> = id_def_names(&id_def)
+            .into_iter()
+            .map(classify_side)
+            .collect();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for i in 0..DICTIONARY_FILES {
+            for line in read_mozc_file(&format!("dictionary{i:02}.txt")).lines() {
+                let columns: Vec<&str> = line.split('\t').collect();
+                let id = |column: usize| columns[column].parse::<usize>().unwrap();
+                let (left, right) = (id(1), id(2));
+                let attr = PosAttr {
+                    head: sides[left],
+                    tail: sides[right],
+                };
+                let role = attr.segment_role();
+                let kind = if left == right { "same" } else { "pair" };
+                *counts.entry(format!("{kind} role {role:?}")).or_default() += 1;
+                *counts
+                    .entry(format!("{kind} content {}", attr.is_content()))
+                    .or_default() += 1;
+                if !attr.is_content() && attr.tail.has(PosFlags::CONTENT) {
+                    *counts
+                        .entry(format!("content only at the tail: {:?}", attr.head.class))
+                        .or_default() += 1;
+                }
+                if attr.tail.class != PosClass::Prefix {
+                    assert_ne!(role, SegmentRole::Prefix, "{line}");
+                }
+            }
+        }
+        eprintln!("{counts:#?}");
     }
 }
