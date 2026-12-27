@@ -221,3 +221,41 @@ fn command_line_builds_the_same_dictionary() {
         assert!(read(lib.path()) == read(cli.path()), "{name}");
     }
 }
+
+/// 月の行を足した fixture（一時フォルダの写し）で、ビルドの結果のコストを見る
+#[test]
+fn kana_readings_prefer_kanji_numerals_except_in_titles() {
+    let raw = tempfile::tempdir().unwrap();
+    for entry in fs::read_dir(raw_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        fs::copy(&path, raw.path().join(path.file_name().unwrap())).unwrap();
+    }
+    let dictionary = raw.path().join("dictionary00.txt");
+    let mut text = fs::read_to_string(&dictionary).unwrap();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for (reading, cost, surface) in [
+        ("にがつ", 2775, "2月"),
+        ("にがつ", 3275, "二月"),
+        ("さんがつのらいおん", 5638, "3月のライオン"),
+        ("さんがつのらいおん", 6138, "三月のライオン"),
+    ] {
+        text.push_str(&format!("{reading}\t{NOUN}\t{NOUN}\t{cost}\t{surface}\n"));
+    }
+    fs::write(&dictionary, text).unwrap();
+
+    let out = tempfile::tempdir().unwrap();
+    build_with(&config(out.path()), &options(raw.path().to_path_buf())).unwrap();
+    let cost_of = |reading: &str, surface: &str| {
+        lookup(out.path(), reading)
+            .into_iter()
+            .find(|e| e.0 == surface)
+            .unwrap()
+            .3
+    };
+    assert_eq!(cost_of("にがつ", "二月"), 2775);
+    assert_eq!(cost_of("にがつ", "2月"), 3275);
+    assert_eq!(cost_of("さんがつのらいおん", "3月のライオン"), 5638);
+    assert_eq!(cost_of("さんがつのらいおん", "三月のライオン"), 6138);
+}
