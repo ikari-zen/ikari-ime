@@ -158,8 +158,8 @@ fn real_dictionary_builds_with_the_right_matrix_direction() {
     let ids = 1..g.prev_right_size;
     assert!(ids.clone().all(|id| cost(id, g.bos_eos_id) == 0));
     assert!(ids.clone().all(|id| cost(g.bos_eos_id, id) > 0));
-    // 文頭の格助詞には、連接表の値に boundary.def の値（に は 3000 の 75%）が足されている
-    assert!(cost(g.bos_eos_id, id_of(&bytes, &g, PARTICLE_NI)) >= 2250);
+    // 文頭の格助詞には、連接表の値に boundary.def の値（に は 3000 の 70%）が足されている
+    assert!(cost(g.bos_eos_id, id_of(&bytes, &g, PARTICLE_NI)) >= 2100);
     // 「し → ます」は「ます → し」より安い
     let (shi, masu) = (
         id_of(&bytes, &g, SURU_CONTINUATIVE),

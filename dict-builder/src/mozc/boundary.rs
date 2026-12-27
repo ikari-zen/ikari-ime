@@ -27,8 +27,8 @@ const SUFFIX: &str = "SUFFIX";
 /// ペナルティを足す品詞（品詞名の先頭）と、そこから除く品詞
 const TARGETS: [&str; 2] = ["助詞,", "助動詞,"];
 const EXCLUDED: &str = "助詞,係助詞,";
-/// `boundary.def` の値に掛ける強さ（%）。評価セットの結果は 65〜85 で同じ
-pub const STRENGTH_PERCENT: i32 = 75;
+/// `boundary.def` の値に掛ける強さ（%）。62 より弱いと に十五日 が残り、75 からは AJIMEE（にてんこうし）が落ちる
+pub const STRENGTH_PERCENT: i32 = 70;
 
 /// 1 行の規則
 struct Rule {
@@ -142,8 +142,8 @@ mod tests {
     fn bundled_rules_match_the_upstream_generator_and_are_scaled() {
         let rules = PrefixRules::builtin().unwrap();
         for (pos, upstream, applied) in [
-            ("助詞,格助詞,一般,*,*,*,に", 3000, 2250),
-            ("助詞,格助詞,引用,*,*,*,と", 2000, 1500),
+            ("助詞,格助詞,一般,*,*,*,に", 3000, 2100),
+            ("助詞,格助詞,引用,*,*,*,と", 2000, 1400),
             // 係助詞と、助詞・助動詞でない品詞には足さない
             ("助詞,係助詞,*,*,*,*,も", 2500, 0),
             ("名詞,数,漢数字,*,*,*,*", 150, 0),
@@ -212,7 +212,7 @@ mod tests {
         for prev in 0..3 {
             for next in 0..3 {
                 let expected = if (prev, next) == (BOS_EOS_ID, 1) {
-                    82
+                    77
                 } else {
                     7
                 };
