@@ -31,13 +31,14 @@ fn windows_main() -> u8 {
 
     use ikari_engine_host::run::{
         BIND_ATTEMPTS, BIND_RETRY_INTERVAL, EXIT_ELEVATED, EXIT_OK, EXIT_START_FAILED, EXIT_USAGE,
-        StartError, StopWait, check_launch, parse_args, record_failure, resolve_data_dir,
-        restrict_dll_search, retry_bind, run_host, start,
+        StartError, StopWait, bind_failure, check_launch, parse_args, record_failure,
+        resolve_data_dir, restrict_dll_search, retry_bind, run_host, start,
     };
-    use ikari_engine_host::settings_pipe::bind_settings_listener;
+    use ikari_engine_host::settings_pipe::{bind_settings_listener, current_settings_pipe_name};
     use ikari_engine_host::{candidate_window, ctrl, endsession, stop_event};
     use ikari_pipe::Shutdown;
-    use ikari_pipe::os::windows::NamedPipeListener;
+    use ikari_pipe::os::windows::{NamedPipeListener, current_pipe_name, name_holder};
+    use ikari_pipe::peer::NameHolder;
 
     // 起動の最初に DLL の探索を固定する（ADR 0067 §4.4）
     restrict_dll_search();
@@ -87,6 +88,17 @@ fn windows_main() -> u8 {
     // 最初の試みのあとで受け口を作る（つながってきた相手を、辞書を読む間に待たせない）
     // 作れなかったら（名前が使われている場合を含む。エラーの種類は見ない）、間隔をおいて作り直す（上限つき）。
     // 最初の失敗は、コンソールがない版でも残るよう記録する
+    let failure = |retrying: bool, e: &std::io::Error| {
+        let holder = |name: std::io::Result<String>| {
+            name.map_or(NameHolder::Unknown, |name| name_holder(&name))
+        };
+        bind_failure(
+            retrying,
+            holder(current_pipe_name()),
+            holder(current_settings_pipe_name()),
+            e,
+        )
+    };
     let mut first_failure_recorded = false;
     let bound = retry_bind(
         BIND_ATTEMPTS,
@@ -95,10 +107,7 @@ fn windows_main() -> u8 {
             eprintln!("ikari-engine: cannot create the pipes (retry {n}): {e}");
             if !first_failure_recorded {
                 first_failure_recorded = true;
-                record_failure(
-                    &dir,
-                    &StartError::Failed(format!("cannot create the pipes (retrying): {e}")),
-                );
+                record_failure(&dir, &failure(true, e));
             }
         },
         || {
@@ -109,7 +118,7 @@ fn windows_main() -> u8 {
     let (engine_listener, settings_listener) = match bound {
         Ok(pair) => pair,
         Err(e) => {
-            let e = StartError::Failed(format!("cannot create the pipes: {e}"));
+            let e = failure(false, &e);
             eprintln!("ikari-engine: {e}");
             record_failure(&dir, &e);
             return EXIT_START_FAILED;

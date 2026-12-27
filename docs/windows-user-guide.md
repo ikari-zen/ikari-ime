@@ -262,6 +262,7 @@ ikari-ime は、変換エンジン（`ikari-engine-host.exe`）につながら�
    - タスクマネージャー（または PowerShell の `Get-Process ikari-engine-host`）で、`ikari-engine-host.exe` が動いているかを見ます。
    - `%LOCALAPPDATA%\ikari-ime\logs\start-failure.log` と `%LOCALAPPDATA%\ikari-ime\logs\engine.log` の末尾を確認します。
    - `%LOCALAPPDATA%\ikari-ime\dict\` に辞書ファイル（`grammar.bin`、`system.dict`、`vectors.bin`）が入っているかを確かめます（辞書がない場合、エンジンは常駐したまま `start-failure.log` に理由を残し、辞書が置かれると変換に戻ります。項目 3 で確認済み）。
+   - `start-failure.log` に `cannot create the pipes` とあり、`name holders:` に `other-user` か `no-access` があるときは、**ikari が通信に使う名前を、同じ PC の別の利用者か、管理者の権限で動いているプログラムが使っています**。エンジンは少しの間やり直し、それでも空かなければ終わります。**行に `(retrying)` が付いていて、エンジンが今動いていれば、やり直しで解決しています**（最初の失敗の記録は、成功しても残ります）。エンジンが終わっているときは、漢字に変換できません。そのプログラムが終わったあとで、サインアウトしてサインインし直してください。
 
 #### 2. パスワード欄や端末で変換や学習を止めたい（秘密の入力の限界）
 
