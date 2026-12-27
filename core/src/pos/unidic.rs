@@ -346,6 +346,11 @@ mod tests {
         let dir = std::env::var_os("IKARI_DICT_DIR")
             .expect("IKARI_DICT_DIR is required (a real dictionary built by ikari-dict-builder)");
         let grammar = GrammarFile::open(&Path::new(&dir).join(GRAMMAR_FILE_NAME)).unwrap();
+        // UniDic（Sudachi。pos_scheme=0）専用。Mozc など pos_scheme が 0 以外の辞書ではスキップする
+        if grammar.pos_scheme() != ikari_dict_format::PosScheme::UniDic {
+            eprintln!("skip: not a Sudachi (pos_scheme=UniDic) dictionary");
+            return;
+        }
         eprintln!("pos count: {}", grammar.pos_count());
         assert_grammar_agrees(&grammar);
     }
