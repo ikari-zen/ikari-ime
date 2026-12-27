@@ -190,7 +190,7 @@ fn validate_tagged(
     let profile = Profile::parse_settings(&bodies[0]).map_err(tag(0))?;
     let user_dict = UserDictionary::parse(&bodies[1]).map_err(tag(1))?;
     if let Some(grammar) = grammar {
-        // 展開できない辞書を取り込むと、ユーザー辞書全体が使われなくなる（組み立て直しで警告になるだけ）
+        // 展開できない語は、取り込んでも変換に使われない（組み立て直しで警告になるだけ）ので、ここで知らせる
         user_dict.build(grammar).map_err(tag(1))?;
     }
     if purpose == Purpose::Import {

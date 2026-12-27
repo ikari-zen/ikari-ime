@@ -1,8 +1,8 @@
 //! Mozc の辞書（dictionary_oss）から grammar.bin / system.dict を作る（`DictSource::Mozc`）。
 //!
 //! 流れ: id.def -> 連接表 -> dictionary00〜09.txt（行フィルタ）-> 品詞表（左右 ID の組ごと）-> エンコード -> 書き出し。
-//! Sudachi 用の判断（ポリシー、異字同訓、連接表の補正など）はここからは呼ばない。コストは Mozc の値のまま使う。
-//! 活用規則はまだ作らない（空）。
+//! Sudachi 用の判断（ポリシー、異字同訓、連接表の補正など）はここからは呼ばない。コストは、数字の表記の優先（`numeral`）のほかは Mozc の値のまま使う。
+//! 活用規則は、利用者の語（ユーザー辞書）のために `user_conj` が作る。
 
 use std::fmt;
 
@@ -21,7 +21,9 @@ mod id_def;
 mod lemma;
 mod lex;
 mod matrix;
+mod numeral;
 mod postable;
+mod user_conj;
 
 pub use lex::{
     MozcRow, SKIP_DECORATION, SKIP_DIGIT_READING, SKIP_HYPHEN, SKIP_KANA_EDIT, SKIP_KANJI_ADDED,
@@ -55,8 +57,10 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
         .map(|id| u16::try_from(id).map(|id| lex::IdClass::of(ids.name(id))))
         .collect::<Result<_, _>>()
         .map_err(|_| BuildError::Config("too many ids".into()))?;
-    let lexicon = lex::read_dictionaries(raw, &classes)?;
-    let pos_table = postable::PosTable::new(&ids, &lexicon.rows)?;
+    let mut lexicon = lex::read_dictionaries(raw, &classes)?;
+    numeral::prefer_kanji(&mut lexicon.rows, &ids);
+    let pos_table = postable::PosTable::new(&ids, &lexicon.rows, &user_conj::aliases(&ids))?;
+    let conj_rules = user_conj::rules(&pos_table)?;
 
     let unk = pos_table.find(&cfg.unk_pos).ok_or_else(|| {
         BuildError::Config(format!(
@@ -75,7 +79,10 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
         pos_scheme: PosScheme::IpaDic,
         matrix: &matrix.costs,
         pos: &pos_table.records(),
-        conj: &[],
+        conj: &conj_rules
+            .iter()
+            .map(user_conj::Rule::record)
+            .collect::<Vec<_>>(),
     })?;
     drop(matrix);
     let grammar_id = parse_grammar_layout(&grammar_bytes)?.grammar_id;
@@ -113,7 +120,7 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
         lemma_count: lemmas.len(),
         policy: PolicyStats::default(),
         policy_fingerprint: 0,
-        conj_rules: 0,
+        conj_rules: conj_rules.len(),
         conj_stats: ConjStats::default(),
         connection: None,
         grammar_bytes: grammar_bytes.len() as u64,

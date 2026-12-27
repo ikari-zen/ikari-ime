@@ -442,18 +442,20 @@ impl KanaStyleRanker {
 /// 直前の語の品詞と表記から、次の語へのつながりを分類する。
 /// 連体修飾になるのは、終止形・連体形（連用形や未然形ではない）の動詞、形容詞、助動詞
 fn classify(attr: PosAttr, surface: &str) -> Before {
-    let class = attr.head.class;
+    // 次の語へのつながりは、語の右側の品詞で決まる
+    let side = attr.tail;
+    let class = side.class;
     if class == PosClass::Particle && TE_FORMS.contains(&surface) {
         return Before::Te;
     }
-    let attributive_form = attr.tail.form == ConjForm::Terminal;
+    let attributive_form = side.form == ConjForm::Terminal;
     let modifier = (matches!(
         class,
         PosClass::Verb | PosClass::Adjective | PosClass::AuxVerb
     ) && attributive_form)
         || class == PosClass::Adnominal
         || (class == PosClass::Particle && surface == ATTRIBUTIVE_NO)
-        || (class == PosClass::Noun && attr.head.has(PosFlags::NUMERAL));
+        || (class == PosClass::Noun && side.has(PosFlags::NUMERAL));
     if modifier {
         Before::Modifier
     } else {
@@ -1130,5 +1132,40 @@ mod tests {
             .into_iter()
             .collect();
         assert!(KanaStyleConfig::from_kv(&bad).is_err());
+    }
+
+    #[test]
+    fn a_previous_word_is_classified_by_its_right_side() {
+        // 意地が悪い（名詞で始まり形容詞の終止形で終わる）は連体修飾になり、悪さ（形容詞で始まり名詞で終わる）はならない
+        const NOUN: &str = "名詞,一般,*,*,*,*,*";
+        const ADJECTIVE: &str = "形容詞,自立,*,*,形容詞・アウオ段,基本形,*";
+        let of = |left: &str, right: &str| {
+            PosAttr::classify(PosScheme::IpaDic, &format!("{left}>{right}"))
+        };
+        assert_eq!(
+            classify(of(NOUN, ADJECTIVE), "意地が悪い"),
+            Before::Modifier
+        );
+        assert_eq!(classify(of(ADJECTIVE, NOUN), "悪さ"), Before::Other);
+        // 数詞で始まり名詞で終わる語（五目釣り）は、数詞の直後として扱わない
+        let numeral = "名詞,数,漢数字,*,*,*,*";
+        assert_eq!(classify(of(numeral, NOUN), "五目釣り"), Before::Other);
+        assert_eq!(classify(of(NOUN, numeral), "第三"), Before::Modifier);
+        // 助詞の て で終わる語（について）の次は、補助動詞の位置ではない（表記で見分ける）
+        assert_eq!(classify(of(NOUN, IPADIC_TE), "て"), Before::Te);
+    }
+
+    #[test]
+    fn ipadic_animal_kana_is_limited_to_nouns() {
+        let mut f = ipadic_fx();
+        let noun = f.fx.env.grammar.add_pos("名詞,一般,*,*,*,*,*");
+        for (pos, expected) in [(noun, 7999), (f.verb_main, 10000)] {
+            // lemma は表記そのまま（かな）
+            let kana = f.fx.seg("うさぎ", "うさぎ", "うさぎ", pos);
+            let kanji = f.fx.seg("うさぎ", "兎", "兎", pos);
+            let mut c = vec![cand(vec![kanji], 8000), cand(vec![kana], 10000)];
+            f.fx.rank(None, "うさぎ", &mut c);
+            assert_eq!(scores(&c), vec![8000, expected]);
+        }
     }
 }
