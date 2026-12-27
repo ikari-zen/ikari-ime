@@ -7,6 +7,20 @@ import Observation
 typealias UserDictEntry = Ikari_Engine_V1_UserDictEntry
 typealias PosOption = Ikari_Engine_V1_PosOption
 
+/// エンジンが一覧の語に付けた「今の辞書では使えない」の印の文言（#852）。使えるかどうかの判断は Rust（core）が行う
+enum UnusableWordNote {
+    static let title = "この辞書では使えない"
+
+    /// 理由の説明。印がなければ nil。知らない理由（新しいエンジン）も「使えない」と示す
+    static func detail(_ entry: UserDictEntry) -> String? {
+        switch entry.unusable {
+        case .unspecified: nil
+        case .pos: "今の変換用の辞書にこの品詞がないため、変換の候補に出ません。登録は残っています"
+        case .other, .UNRECOGNIZED: "今の変換用の辞書では扱えないため、変換の候補に出ません。登録は残っています"
+        }
+    }
+}
+
 /// 追加の入力欄
 struct DictionaryDraft: Equatable {
     var reading = ""

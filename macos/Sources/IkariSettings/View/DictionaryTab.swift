@@ -79,19 +79,51 @@ struct DictionaryTab: View {
                     .frame(maxHeight: .infinity)
             } else {
                 List(model.visibleEntries, id: \.self) { entry in
-                    HStack(spacing: 12) {
-                        Text(entry.reading).frame(width: 130, alignment: .leading)
-                        Text(entry.surface).frame(width: 150, alignment: .leading)
-                        Text(DictionaryRules.posDisplay(entry.pos)).frame(width: 130, alignment: .leading)
-                        Text(entry.comment).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                        Button("削除", systemImage: "trash") { Task { await model.remove(entry) } }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .help("この単語を削除")
-                    }
-                    .lineLimit(1)
+                    DictionaryRow(entry: entry) { Task { await model.remove(entry) } }
                 }
             }
         }
+    }
+}
+
+/// 一覧の 1 行。今の辞書で使えない語は、下の行に印を出す
+struct DictionaryRow: View {
+    var entry: UserDictEntry
+    var remove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 12) {
+                Text(entry.reading).frame(width: 130, alignment: .leading)
+                Text(entry.surface).frame(width: 150, alignment: .leading)
+                Text(DictionaryRules.posDisplay(entry.pos)).frame(width: 130, alignment: .leading)
+                Text(entry.comment).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                Button("削除", systemImage: "trash", action: remove)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("この単語を削除")
+            }
+            if let detail = UnusableWordNote.detail(entry) {
+                UnusableWordBadge(detail: detail)
+            }
+        }
+        .lineLimit(1)
+    }
+}
+
+/// 「この辞書では使えない」の印。理由は、マウスを重ねたときと読み上げで伝える
+private struct UnusableWordBadge: View {
+    var detail: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text(UnusableWordNote.title).foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .help(detail)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(UnusableWordNote.title)
+        .accessibilityHint(detail)
     }
 }

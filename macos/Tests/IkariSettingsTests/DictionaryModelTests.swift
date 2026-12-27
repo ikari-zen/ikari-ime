@@ -100,6 +100,33 @@ private func loadedModel(_ harness: Harness) async -> DictionaryModel {
         #expect(!model.needsConjType)
     }
 
+    @Test func theUnusableMarkStaysWithItsWordAfterSortingAndSearching() async throws {
+        var state = FakeState()
+        var unusable = userEntry(reading: "あいする", surface: "愛する", pos: "動詞:サ行変格")
+        unusable.unusable = .pos
+        // 表示順では「愛する」が先に来る
+        state.userDict = [userEntry(reading: "いかり", surface: "錨"), unusable]
+        let harness = try await Harness.make(state: state)
+        defer { harness.close() }
+        let model = await loadedModel(harness)
+        #expect(model.visibleEntries.map(\.surface) == ["愛する", "錨"])
+        #expect(model.visibleEntries.map { UnusableWordNote.detail($0) != nil } == [true, false])
+        model.query = "愛"
+        #expect(model.visibleEntries.map(\.unusable) == [.pos])
+    }
+
+    @Test func everyMarkExceptNoneHasAnExplanation() {
+        func detail(_ mark: Ikari_Engine_V1_UserDictUnusable) -> String? {
+            var entry = userEntry(reading: "いかり", surface: "錨")
+            entry.unusable = mark
+            return UnusableWordNote.detail(entry)
+        }
+        #expect(detail(.unspecified) == nil)  // 印を知らない古いエンジンの返事も同じ
+        #expect(detail(.pos)?.contains("品詞") == true)
+        #expect(detail(.other) != nil)
+        #expect(detail(.UNRECOGNIZED(99)) == detail(.other))  // 新しいエンジンの知らない理由
+    }
+
     @Test func addsAnEntryAndClearsTheFieldsButKeepsThePos() async throws {
         let harness = try await Harness.make()
         defer { harness.close() }

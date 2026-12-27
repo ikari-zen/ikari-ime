@@ -54,7 +54,16 @@ struct FakeBridgeConnector: BridgeConnecting {
                 entry.pos = "名詞"
                 entry.comment = "見本"
                 return entry
-            }()
+            }(),
+            {
+                var entry = UserDictEntry()
+                entry.reading = "あいする"
+                entry.surface = "愛する"
+                entry.pos = "動詞:サ行変格"
+                entry.comment = "使えない語の見本"
+                entry.unusable = .pos
+                return entry
+            }(),
         ]
         FakeShell(transport: shellSide, state: state).start()
         return appSide
