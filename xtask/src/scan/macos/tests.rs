@@ -5,7 +5,6 @@ use super::*;
 
 /// 64 ビットの Mach-O の先頭
 const MACHO: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01];
-const MODEL: &[u8] = b"fake-model-payload";
 const MODEL_FILE: &str = "model.gguf";
 const SETTINGS_EXE: &str = "Contents/Helpers/IkariSettings.app/Contents/MacOS/IkariSettings";
 const ENGINE_EXE: &str = "Contents/XPCServices/IkariEngine.xpc/Contents/MacOS/IkariEngine";
@@ -29,7 +28,6 @@ fn write(root: &Path, relative: &str, bytes: &[u8]) {
 /// 偽の束（署名の代わりに、CodeResources にデータの鍵を書く）。通常版は取得の部品と、取得の印を持つ実行ファイルを置く
 struct Fake {
     dir: tempfile::TempDir,
-    sha: String,
 }
 
 impl Fake {
@@ -63,11 +61,9 @@ impl Fake {
         for name in DICT_REQUIRED.iter().chain(&["BUILD_INFO"]) {
             write(&data, &format!("dict/{name}"), b"dict");
         }
-        write(&data, &format!("models/{MODEL_FILE}"), MODEL);
         write(&data, "NOTICE.txt", b"notice");
         write(&data, "licenses/Apache-2.0.txt", b"license");
-        let sha = sha256_file(&at(&data, &format!("models/{MODEL_FILE}"))).unwrap();
-        let fake = Fake { dir, sha };
+        let fake = Fake { dir };
         fake.reseal();
         fake
     }
@@ -95,8 +91,6 @@ impl Fake {
 
     fn check(&self, edition: Edition) -> Result<Vec<String>, String> {
         let pinned = Pinned {
-            model_file: MODEL_FILE,
-            model_sha256: &self.sha,
             require_cage_models: false,
         };
         check_with(&self.app(), edition, &pinned)
@@ -126,8 +120,6 @@ fn a_distribution_bundle_without_the_reranker_fails() {
     const { assert!(PINNED.require_cage_models) };
     let fake = Fake::new(Edition::Normal);
     let pinned = Pinned {
-        model_file: MODEL_FILE,
-        model_sha256: &fake.sha,
         require_cage_models: true,
     };
     let problems = check_with(&fake.app(), Edition::Normal, &pinned).unwrap();
@@ -395,23 +387,6 @@ fn missing_or_wrong_bundled_data_fails() {
     assert_one(&fake.problems(Edition::Normal), "辞書がありません");
 
     let fake = Fake::new(Edition::Normal);
-    std::fs::remove_file(at(&fake.data(), &format!("models/{MODEL_FILE}"))).unwrap();
-    fake.reseal();
-    assert_one(&fake.problems(Edition::Normal), "モデルがありません");
-
-    let fake = Fake::new(Edition::Normal);
-    write(
-        &fake.data(),
-        &format!("models/{MODEL_FILE}"),
-        b"other-model",
-    );
-    fake.reseal();
-    assert_one(
-        &fake.problems(Edition::Normal),
-        "モデルの sha256 が表の値と違います",
-    );
-
-    let fake = Fake::new(Edition::Normal);
     std::fs::remove_file(at(&fake.data(), "NOTICE.txt")).unwrap();
     fake.reseal();
     assert_one(
@@ -449,7 +424,6 @@ fn missing_or_wrong_bundled_data_fails() {
 fn unexpected_data_entries_fail() {
     let fake = Fake::new(Edition::Normal);
     write(&fake.data(), "dict/extra.bin", b"x");
-    write(&fake.data(), "models/other.gguf", b"x");
     write(&fake.data(), "run.sh", b"x");
     // フォルダ（cache/）と、その中のファイルの 2 つ
     write(&fake.data(), "cache/x", b"x");
@@ -461,7 +435,7 @@ fn unexpected_data_entries_fail() {
         .iter()
         .filter(|p| p.contains("同梱のデータに置く物ではありません"))
         .count();
-    assert_eq!(not_allowed, 5, "{found:?}");
+    assert_eq!(not_allowed, 4, "{found:?}");
     let links = found
         .iter()
         .filter(|p| p.contains("シンボリックリンクを置かない"))
@@ -483,10 +457,22 @@ fn data_not_in_the_engine_seal_fails() {
     assert!(fake.check(Edition::Offline).is_err());
 }
 
+/// 配る束は zenz の gguf を要求しない（無くて通る。good_bundles_pass）。入っていれば、署名に載せていても落ちる
 #[test]
-fn the_real_table_is_the_resource_crate() {
-    assert_eq!(PINNED.model_file, ZENZ_SMALL_FILE_NAME);
-    assert_eq!(PINNED.model_sha256, ZENZ_SMALL_SHA256);
+fn a_gguf_in_a_distribution_bundle_fails() {
+    let fake = Fake::new(Edition::Normal);
+    write(&fake.data(), &format!("models/{MODEL_FILE}"), b"fake-model");
+    fake.reseal();
+    // フォルダとファイルの 2 つ
+    let found = fake.problems(Edition::Normal);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().all(|p| p.contains("zenz の gguf を置かない")));
+
+    // 空の models/ フォルダも置かない
+    let fake = Fake::new(Edition::Normal);
+    std::fs::create_dir_all(at(&fake.data(), "models")).unwrap();
+    fake.reseal();
+    assert_one(&fake.problems(Edition::Normal), "zenz の gguf を置かない");
 }
 
 /// 名前の表は lib-data.sh と同じ（build.sh が置く物と、ここが許す物が食い違わない）
