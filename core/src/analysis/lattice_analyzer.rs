@@ -13,7 +13,6 @@ use ikari_dict_format::MAX_READING_CHARS;
 use super::{AnalyzedContext, CONTEXT_WINDOW_CHARS, ContextAnalyzer, ContextToken};
 use crate::context::Commit;
 use crate::dict::{Dictionary, Grammar, WordId};
-use crate::pos::is_content_word;
 
 /// 文の区切りになる文字。左文脈がこれで終わっていれば、次は文頭（BOS）になる。
 const SENTENCE_TERMINATORS: [char; 6] = ['。', '！', '？', '!', '?', '\n'];
@@ -296,10 +295,8 @@ impl LatticeContextAnalyzer {
 
     fn token_of(&self, node: &Node, sentence: &str, byte_at: &[usize]) -> ContextToken {
         let surface = &sentence[byte_at[node.start as usize]..byte_at[node.end as usize]];
-        let pos_is_content = self
-            .grammar
-            .pos_name(node.pos_id)
-            .is_some_and(is_content_word);
+        let pos_is_content = self.grammar.pos_name(node.pos_id).is_some()
+            && self.grammar.pos_attr(node.pos_id).is_content();
         match node.word {
             Some(word) => {
                 let lemma = self.dict.lemma(word);

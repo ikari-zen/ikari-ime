@@ -27,7 +27,6 @@ use super::{ContextFeatures, RecentChoices, RecentClock, UserDataError};
 use crate::candidate::{CandidateOrigin, Segment};
 use crate::converter::CommitEvent;
 use crate::dict::Grammar;
-use crate::pos::is_content_word;
 use crate::vectors::WordVectors;
 
 pub const LEARNING_SCHEMA: u32 = 1;
@@ -915,9 +914,9 @@ impl LearningStore {
 
     /// 文法があれば内容語だけ。なければ（品詞が分からないので）未知語でないセグメントを全部。
     fn is_recordable_word(&self, seg: &Segment) -> bool {
-        match self.grammar().and_then(|g| g.pos_name(seg.pos_id)) {
-            Some(name) => is_content_word(name),
-            None => seg.word.is_some(),
+        match self.grammar() {
+            Some(g) if g.pos_name(seg.pos_id).is_some() => g.pos_attr(seg.pos_id).is_content(),
+            _ => seg.word.is_some(),
         }
     }
 }
