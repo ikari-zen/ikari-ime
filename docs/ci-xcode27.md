@@ -2,6 +2,8 @@
 
 `.github/workflows/` はリードが持つ。この文書は**差分の案**であって、workflow は変えていない。
 
+2026-12-27 追記: 案 (a) と (b) は、どちらかを選ぶのではなく、別の dmg の job として両方を持つ（[ADR 0092](adr/0092-macos-dmg-per-os.md)。(b) の `build-macos` は、27 向けの新しい job と読み替える）。
+
 ## 分かっていること（Fable のレビューで確認済み）
 
 - `macos-latest` は macOS 26.7.3 で、27 の SDK が無い。`xcode-27` のランナーは macOS 27.0.1（Xcode 27.0〜27.3 入り）。
