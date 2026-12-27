@@ -31,7 +31,7 @@ use super::config::ScopedKv;
 use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
 use crate::candidate::{Candidate, CandidateOrigin, Segment};
-use crate::pos::pos1;
+use crate::pos::{ConjForm, PosAttr, PosClass, PosFlags, PosScheme};
 
 const BUNDLED_TABLE: &str = include_str!("../../assets/kana_style.tsv");
 const COMMENT_PREFIX: char = '#';
@@ -54,23 +54,14 @@ const CONFIG_KEYS: [&str; 7] = [
 ];
 /// 「て／で」（接続助詞）
 const TE_FORMS: [&str; 2] = ["て", "で"];
-const POS1_VERB: &str = "動詞";
-const POS1_ADJECTIVE: &str = "形容詞";
-const POS1_AUXILIARY: &str = "助動詞";
-const POS1_ADNOMINAL: &str = "連体詞";
-const POS1_PARTICLE: &str = "助詞";
-const POS1_NOUN: &str = "名詞";
-const POS1_PREFIX: &str = "接頭辞";
-/// 形式名詞のすぐあとに続くと、形式名詞として完結していない品詞1
-const CONTENT_POS1: [&str; 4] = [POS1_NOUN, POS1_VERB, POS1_ADJECTIVE, POS1_PREFIX];
-const POS2_NUMERAL: &str = "数詞";
-const POS2_NON_INDEPENDENT: &str = "非自立可能";
-const POS_SEPARATOR: char = ',';
+/// 形式名詞のすぐあとに続くと、形式名詞として完結していない大分類
+const CONTENT_CLASSES: [PosClass; 4] = [
+    PosClass::Noun,
+    PosClass::Verb,
+    PosClass::Adjective,
+    PosClass::Prefix,
+];
 const ATTRIBUTIVE_NO: &str = "の";
-const CONJ_FORM_FIELD: usize = 5;
-const FORM_CONTINUATIVE: &str = "連用形";
-const FORM_ATTRIBUTIVE: &str = "連体形";
-const FORM_TERMINAL: &str = "終止形";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct KanaStyleParseError {
@@ -280,7 +271,7 @@ impl KanaStyleRanker {
     fn before_context(&self, input: &RankInput<'_>) -> Before {
         match input.analysis.tokens.last() {
             None => Before::Nothing,
-            Some(last) => classify(input.grammar.pos_name(last.pos_id), &last.surface),
+            Some(last) => classify(input.grammar.pos_attr(last.pos_id), &last.surface),
         }
     }
 
@@ -305,7 +296,7 @@ impl KanaStyleRanker {
             let next = cand.segments.get(i + 1);
             let b = self.segment_bonus(input, before, seg, next);
             total.add(b);
-            before = classify(input.grammar.pos_name(seg.pos_id), &seg.surface);
+            before = classify(input.grammar.pos_attr(seg.pos_id), &seg.surface);
         }
         total
     }
@@ -355,29 +346,27 @@ impl KanaStyleRanker {
         let Some(kanji) = self.table.animal_kana.get(seg.reading.as_str()) else {
             return false;
         };
-        seg.word
-            .and_then(|w| input.dict.lemma(w))
-            .is_some_and(|l| l.text == kanji || l.text == seg.reading)
+        // UniDic の lemma は動詞の仮名書きでは表の漢字にも読みにも合わない。IPAdic（Mozc）の語彙は表記そのままの
+        // ことがあり、読み自身の枝が動詞（さる）にも当たるので、名詞に限る
+        let class_ok = input.grammar.pos_scheme() == PosScheme::UniDic
+            || input.grammar.pos_attr(seg.pos_id).head.class == PosClass::Noun;
+        class_ok
+            && seg
+                .word
+                .and_then(|w| input.dict.lemma(w))
+                .is_some_and(|l| l.text == kanji || l.text == seg.reading)
     }
 
     /// 次の語が名詞、動詞、形容詞、接頭辞（形式名詞は、助詞や助動詞が続くか、末尾で終わるのが普通）
     fn is_followed_by_content_word(&self, input: &RankInput<'_>, next: Option<&Segment>) -> bool {
-        next.is_some_and(|n| {
-            input
-                .grammar
-                .pos_name(n.pos_id)
-                .is_some_and(|p| CONTENT_POS1.contains(&pos1(p)))
-        })
+        next.is_some_and(|n| CONTENT_CLASSES.contains(&input.grammar.pos_attr(n.pos_id).head.class))
     }
 
     /// 次の語が助詞で、「の」ではない（「の」は物の怪、時の間のように熟語の中にも現れる）
     fn is_separating_particle(&self, input: &RankInput<'_>, next: Option<&Segment>) -> bool {
         next.is_some_and(|n| {
             n.surface != ATTRIBUTIVE_NO
-                && input
-                    .grammar
-                    .pos_name(n.pos_id)
-                    .is_some_and(|p| pos1(p) == POS1_PARTICLE)
+                && input.grammar.pos_attr(n.pos_id).head.class == PosClass::Particle
         })
     }
 
@@ -404,17 +393,15 @@ impl KanaStyleRanker {
         }
         match before {
             Before::Te => {
-                let pos = input.grammar.pos_name(seg.pos_id).unwrap_or("");
-                let non_independent = pos1(pos) == POS1_VERB && pos.contains(POS2_NON_INDEPENDENT);
+                let attr = input.grammar.pos_attr(seg.pos_id);
+                let non_independent =
+                    attr.head.class == PosClass::Verb && attr.head.has(PosFlags::DEPENDENT);
                 // 連用形の補助動詞（「いる」の「い」など）は、助動詞か「て／で」が続くときだけ。
                 // 末尾（「こう+て+い」）や「し」「が」が続く候補は、補助動詞として完結していない
-                let complete = !is_continuative(pos)
+                let complete = attr.tail.form != ConjForm::Continuative
                     || next.is_some_and(|n| {
                         TE_FORMS.contains(&n.surface.as_str())
-                            || input
-                                .grammar
-                                .pos_name(n.pos_id)
-                                .is_some_and(|p| pos1(p) == POS1_AUXILIARY)
+                            || input.grammar.pos_attr(n.pos_id).head.class == PosClass::AuxVerb
                     });
                 if is_kana && non_independent && complete {
                     general(cfg.aux_bonus)
@@ -432,30 +419,21 @@ impl KanaStyleRanker {
     }
 }
 
-/// 品詞名の6列目（活用形）
-fn conjugation_form(pos: &str) -> &str {
-    pos.split(POS_SEPARATOR).nth(CONJ_FORM_FIELD).unwrap_or("")
-}
-
-fn is_continuative(pos: &str) -> bool {
-    conjugation_form(pos).starts_with(FORM_CONTINUATIVE)
-}
-
 /// 直前の語の品詞と表記から、次の語へのつながりを分類する。
 /// 連体修飾になるのは、終止形・連体形（連用形や未然形ではない）の動詞、形容詞、助動詞
-fn classify(pos_name: Option<&str>, surface: &str) -> Before {
-    let pos = pos_name.unwrap_or("");
-    let mut fields = pos.split(POS_SEPARATOR);
-    let (p1, p2) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
-    if p1 == POS1_PARTICLE && TE_FORMS.contains(&surface) {
+fn classify(attr: PosAttr, surface: &str) -> Before {
+    let class = attr.head.class;
+    if class == PosClass::Particle && TE_FORMS.contains(&surface) {
         return Before::Te;
     }
-    let form = conjugation_form(pos);
-    let attributive_form = form.starts_with(FORM_ATTRIBUTIVE) || form.starts_with(FORM_TERMINAL);
-    let modifier = (matches!(p1, POS1_VERB | POS1_ADJECTIVE | POS1_AUXILIARY) && attributive_form)
-        || p1 == POS1_ADNOMINAL
-        || (p1 == POS1_PARTICLE && surface == ATTRIBUTIVE_NO)
-        || (p1 == POS1_NOUN && p2 == POS2_NUMERAL);
+    let attributive_form = attr.tail.form == ConjForm::Terminal;
+    let modifier = (matches!(
+        class,
+        PosClass::Verb | PosClass::Adjective | PosClass::AuxVerb
+    ) && attributive_form)
+        || class == PosClass::Adnominal
+        || (class == PosClass::Particle && surface == ATTRIBUTIVE_NO)
+        || (class == PosClass::Noun && attr.head.has(PosFlags::NUMERAL));
     if modifier {
         Before::Modifier
     } else {
@@ -528,8 +506,8 @@ fn shape(input: &RankInput<'_>, cand: &Candidate) -> Shape {
     cand.segments
         .iter()
         .map(|seg| {
-            let pos = input.grammar.pos_name(seg.pos_id).unwrap_or("");
-            (seg.reading.clone(), pos1(pos).to_owned())
+            let attr = input.grammar.pos_attr(seg.pos_id);
+            (seg.reading.clone(), attr.label().to_owned())
         })
         .collect()
 }

@@ -28,19 +28,7 @@ use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
 use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin, Segment};
 use crate::dict::{Dictionary, Grammar, IME_EXCLUDED, SYSTEM_SLOT, WordEntry, WordId};
-use crate::pos::pos1;
-
-const POS1_NOUN: &str = "名詞";
-const POS1_SUFFIX: &str = "接尾辞";
-const POS2_NOUN_LIKE_SUFFIX: &str = "名詞的";
-/// 複合語の左の語に数える形状詞（ADR 0029 §2。最適、簡単、重要 など）。品詞1,品詞2 の前方一致。
-/// 形状詞,助動詞語幹（そう、よう、みたい）は入れない
-const COMPOUND_LEFT_ADJECTIVAL_PREFIXES: [&str; 2] = ["形状詞,一般", "形状詞,タリ"];
-/// 複合語として数える品詞（ADR 0007 §3.1 の条件 4。§12.1 Q2 で地名を含め、人名は含めない）
-const COMPOUND_POS_PREFIXES: [&str; 2] = ["名詞,普通名詞,", "名詞,固有名詞,地名,"];
-/// ユーザー辞書の語だけ、人名を除く固有名詞（簡略品詞の「固有名詞」「組織」）も数える（§12.1 Q4）
-const USER_COMPOUND_POS_PREFIX: &str = "名詞,固有名詞,";
-const PERSON_NAME_POS_PREFIX: &str = "名詞,固有名詞,人名,";
+use crate::pos::{PosClass, PosFlags, ProperKind};
 
 const CONFIG_PREFIX: &str = names::LEFT_CONTEXT;
 const CONFIG_KEYS: [&str; 5] = [
@@ -51,11 +39,6 @@ const CONFIG_KEYS: [&str; 5] = [
     "numeral_counter",
 ];
 
-/// 数詞の品詞2（ADR 0019 §2.2 の規則 C）
-const POS2_NUMERAL: &str = "数詞";
-/// 助数詞の品詞（名詞,普通名詞,助数詞可能 と 接尾辞,名詞的,助数詞）の品詞3 の前方一致
-const POS3_COUNTER_PREFIX: &str = "助数詞";
-const POS_FIELD_SEPARATOR: char = ',';
 /// `numeral_counter` の値: 0 で無効、それ以外で有効
 const NUMERAL_COUNTER_OFF: u8 = 0;
 const NUMERAL_COUNTER_ON: u8 = 1;
@@ -158,9 +141,12 @@ impl LeftContextRanker {
         let Some(left) = input.analysis.tokens.last() else {
             return false;
         };
-        pos_field(input.grammar, left.pos_id, 1) == Some(POS2_NUMERAL)
-            && pos_field(input.grammar, first.pos_id, 2)
-                .is_some_and(|f| f.starts_with(POS3_COUNTER_PREFIX))
+        let left = input.grammar.pos_attr(left.pos_id).head;
+        let first = input.grammar.pos_attr(first.pos_id).head;
+        // 助数詞の品詞は、名詞（助数詞可能）と接尾辞（名詞的,助数詞）
+        left.class == PosClass::Noun
+            && left.has(PosFlags::NUMERAL)
+            && (first.has(PosFlags::COUNTER_NOUN) || first.has(PosFlags::COUNTER_SUFFIX))
     }
 
     /// 候補ごとに、複合語の加点を受けるか（ADR 0007 §3.1、§3.2）。どれも受けなければ空。
@@ -222,34 +208,20 @@ impl LeftContextRanker {
 }
 
 fn is_noun(grammar: &dyn Grammar, pos_id: u16) -> bool {
-    grammar
-        .pos_name(pos_id)
-        .is_some_and(|name| pos1(name) == POS1_NOUN)
+    grammar.pos_attr(pos_id).head.class == PosClass::Noun
 }
 
-/// 接尾辞,名詞的 で、助数詞でないもの（一般、サ変可能、副詞可能）
+/// 付いた全体が名詞になる接尾辞（名詞的）で、助数詞でないもの（一般、サ変可能、副詞可能）
 fn is_noun_like_suffix(grammar: &dyn Grammar, pos_id: u16) -> bool {
-    pos_field(grammar, pos_id, 0) == Some(POS1_SUFFIX)
-        && pos_field(grammar, pos_id, 1) == Some(POS2_NOUN_LIKE_SUFFIX)
-        && !pos_field(grammar, pos_id, 2).is_some_and(|f| f.starts_with(POS3_COUNTER_PREFIX))
+    let side = grammar.pos_attr(pos_id).head;
+    side.has(PosFlags::NOMINAL_SUFFIX) && !side.has(PosFlags::COUNTER_SUFFIX)
 }
 
-/// 条件 1: 複合語の左の語の品詞か（名詞、または 形状詞,一般 / 形状詞,タリ）
+/// 条件 1: 複合語の左の語の品詞か（名詞、または 形状詞の一般・タリ。助動詞の語幹のそう、よう、みたいは除く）
 fn is_compound_left(grammar: &dyn Grammar, pos_id: u16) -> bool {
-    is_noun(grammar, pos_id)
-        || grammar.pos_name(pos_id).is_some_and(|name| {
-            COMPOUND_LEFT_ADJECTIVAL_PREFIXES
-                .iter()
-                .any(|p| name.starts_with(p))
-        })
-}
-
-/// 品詞名の `index` 番目の列（0 始まり）
-fn pos_field(grammar: &dyn Grammar, pos_id: u16, index: usize) -> Option<&str> {
-    grammar
-        .pos_name(pos_id)?
-        .split(POS_FIELD_SEPARATOR)
-        .nth(index)
+    let side = grammar.pos_attr(pos_id).head;
+    side.class == PosClass::Noun
+        || (side.class == PosClass::AdjectivalNoun && !side.has(PosFlags::AUX_STEM))
 }
 
 /// 条件 2: 辞書の候補で、ちょうど 1つの辞書の語（未知語でない）でできている
@@ -281,15 +253,13 @@ fn readings_of_surface(dict: &dyn Dictionary, surface: &str) -> Vec<String> {
 
 /// 条件 4: 複合語として数える品詞か
 fn is_compound_pos(grammar: &dyn Grammar, e: &WordEntry<'_>) -> bool {
-    let Some(name) = grammar.pos_name(e.pos_id) else {
-        return false;
-    };
-    if COMPOUND_POS_PREFIXES.iter().any(|p| name.starts_with(p)) {
+    let side = grammar.pos_attr(e.pos_id).head;
+    // 普通名詞と地名（人名は含めない）
+    if side.is_common_noun() || side.proper == ProperKind::Place {
         return true;
     }
-    e.id.dict != SYSTEM_SLOT
-        && name.starts_with(USER_COMPOUND_POS_PREFIX)
-        && !name.starts_with(PERSON_NAME_POS_PREFIX)
+    // ユーザー辞書の語だけ、人名を除く固有名詞も数える
+    e.id.dict != SYSTEM_SLOT && !matches!(side.proper, ProperKind::None | ProperKind::Person)
 }
 
 /// 条件 5: `reading` が `left + cand` と一致する

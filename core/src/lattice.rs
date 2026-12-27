@@ -11,6 +11,7 @@ use crate::converter::{
     NumeralCoverRule, VolitionalRule,
 };
 use crate::dict::{Dictionary, Grammar, IME_EXCLUDED, WordId};
+use crate::pos::{ConjForm, PosClass, PosFlags, PosScheme, PosSide, SpecialPos};
 use ikari_dict_format::reading::fold_fullwidth_digits;
 
 /// ラティスのノード。位置は文字単位（`key` の何文字目か）。
@@ -42,8 +43,10 @@ const POS_SUFFIX: u8 = 3;
 /// 規則 N が「数」を見分ける読み（ADR 0019 §2.1）
 const NUMERAL_COVER_READING: &str = "すう";
 /// 品詞2 の数詞（`名詞,数詞,…`）
+#[cfg(test)]
 const POS_DETAIL_NUMERAL: &str = "数詞";
-/// 読みの中の数字（未知語になる1文字）に当てる品詞（ADR 0019 §12）
+/// 読みの中の数字（未知語になる1文字）に当てる品詞（ADR 0019 §12）。テストの品詞表の用意に使う
+#[cfg(test)]
 const NUMERAL_POS_NAME: &str = "名詞,数詞,*,*,*,*";
 /// 読みの中の漢数字（未知語になる1文字）。全角・半角の算用数字は `is_numeral_char` が別に見る
 const KANJI_NUMERALS: &str = "〇一二三四五六七八九十百千万億兆";
@@ -55,9 +58,8 @@ fn is_numeral_char(c: char) -> bool {
 
 /// 未知語のうち数字の1文字に当てる左右ID・品詞（名詞,数詞 の代表）。品詞表がなければ None（既定の未知語のまま）
 fn numeral_unknown(grammar: &dyn Grammar) -> Option<(u16, u16, u16)> {
-    let pos_id = grammar.pos_id(NUMERAL_POS_NAME)?;
-    let info = grammar.pos_info(pos_id)?;
-    Some((info.rep_left_id, info.rep_right_id, pos_id))
+    let ids = grammar.special_pos(SpecialPos::Numeral)?;
+    Some((ids.left_id, ids.right_id, ids.pos_id))
 }
 
 /// 規則 S（ADR 0016）の品詞の分類。サ変でない名詞（品詞3 が サ変可能・サ変形状詞可能 以外）と、
@@ -79,7 +81,26 @@ const VOL_NEXT: u8 = 3;
 /// 規則 V が見分ける読み。`しょう` などは対象にしない（こうしょう が 副詞＋しょう になるのを防ぐ）
 const VOLITIONAL_READING: &str = "しよう";
 
-/// 品詞名の規則 V の分類
+/// 品詞の属性（左 ID 側）の規則 V の分類
+fn volitional_class_of_side(side: PosSide) -> u8 {
+    match side.class {
+        PosClass::Verb if side.has(PosFlags::SURU_VERB) && side.form == ConjForm::Volitional => {
+            VOL_VERB
+        }
+        PosClass::Noun
+            if side.has(PosFlags::SAHEN_NOUN) && !side.has(PosFlags::SAHEN_ADJECTIVAL) =>
+        {
+            VOL_SAHEN
+        }
+        PosClass::Particle | PosClass::Adverb | PosClass::Conjunction => VOL_PREV,
+        PosClass::Verb | PosClass::Noun | PosClass::Suffix | PosClass::Prefix => VOL_NEXT,
+        PosClass::AuxVerb if !side.has(PosFlags::DA_AUX) => VOL_NEXT,
+        _ => VOL_OTHER,
+    }
+}
+
+/// 品詞名の規則 V の分類（UniDic の品詞名を直接見る旧い判定。属性の版との照合に残す）
+#[cfg(test)]
 fn volitional_class_of(name: &str) -> u8 {
     let f: Vec<&str> = name.split(',').collect();
     match f.first().copied() {
@@ -96,7 +117,19 @@ fn volitional_class_of(name: &str) -> u8 {
     }
 }
 
-/// 品詞名（"品詞1,品詞2,品詞3,品詞4,活用型,活用形"）の規則 S の分類
+/// 品詞の属性（左 ID 側）の規則 S の分類
+fn suru_class_of_side(side: PosSide) -> u8 {
+    if side.class == PosClass::Noun && !side.has(PosFlags::SAHEN_NOUN) {
+        SURU_NON_SAHEN_NOUN
+    } else if side.has(PosFlags::SURU_VERB) {
+        SURU_VERB
+    } else {
+        SURU_OTHER
+    }
+}
+
+/// 品詞名（"品詞1,品詞2,品詞3,品詞4,活用型,活用形"）の規則 S の分類（旧い判定。属性の版との照合に残す）
+#[cfg(test)]
 fn suru_class_of(name: &str) -> u8 {
     let mut fields = name.split(',');
     let pos1 = fields.next();
@@ -118,12 +151,16 @@ fn suru_class_of(name: &str) -> u8 {
 
 /// 候補の分割に、規則 S（ADR 0016）が加点した辺（サ変でない名詞 → する・す）があるか。
 /// 辞書の語どうしの隣り合う 2 語だけを見る（ラティスの `noun_suru_extra` と同じ条件。ADR 0024）。
+/// Sudachi の連接を補う規則なので、UniDic 以外の品詞体系（Mozc）では常に false
 pub(crate) fn has_noun_suru_edge(grammar: &dyn Grammar, segments: &[Segment]) -> bool {
+    if grammar.pos_scheme() != PosScheme::UniDic {
+        return false;
+    }
     let class = |s: &Segment| {
         if s.word.is_none() {
             return SURU_OTHER;
         }
-        grammar.pos_name(s.pos_id).map_or(SURU_OTHER, suru_class_of)
+        suru_class_of_side(grammar.pos_attr(s.pos_id).head)
     };
     segments
         .windows(2)
@@ -198,6 +235,21 @@ const ADDRESS_COUNTER_SURFACES: [(&str, &str); 2] = [("ばん", "番"), ("ばん
 const COUNTRY_COUNTER_READING: &str = "かこく";
 const LANGUAGE_SUFFIX: (&str, &str) = ("ご", "語");
 
+/// 品詞の属性（左 ID 側）の規則 C2 の分類
+fn counter_class_of_side(side: PosSide) -> u8 {
+    if side.class == PosClass::Noun && side.has(PosFlags::NUMERAL) {
+        COUNTER_NUMERAL
+    } else if side.has(PosFlags::COUNTER_NOUN) {
+        COUNTER_NOUN
+    } else if side.has(PosFlags::COUNTER_SUFFIX) {
+        COUNTER_SUFFIX
+    } else {
+        COUNTER_OTHER
+    }
+}
+
+/// 旧い判定（品詞名を直接見る）。属性の版との照合に残す
+#[cfg(test)]
 fn counter_class_of(name: &str) -> u8 {
     let mut f = name.split(',');
     match (f.next(), f.next(), f.next()) {
@@ -208,17 +260,22 @@ fn counter_class_of(name: &str) -> u8 {
     }
 }
 
-/// pos_id -> `POS_*`（品詞1 だけを見る）
-fn pos_class_table(grammar: &dyn Grammar) -> Arc<[u8]> {
+/// pos_id から、品詞の属性（左 ID 側）で分類した表を作る。pos_id は 0 から連続し、範囲外は `pos_name` が None を返す
+fn side_table<T>(grammar: &dyn Grammar, classify: impl Fn(PosSide) -> T) -> Arc<[T]> {
     (0..=u16::MAX)
-        .map_while(|id| grammar.pos_name(id))
-        .map(|name| match name.split(',').next() {
-            Some("副詞") => POS_ADVERB,
-            Some("名詞") => POS_NOUN,
-            Some("接尾辞") => POS_SUFFIX,
-            _ => POS_OTHER,
-        })
+        .map_while(|id| grammar.pos_name(id).map(|_| id))
+        .map(|id| classify(grammar.pos_attr(id).head))
         .collect()
+}
+
+/// pos_id -> `POS_*`（大分類だけを見る）
+fn pos_class_table(grammar: &dyn Grammar) -> Arc<[u8]> {
+    side_table(grammar, |side| match side.class {
+        PosClass::Adverb => POS_ADVERB,
+        PosClass::Noun => POS_NOUN,
+        PosClass::Suffix => POS_SUFFIX,
+        _ => POS_OTHER,
+    })
 }
 
 impl EdgeRules {
@@ -260,37 +317,26 @@ impl EdgeRules {
                 Arc::from([])
             };
         let numeral_class: Arc<[bool]> = if numeral_cover.is_enabled() || noun_suffix.is_enabled() {
-            (0..=u16::MAX)
-                .map_while(|id| grammar.pos_name(id))
-                .map(|name| {
-                    let mut parts = name.split(',');
-                    parts.next() == Some("名詞") && parts.next() == Some(POS_DETAIL_NUMERAL)
-                })
-                .collect()
+            side_table(grammar, |side| {
+                side.class == PosClass::Noun && side.has(PosFlags::NUMERAL)
+            })
         } else {
             Arc::from([])
         };
-        let suru_class: Arc<[u8]> = if noun_suru.is_enabled() {
-            (0..=u16::MAX)
-                .map_while(|id| grammar.pos_name(id))
-                .map(suru_class_of)
-                .collect()
+        // 規則 S・V・C2 は Sudachi（UniDic）の連接を補うもの。ほかの品詞体系（Mozc）では止める（表を作らない）
+        let sudachi_rules = grammar.pos_scheme() == PosScheme::UniDic;
+        let suru_class: Arc<[u8]> = if sudachi_rules && noun_suru.is_enabled() {
+            side_table(grammar, suru_class_of_side)
         } else {
             Arc::from([])
         };
-        let volitional_class: Arc<[u8]> = if volitional.is_enabled() {
-            (0..=u16::MAX)
-                .map_while(|id| grammar.pos_name(id))
-                .map(volitional_class_of)
-                .collect()
+        let volitional_class: Arc<[u8]> = if sudachi_rules && volitional.is_enabled() {
+            side_table(grammar, volitional_class_of_side)
         } else {
             Arc::from([])
         };
-        let counter_class: Arc<[u8]> = if numeral_counter.is_enabled() {
-            (0..=u16::MAX)
-                .map_while(|id| grammar.pos_name(id))
-                .map(counter_class_of)
-                .collect()
+        let counter_class: Arc<[u8]> = if sudachi_rules && numeral_counter.is_enabled() {
+            side_table(grammar, counter_class_of_side)
         } else {
             Arc::from([])
         };
@@ -1652,6 +1698,46 @@ mod tests {
     const LITERARY_SU_AUX: &str = "助動詞,*,*,*,文語下二段-サ行,終止形-一般";
     const OTHER_VERB: &str = "動詞,一般,*,*,五段-カ行,終止形-一般";
     const OTHER_AUX: &str = "助動詞,*,*,*,助動詞-タ,終止形-一般";
+
+    /// 品詞名を直接見る旧い分類と、属性（左 ID 側）の分類が、UniDic の品詞名で同じか
+    #[test]
+    fn attribute_classes_agree_with_the_name_classes() {
+        let names = [
+            GENERAL_NOUN,
+            NUMERAL,
+            SAHEN_NOUN,
+            SAHEN_ADJ_NOUN,
+            SURU_VERB_POS,
+            LITERARY_SURU_VERB,
+            LITERARY_SU_AUX,
+            OTHER_VERB,
+            OTHER_AUX,
+            "名詞,固有名詞,地名,一般,*,*",
+            "名詞,普通名詞,助数詞可能,*,*,*",
+            "接尾辞,名詞的,助数詞,*,*,*",
+            "接尾辞,名詞的,一般,*,*,*",
+            "動詞,一般,*,*,サ行変格,意志推量形",
+            "助動詞,*,*,*,助動詞-ダ,終止形-一般",
+            "助詞,格助詞,*,*,*,*",
+            "副詞,*,*,*,*,*",
+            "接続詞,*,*,*,*,*",
+            "接頭辞,*,*,*,*,*",
+        ];
+        for name in names {
+            let side = crate::pos::PosAttr::classify(PosScheme::UniDic, name).head;
+            assert_eq!(suru_class_of(name), suru_class_of_side(side), "{name}");
+            assert_eq!(
+                volitional_class_of(name),
+                volitional_class_of_side(side),
+                "{name}"
+            );
+            assert_eq!(
+                counter_class_of(name),
+                counter_class_of_side(side),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn suru_class_follows_pos3_and_the_conjugation_type() {
