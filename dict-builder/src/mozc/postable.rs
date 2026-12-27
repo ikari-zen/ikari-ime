@@ -50,21 +50,33 @@ impl PosTable {
                 .or_default()
                 .push(row.cost);
         }
+        for costs in costs.values_mut() {
+            costs.sort_unstable();
+        }
+        // 行のない ID の user_cost。0 だと「最も安い語」になってしまうので、行のある品詞の中央値にする
+        let mut tenths: Vec<i16> = costs
+            .values()
+            .filter(|c| !c.is_empty())
+            .map(|c| percentile_10(c))
+            .collect();
+        tenths.sort_unstable();
+        let fallback_user_cost = tenths.get(tenths.len() / 2).copied().unwrap_or(0);
         let mut entries: Vec<PosEntry> = costs
             .into_iter()
-            .map(|((left_id, right_id), mut costs)| {
-                costs.sort_unstable();
-                PosEntry {
-                    name: pos_pair_name(ids.name(left_id), ids.name(right_id)).into_owned(),
-                    left_id,
-                    right_id,
-                    user_cost: percentile_10(&costs),
-                    share_permille: if costs.is_empty() {
-                        0
-                    } else {
-                        FULL_SHARE_PERMILLE
-                    },
-                }
+            .map(|((left_id, right_id), costs)| PosEntry {
+                name: pos_pair_name(ids.name(left_id), ids.name(right_id)).into_owned(),
+                left_id,
+                right_id,
+                user_cost: if costs.is_empty() {
+                    fallback_user_cost
+                } else {
+                    percentile_10(&costs)
+                },
+                share_permille: if costs.is_empty() {
+                    0
+                } else {
+                    FULL_SHARE_PERMILLE
+                },
             })
             .collect();
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -117,5 +129,42 @@ impl PosTable {
                 name: &e.name,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: u16, cost: i16) -> MozcRow {
+        MozcRow {
+            reading: "あ".into(),
+            left_id: id,
+            right_id: id,
+            cost,
+            surface: "亜".into(),
+        }
+    }
+
+    #[test]
+    fn ids_without_rows_get_the_median_of_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("id.def");
+        std::fs::write(
+            &path,
+            "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 動詞,自立,*,*,一段,連用形,*\n\
+             3 助詞,格助詞,*,*,*,*,*\n4 名詞,数,*,*,*,*,*\n",
+        )
+        .unwrap();
+        let ids = IdTable::read(&path).unwrap();
+        let table = PosTable::new(&ids, &[row(1, 100), row(2, 300), row(3, 200)]).unwrap();
+        let records = table.records();
+        let user_cost =
+            |name: &str| records[usize::from(table.find(name).unwrap().pos_id)].user_cost;
+        assert_eq!(user_cost("名詞,一般,*,*,*,*,*"), 100);
+        assert_eq!(user_cost("動詞,自立,*,*,一段,連用形,*"), 300);
+        // 行のない ID（BOS/EOS と 名詞,数）は 100・200・300 の中央値
+        assert_eq!(user_cost("BOS/EOS,*,*,*,*,*,*"), 200);
+        assert_eq!(user_cost("名詞,数,*,*,*,*,*"), 200);
     }
 }
