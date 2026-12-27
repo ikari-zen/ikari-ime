@@ -231,6 +231,8 @@ impl Inner {
             envelope::Body::Convert(_) | envelope::Body::Reconvert(_)
         );
         let request_conv = request_conversion(&body);
+        // 入力の要求を処理している間は、辞書の温め直しを走らせない（#808）
+        let _input = self.rewarm.begin_input(&body);
         let result = catch_unwind(AssertUnwindSafe(|| self.dispatch(conn, body)))
             .unwrap_or(Err(Fail::new(ErrorCode::Internal, "internal error")));
         match result {

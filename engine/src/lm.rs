@@ -130,15 +130,17 @@ impl Inner {
     }
 
     /// 再変換の読みの逆引き表を作り、辞書のページを読み込んでおく（別スレッド。ADR 0006 §9.3。
-    /// どちらも約 100ms。後者がないと、最初の再変換がページフォールトで 1〜8ms かかる）
+    /// どちらも約 100ms。後者がないと、最初の再変換がページフォールトで 1〜8ms かかる）。
+    /// そのあとの読み直しは `rewarm`（#808）
     pub(crate) fn warm_dictionary(&self) {
         let dict = Arc::clone(&self.stack().dict);
+        let pages = crate::rewarm::DictPages::of(&self.stack());
         let _ = std::thread::Builder::new()
             .name("ikari-dict-warm".to_owned())
             .spawn(move || {
                 let _ = catch_unwind(AssertUnwindSafe(|| {
                     dict.warm_reading_index();
-                    dict.prefault();
+                    pages.prefault(&|| true);
                 }));
             });
     }
