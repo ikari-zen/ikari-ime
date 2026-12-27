@@ -337,6 +337,27 @@ fn build_errors_are_specific() {
 }
 
 #[test]
+fn build_usable_skips_only_the_words_it_cannot_expand() {
+    let g = MockGrammar::new();
+    let mut d = UserDictionary::default();
+    d.add(entry("いかり", "ikari-ime", "短縮よみ")).unwrap();
+    // モックに無い品詞
+    d.add(entry("つくる", "作る", "動詞:五段-ラ行")).unwrap();
+    d.add(entry("かきすすめる", "書き進める", "動詞:下一段-マ行"))
+        .unwrap();
+    let (dict, skipped) = d.build_usable(&g);
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].to_string().contains("作る"), "{}", skipped[0]);
+    assert_eq!(lookup(&dict, "いかり").len(), 1);
+    assert!(lookup(&dict, "つくる").is_empty());
+    assert!(!lookup(&dict, "かきすすめ").is_empty());
+    // 登録と取り込みの検査は、1 語でもあればエラーのまま
+    assert!(d.build(&g).is_err());
+    let errors = d.check(&g).errors;
+    assert!(errors.iter().any(|e| e.contains("「作る」")), "{errors:?}");
+}
+
+#[test]
 fn mozc_nouns_and_verbs() {
     let tsv = "!Microsoft IME Dictionary Tool\n\
                いかり\tikari-ime\t名詞\tコメント\n\
@@ -558,6 +579,10 @@ fn ipadic_names_depend_on_the_ending_of_the_reading() {
     assert!(is(name("形容詞", "たかい"), "形容詞・アウオ段"));
     assert!(is(name("形容詞", "うつくしい"), "形容詞・イ段"));
     assert!(is(name("形容詞", "おおきい"), "形容詞・イ段"));
+    assert!(is(name("動詞:五段-カ行", "かく"), "五段・カ行イ音便"));
+    for reading in ["ぐぐっていく", "すぎゆく"] {
+        assert!(is(name("動詞:五段-カ行", reading), "五段・カ行促音便"));
+    }
     assert!(is(name("動詞:サ行変格", "あいする"), "サ変・−スル"));
     assert!(is(name("動詞:サ行変格", "あんずる"), "サ変・−ズル"));
     // 表に無い活用型

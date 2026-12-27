@@ -16,11 +16,13 @@ const NAI: &str = "助動詞,*,*,*,特殊・ナイ,基本形,ない";
 const ROW_COST: i16 = 3000;
 
 /// (読み, 表記, 品詞)
-const WORDS: [(&str, &str, &str); 14] = [
+const WORDS: [(&str, &str, &str); 16] = [
     ("ぐぐる", "ググる", "動詞:五段-ラ行"),
     ("ぴよす", "ピヨす", "動詞:五段-サ行"),
     ("ふがむ", "フガむ", "動詞:五段-マ行"),
     ("ふがく", "フガく", "動詞:五段-カ行"),
+    ("ふがっていく", "フガっていく", "動詞:五段-カ行"),
+    ("ぴよたり", "ピヨたり", "動詞:文語ラ行変格"),
     ("ふがう", "フガう", "動詞:五段-ワア行"),
     ("ばずれる", "バズれる", "動詞:下一段-ラ行"),
     ("ぐぐする", "ググする", "動詞:サ行変格"),
@@ -34,7 +36,7 @@ const WORDS: [(&str, &str, &str); 14] = [
 ];
 
 /// (読み, 1 位の表記)。語の後ろの「た」「ない」は辞書の語
-const EXPECTED: [(&str, &str); 25] = [
+const EXPECTED: [(&str, &str); 31] = [
     ("ぐぐる", "ググる"),
     ("ぐぐった", "ググった"),
     ("ぐぐらない", "ググらない"),
@@ -45,6 +47,12 @@ const EXPECTED: [(&str, &str); 25] = [
     ("ふがまない", "フガまない"),
     ("ふがいた", "フガいた"),
     ("ふがかない", "フガかない"),
+    ("ふがっていった", "フガっていった"),
+    ("ふがっていかない", "フガっていかない"),
+    ("ふがっていく", "フガっていく"),
+    ("ぴよたり", "ピヨたり"),
+    ("ぴよたら", "ピヨたら"),
+    ("ぴよたる", "ピヨたる"),
     ("ふがった", "フガった"),
     ("ふがわない", "フガわない"),
     ("ばずれた", "バズれた"),
@@ -106,6 +114,7 @@ fn write_synthetic_raw(dir: &Path) {
         "一段",
         "サ変",
         "カ変・クル",
+        "ラ変",
         "文語",
     ] {
         for form in ["基本形", "仮定形", "未然形", "未然ウ接続", "連用形"] {
@@ -115,6 +124,7 @@ fn write_synthetic_raw(dir: &Path) {
             names.insert(format!("動詞,自立,*,*,{conj_type},連用タ接続,*"));
         }
     }
+    names.insert("動詞,自立,*,*,ラ変,体言接続,*".to_owned());
     for conj_type in ["形容詞・アウオ段", "形容詞・イ段"] {
         for form in ["基本形", "仮定形", "未然ヌ接続", "連用タ接続", "連用テ接続"]
         {
@@ -200,6 +210,36 @@ fn user_words_and_packs_work_with_a_synthetic_ipadic_dictionary() {
     write_synthetic_raw(raw.path());
     build_dict(raw.path(), dict.path());
     check_user_words(dict.path());
+}
+
+/// この辞書で使えない品詞の語があっても、ほかの語は使える
+#[test]
+fn an_unusable_word_does_not_disable_the_others() {
+    let (raw, dict) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_synthetic_raw(raw.path());
+    build_dict(raw.path(), dict.path());
+    let user = tempfile::tempdir().unwrap();
+    for (reading, surface, pos) in [
+        ("ふがく", "フガく", "動詞:文語下二段-カ行"),
+        ("ぐぐる", "ググる", "動詞:五段-ラ行"),
+    ] {
+        ikari(user.path(), &["user-dict", "add", reading, surface, pos]);
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_ikari"))
+        .env("IKARI_USER_DIR", user.path())
+        .arg("--dict")
+        .arg(dict.path())
+        .args(["--ranker", "cost", "--format", "tsv", "-n", "1", "ぐぐった"])
+        .output()
+        .expect("spawn ikari");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("ググった"), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("ユーザー辞書の 1 語を使えません"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("文語下二段-カ行"), "{stderr}");
 }
 
 #[test]
