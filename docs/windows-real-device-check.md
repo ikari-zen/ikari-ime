@@ -469,6 +469,24 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 - うまくいかないとき: 入力できなくなる、固まる、変換が動いてしまった、のどれかと、アプリの名前、欄の種類を記録する。
 - 英語のモード（ADR 0026）の secure の素通しは、`shell-core` が同じ `secure` の口で扱う（実装は別の issue）。ここでは日本語のモードで確かめる。
 
+**読み取りの結果の種類の測定（2026-11-19。#452）**: main の CI の windows-artifact（コミット cbc9dbd。dev-knobs ビルド）、Windows 11 の VM（日本語）。TIP の診断ログ（`input scope` の行）の読み取りの結果と、欄に入った文字を見た。
+
+| 欄 | 読み取りの結果（ログ） | 打鍵の結果 |
+| --- | --- | --- |
+| Notepad（Win11） | app=failed(GetValue 0x80004005) tip=failed(GetProperty 0x80004005) | 変換できた |
+| Win32 の Edit（WinForms の通常欄、複数行、RichEdit、ComboBox、数値の上下） | app=not-set(vt=0) tip=failed(GetProperty 0x80004005) | 変換できた |
+| 資格情報の入力（`Get-Credential`）のユーザー名 | app=not-set / tip=failed（上と同じ） | 変換できた |
+| WPF の TextBox | app=scopes[0] tip=skipped | 変換できた |
+| Edge: text / textarea / contenteditable | scopes[0] | 変換できた |
+| Edge: number / tel / email / url / search / inputmode=numeric | scopes[29] / [32] / [5] / [1] / [50] / [28]（disabled=0） | 変換できた |
+| 設定アプリの検索欄（XAML） | scopes[52] | 変換できた |
+| Win32 の password 欄、資格情報の password 欄、WPF の PasswordBox | 行が出ない（TSF の文脈がない） | 打鍵がそのまま入る |
+| Edge: password | scopes[61]、disabled=1 | 打鍵がそのまま入る |
+
+- 分かったこと: 上の通常の欄は、いずれも通常として扱われた。`present-unreadable`（値はあるのに読めない）は、測った欄では 1 つも出なかった。読めない結果は `failed(...)` と `not-set` だけで、どちらも通常として扱う分類。
+- 測っていない: Windows Hello の PIN 欄、UWP の `PasswordBox`、UAC、Chrome / Firefox。
+- 実装後（#470）の版での再測定は、していない。
+
 ### 5.6 スパイク（捨てるコード。main に入れない）
 
 #### 項目 33: 候補窓の方式のスパイク（S10）
