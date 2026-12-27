@@ -22,7 +22,9 @@ mod lex;
 mod matrix;
 mod postable;
 
-pub use lex::MozcRow;
+pub use lex::{
+    MozcRow, SKIP_DECORATION, SKIP_DIGIT_READING, SKIP_HYPHEN, SKIP_KANA_EDIT, SKIP_KANJI_ADDED,
+};
 
 const ID_DEF_FILE: &str = "id.def";
 const CONNECTION_FILE: &str = "connection_single_column.txt";
@@ -48,7 +50,11 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
 
     let ids = id_def::IdTable::read(&raw.join(ID_DEF_FILE))?;
     let matrix = matrix::read_connection(&raw.join(CONNECTION_FILE), ids.len())?;
-    let lexicon = lex::read_dictionaries(raw, ids.len())?;
+    let classes: Vec<lex::IdClass> = (0..ids.len())
+        .map(|id| u16::try_from(id).map(|id| lex::IdClass::of(ids.name(id))))
+        .collect::<Result<_, _>>()
+        .map_err(|_| BuildError::Config("too many ids".into()))?;
+    let lexicon = lex::read_dictionaries(raw, &classes)?;
     let pos_table = postable::PosTable::new(&ids, &lexicon.rows)?;
 
     let unk = pos_table.find(&cfg.unk_pos).ok_or_else(|| {
