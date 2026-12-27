@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::katakana_like::KatakanaLikeRule;
+use crate::pos::PosScheme;
 use crate::ranker::RankerConfigError;
 use crate::ranker::config::ScopedKv;
 
@@ -64,6 +65,9 @@ const DEFAULT_NUMERAL_COUNTER_LANGUAGE_BONUS: i32 = 8000;
 const DEFAULT_NUMERAL_COUNTER_ADDRESS_KANA_BONUS: i32 = 6000;
 /// 仮名まじりの 1 語の複合名詞から引く値の既定。0 = 補正なし（ADR 0035 §12。掃引の結果をユーザーが見て決める。#2）
 const DEFAULT_COMPOUND_WORD_BONUS: i32 = 0;
+/// IPAdic（Mozc）の値。しよう は しよ＋う で、コストの尺度も違うので Sudachi の値は使わない。500〜1250 は同じ結果。
+/// 2500 以上は でしよう も直るが、本を使用 が 本をしよう に変わる
+const IPADIC_VOLITIONAL_BONUS: i32 = 1000;
 /// 番号ラベル 1〜9 に合わせた1ページの件数の上限
 pub(super) const MAX_PAGE_SIZE: usize = 9;
 
@@ -502,6 +506,32 @@ pub struct ConvertOptions {
 }
 
 impl ConvertOptions {
+    /// 辺の補正を、辞書の品詞体系の既定値に置き換える。UniDic（Sudachi）では何も変えない。
+    ///
+    /// 補正の既定値は Sudachi の連接とコストで掃引したもの。IPAdic（Mozc）では、全 49 の評価セットで規則ごとに測り、
+    /// 1位が良くなって落ちるセットのないもの（サ変でない名詞＋する、しよう、番・番地・号）と、止めると悪くなるもの
+    /// （名詞 → 接尾辞）だけを使う。副詞 → 名詞、数詞「数」、ほかの助数詞の補正は1位を変えなかったので止める。
+    pub fn with_scheme_defaults(self, scheme: PosScheme) -> Self {
+        match scheme {
+            PosScheme::UniDic => self,
+            PosScheme::IpaDic => Self {
+                adverb_noun: AdverbNounRule::disabled(),
+                noun_suru: NounSuruRule::default(),
+                noun_suffix: NounSuffixRule::default(),
+                numeral_cover: NumeralCoverRule::disabled(),
+                volitional: VolitionalRule {
+                    bonus: IPADIC_VOLITIONAL_BONUS,
+                    sahen_bonus: 0,
+                },
+                numeral_counter: NumeralCounterRule {
+                    address_bonus: DEFAULT_NUMERAL_COUNTER_ADDRESS_BONUS,
+                    ..NumeralCounterRule::disabled()
+                },
+                ..self
+            },
+        }
+    }
+
     /// `rewriter.date_anchor` で `date_anchor` を上書きする。この接頭辞で未知のキーや数でない値ならエラー。
     pub fn with_date_anchor_kv(
         mut self,
@@ -800,5 +830,33 @@ mod tests {
         ] {
             assert!(base.with_kv(&kv(&[bad])).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn scheme_defaults_replace_only_the_edge_rules_and_only_for_ipadic() {
+        let base = ConvertOptions {
+            page_size: 5,
+            ..ConvertOptions::default()
+        };
+        let unidic = base.clone().with_scheme_defaults(PosScheme::UniDic);
+        assert_eq!(format!("{unidic:?}"), format!("{base:?}"));
+
+        let ipadic = base.with_scheme_defaults(PosScheme::IpaDic);
+        assert_eq!(ipadic.page_size, 5);
+        assert!(!ipadic.adverb_noun.is_enabled());
+        assert!(!ipadic.numeral_cover.is_enabled());
+        assert_eq!(ipadic.noun_suru.penalty, 3000);
+        assert_eq!(ipadic.noun_suffix, NounSuffixRule::default());
+        assert_eq!(
+            (ipadic.volitional.bonus, ipadic.volitional.sahen_bonus),
+            (1000, 0)
+        );
+        assert_eq!(
+            ipadic.numeral_counter,
+            NumeralCounterRule {
+                address_bonus: 4000,
+                ..NumeralCounterRule::disabled()
+            }
+        );
     }
 }

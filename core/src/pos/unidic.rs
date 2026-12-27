@@ -286,6 +286,7 @@ mod tests {
             "{name:?}"
         );
         assert_call_sites_agree(name);
+        crate::lattice::assert_side_classes_agree(name, attr.head);
     }
 
     /// 品詞表の全件（`same_word_role` は全部の組）で、旧関数と属性を突き合わせる
