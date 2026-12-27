@@ -61,7 +61,7 @@ impl Fake {
         for name in DICT_REQUIRED.iter().chain(&["BUILD_INFO"]) {
             write(&data, &format!("dict/{name}"), b"dict");
         }
-        write(&data, "NOTICE.txt", b"notice");
+        write(&data, "NOTICE.txt", b"ikari-reranker notice");
         write(&data, "licenses/Apache-2.0.txt", b"license");
         let fake = Fake { dir };
         fake.reseal();
@@ -476,6 +476,33 @@ fn a_gguf_in_a_distribution_bundle_fails() {
 }
 
 /// 名前の表は lib-data.sh と同じ（build.sh が置く物と、ここが許す物が食い違わない）
+/// 表示が zenz の gguf を載せていると止まる。ikari-reranker の記載がないと、配る束の設定では止まる（#867）
+#[test]
+fn a_notice_that_mentions_zenz_or_lacks_the_reranker_fails() {
+    let fake = Fake::new(Edition::Normal);
+    write(
+        &fake.data(),
+        "NOTICE.txt",
+        b"ikari-reranker\nzenz-v3.2-small-Q5_K_M.gguf",
+    );
+    fake.reseal();
+    let found = fake.problems(Edition::Normal);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().all(|p| p.contains("表示に配る束にないもの")));
+    write(&fake.data(), "NOTICE.txt", b"notice");
+    fake.reseal();
+    assert!(fake.problems(Edition::Normal).is_empty());
+    let missing = notice_text_problems(&at(&fake.data(), "NOTICE.txt"), true);
+    assert_one(&missing, "ikari-reranker");
+}
+
+/// リポジトリの `docs/dist-notices/NOTICE.txt`（束に入る元）が、配る束の検査に通る
+#[test]
+fn the_shipped_notice_text_matches_the_distribution_bundle() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/dist-notices/NOTICE.txt");
+    assert_eq!(notice_text_problems(&path, true), Vec::<String>::new());
+}
+
 #[test]
 fn data_names_match_lib_data_sh() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

@@ -102,6 +102,11 @@ const MODELS_DIR: &str = "models";
 const DATA_TOP_DIRS: &[&str] = &[DICT_DIR, "licenses"];
 const DATA_TOP_FILES: &[&str] = &["NOTICE.txt"];
 
+/// 配る束の `NOTICE.txt` に載せない語（小文字で照らす。zenz の gguf と llama.cpp は配る束に入らない。ADR 0089 §7.1・§13）
+const NOTICE_FORBIDDEN_WORDS: &[&str] = &["zenz", "gguf", "llama.cpp"];
+/// ikari-reranker を同梱する束の `NOTICE.txt` に必ず載せる語
+const NOTICE_RERANKER_WORD: &str = "ikari-reranker";
+
 /// Mach-O の先頭の 4 バイト（64 ビット、32 ビット、fat、fat 64）
 const MACHO_MAGICS: &[[u8; 4]] = &[
     [0xcf, 0xfa, 0xed, 0xfe],
@@ -137,7 +142,7 @@ fn check_with(app: &Path, edition: Edition, pinned: &Pinned) -> Result<Vec<Strin
     problems.extend(smoke_problems(&entries));
     problems.extend(data_helper_problems(app, edition, &entries)?);
     problems.extend(executable_problems(app, edition, &entries)?);
-    problems.extend(bundled_data_problems(app)?);
+    problems.extend(bundled_data_problems(app, pinned.require_cage_models)?);
     // 檻役の束の ikari-reranker は、表と完全に合うこと。この検査は配る束（dmg の中）に使うので、同梱が無ければ誤り
     // （ADR 0089 §9・§17。開発の束は `--no-lm` や `--lm-zenz` で作るが、`scan-product --macos-app` には渡さない）
     let reranker_rows = crate::model::stage::models_for(None).map_err(|e| e.to_string())?;
@@ -384,8 +389,34 @@ fn non_empty(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
 }
 
+/// 表示（`NOTICE.txt`）の中身が束の実態と合っているか（#867）。配る束は zenz の gguf を持たないので、zenz や gguf を
+/// 載せた表示は止める。ikari-reranker を同梱する束（`require_reranker`）では、ikari-reranker の記載を必須にする
+fn notice_text_problems(path: &Path, require_reranker: bool) -> Vec<String> {
+    // 無い・空は呼び出し側が別に報告する
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let lower = text.to_lowercase();
+    let mut problems = Vec::new();
+    for word in NOTICE_FORBIDDEN_WORDS {
+        if lower.contains(word) {
+            problems.push(format!(
+                "{}: 表示に配る束にないもの（{word}）の記載があります（ADR 0089 §13）",
+                path.display()
+            ));
+        }
+    }
+    if require_reranker && !text.contains(NOTICE_RERANKER_WORD) {
+        problems.push(format!(
+            "{}: 表示に同梱のモデル（{NOTICE_RERANKER_WORD}）の記載がありません（ADR 0089 §13）",
+            path.display()
+        ));
+    }
+    problems
+}
+
 /// 同梱のデータ（ADR 0080 §3.1、§3.4）
-fn bundled_data_problems(app: &Path) -> Result<Vec<String>, String> {
+fn bundled_data_problems(app: &Path, require_notice_reranker: bool) -> Result<Vec<String>, String> {
     let data = at(app, DATA_REL);
     if !data.is_dir() {
         return Ok(vec![format!(
@@ -418,6 +449,10 @@ fn bundled_data_problems(app: &Path) -> Result<Vec<String>, String> {
             ));
         }
     }
+    problems.extend(notice_text_problems(
+        &at(&data, "NOTICE.txt"),
+        require_notice_reranker,
+    ));
     if !entries
         .iter()
         .any(|e| e.rel.starts_with("licenses/") && e.kind == Kind::File && non_empty(&e.path))
