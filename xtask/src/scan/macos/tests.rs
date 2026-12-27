@@ -475,10 +475,9 @@ fn a_gguf_in_a_distribution_bundle_fails() {
     assert_one(&fake.problems(Edition::Normal), "zenz の gguf を置かない");
 }
 
-/// 名前の表は lib-data.sh と同じ（build.sh が置く物と、ここが許す物が食い違わない）
-/// 表示が zenz の gguf を載せていると止まる。ikari-reranker の記載がないと、配る束の設定では止まる（#867）
+/// 表示が zenz の gguf を載せていると止まる。教師の名前だけなら通る（#867）
 #[test]
-fn a_notice_that_mentions_zenz_or_lacks_the_reranker_fails() {
+fn a_notice_that_names_a_shipped_zenz_gguf_fails() {
     let fake = Fake::new(Edition::Normal);
     write(
         &fake.data(),
@@ -489,11 +488,27 @@ fn a_notice_that_mentions_zenz_or_lacks_the_reranker_fails() {
     let found = fake.problems(Edition::Normal);
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found.iter().all(|p| p.contains("表示に配る束にないもの")));
-    write(&fake.data(), "NOTICE.txt", b"notice");
+    // 教師の名前は重みの出どころとして載せてよい
+    write(
+        &fake.data(),
+        "NOTICE.txt",
+        b"ikari-reranker teacher: zenz-small",
+    );
     fake.reseal();
     assert!(fake.problems(Edition::Normal).is_empty());
-    let missing = notice_text_problems(&at(&fake.data(), "NOTICE.txt"), true);
-    assert_one(&missing, "ikari-reranker");
+}
+
+/// 配る束の設定（require_cage_models: true）では、同梱のモデルの記載がない表示は落ちる。
+/// `Fake::check` は設定を偽にするので、この試験は設定を真にして直接流す
+#[test]
+fn a_distribution_notice_without_the_model_words_fails() {
+    let fake = Fake::new(Edition::Normal);
+    let path = at(&fake.data(), "NOTICE.txt");
+    let found = notice_text_problems(&path, true);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().any(|p| p.contains("CC BY-SA 4.0")));
+    assert!(found.iter().any(|p| p.contains("modernbert-ja")));
+    assert!(PINNED.require_cage_models);
 }
 
 /// リポジトリの `docs/dist-notices/NOTICE.txt`（束に入る元）が、配る束の検査に通る
@@ -503,6 +518,7 @@ fn the_shipped_notice_text_matches_the_distribution_bundle() {
     assert_eq!(notice_text_problems(&path, true), Vec::<String>::new());
 }
 
+/// 名前の表は lib-data.sh と同じ（build.sh が置く物と、ここが許す物が食い違わない）
 #[test]
 fn data_names_match_lib_data_sh() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

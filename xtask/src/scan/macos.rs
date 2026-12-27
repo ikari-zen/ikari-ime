@@ -102,10 +102,11 @@ const MODELS_DIR: &str = "models";
 const DATA_TOP_DIRS: &[&str] = &[DICT_DIR, "licenses"];
 const DATA_TOP_FILES: &[&str] = &["NOTICE.txt"];
 
-/// 配る束の `NOTICE.txt` に載せない語（小文字で照らす。zenz の gguf と llama.cpp は配る束に入らない。ADR 0089 §7.1・§13）
-const NOTICE_FORBIDDEN_WORDS: &[&str] = &["zenz", "gguf", "llama.cpp"];
-/// ikari-reranker を同梱する束の `NOTICE.txt` に必ず載せる語
-const NOTICE_RERANKER_WORD: &str = "ikari-reranker";
+/// 配る束の `NOTICE.txt` に載せない語（小文字で照らす。zenz の gguf と llama.cpp は配る束に入らない。ADR 0089 §7.1・§13）。
+/// 教師のモデルの名前（zenz-small）は重みの出どころとして載せるので、`zenz` だけは禁じない
+const NOTICE_FORBIDDEN_WORDS: &[&str] = &["gguf", "llama.cpp", "zenz-v3.2-small-q5_k_m"];
+/// ikari-reranker を同梱する束の `NOTICE.txt` に必ず載せる語（モデルの名前、重みのライセンス、元のモデル）
+const NOTICE_REQUIRED_WORDS: &[&str] = &["ikari-reranker", "CC BY-SA 4.0", "modernbert-ja"];
 
 /// Mach-O の先頭の 4 バイト（64 ビット、32 ビット、fat、fat 64）
 const MACHO_MAGICS: &[[u8; 4]] = &[
@@ -406,11 +407,15 @@ fn notice_text_problems(path: &Path, require_reranker: bool) -> Vec<String> {
             ));
         }
     }
-    if require_reranker && !text.contains(NOTICE_RERANKER_WORD) {
-        problems.push(format!(
-            "{}: 表示に同梱のモデル（{NOTICE_RERANKER_WORD}）の記載がありません（ADR 0089 §13）",
-            path.display()
-        ));
+    if require_reranker {
+        for word in NOTICE_REQUIRED_WORDS {
+            if !text.contains(word) {
+                problems.push(format!(
+                    "{}: 表示に同梱のモデルの記載（{word}）がありません（ADR 0089 §13）",
+                    path.display()
+                ));
+            }
+        }
     }
     problems
 }

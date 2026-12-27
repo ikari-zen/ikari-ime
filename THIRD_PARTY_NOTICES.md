@@ -221,13 +221,14 @@ SOFTWARE.
 
 ### ikari-reranker（macOS 版が同梱する言語モデル。候補の並べ替え専用）
 
-- **適用対象**: `models/ikari-reranker-*/` の下のモデルのファイル。この節のライセンス条件はモデルのファイルにのみ適用され、ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません
-- **配布元（公式の置き場）**: https://github.com/ikari-zen/ikari-reranker （Release のアーカイブに `manifest.json`、`README.md`（モデルカード）、`LICENSE.txt`、`NOTICE.txt` が入り、同じ物をアプリ内にも同梱します）
+- **適用対象**: `IkariLMCage.xpc/Contents/Resources/models/ikari-reranker-*/` の下のモデルのファイル。この節のライセンス条件はモデルのファイルにのみ適用され、ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません
+- **配布元（公式の置き場）**: https://github.com/ikari-zen/ikari-reranker （Release のアーカイブに `manifest.json`、`README.md`（モデルカード）、`LICENSE.txt`、`NOTICE.txt` が入り、同じ物を `IkariLMCage.xpc/Contents/Resources/models/` の下にも同梱する予定です）
 - **重みのライセンス**: CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/ / 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja ）
 - **元のモデル（初期値）**: `sbintuitions/modernbert-ja-130m`（MIT License。Copyright (c) 2025 SB Intuitions。全文は同梱の `licenses/MIT-MODERNBERT-JA.txt`、元ファイルは [docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt](docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt)）
-- **教師のモデルと学習データの出典**: 同梱の `manifest.json` と `README.md` に一覧があります。それらの条件の確認は完了していません（確認でき次第、この表示に反映します）
+- **教師のモデル**: zenz-small（Miwa-Keita 作。zenz の出力で学習した）。重みの出どころとして記します。教師の出力で学んだ重みの扱い（zenz の CC BY-SA 4.0 との関係）は確認中です
+- **学習データの出典とそのライセンス条件**: 確認中です（確認でき次第、この表示に反映します）
 - **加工**: 学習済みの重みを Core ML の形式に変換したもの（学習の重みのファイルは含みません）
-- **推論の C++ の部品**（`ikari-lm-host` に静的に含まれます。固定した版は [reranker-spm/cpp/sources.tsv](reranker-spm/cpp/sources.tsv)）: SentencePiece、abseil-cpp、flatbuffers、protobuf（Core ML の形式）
+- **推論の C++ の部品**（`ikari-lm-host` に静的に含まれます。固定した版は [reranker-spm/cpp/sources.tsv](reranker-spm/cpp/sources.tsv)）: SentencePiece（Apache-2.0）、abseil-cpp（Apache-2.0）、protobuf の lite（BSD-3-Clause）、darts_clone（BSD）、utf8_range（MIT）、flatbuffers（Core ML の形式。Apache-2.0）（ADR 0089 §13。版を上げるたびに見直す）
 
 ## Windows 版（0.2.0）だけが同梱する言語モデルと推論エンジン
 

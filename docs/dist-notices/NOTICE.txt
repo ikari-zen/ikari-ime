@@ -1,14 +1,14 @@
 ikari-ime 配布データ（辞書・モデル）のライセンス表示（NOTICE）
 
-このディレクトリ（data/）に同梱される辞書データおよび言語モデルには、
+このディレクトリ（data/）の辞書データおよび同梱の言語モデルには、
 ikari-ime 本体のソースコード・バイナリ（Apache License 2.0）とは別に、
 各ファイルに対応する以下のライセンス条件が適用されます。
 
 - CC BY-SA 4.0（system.dict および ikari-reranker の重み）は、それぞれの
   データファイル単体にのみ適用され、ikari-ime 本体のソフトウェア
   （Apache License 2.0）には及びません。
-- macOS 版が同梱する言語モデルは ikari-reranker（models/ikari-reranker-*/）
-  だけです（ほかの言語モデルの重みと推論エンジンは同梱しません）。
+- macOS 版が同梱する言語モデルは ikari-reranker（LM の子の束
+  IkariLMCage.xpc の Contents/Resources/models/ikari-reranker-*/）だけです（ほかの言語モデルの重みと推論エンジンは同梱しません）。
 - 各ファイルの詳細な出典・著作権表示・加工内容・依存パッケージの一覧は、
   アプリ本体に同梱する THIRD_PARTY_NOTICES.md も参照してください。
 
@@ -109,7 +109,8 @@ ikari-ime 本体のソフトウェア（Apache License 2.0）には適用され�
 - 配布元（公式の置き場）: https://github.com/ikari-zen/ikari-reranker
   （Release のアーカイブに、manifest.json、README.md（モデルカード）、
   LICENSE.txt、NOTICE.txt が入っています。同じ物をこのアプリの
-  models/ikari-reranker-*/ の下にも同梱しています）
+  IkariLMCage.xpc/Contents/Resources/models/ikari-reranker-*/ の下にも
+  同梱する予定です）
 - 重みのライセンス: クリエイティブ・コモンズ 表示-継承 4.0 国際（CC BY-SA 4.0）
   - 概要: https://creativecommons.org/licenses/by-sa/4.0/
   - 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja
@@ -117,9 +118,11 @@ ikari-ime 本体のソフトウェア（Apache License 2.0）には適用され�
 - 元のモデル（初期値）: sbintuitions/modernbert-ja-130m
   - ライセンス: MIT License（全文: licenses/MIT-MODERNBERT-JA.txt）
   - 著作権: Copyright (c) 2025 SB Intuitions
-- 教師のモデルと学習データの出典: 同梱の manifest.json と README.md
-  （モデルカード）に一覧があります。それらのライセンス条件の確認は
-  完了していません（確認でき次第、この表示に反映します）。
+- 教師のモデル: zenz-small（Miwa-Keita 作。zenz の出力で学習した）。重みの
+  出どころとしてここに記します。教師の出力で学んだ重みの扱い（zenz の
+  CC BY-SA 4.0 との関係）は確認中です。
+- 学習データの出典とそのライセンス条件: 確認中です（確認でき次第、この表示に
+  反映します）。
 - 加工: 学習済みの重みを Core ML の形式に変換したもの（学習の重みのファイルは
   含みません）。
 - 推論に使う C++ の部品（SentencePiece、abseil-cpp、protobuf、flatbuffers
