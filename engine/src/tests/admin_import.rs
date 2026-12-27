@@ -153,7 +153,7 @@ fn an_import_with_a_word_the_grammar_cannot_expand_is_not_refused() {
 
 #[test]
 fn a_bad_import_file_changes_nothing_and_says_why() {
-    use pb::DataIssueKind::{InvalidEntry, NotIkariExport, Parse, SchemaUnsupported};
+    use pb::DataIssueKind::{NotIkariExport, Parse, SchemaUnsupported};
     let t = engine_with_both_layers();
     dict_add(t.e(), "いかり", "ikari-ime", "名詞");
     let good = String::from_utf8(export(t.e()).content).unwrap();
