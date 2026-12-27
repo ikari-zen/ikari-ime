@@ -63,6 +63,8 @@ pub struct FormStat {
     pub no_rule: usize,
     /// 外れの例（読み, 表記, 作った表記）
     pub miss_examples: Vec<(String, String, String)>,
+    /// 規則が適用できなかった行の例（読み, 表記）
+    pub no_rule_examples: Vec<(String, String)>,
 }
 
 struct Pos<'a> {
@@ -147,6 +149,10 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
             let mut candidates = rules.candidates(&row.reading, &row.surface).peekable();
             let Some(first) = candidates.peek().cloned() else {
                 stat.no_rule += 1;
+                if stat.no_rule_examples.len() < MAX_MISS_EXAMPLES {
+                    stat.no_rule_examples
+                        .push((row.reading.clone(), row.surface.clone()));
+                }
                 continue;
             };
             // 最多票の規則で実在すれば ok。ほかの規則で実在するものは rescued（`五段動詞` のように語尾が一意に決まらない型）
@@ -269,10 +275,7 @@ mod tests {
             }
             rows += s.rows;
             ok += s.ok + s.rescued;
-            let note = s
-                .miss_examples
-                .first()
-                .map_or(String::new(), |e| format!("{e:?}"));
+            let note = format!("{:?} {:?}", s.miss_examples.first(), s.no_rule_examples);
             println!(
                 "{:.2}% ok={} rescued={} miss={} norule={} rows={} {} {}",
                 100.0 * (s.ok + s.rescued) as f64 / s.rows as f64,

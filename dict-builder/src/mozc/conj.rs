@@ -10,9 +10,9 @@ use std::collections::{HashMap, HashSet};
 /// 切る長さの上限（文字数）。活用語尾は最大でも 3〜4 文字（`行って` -> `行く` で読みの 2 文字）
 const MAX_AFFIX_CHARS: usize = 4;
 /// 票が最多の規則の何分の 1 未満の規則は捨てる
-const MIN_VOTE_DIVISOR: usize = 100;
+const MIN_VOTE_DIVISOR: usize = 1000;
 /// 残す規則の数の上限
-const MAX_RULES: usize = 16;
+const MAX_RULES: usize = 40;
 
 /// 語尾の変換規則
 #[derive(Debug, Clone, PartialEq, Eq)]
