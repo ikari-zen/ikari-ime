@@ -5,7 +5,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use super::{
     Args, BUILD_INFO_FORMAT, BUILDER_PACKAGE, OUTPUT_PREFIX, RemoveOnDrop, UNSET_COST, mk, tree_id,
@@ -244,6 +244,39 @@ fn info_line(key: &str, path: &Path) -> Result<String, Failure> {
     Ok(format!("{key}{name}={size} {sha}\n"))
 }
 
+/// builder をビルドして、できた実行ファイルの場所を返す。
+///
+/// 出力先は `CARGO_TARGET_DIR` や cargo の設定で変わるので、場所を決め打ちせず cargo の報告から取る
+/// （決め打ちだと、`target/` に残った古い builder で辞書を作るおそれがある）。
+fn build_builder(root: &Path) -> Result<PathBuf, Failure> {
+    let output = cargo(root)
+        .args(["build", "--release", "--locked", "-p", BUILDER_PACKAGE])
+        .arg("--message-format=json-render-diagnostics")
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| Failure::new(format!("cargo を起動できません: {e}")))?;
+    if !output.status.success() {
+        return Err(Failure {
+            code: output.status.code().unwrap_or(1),
+            message: format!("{BUILDER_PACKAGE} のビルドが失敗しました"),
+        });
+    }
+    built_executable(&String::from_utf8_lossy(&output.stdout), BUILDER_PACKAGE).ok_or_else(|| {
+        Failure::new(format!(
+            "cargo の出力に {BUILDER_PACKAGE} の実行ファイルの場所がありません"
+        ))
+    })
+}
+
+/// `cargo build --message-format=json` の出力（1 行に 1 件の JSON）から、実行ファイル `name` の場所を取る
+fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == name)
+        .find_map(|m| m["executable"].as_str().map(PathBuf::from))
+}
+
 pub(super) fn run(args: &Args) -> Result<(), Failure> {
     let raw = check_args(args)?;
     let inputs = input_files(raw);
@@ -280,11 +313,7 @@ pub(super) fn run(args: &Args) -> Result<(), Failure> {
     }
 
     log("ikari-dict-builder をビルド");
-    exec(cargo(&root).args(["build", "--release", "--locked", "-p", BUILDER_PACKAGE]))?;
-    let builder = root
-        .join("target")
-        .join("release")
-        .join(format!("{BUILDER_PACKAGE}{}", std::env::consts::EXE_SUFFIX));
+    let builder = build_builder(&root)?;
 
     let new = build.join(format!("{OUT_DIR}.new"));
     let _ = std::fs::remove_dir_all(&new);
@@ -539,6 +568,24 @@ mod tests {
         let raw = raw.path().to_string_lossy().into_owned();
         let error = run_command(parse(&["--source", "mozc", "--mozc-raw", &raw])).unwrap_err();
         assert!(error.message.contains("id.def"), "{error}");
+    }
+
+    #[test]
+    fn builder_path_comes_from_the_cargo_messages() {
+        // ライブラリの成果物は executable が null。別の実行ファイルと、JSON でない行は飛ばす
+        let messages = [
+            r#"{"reason":"compiler-artifact","target":{"name":"b"},"executable":null}"#,
+            r#"{"reason":"compiler-artifact","target":{"name":"other"},"executable":"/t/release/other"}"#,
+            "not json",
+            r#"{"reason":"compiler-artifact","target":{"name":"b"},"executable":"/t/release/b"}"#,
+            r#"{"reason":"build-finished","success":true}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            built_executable(&messages, "b"),
+            Some(PathBuf::from("/t/release/b"))
+        );
+        assert_eq!(built_executable(&messages, "missing"), None);
     }
 
     #[test]
