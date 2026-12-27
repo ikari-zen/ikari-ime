@@ -691,7 +691,7 @@ jobs:
           notes="これは下書きです。公開の前に、作者が次を行います。
           1. dist の中身と SHA256SUMS を確かめる。
           2. 手元で SHA256SUMS に作者の鍵で署名し（minisign）、SHA256SUMS.minisig をこの下書きに足す（ADR 0069 §3・§5）。
-          3. 確かめ方（gh attestation verify、sha256）を README のとおりに試す。
+          3. 確かめ方（sha256、--signer-workflow と --source-ref を付けた gh attestation verify、minisign）を README のとおりに試す。
           4. 公開する（公開した Release は変えられない設定にしてある）。"
           assets=(dist/SHA256SUMS dist/ikari-*)
           gh release create "$TAG" "${assets[@]}" --draft --verify-tag --title "$TAG" --notes "$notes"

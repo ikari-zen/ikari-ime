@@ -68,6 +68,8 @@ Releases のページの説明に、手順があります（SHA256SUMS、GitHub 
 成果物の証明、作者の署名の 3 つ）。
   https://github.com/ikari-zen/ikari-ime/releases/tag/v0.1.0
 
+コマンドと、合格の条件（OK の行が出ること、など）は、上のページと
+README に書いてあります。
 1 つでも合わないときは、そのファイルを開かないでください。
 
 
