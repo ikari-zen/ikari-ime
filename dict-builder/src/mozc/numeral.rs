@@ -8,16 +8,29 @@ const PROPER_NOUN_PREFIX: &str = "名詞,固有名詞,";
 const MAX_NUMBER: usize = 99;
 const KANJI_DIGITS: [&str; 10] = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
 const KANJI_TEN: &str = "十";
+/// 漢数字を先にする語の末尾（表記, 読み）。日は、訓読み（ふつか、むいか、ついたち）も含める。外すと しがつむいか が
+/// 四月6日 になる
+const COUNTED_UNITS: [(&str, &[&str]); 3] = [
+    ("月", &["がつ"]),
+    ("日", &["にち", "じつ", "か", "ついたち"]),
+    ("つ", &["つ"]),
+];
 
 /// かなの読みの語は、漢数字の表記（二月）を算用数字の表記（2月）より先にする。`rows` は（読み, 表記, 左右 ID）で整列済み。
 ///
 /// Mozc の辞書は 2月 を 二月 より一律 500 安く持つ。ほかの語は漢数字なので、そのままでは にがつじゅうごにち が
 /// 2月十五日 になる。（読み, 左右 ID）が同じで数字の書き方だけが違う 2 行があり、算用数字の方が安ければ、コストを入れ替える
-/// （どちらも候補に残る）。固有名詞（北1条）は正しい書き方が決まっているので替えない。
+/// （どちらも候補に残る）。
+///
+/// 対象は、月・日・個数で終わる語だけ（`ends_with_counted_unit`）。それ以外は算用数字の書き方が正しい名前（3月のライオン）や、
+/// どちらでもよい語（高3、単3）を含むので、Mozc の値のままにする。固有名詞（北1条）も替えない。
 pub(super) fn prefer_kanji(rows: &mut [MozcRow], ids: &IdTable) {
     for group in rows.chunk_by_mut(|a, b| a.reading == b.reading) {
         for i in 0..group.len() {
             let row = &group[i];
+            if !ends_with_counted_unit(row) {
+                continue;
+            }
             if is_proper(ids, row.left_id) || is_proper(ids, row.right_id) {
                 continue;
             }
@@ -36,6 +49,13 @@ pub(super) fn prefer_kanji(rows: &mut [MozcRow], ids: &IdTable) {
             }
         }
     }
+}
+
+/// 表記が 月・日・つ で終わり、読みもその読み方で終わるか（もう2月、5日、2つ）
+fn ends_with_counted_unit(row: &MozcRow) -> bool {
+    COUNTED_UNITS.iter().any(|(surface, readings)| {
+        row.surface.ends_with(surface) && readings.iter().any(|r| row.reading.ends_with(r))
+    })
 }
 
 fn is_proper(ids: &IdTable, id: u16) -> bool {
@@ -122,6 +142,12 @@ mod tests {
             row("きたいちじょう", "北一条", 2, 200),
             row("にがつ", "2月", 1, 2775),
             row("にがつ", "二月", 1, 3275),
+            row("さんがつのらいおん", "3月のライオン", 1, 5638),
+            row("さんがつのらいおん", "三月のライオン", 1, 6138),
+            row("こうさん", "高3", 1, 10),
+            row("こうさん", "高三", 1, 20),
+            row("むいか", "6日", 1, 4401),
+            row("むいか", "六日", 1, 6399),
             row("ひとつ", "1つ", 1, 900),
             row("ひとつ", "一つ", 1, 800),
             row("ふつか", "2日", 1, 10),
@@ -129,6 +155,11 @@ mod tests {
         ];
         prefer_kanji(&mut rows, &ids);
         let costs: Vec<i16> = rows.iter().map(|r| r.cost).collect();
-        assert_eq!(costs, [100, 200, 3275, 2775, 900, 800, 10, 20]);
+        assert_eq!(
+            costs,
+            [
+                100, 200, 3275, 2775, 5638, 6138, 10, 20, 6399, 4401, 900, 800, 10, 20
+            ]
+        );
     }
 }
