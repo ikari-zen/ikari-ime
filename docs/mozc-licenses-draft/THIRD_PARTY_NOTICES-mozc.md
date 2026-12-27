@@ -10,9 +10,9 @@
 - **著作権**: Copyright (c) 2017-2023 Works Applications Co., Ltd.
 - **説明**: 日本語形態素解析器Sudachi用の辞書。このプロジェクトでは、バージョン 20261015 のSmall Lex、Core Lex、NotCore Lex（Full。ADR 0012）を使用しています。
 - **出典**: http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw/
-- **使用方法**: リポジトリには元データ（`small_lex.csv`、`core_lex.csv`、`notcore_lex.csv`、`matrix.def`）およびビルド済み辞書を含めません。開発時は `scripts/fetch-data.sh` で `data/raw/sudachi-20261015/` に配置し、`dict-builder` で `grammar.bin` と `system.dict` を生成します。ビルド済み配布物（通常版・オフライン版。ADR 0080。パッケージ組み込みと版分けの UI はレーン 3〜6 未実装のため詳細は**未定**）では、ビルド済みの `grammar.bin` と `system.dict` をアプリ内の同梱場所（そばに `NOTICE.txt` と `licenses/` を配置。元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）に同梱する方針です。なお `system.dict` は Wikipedia 日本語版由来の一覧（`webwords`、CC BY-SA 4.0）を組み込んでいるため、`system.dict` ファイル単体は CC BY-SA 4.0（および SudachiDict・chiVe・ABR の各表示）に従います（ikari-ime 本体 Apache License 2.0 とは別ファイルであり、本体には及びません）。
+- **使用方法**: リポジトリには元データ（`small_lex.csv`、`core_lex.csv`、`notcore_lex.csv`、`matrix.def`）およびビルド済み辞書を含めません。開発時は `scripts/fetch-data.sh` で `data/raw/sudachi-20261015/` に配置し、`dict-builder` で `grammar.bin` と `system.dict` を生成します。ビルド済み配布物（通常版・オフライン版。ADR 0080。パッケージ組み込みと版分けの UI はレーン 3〜6 未実装のため詳細は**未定**）では、ビルド済みの `grammar.bin` と `system.dict` をアプリ内の同梱場所（そばに `NOTICE.txt` と `licenses/` を配置。元ファイルは [docs/dist-notices/](../dist-notices/NOTICE.txt)）に同梱する方針です。なお `system.dict` は Wikipedia 日本語版由来の一覧（`webwords`、CC BY-SA 4.0）を組み込んでいるため、`system.dict` ファイル単体は CC BY-SA 4.0（および SudachiDict・chiVe・ABR の各表示）に従います（ikari-ime 本体 Apache License 2.0 とは別ファイルであり、本体には及びません）。
 
-詳細は [testdata/sudachi-mini/README.md](testdata/sudachi-mini/README.md) をご覧ください。
+詳細は [testdata/sudachi-mini/README.md](../../testdata/sudachi-mini/README.md) をご覧ください。
 
 #### SudachiDict に含まれるデータの表示（UniDic、NEologd）
 
@@ -186,7 +186,7 @@ limitations under the License.
 - **著作権**: Copyright 2010-2018, Google Inc.（Mozc 本体の表示。BSD 3 条項）
 - **ライセンスの適用範囲**: Mozc の LICENSE は、`Files: src/data/dictionary*` として、次の 2 つ（IPAdic/ICOT の条件と、Okinawa Dictionary の Public Domain Data の表示）を示しています。辞書の各ファイル（`dictionary*.txt`、`id.def`、`connection_single_column.txt`）のうち、どれがどの条件に当たるかは、LICENSE からは読み取れません。そのため、この配布では 3 つの表示（IPAdic/ICOT、Okinawa Dictionary、Mozc 本体の BSD 3 条項）をすべて付けます。
 - **出典**: Mozc（Google）のオープンソース版の辞書。取得元の URL、完全なコミット ID、取得日は**要記入**（採用時）。
-- **使用方法**: リポジトリには辞書の元データを含めません（採用時に確定。`scripts/fetch-data.sh` での取得を想定）。ビルド済み配布物で同梱する場合は、ビルド済み辞書と一緒に、そばに `NOTICE.txt` と `licenses/` を置きます（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）。同梱のファイル名は**要記入**。
+- **使用方法**: リポジトリには辞書の元データを含めません（採用時に確定。`scripts/fetch-data.sh` での取得を想定）。ビルド済み配布物で同梱する場合は、ビルド済み辞書と一緒に、そばに `NOTICE.txt` と `licenses/` を置きます（元ファイルは [docs/dist-notices/](../dist-notices/NOTICE.txt)）。同梱のファイル名は**要記入**。
 - **改変**: 各ファイルの sha256 と、dict-builder での加工の内容は**要記入**（採用時）。
 
 #### IPAdic（mecab-ipadic-2.7.0-20070801）
@@ -351,7 +351,7 @@ SOFTWARE.
 
 ## Rust依存クレート
 
-配るバイナリが静的に含む Rust 依存クレートのライセンスと著作権表示は、macOS 向けを [THIRD_PARTY_LICENSES_RUST.md](THIRD_PARTY_LICENSES_RUST.md)、Windows 向けを [THIRD_PARTY_LICENSES_RUST_WINDOWS.md](THIRD_PARTY_LICENSES_RUST_WINDOWS.md) にまとめてあります。cargo-about で機械的に作った一覧で（`cargo xtask licenses`。設定は [about.toml](about.toml)）、許可しているライセンス（Apache-2.0、MIT、Unicode-3.0）以外が入ると作れません。設定アプリの「ライセンス」画面には、このファイルのあとに続けて出ます。
+配るバイナリが静的に含む Rust 依存クレートのライセンスと著作権表示は、macOS 向けを [THIRD_PARTY_LICENSES_RUST.md](../../THIRD_PARTY_LICENSES_RUST.md)、Windows 向けを [THIRD_PARTY_LICENSES_RUST_WINDOWS.md](../../THIRD_PARTY_LICENSES_RUST_WINDOWS.md) にまとめてあります。cargo-about で機械的に作った一覧で（`cargo xtask licenses`。設定は [about.toml](../../about.toml)）、許可しているライセンス（Apache-2.0、MIT、Unicode-3.0）以外が入ると作れません。設定アプリの「ライセンス」画面には、このファイルのあとに続けて出ます。
 
 辞書を作る道具（dict-builder の `webwords` が使う bzip2、regex、sha2 など）、評価、CLI、xtask は、配るバイナリに含まれないので、一覧に入れていません。
 
@@ -411,7 +411,7 @@ SOFTWARE.
 - **ライセンス**: Apache License 2.0
 - **バージョン**: 1.39.0（`macos/Package.resolved`）
 - **著作権**: Apple Inc. and the Swift Project authors
-- **許諾文**: Apache License 2.0 の全文は [THIRD_PARTY_LICENSES_RUST.md](THIRD_PARTY_LICENSES_RUST.md) の Apache-2.0 の項（同じ条文）と [LICENSE](LICENSE) にある
+- **許諾文**: Apache License 2.0 の全文は [THIRD_PARTY_LICENSES_RUST.md](../../THIRD_PARTY_LICENSES_RUST.md) の Apache-2.0 の項（同じ条文）と [LICENSE](../../LICENSE) にある
 - **用途**: 殻とエンジンの間のメッセージ（protobuf）の符号化
 - **リポジトリ**: https://github.com/apple/swift-protobuf
 
@@ -434,10 +434,10 @@ SOFTWARE.
 
 ## ライセンス表示義務
 
-ikari-ime のコードは Apache License 2.0 です（[LICENSE](LICENSE)、[NOTICE](NOTICE)）。辞書、モデル、地名のデータはこのリポジトリに含めません。
-ビルド済み配布物（ADR 0080。パッケージ化はレーン 4〜6 未実装のため**未定**）では、ビルド済み辞書と無改変の `zenz-v3.2-small` をアプリ内に同梱し、データのそばに `NOTICE.txt` と `licenses/`（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）を置くほか、このファイルをアプリ（macOS の `IkariSettings.app` および Windows の `{app}\` と設定画面。設定画面への組み込み詳細はレーン 3 未実装のため**未定**）に含めます。`system.dict` と `zenz-v3.2-small-Q5_K_M.gguf` にかかる CC BY-SA 4.0 は各データファイル単体への適用であり、ikari-ime 本体（Apache-2.0）には及びません。
+ikari-ime のコードは Apache License 2.0 です（[LICENSE](../../LICENSE)、[NOTICE](../../NOTICE)）。辞書、モデル、地名のデータはこのリポジトリに含めません。
+ビルド済み配布物（ADR 0080。パッケージ化はレーン 4〜6 未実装のため**未定**）では、ビルド済み辞書と無改変の `zenz-v3.2-small` をアプリ内に同梱し、データのそばに `NOTICE.txt` と `licenses/`（元ファイルは [docs/dist-notices/](../dist-notices/NOTICE.txt)）を置くほか、このファイルをアプリ（macOS の `IkariSettings.app` および Windows の `{app}\` と設定画面。設定画面への組み込み詳細はレーン 3 未実装のため**未定**）に含めます。`system.dict` と `zenz-v3.2-small-Q5_K_M.gguf` にかかる CC BY-SA 4.0 は各データファイル単体への適用であり、ikari-ime 本体（Apache-2.0）には及びません。
 自分で学習したアダプタなどを他人に配るときは、元のモデルと学習データの条件を確かめて、その条件に従ってください（zenz のモデルページには、元になったモデルと学習データのライセンスの記載がありません）。
 
 ## ライセンス確認
 
-Rust 依存の一覧は、[Cargo.lock](Cargo.lock) が変わったあとに `cargo xtask licenses` で作り直します（cargo-about が要る: `cargo install cargo-about --locked --features cli`）。最新かどうかは `cargo xtask licenses --check` で確かめられ、`scripts/check.sh` も流します（cargo-about がなければ飛ばして警告します）。
+Rust 依存の一覧は、[Cargo.lock](../../Cargo.lock) が変わったあとに `cargo xtask licenses` で作り直します（cargo-about が要る: `cargo install cargo-about --locked --features cli`）。最新かどうかは `cargo xtask licenses --check` で確かめられ、`scripts/check.sh` も流します（cargo-about がなければ飛ばして警告します）。
