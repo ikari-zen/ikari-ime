@@ -217,12 +217,26 @@ SOFTWARE.
 
 辞書を作る道具（dict-builder の `webwords` が使う bzip2、regex、sha2 など）、評価、CLI、xtask は、配るバイナリに含まれないので、一覧に入れていません。
 
-## 言語モデルと推論エンジン（フェーズ2のエンジンが使用）
+## 言語モデルと推論エンジン
+
+### ikari-reranker（macOS 版が同梱する言語モデル。候補の並べ替え専用）
+
+- **適用対象**: `models/ikari-reranker-*/` の下のモデルのファイル。この節のライセンス条件はモデルのファイルにのみ適用され、ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません
+- **配布元（公式の置き場）**: https://github.com/ikari-zen/ikari-reranker （Release のアーカイブに `manifest.json`、`README.md`（モデルカード）、`LICENSE.txt`、`NOTICE.txt` が入り、同じ物をアプリ内にも同梱します）
+- **重みのライセンス**: CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/ / 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja ）
+- **元のモデル（初期値）**: `sbintuitions/modernbert-ja-130m`（MIT License。Copyright (c) 2025 SB Intuitions。全文は同梱の `licenses/MIT-MODERNBERT-JA.txt`、元ファイルは [docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt](docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt)）
+- **教師のモデルと学習データの出典**: 同梱の `manifest.json` と `README.md` に一覧があります。それらの条件の確認は完了していません（確認でき次第、この表示に反映します）
+- **加工**: 学習済みの重みを Core ML の形式に変換したもの（学習の重みのファイルは含みません）
+- **推論の C++ の部品**（`ikari-lm-host` に静的に含まれます。固定した版は [reranker-spm/cpp/sources.tsv](reranker-spm/cpp/sources.tsv)）: SentencePiece、abseil-cpp、flatbuffers、protobuf（Core ML の形式）
+
+## Windows 版（0.2.0）だけが同梱する言語モデルと推論エンジン
+
+次の 2 項目（llama.cpp、zenz）は、現在の macOS の配る物（0.1.0）には**入りません**。zenz は開発用（`lm-zenz`）と Windows 版のものです。macOS 版の表示は上の ikari-reranker の節です。
 
 ### llama.cpp
 
 - **ライセンス**: MIT（Copyright (c) 2023-2026 The ggml authors）
-- **用途**: 言語モデルの推論。Rust クレート `llama-cpp-2` / `llama-cpp-sys-2`（版は `Cargo.lock` のとおり。MIT or Apache-2.0）経由で、LM 推論用の別プロセス `ikari-lm-host`（ADR 0060 Q4、ADR 0072 §5）にだけ含まれます。変換のエンジン（`IkariEngine.xpc`、`ikari-engine-host.exe`）には入れません（ADR 0072 §5）。macOS 版は `IkariLMCage.xpc` 配下で静的リンク（Metal シェーダ埋め込み）、Windows 版は `ikari-lm-host.exe` が同じフォルダの `llama*.dll`・`ggml*.dll`・`backends\` を読み込みます。いずれもネットワークは使いません
+- **用途**: 言語モデルの推論。Rust クレート `llama-cpp-2` / `llama-cpp-sys-2`（版は `Cargo.lock` のとおり。MIT or Apache-2.0）経由で、LM 推論用の別プロセス `ikari-lm-host`（ADR 0060 Q4、ADR 0072 §5）にだけ含まれます。変換のエンジン（`IkariEngine.xpc`、`ikari-engine-host.exe`）には入れません（ADR 0072 §5）。macOS 版では開発用のビルド（`lm-zenz`）だけが `IkariLMCage.xpc` 配下で静的リンクします（配る物は入れません）。Windows 版は `ikari-lm-host.exe` が同じフォルダの `llama*.dll`・`ggml*.dll`・`backends\` を読み込みます。いずれもネットワークは使いません
 - **リポジトリ**: https://github.com/ggml-org/llama.cpp
 - **許諾文（全文。llama-cpp-sys-2 に入っている llama.cpp の `LICENSE`）**:
 
@@ -252,13 +266,13 @@ SOFTWARE.
 
 ### zenz-v3.2 small（モデルファイル単体）
 
-- **適用対象**: 同梱するモデルファイル `zenz-v3.2-small-Q5_K_M.gguf`（この節のライセンス条件はこのモデルファイルにのみ適用され、ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません）
+- **適用対象**: Windows 版が同梱するモデルファイル `zenz-v3.2-small-Q5_K_M.gguf`（この節のライセンス条件はこのモデルファイルにのみ適用され、ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません）
 - **作者**: Miwa-Keita（Hugging Face アカウント名。`Keita Miwa` の表記は同一作者の `zenz-v2.5-small` のモデルカードに基づく）
 - **ライセンス**: クリエイティブ・コモンズ 表示-継承 4.0 国際（CC BY-SA 4.0。https://creativecommons.org/licenses/by-sa/4.0/ / 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja ）
 - **出典**: https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf （確認日: 2026-11-22、commit `ef3e66e3665fe6a19598e6578e9b88a994b647fd`、元ファイル名 `ggml-model-Q5_K_M.gguf`、sha256 `29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673`）
 - **変更の有無**: 変更なし（配布元のファイルを無改変のまま同梱）
 - **無保証**: 本モデルはライセンスに基づき「現状のまま（AS-IS）」で提供され、作者および配布者による保証はありません（CC BY-SA 4.0 Section 5）。
-- **用途・同梱方針**: 候補の再ランキング（既定の唯一の LM）。リポジトリには含めず、ソースからビルドする場合は `scripts/install-data.sh` でユーザーデータディレクトリへ配置します。ビルド済み配布物（通常版・オフライン版。ADR 0080。レーン 4〜6 未実装のため詳細は**未定**）では、無改変のままアプリ内の同梱場所（そばに `NOTICE.txt` を配置）に同梱する方針です。
+- **用途・同梱方針**: 候補の再ランキング。リポジトリには含めません。Windows 版（0.2.0）では無改変のままアプリ内の同梱場所（そばに `NOTICE.txt` を配置）に同梱する方針です。macOS 版の配る物には入りません。
 - **注記**: 配布元のモデルページには元になったモデルおよび学習データの記載がありません（参考として、同一作者の `zenz-v2.5-small` では元モデルに `ku-nlp/gpt2-small-japanese-char`（CC BY-SA 4.0）が明記されています）。
 
 ### kanakanji-edge
@@ -297,7 +311,7 @@ SOFTWARE.
 ## ライセンス表示義務
 
 ikari-ime のコードは Apache License 2.0 です（[LICENSE](LICENSE)、[NOTICE](NOTICE)）。辞書、モデル、地名のデータはこのリポジトリに含めません。
-ビルド済み配布物（ADR 0080。パッケージ化はレーン 4〜6 未実装のため**未定**）では、ビルド済み辞書と無改変の `zenz-v3.2-small` をアプリ内に同梱し、データのそばに `NOTICE.txt` と `licenses/`（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）を置くほか、このファイルをアプリ（macOS の `IkariSettings.app` および Windows の `{app}\` と設定画面。設定画面への組み込み詳細はレーン 3 未実装のため**未定**）に含めます。`system.dict` と `zenz-v3.2-small-Q5_K_M.gguf` にかかる CC BY-SA 4.0 は各データファイル単体への適用であり、ikari-ime 本体（Apache-2.0）には及びません。
+ビルド済み配布物（ADR 0080）では、ビルド済み辞書とモデルをアプリ内に同梱し、データのそばに `NOTICE.txt` と `licenses/`（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）を置くほか、このファイルをアプリに含めます。macOS 版（0.1.0）が同梱する言語モデルは ikari-reranker だけです（zenz は同梱しません）。`system.dict` と ikari-reranker の重みにかかる CC BY-SA 4.0 は各データファイル単体への適用であり、ikari-ime 本体（Apache-2.0）には及びません。
 自分で学習したアダプタなどを他人に配るときは、元のモデルと学習データの条件を確かめて、その条件に従ってください（zenz のモデルページには、元になったモデルと学習データのライセンスの記載がありません）。
 
 ## ライセンス確認
