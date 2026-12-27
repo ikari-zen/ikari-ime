@@ -53,3 +53,11 @@ cargo xtask model verify-coreai --tar /path/to/h16g.tar --id <ID> --arch h16g
 ## 5. aned のキャッシュ
 
 ikari が消せるのは `coreai-cache` と、子から呼ぶ Core AI の削除の口まで。`aned` の側が消えることは保証できない。守りは、起動の前の sha256 の照合。
+
+## 6. ANE のタイムアウトの数え方（M・L で 0 回の確認）
+
+測定が終わった直後に、`scripts/ane-timeouts.sh --last 30m`（または `--start`・`--end`）を流す。macOS の統合ログ（default/info）は日をまたいで残る保証がないので、あとからでは数えられないことがある。
+- ログを読むだけ（ANE もモデルも動かさず、プロセスも起こさない）。`log` は zsh の組み込みと衝突するので、道具は `/usr/bin/log` を絶対パスで呼ぶ。
+- 1 行目は `RESULT=zero`（終了コード 0）、`RESULT=nonzero count=N`（1）、`RESULT=unmeasured reason=…`（2。期間に ANE のカーネル行が 1 行もない、`log` の失敗、出力が空）。使い方の誤りは 3。`unmeasured` は 0 回とは違う（測れていない）。
+- 数えるのは、`kernel` の `AppleH16ANEInterface` の行のうち `SyncRequest timed out` か `RequestTimedout` を含むもの。`ikari-lm-host` の行数は要求元の参考で、判定には使わない。
+- 重い。`log show` は 24 時間で約 4 分かかる。期間の既定はない。数え方の検査は `scripts/test-ane-timeouts.sh`（固定のログ。`check.sh` から流れる）。

@@ -34,7 +34,7 @@
 | 証拠 | 何が分かるか | 何が分からないか |
 | --- | --- | --- |
 | `SHA256SUMS`（すべての成果物の sha256） | 途中で壊れていない、ページの物と同じ | ページごと差し替えられた場合 |
-| GitHub の成果物の証明（attestation。`gh attestation verify <ファイル> -R ikari-zen/ikari-ime`） | そのファイルが、このリポジトリの、どのコミットの、どの workflow で作られたか。記録は公開の台帳に残る | リポジトリに書き込める者が、悪意のあるコミットから正規の workflow で作った場合（ただしコミットが記録に残る） |
+| GitHub の成果物の証明（attestation。`gh attestation verify <ファイル> -R ikari-zen/ikari-ime --signer-workflow ikari-zen/ikari-ime/.github/workflows/release.yml --source-ref refs/tags/<タグ>`。workflow とタグを指定しないと、別の workflow やタグの証明も通ってしまう） | そのファイルが、このリポジトリの、どのコミットの、どの workflow で作られたか。記録は公開の台帳に残る | リポジトリに書き込める者が、悪意のあるコミットから正規の workflow で作った場合（ただしコミットが記録に残る） |
 | 作者の鍵による `SHA256SUMS` の署名（minisign の形。§5） | 作者が、手元の鍵でその一覧を認めた | 作者の機械と鍵が盗まれた場合 |
 
    3 つ目は、アカウントと CI が乗っ取られても見分けられるようにするためのもの。鍵は CI に置かない。
@@ -78,7 +78,7 @@
 
 | 鍵 | 何に署名するか | だれが確かめるか | 置き場所 |
 | --- | --- | --- | --- |
-| リリースの鍵 | Release の `SHA256SUMS` | 人（確かめたい利用者） | 作者の手元（CI に置かない）。公開鍵は README、`SECURITY.md`、リポジトリに置く |
+| リリースの鍵 | Release の `SHA256SUMS` | 人（確かめたい利用者） | 作者の手元（CI に置かない）。公開鍵の正は README と `SECURITY.md`（リポジトリ内の写しはこれに合わせる）。鍵 ID は毎回のリリースノートにも書く |
 | データの鍵 | 作者が配るリソースの束（`origin = release`）の manifest | プログラム（エンジン、取得する部品） | 束を配り始めるとき（ADR 0033）に決める。公開鍵はアプリに埋め、**2 つまで受ける**（鍵の入れ替えのため） |
 
 - ADR 0058 §6.2 は変えない: 利用者が自分で作った束（`origin = export`）と開発者の束（`origin = local`）は、署名なしで受ける。作者の Release の束（`origin = release`）は、配り始めるときから署名を必須にする。**0.1.0 では束を配らないので、データの鍵はまだ要らない。**

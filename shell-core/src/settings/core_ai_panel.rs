@@ -12,6 +12,7 @@
 use ikari_resource::{CoreAiPackage, MODELS, ModelSource, core_ai_package};
 
 use crate::edition::Edition;
+use crate::menu::EngineLmState;
 use crate::types::{LmFormFallbackInfo, LmFormInfo};
 
 /// 取得の前に、ボタンの近くに出す文。通信すること、何が伝わり何が伝わらないか、自動ではないこと
@@ -98,6 +99,8 @@ pub struct CoreAiPanelInput<'a> {
     pub operation: CoreAiOperation,
     /// `Failed` のときの理由の文（取得の部品の文。空でもよい）
     pub failure_detail: &'a str,
+    /// `HelloReply.lm`。置いたあと、形（`form`）が決まるまでの見続けの判断に使う
+    pub lm: EngineLmState,
 }
 
 /// ボタン 1 つ
@@ -123,6 +126,22 @@ pub struct CoreAiPanel {
     pub model_id: String,
     /// 取得の大きさ（バイト。表から。無ければ 0）
     pub size_bytes: u64,
+    /// 状態が変わりつつある（`should_watch_engine`）。真の間は、画面がエンジンの状態を読み直し続ける
+    pub watch_engine: bool,
+}
+
+/// エンジンの状態を読み直し続けるべきか（純関数）。
+/// 置く・消すの最中（`Installing`・`Removing`）と、置いたあと（`Fetched`）で LM の形がまだ決まらず、LM が読み込み中の間。
+/// LM が準備完了・失敗・オフになれば、形が未指定でも止める（待っても変わらない）
+#[must_use]
+pub const fn should_watch_engine(core_ai: CoreAiInfo, form: LmFormInfo, lm: EngineLmState) -> bool {
+    match core_ai {
+        CoreAiInfo::Installing | CoreAiInfo::Removing => true,
+        CoreAiInfo::Fetched => {
+            matches!(form, LmFormInfo::Unspecified) && matches!(lm, EngineLmState::Loading)
+        }
+        _ => false,
+    }
 }
 
 /// この機種の組を持つ表の行（ID と組）。ID は表の最初に合った行
@@ -291,6 +310,7 @@ fn panel_for(input: &CoreAiPanelInput<'_>, target: Option<(&str, u64)>) -> CoreA
         remove,
         model_id: id.to_owned(),
         size_bytes,
+        watch_engine: should_watch_engine(input.core_ai, input.form, input.lm),
     }
 }
 
@@ -311,6 +331,7 @@ mod tests {
             arch: "",
             operation: CoreAiOperation::Idle,
             failure_detail: "",
+            lm: EngineLmState::Unspecified,
         }
     }
 
@@ -507,5 +528,50 @@ mod tests {
     fn size_is_rounded_up_in_megabytes() {
         assert_eq!(size_text(0), "");
         assert_eq!(size_text(265_000_001), "約 266 MB");
+    }
+
+    #[test]
+    fn watches_until_the_form_is_decided_after_fetching() {
+        use EngineLmState::{Disabled, Failed, Loading, Ready, Unspecified};
+        let watch = should_watch_engine;
+        // 置く・消すの最中は、LM の様子によらず見続ける（これまでの挙動）
+        for lm in [Unspecified, Loading, Ready] {
+            assert!(watch(CoreAiInfo::Installing, LmFormInfo::Unspecified, lm));
+            assert!(watch(CoreAiInfo::Removing, LmFormInfo::CoreMl, lm));
+        }
+        // 置いたあと、形が未指定で LM が読み込み中なら見続ける
+        assert!(watch(CoreAiInfo::Fetched, LmFormInfo::Unspecified, Loading));
+        // 形が決まった、または LM が準備完了・失敗・オフなら止める
+        assert!(!watch(CoreAiInfo::Fetched, LmFormInfo::CoreAi, Loading));
+        assert!(!watch(CoreAiInfo::Fetched, LmFormInfo::CoreMl, Loading));
+        for lm in [Ready, Failed, Disabled, Unspecified] {
+            assert!(!watch(CoreAiInfo::Fetched, LmFormInfo::Unspecified, lm));
+        }
+        // 取得済み以外は、読み込み中でも見続けない
+        for core_ai in [
+            CoreAiInfo::NotFetched,
+            CoreAiInfo::NoPackage,
+            CoreAiInfo::RefetchNeeded,
+            CoreAiInfo::Unspecified,
+        ] {
+            assert!(!watch(core_ai, LmFormInfo::Unspecified, Loading));
+        }
+    }
+
+    #[test]
+    fn panel_reports_watch_engine_while_lm_is_loading_after_fetch() {
+        let p = panel(&CoreAiPanelInput {
+            form: LmFormInfo::Unspecified,
+            lm: EngineLmState::Loading,
+            ..input(CoreAiInfo::Fetched)
+        });
+        assert!(p.watch_engine);
+        assert_eq!(p.status, CORE_AI_FETCHED_IDLE_STATUS);
+        let done = panel(&CoreAiPanelInput {
+            form: LmFormInfo::CoreAi,
+            ..input(CoreAiInfo::Fetched)
+        });
+        assert!(!done.watch_engine);
+        assert_eq!(done.status, CORE_AI_ACTIVE_STATUS);
     }
 }

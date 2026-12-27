@@ -1347,6 +1347,9 @@ public nonisolated struct Ikari_Settings_V1_CoreAiPanelRequest: Sendable {
 
   public var coreAiCacheKept: Bool = false
 
+  /// HelloReply の lm（置いたあと、形が決まるまで見続けるかの判断に使う）
+  public var lm: Ikari_Engine_V1_LmState = .unspecified
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1403,6 +1406,9 @@ public nonisolated struct Ikari_Settings_V1_CoreAiPanel: Sendable {
   public var modelID: String = String()
 
   public var sizeBytes: UInt64 = 0
+
+  /// 真の間は、画面がエンジンの状態（Hello）を読み直し続ける（置く・消すの最中と、置いたあと形が決まるまで）
+  public var watchEngine: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -3449,7 +3455,7 @@ nonisolated extension Ikari_Settings_V1_LmNoticeRequest: SwiftProtobuf.Message, 
 
 nonisolated extension Ikari_Settings_V1_CoreAiPanelRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CoreAiPanelRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}edition_offline\0\u{3}core_ai_fetch\0\u{3}lm_enabled\0\u{3}core_ai\0\u{1}form\0\u{3}form_fallback\0\u{1}arch\0\u{1}operation\0\u{3}failure_detail\0\u{3}core_ai_failure\0\u{3}core_ai_cache_kept\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}edition_offline\0\u{3}core_ai_fetch\0\u{3}lm_enabled\0\u{3}core_ai\0\u{1}form\0\u{3}form_fallback\0\u{1}arch\0\u{1}operation\0\u{3}failure_detail\0\u{3}core_ai_failure\0\u{3}core_ai_cache_kept\0\u{1}lm\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3468,6 +3474,7 @@ nonisolated extension Ikari_Settings_V1_CoreAiPanelRequest: SwiftProtobuf.Messag
       case 9: try { try decoder.decodeSingularStringField(value: &self.failureDetail) }()
       case 10: try { try decoder.decodeSingularEnumField(value: &self.coreAiFailure) }()
       case 11: try { try decoder.decodeSingularBoolField(value: &self.coreAiCacheKept) }()
+      case 12: try { try decoder.decodeSingularEnumField(value: &self.lm) }()
       default: break
       }
     }
@@ -3507,6 +3514,9 @@ nonisolated extension Ikari_Settings_V1_CoreAiPanelRequest: SwiftProtobuf.Messag
     if self.coreAiCacheKept != false {
       try visitor.visitSingularBoolField(value: self.coreAiCacheKept, fieldNumber: 11)
     }
+    if self.lm != .unspecified {
+      try visitor.visitSingularEnumField(value: self.lm, fieldNumber: 12)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3522,6 +3532,7 @@ nonisolated extension Ikari_Settings_V1_CoreAiPanelRequest: SwiftProtobuf.Messag
     if lhs.failureDetail != rhs.failureDetail {return false}
     if lhs.coreAiFailure != rhs.coreAiFailure {return false}
     if lhs.coreAiCacheKept != rhs.coreAiCacheKept {return false}
+    if lhs.lm != rhs.lm {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -3564,7 +3575,7 @@ nonisolated extension Ikari_Settings_V1_CoreAiButton: SwiftProtobuf.Message, Swi
 
 nonisolated extension Ikari_Settings_V1_CoreAiPanel: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CoreAiPanel"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}visible\0\u{1}status\0\u{1}notice\0\u{1}detail\0\u{1}fetch\0\u{1}remove\0\u{3}model_id\0\u{3}size_bytes\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}visible\0\u{1}status\0\u{1}notice\0\u{1}detail\0\u{1}fetch\0\u{1}remove\0\u{3}model_id\0\u{3}size_bytes\0\u{3}watch_engine\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3580,6 +3591,7 @@ nonisolated extension Ikari_Settings_V1_CoreAiPanel: SwiftProtobuf.Message, Swif
       case 6: try { try decoder.decodeSingularMessageField(value: &self._remove) }()
       case 7: try { try decoder.decodeSingularStringField(value: &self.modelID) }()
       case 8: try { try decoder.decodeSingularUInt64Field(value: &self.sizeBytes) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.watchEngine) }()
       default: break
       }
     }
@@ -3614,6 +3626,9 @@ nonisolated extension Ikari_Settings_V1_CoreAiPanel: SwiftProtobuf.Message, Swif
     if self.sizeBytes != 0 {
       try visitor.visitSingularUInt64Field(value: self.sizeBytes, fieldNumber: 8)
     }
+    if self.watchEngine != false {
+      try visitor.visitSingularBoolField(value: self.watchEngine, fieldNumber: 9)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3626,6 +3641,7 @@ nonisolated extension Ikari_Settings_V1_CoreAiPanel: SwiftProtobuf.Message, Swif
     if lhs._remove != rhs._remove {return false}
     if lhs.modelID != rhs.modelID {return false}
     if lhs.sizeBytes != rhs.sizeBytes {return false}
+    if lhs.watchEngine != rhs.watchEngine {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -1,0 +1,5 @@
+Filtering the log data using "sender == \"AppleH16ANEInterface\" OR process == \"ikari-lm-host\""
+Timestamp               Ty Process[PID:TID]
+2026-12-27 10:00:01.100 Df kernel[0:79c8e0] (AppleH16ANEInterface) ANE: program loaded for uuid: <private>
+2026-12-27 10:00:02.200 Df kernel[0:79c8e0] (AppleH16ANEInterface) ANE: request done, programId: 2
+2026-12-27 10:00:03.300 Df ikari-lm-host[1234:79c8e0] (Foundation) clientName=ikari-lm-host

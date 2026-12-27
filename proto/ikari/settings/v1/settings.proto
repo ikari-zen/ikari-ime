@@ -310,6 +310,8 @@ message CoreAiPanelRequest {
   // HelloReply の core_ai_failure と core_ai_cache_kept（ADR 0091。置く・消すの失敗の理由）
   ikari.engine.v1.CoreAiFailure core_ai_failure = 10;
   bool core_ai_cache_kept = 11;
+  // HelloReply の lm（置いたあと、形が決まるまで見続けるかの判断に使う）
+  ikari.engine.v1.LmState lm = 12;
 }
 
 enum CoreAiOperation {
@@ -337,6 +339,8 @@ message CoreAiPanel {
   // 取得と削除の頼みに使う表の ID
   string model_id = 7;
   uint64 size_bytes = 8;
+  // 真の間は、画面がエンジンの状態（Hello）を読み直し続ける（置く・消すの最中と、置いたあと形が決まるまで）
+  bool watch_engine = 9;
 }
 
 message IntRange {
