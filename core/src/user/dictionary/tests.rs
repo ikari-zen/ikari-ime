@@ -358,6 +358,30 @@ fn build_usable_skips_only_the_words_it_cannot_expand() {
 }
 
 #[test]
+fn unusable_entries_tell_a_missing_pos_from_other_reasons() {
+    let mut g = MockGrammar::new();
+    let mut d = UserDictionary::default();
+    d.add(entry("いかり", "ikari-ime", "短縮よみ")).unwrap();
+    // モックに無い品詞
+    d.add(entry("つくる", "作る", "動詞:五段-ラ行")).unwrap();
+    d.add(entry("かきすすめる", "書き進める", "動詞:下一段-マ行"))
+        .unwrap();
+    let reasons = |g: &MockGrammar| -> Vec<(usize, UnusableReason)> {
+        d.unusable_entries(g)
+            .iter()
+            .map(|u| (u.index, u.reason))
+            .collect()
+    };
+    assert_eq!(reasons(&g), [(1, UnusableReason::Pos)]);
+    // 品詞はあるが、活用規則がない
+    g.drop_rules();
+    assert_eq!(
+        reasons(&g),
+        [(1, UnusableReason::Pos), (2, UnusableReason::Other)]
+    );
+}
+
+#[test]
 fn mozc_nouns_and_verbs() {
     let tsv = "!Microsoft IME Dictionary Tool\n\
                いかり\tikari-ime\t名詞\tコメント\n\

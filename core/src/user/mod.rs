@@ -16,8 +16,9 @@ mod util;
 
 pub use dictionary::{
     IT_PACK_ID, MIN_REP_SHARE_PERMILLE, MozcParse, PACK_LATIN_OFFSET, PACK_SCHEMA, PackEntry,
-    PackForm, PosCheckReport, PosOption, SkippedLine, USER_DICT_SCHEMA, UserDictEntry,
-    UserDictionary, VocabularyPack, builtin_it_pack, check_pos_table, pos_options, verb_conj_types,
+    PackForm, PosCheckReport, PosOption, SkippedLine, USER_DICT_SCHEMA, UnusableEntry,
+    UnusableReason, UserDictEntry, UserDictionary, VocabularyPack, builtin_it_pack,
+    check_pos_table, pos_options, verb_conj_types,
 };
 #[cfg(feature = "dev-knobs")]
 pub use dir::USER_DIR_ENV;

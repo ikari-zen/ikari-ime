@@ -71,6 +71,24 @@ pub struct UserDictEntry {
     pub comment: String,
 }
 
+/// 今の辞書（文法）で語を使えない理由の種類。利用者の語を含まない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnusableReason {
+    /// この辞書の品詞体系に、語の品詞が無い
+    Pos,
+    /// 品詞はあるが、活用形を作れないなど
+    Other,
+}
+
+/// 展開できず、変換に使われない語。`error` の説明には利用者の語が入るので、ログに書かないこと。
+#[derive(Debug)]
+pub struct UnusableEntry {
+    /// `UserDictionary::entries()` の添字
+    pub index: usize,
+    pub reason: UnusableReason,
+    pub error: UserDataError,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UserDictionary {
     entries: Vec<UserDictEntry>,
@@ -222,19 +240,27 @@ impl UserDictionary {
         for e in &self.entries {
             match expand_entry(grammar, e) {
                 Ok(forms) => insert_forms(&mut dict, e, &forms, &|info| info.user_cost),
-                Err(error) => skipped.push(error),
+                Err(e) => skipped.push(e.error),
             }
         }
         dict.mark_user_authored();
         (dict, skipped)
     }
 
-    /// 展開できない語の（`entries()` の添字, 理由）。`build_usable` が飛ばす語と同じ（取り込みの警告に使う）。
-    pub fn unusable_entries(&self, grammar: &dyn Grammar) -> Vec<(usize, UserDataError)> {
+    /// 展開できない語と理由（`entries()` の順）。`build_usable` が飛ばす語と同じ
+    /// （取り込みの警告と、設定画面の一覧の印に使う）。
+    pub fn unusable_entries(&self, grammar: &dyn Grammar) -> Vec<UnusableEntry> {
         self.entries
             .iter()
             .enumerate()
-            .filter_map(|(i, e)| expand_entry(grammar, e).err().map(|err| (i, err)))
+            .filter_map(|(index, e)| {
+                let ExpandError { reason, error } = expand_entry(grammar, e).err()?;
+                Some(UnusableEntry {
+                    index,
+                    reason,
+                    error,
+                })
+            })
             .collect()
     }
 
@@ -283,19 +309,50 @@ struct ExpandedForm {
     info: PosInfo,
 }
 
+/// `expand_entry` の失敗
+struct ExpandError {
+    reason: UnusableReason,
+    error: UserDataError,
+}
+
+impl ExpandError {
+    fn pos(error: UserDataError) -> Self {
+        Self {
+            reason: UnusableReason::Pos,
+            error,
+        }
+    }
+}
+
+impl From<UserDataError> for ExpandError {
+    fn from(error: UserDataError) -> Self {
+        Self {
+            reason: UnusableReason::Other,
+            error,
+        }
+    }
+}
+
+impl From<ExpandError> for UserDataError {
+    fn from(e: ExpandError) -> Self {
+        e.error
+    }
+}
+
 /// 項目を、基本形と活用形に展開する。1 つの形でも作れなければエラー（一部の形だけの語を作らない）。
 fn expand_entry(
     grammar: &dyn Grammar,
     e: &UserDictEntry,
-) -> Result<Vec<ExpandedForm>, UserDataError> {
-    let pos = resolve_pos(&e.pos)?;
+) -> Result<Vec<ExpandedForm>, ExpandError> {
+    let pos = resolve_pos(&e.pos).map_err(ExpandError::pos)?;
     check_ending(&pos, &e.reading, &e.surface)?;
-    let pos_name = scheme_pos_name(grammar.pos_scheme(), &pos, &e.pos, &e.reading)?;
+    let pos_name = scheme_pos_name(grammar.pos_scheme(), &pos, &e.pos, &e.reading)
+        .map_err(ExpandError::pos)?;
     let base_id = grammar.pos_id(pos_name).ok_or_else(|| {
-        UserDataError::Invalid(format!(
+        ExpandError::pos(UserDataError::Invalid(format!(
             "文法に品詞がありません: {pos_name}（{}「{}」）",
             e.pos, e.surface
-        ))
+        )))
     })?;
     let form = |reading: String, surface: String, pos_id: u16| -> Result<_, UserDataError> {
         let info = grammar.pos_info(pos_id).ok_or_else(|| {
@@ -327,7 +384,8 @@ fn expand_entry(
         return Err(UserDataError::Invalid(format!(
             "活用規則がありません: {pos_name}（「{}」）。辞書を v2 で作り直してください",
             e.surface
-        )));
+        ))
+        .into());
     }
     Ok(forms)
 }

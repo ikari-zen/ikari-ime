@@ -213,15 +213,15 @@ fn validate_tagged(
         user_dict
             .unusable_entries(grammar)
             .into_iter()
-            .map(|(index, error)| {
-                let e = &user_dict.entries()[index];
+            .map(|unusable| {
+                let e = &user_dict.entries()[unusable.index];
                 ImportWarning {
                     section: SECTION_NAMES[1],
-                    line: index + 2,
+                    line: unusable.index + 2,
                     reading: e.reading.clone(),
                     surface: e.surface.clone(),
                     pos: e.pos.clone(),
-                    reason: error.to_string(),
+                    reason: unusable.error.to_string(),
                 }
             })
             .collect()
