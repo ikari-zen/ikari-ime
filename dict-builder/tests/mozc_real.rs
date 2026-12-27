@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ikari_dict_builder::mozc::{SKIP_DECORATION, SKIP_DIGIT_READING, SKIP_HYPHEN, SKIP_KANA_EDIT};
+use ikari_dict_builder::mozc::{
+    SKIP_DECORATION, SKIP_DIGIT_READING, SKIP_HYPHEN, SKIP_KANA_EDIT, SKIP_KANJI_ADDED,
+};
 use ikari_dict_builder::{
     BuildConfig, BuildOptions, DictSource, SKIP_DUPLICATE, build_with, mozc, verify,
 };
@@ -18,14 +20,15 @@ const SURU_CONTINUATIVE: &str = "動詞,自立,*,*,サ変・スル,連用形,*";
 const MASU: &str = "助動詞,*,*,*,特殊・マス,基本形,ます";
 
 /// 除外の理由ごとの上限。2026-12 の実物の件数（飾り記号 17、ハイフン 2、かな（ヴ・づ・ヲ ほか）6201、読みの数字 313）に余裕を見た値
-const SKIP_LIMITS: [(&str, usize); 4] = [
+const SKIP_LIMITS: [(&str, usize); 5] = [
     (SKIP_DECORATION, 25),
     (SKIP_HYPHEN, 5),
     (SKIP_KANA_EDIT, 6800),
     (SKIP_DIGIT_READING, 350),
+    (SKIP_KANJI_ADDED, 8),
 ];
 /// 残ってはいけない行（読みに無い文字を足した・読みと違うかなの表記。ヴ・づ・ヲ も、ユーザーの決定で除く）
-const ABSENT: [(&str, &str); 17] = [
+const ABSENT: [(&str, &str); 25] = [
     ("いやみたらしい", "嫌味ったらしい"),
     ("いやみたらしい", "厭味ったらしい"),
     ("いやみたらしい", "嫌みったらしい"),
@@ -43,9 +46,17 @@ const ABSENT: [(&str, &str); 17] = [
     ("やばい", "ヤヴァイ"),
     ("ことずかれ", "ことづかれ"),
     ("たけお", "タケヲ"),
+    ("ゆみ", "真由美"),
+    ("みよ", "美代子"),
+    ("ちえ", "智恵子"),
+    ("まい", "真衣子"),
+    ("とし", "登志子"),
+    ("かず", "佳寿子"),
+    ("みえ", "美枝子"),
+    ("えみ", "絵美子"),
 ];
 /// 残るべき行（ゑ・ゐ・ヰ・ゞ、ヶ・ヵ、々・〆、地名のつなぎのケ、固有名詞の飾り、正しい読みの行）
-const PRESENT: [(&str, &str); 15] = [
+const PRESENT: [(&str, &str); 16] = [
     ("いやみったらしい", "厭味ったらしい"),
     ("ややこしい", "ややこしい"),
     ("もーむす", "モー娘。"),
@@ -61,6 +72,7 @@ const PRESENT: [(&str, &str); 15] = [
     ("こまがもり", "駒ケ森"),
     ("ひばりがおか", "ひばりケ丘"),
     ("やけやまひばりがおか", "焼山ひばりケ丘"),
+    ("みよこ", "美代子"),
 ];
 
 /// 左右が同じ組の品詞の ID

@@ -24,6 +24,20 @@ pub const SKIP_KANA_EDIT: &str = "mozc_surface_kana_edit";
 /// 読みに無い飾りの記号（`！？!?。、…‥♪♫♬★☆♡♥~`）を含む表記の行（`恋しよう♪`、`L'Arc~en~Ciel`）
 pub const SKIP_DECORATION: &str = "mozc_decoration_mark";
 
+/// 漢字だけの表記が、読みに無い音の字を足している行（`みよ`/`美代子`。「子」は読みに無い）。ユーザー決定（2026-12-27）で、
+/// 見つかった 8 行を組で指定して除く。機械的な洗い出し（漢字数が読みの音数を超える行）は別 issue
+pub const SKIP_KANJI_ADDED: &str = "mozc_kanji_adds_sound";
+const KANJI_ADDED_ROWS: [(&str, &str); 8] = [
+    ("ゆみ", "真由美"),
+    ("みよ", "美代子"),
+    ("ちえ", "智恵子"),
+    ("まい", "真衣子"),
+    ("とし", "登志子"),
+    ("かず", "佳寿子"),
+    ("みえ", "美枝子"),
+    ("えみ", "絵美子"),
+];
+
 const DICTIONARY_FILES: usize = 10;
 /// 和語・漢語の途中のハイフン（`す‐ぐ`/スグ）。音も表記の一部でもない
 pub const SKIP_HYPHEN: &str = "mozc_hyphen_inside_native_word";
@@ -225,6 +239,9 @@ fn to_hiragana(c: char) -> char {
 /// `DECORATION_MARKS` で、`★☆♡♥~、` の 6 字が多い）（2 文字以上、記号の品詞は対象外、
 /// 飾りの記号は固有名詞なら対象外、波ダッシュとハイフンは読みに長音記号があれば対象外）。品詞は左右の ID のどちらかで決める。
 fn fidelity_skip_reason(row: &MozcRow, class: IdClass) -> Option<&'static str> {
+    if KANJI_ADDED_ROWS.contains(&(row.reading.as_str(), row.surface.as_str())) {
+        return Some(SKIP_KANJI_ADDED);
+    }
     let multi_char = row.surface.chars().nth(1).is_some();
     if multi_char && !class.symbol {
         let long_vowel = row.reading.contains(PROLONGED_SOUND_MARK);
@@ -441,6 +458,8 @@ mod tests {
             ("みやこ", "みよ子", Some(SKIP_KANA_EDIT)),
             ("さきじゅうあ", "酒じゅうかあ", Some(SKIP_KANA_EDIT)),
             ("ゆえ", "いえ", Some(SKIP_KANA_EDIT)),
+            ("みよ", "美代子", Some(SKIP_KANJI_ADDED)),
+            ("みよこ", "美代子", None),
             // 長音の省略は、表記が読みに足りない（長音つきの表記が別にある）
             ("ぷろしーじゃー", "プロシージャ", Some(SKIP_KANA_EDIT)),
             ("きょうはきみ", "今日は、きみ", Some(SKIP_DECORATION)),

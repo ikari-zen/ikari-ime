@@ -22,7 +22,9 @@ mod lex;
 mod matrix;
 mod postable;
 
-pub use lex::{MozcRow, SKIP_DECORATION, SKIP_DIGIT_READING, SKIP_HYPHEN, SKIP_KANA_EDIT};
+pub use lex::{
+    MozcRow, SKIP_DECORATION, SKIP_DIGIT_READING, SKIP_HYPHEN, SKIP_KANA_EDIT, SKIP_KANJI_ADDED,
+};
 
 const ID_DEF_FILE: &str = "id.def";
 const CONNECTION_FILE: &str = "connection_single_column.txt";
