@@ -121,6 +121,7 @@ const INSTALL_ORDER: (&str, &[&str]) = (
     "FinishInstall",
     &[
         "VerifyAppDir",
+        "RemoveAutostart",
         "RegisterTip",
         "AddFirewallRules",
         "AddAutostart",
@@ -463,6 +464,10 @@ fn problems(iss: &str, helper_lib: &str, helper_stop: &str, scan_macos: &str) ->
     if let Some(body) = procedure_body(&code, INSTALL_ORDER.0) {
         let (_, steps) = INSTALL_ORDER;
         for step in &steps[..steps.len() - 1] {
+            // 前の版の自動起動を消す手順は、失敗を返さない（消せなくても進める。#814）
+            if *step == "RemoveAutostart" {
+                continue;
+            }
             if !body.contains(&format!("if not {step} then")) {
                 found.push(format!(
                     "{} は {step} が失敗したら後を打ち切る（`if not {step} then`）",
@@ -1166,6 +1171,13 @@ mod tests {
             ),
             "VerifyAppDir がありません"
         ));
+    }
+
+    #[test]
+    fn old_autostart_is_removed_before_the_rules_are_rebuilt() {
+        // #814: 更新で前の版の Run を残したまま規則を作り直す形は落ちる
+        let problems = with("  RemoveAutostart;\n  { 最初に失敗", "  { 最初に失敗");
+        assert!(has(&problems, "FinishInstall の順"), "{problems:#?}");
     }
 
     #[test]

@@ -709,6 +709,11 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
   - (d) 期待どおり（終了コード 0）。`C:\Program Files\ikari-ime\data\` を含むインストール先全体、削除の入口、`Run`、ファイアウォール規則（0 件）、エラー報告の除外がすべて消え、`%LOCALAPPDATA%\ikari-ime` の利用者データは残った。
   - (e) 期待どおり（導入・更新・削除とも終了コード 0）。0.0.1 導入・0.0.2 更新のいずれでも `C:\Program Files\ikari-ime\ikari-data.exe` は存在せず（`check-dir` は `checked=1263 problems=0` で通常版より 1 ファイル少ない）、ファイアウォール規則は送信ブロックの 4 件のみ、`data\` と `THIRD_PARTY_NOTICES.md` は通常版と同様に配置・上書きされ、削除でインストール先全体が消えた。確認後に Inno Setup と作業フォルダを撤去し、VM を基準状態に戻した。
   - (f) 期待どおり（2026-11-26。VM。stage は同じ試しのビルドの導入物から組み直し、`data\` は `release.yml` の `build-windows` と同じ行で、小さな代わりの辞書とモデルを置いた。`ISCC` 6.7.4）。通常版 0.0.1 → オフライン版 0.0.1 は終了コード 0 で `ikari-data.exe` が消えた。通常版 0.0.1 → オフライン版 0.0.2（直前に `ikari-data.exe transfer` を起動。上書きの時点で動いていたかは未確認）も終了コード 0 で消えた。共有なしで開いたままのオフライン版 0.0.2 は終了コード 11 で、`ikari-data.exe` と登録の版（0.0.1）が残り、閉じて流し直すと終了コード 0 で消えて版は 0.0.2 になった。オフライン版 → 通常版は `ikari-data.exe` が置かれた。規則はどの時点も 4 件（`ikari-data.exe` の規則なし）、削除はどれも終了コード 0 でインストール先が消えた。終了コード 11 のときの画面の文言は未確認（`/VERYSILENT`）。確認後に Inno Setup と作業フォルダを撤去した。
+
+- 項目 83（#814。更新で送信ブロックの規則が入らなかったとき、自動起動を残さない）:
+  手順（VM。先にスナップショット）: (a) 版 0.0.1 を導入し、`HKLM\Software\Microsoft\Windows\CurrentVersion\Run` に `ikari-ime` があることを確かめる。(b) Windows Defender ファイアウォールのサービス（`mpssvc`）を止める（`netsh advfirewall` の規則の追加が失敗する）。(c) 版 0.0.2 を `/VERYSILENT` で上書きする。
+  期待: 終了コード 11 で終わり、`Run` の `ikari-ime` が無いこと（更新前は有った）。(d) `mpssvc` を戻して 0.0.2 を流し直すと終了コード 0 で、規則 4 件と `Run` が揃うこと。
+  結果: 未確認（2026-12-27。静的な検査 `cargo test -p xtask installer` の順の検査だけ通した）。残る点: 失敗した更新のあと、TIP は新版を向いており、入力のときに TIP がエンジンを起動する経路は、この修正では止めていない（失敗の画面で入れ直しを促す。ADR 0083）。
 - **未確認**: 実データ（`bundle-data` 約 750MB）を入れたときの `ISCC`（lzma2）の圧縮時間・成果物の大きさと展開時間、および同梱された実辞書・実モデルを Windows のエンジンと LM の子が実際に読んで変換する通し確認（ADR 0080 §10 の C5・C6）。
 
 ### 5.10 候補窓の本体（W3。ADR 0062、ADR 0068 §5）
