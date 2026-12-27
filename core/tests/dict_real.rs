@@ -8,6 +8,10 @@ use std::time::Instant;
 
 use ikari_core::{Dictionary, Grammar, WordId, open_dir};
 use ikari_dict_format::reading::normalize_key;
+use ikari_dict_format::{
+    GRAMMAR_FILE_NAME, GrammarSpec, PosScheme, encode_grammar, parse_grammar_layout,
+    read_conj_rules, read_pos_record,
+};
 
 const DICT_DIR_ENV: &str = "IKARI_DICT_DIR";
 
@@ -147,4 +151,37 @@ fn real_dictionary_reading_index_inverts_lookup_exact() {
         "checked {checked} entries; reading(): {:?}/call (sink {sink})",
         started.elapsed() / 100_000
     );
+}
+
+/// 実物の grammar.bin を読んで書き直すと、バイト単位で同じになる（`pos_scheme` を足しても Sudachi 版の形式は変わらない）。
+#[test]
+#[ignore = "needs IKARI_DICT_DIR (a real dictionary built by ikari-dict-builder)"]
+fn real_grammar_reencodes_to_the_same_bytes() {
+    let bytes = std::fs::read(dict_dir().join(GRAMMAR_FILE_NAME)).unwrap();
+    let layout = parse_grammar_layout(&bytes).unwrap();
+    assert_eq!(layout.pos_scheme, PosScheme::UniDic);
+    let matrix: Vec<i16> = bytes[layout.matrix.clone()]
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    let pos: Vec<_> = (0..layout.pos_count)
+        .map(|id| read_pos_record(&bytes[layout.pos.clone()], layout.pos_count, id as u16).unwrap())
+        .collect();
+    let conj = read_conj_rules(&bytes[layout.conj.clone()], layout.pos_count).unwrap();
+    let encoded = encode_grammar(&GrammarSpec {
+        prev_right_size: layout.prev_right_size,
+        next_left_size: layout.next_left_size,
+        bos_eos_id: layout.bos_eos_id,
+        unk_left_id: layout.unk_left_id,
+        unk_right_id: layout.unk_right_id,
+        unk_pos_id: layout.unk_pos_id,
+        unk_cost: layout.unk_cost,
+        pos_scheme: layout.pos_scheme,
+        matrix: &matrix,
+        pos: &pos,
+        conj: &conj,
+    })
+    .unwrap();
+    // 70MB あるので、違っても中身は表示しない
+    assert!(encoded == bytes, "re-encoded grammar.bin differs");
 }

@@ -579,8 +579,18 @@ fn real(root: &Path, consts: &LibConsts) -> Result<(), Failure> {
 }
 
 /// 実データの `#[ignore]` テスト（cargo の引数。時間の上限を測るテストを含むものは `--release`。`cargo xtask cov --real` も同じものを流す）
-pub(crate) fn real_tests() -> [&'static [&'static str]; 9] {
+pub(crate) fn real_tests() -> [&'static [&'static str]; 10] {
     [
+        // 品詞の属性が、実物の品詞表の全件で旧来の判定と一致すること
+        &[
+            "test",
+            "-p",
+            "ikari-core",
+            "--lib",
+            "real_attributes_agree_with_the_name_functions",
+            "--",
+            "--ignored",
+        ],
         &[
             "test",
             "-p",

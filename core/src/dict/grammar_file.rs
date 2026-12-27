@@ -1,7 +1,8 @@
 //! mmap した連接表と品詞表（ADR 0001 §3.3, §4.1、ADR 0002 §3.3）。
 //!
 //! 連接表（約71MB）はコピーせず、mmap のページを触れた分だけ常駐させる。
-//! 開くときは O(1) の検証と、活用規則の節の読み込み（数百件）だけを行う。
+//! 開くときは O(1) の検証と、活用規則の節の読み込み（数百件）、
+//! 品詞の属性の表の作成（品詞表の全件。多くて 1 万件ほど）だけを行う。
 //! grammar_id の再計算（連接表の全走査）は builder の `--verify`。
 
 use std::path::Path;
@@ -14,11 +15,14 @@ use memmap2::Mmap;
 
 use super::system::map_file;
 use super::{ConjRule, DictError, Grammar, PosInfo, UnknownParams};
+use crate::pos::{PosAttr, PosScheme};
 
 pub struct GrammarFile {
     mmap: Arc<Mmap>,
     layout: GrammarLayout,
     conj_rules: Vec<ConjRule>,
+    /// pos_id -> 属性
+    pos_attrs: Vec<PosAttr>,
 }
 
 impl GrammarFile {
@@ -41,10 +45,21 @@ impl GrammarFile {
                 add_reading: r.add_reading.to_owned(),
             })
             .collect();
+        let pos_section = mmap.get(layout.pos.clone()).unwrap_or_default();
+        // 読めないレコードは `pos_name` と同じく「分からない品詞」にする（開くのは失敗にしない）
+        let pos_attrs = (0..=u16::MAX)
+            .take(layout.pos_count as usize)
+            .map(|id| {
+                read_pos_record(pos_section, layout.pos_count, id).map_or(PosAttr::UNKNOWN, |r| {
+                    PosAttr::classify(layout.pos_scheme, r.name)
+                })
+            })
+            .collect();
         Ok(Self {
             mmap,
             layout,
             conj_rules,
+            pos_attrs,
         })
     }
 
@@ -89,6 +104,17 @@ impl Grammar for GrammarFile {
     fn pos_name(&self, pos_id: u16) -> Option<&str> {
         let section = self.pos_section()?;
         read_pos_record(section, self.layout.pos_count, pos_id).map(|r| r.name)
+    }
+
+    fn pos_scheme(&self) -> PosScheme {
+        self.layout.pos_scheme
+    }
+
+    fn pos_attr(&self, pos_id: u16) -> PosAttr {
+        self.pos_attrs
+            .get(usize::from(pos_id))
+            .copied()
+            .unwrap_or(PosAttr::UNKNOWN)
     }
 
     fn grammar_id(&self) -> u64 {

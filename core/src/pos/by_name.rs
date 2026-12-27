@@ -1,4 +1,9 @@
-//! 品詞名（`名詞,普通名詞,一般,*,*,*` の形）の判定（ADR 0002 §5.2）。
+//! 品詞名（`名詞,普通名詞,一般,*,*,*` の形）の文字列を直接見る判定（ADR 0002 §5.2）。UniDic（Sudachi）専用。
+//!
+//! 使う側は `Grammar::pos_attr` に置き換えていく。置き換えが終わったら、このモジュールは
+//! 属性との照合用に `#[cfg(test)]` にする（Mozc 乗り換えの計画）。
+
+use super::SegmentRole;
 
 const POS_FIELD_SEPARATOR: char = ',';
 const CONTENT_POS1: [&str; 5] = ["名詞", "動詞", "形容詞", "形状詞", "副詞"];
@@ -47,23 +52,6 @@ fn conjugation_form_head(pos_name: &str) -> &str {
 /// 品詞2 以降と活用型は見ない（Sudachi は普通の「行く」「合う」を 非自立可能 にしているため）。
 pub fn same_word_role(a: &str, b: &str) -> bool {
     pos1(a) == pos1(b) && conjugation_form_head(a) == conjugation_form_head(b)
-}
-
-/// 語が文節の中でどう振る舞うか（ADR 0006 §2.2 の表）
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SegmentRole {
-    /// 助詞、助動詞、接尾辞、補助記号。左の文節に付ける
-    Attach,
-    /// 品詞2 が 非自立可能 の名詞・動詞・形容詞。Sudachi は「行く」「切る」「ある」「いい」のような普通の用言も
-    /// この品詞にしている（補助動詞の用法と同じ項目）ので、品詞だけでは補助かどうか決められない。
-    /// 左の語が `ClauseWord::closes_phrase`（格助詞などで言い切った形）なら新しい文節を始め、そうでなければ左の文節に付ける
-    Dependent,
-    /// 名詞（非自立可能を除く）と未知語。左の文節の最後の語が名詞・接頭辞・接尾辞（名詞的）なら付け、そうでなければ新しい文節を始める
-    Compound,
-    /// 接頭辞。新しい文節を始め、次の語はその文節に付ける
-    Prefix,
-    /// 動詞、形容詞、形状詞、副詞、連体詞、接続詞、感動詞、代名詞、記号（補助記号以外）。新しい文節を始める。直前が接頭辞なら付ける
-    Start,
 }
 
 /// 品詞2 が 非自立可能 の語（「いる」「ほしい」「こと」の一部）。左の文節に付ける
@@ -123,42 +111,9 @@ pub fn closes_phrase(pos_name: &str) -> bool {
         || PHRASE_ENDING_POS1.contains(&pos1)
 }
 
-/// 文節の区切りの規則に必要な、語ごとの情報
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClauseWord {
-    pub role: SegmentRole,
-    /// `joins_following_noun`
-    pub joins_following_noun: bool,
-    /// `closes_phrase`
-    pub closes_phrase: bool,
-}
-
-/// 語の並びを文節にまとめる（ADR 0006 §2.2）。`true` の位置が新しい文節の先頭。最初の語は必ず先頭。
-pub fn clause_starts(words: &[ClauseWord]) -> Vec<bool> {
-    let mut starts = Vec::with_capacity(words.len());
-    let mut prev: Option<ClauseWord> = None;
-    // 先頭の語が付属語（読みが助詞から始まる「をしよう」）なら、それだけの文節にはしない
-    let mut leading_attached = false;
-    for word in words {
-        let starts_here = match (prev, word.role) {
-            (None, _) => true,
-            (Some(_), SegmentRole::Dependent) if leading_attached => false,
-            (Some(_), SegmentRole::Attach) => false,
-            (Some(p), SegmentRole::Dependent) => p.closes_phrase,
-            (Some(_), SegmentRole::Prefix) => true,
-            (Some(p), SegmentRole::Start) => p.role != SegmentRole::Prefix,
-            (Some(p), SegmentRole::Compound) => !p.joins_following_noun,
-        };
-        leading_attached =
-            prev.is_none() && matches!(word.role, SegmentRole::Attach | SegmentRole::Dependent);
-        starts.push(starts_here);
-        prev = Some(*word);
-    }
-    starts
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::{ClauseWord, clause_starts};
     use super::*;
 
     #[test]
