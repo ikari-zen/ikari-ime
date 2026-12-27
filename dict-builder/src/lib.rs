@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use ikari_dict_format::{
     ConjRecord, DICT_KIND_SYSTEM, DictEntryInput, DictSpec, FORMAT_VERSION, GRAMMAR_FILE_NAME,
-    GrammarSpec, PosRecord, SYSTEM_DICT_FILE_NAME, encode_dict, encode_grammar,
+    GrammarSpec, PosRecord, PosScheme, SYSTEM_DICT_FILE_NAME, encode_dict, encode_grammar,
     parse_grammar_layout,
 };
 
@@ -921,6 +921,7 @@ fn build_impl(
         unk_right_id,
         unk_pos_id,
         unk_cost: cfg.unk_cost,
+        pos_scheme: PosScheme::UniDic,
         matrix: &matrix.costs,
         pos: &pos_records,
         conj: &conj_records,
