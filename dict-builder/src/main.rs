@@ -7,9 +7,9 @@ use std::time::Instant;
 use clap::{Parser, Subcommand};
 use ikari_dict_builder::{
     BuildConfig, BuildOptions, ChainConfig, DEFAULT_CHAIN_COST, DEFAULT_CLUSTERS,
-    DEFAULT_KMEANS_ITERS, DEFAULT_MUNICIPALITY_CHAIN_COST, DEFAULT_TOWN_COST, Policy, PostalConfig,
-    TownConfig, VectorsConfig, build_emoji_file, build_town_lex, build_vectors, build_with,
-    read_chive_vocab, verify, verify_vectors,
+    DEFAULT_KMEANS_ITERS, DEFAULT_MUNICIPALITY_CHAIN_COST, DEFAULT_TOWN_COST, DictSource, Policy,
+    PostalConfig, TownConfig, VectorsConfig, build_emoji_file, build_town_lex, build_vectors,
+    build_with, read_chive_vocab, verify, verify_vectors,
     webwords::{self, MIN_DF_FLOOR as WEBWORDS_MIN_DF_FLOOR, WebClass},
 };
 #[cfg(feature = "dev-knobs")]
@@ -30,6 +30,10 @@ const DEFAULT_LABEL: &str = "sudachi-core-20261015";
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,
+
+    /// 元データの出所（mozc は未実装）
+    #[arg(long, value_enum, value_name = "SOURCE", default_value_t = DictSource::Sudachi)]
+    source: DictSource,
 
     /// lex.csv（複数指定できる。small と core を連結して1つの辞書にする）
     #[arg(
@@ -461,6 +465,7 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         label: args.label.clone(),
     };
     let mut opts = BuildOptions {
+        source: args.source,
         notcore_lex: args.notcore_lex.clone(),
         chain_lex: args.chain_lex.clone(),
         allow_weak_connection: args.allow_weak_connection,
@@ -533,6 +538,17 @@ mod tests {
     #[test]
     fn cli_definition_is_consistent() {
         Args::command().debug_assert();
+    }
+
+    #[test]
+    fn source_defaults_to_sudachi() {
+        let parse = |extra: &[&str]| {
+            let base = ["b", "--lex", "l", "--matrix", "m", "--out", "o"];
+            Args::try_parse_from(base.iter().chain(extra)).map(|args| args.source)
+        };
+        assert_eq!(parse(&[]).unwrap(), DictSource::Sudachi);
+        assert_eq!(parse(&["--source", "mozc"]).unwrap(), DictSource::Mozc);
+        assert!(parse(&["--source", "unidic"]).is_err());
     }
 
     #[test]

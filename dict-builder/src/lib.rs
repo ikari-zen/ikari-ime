@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use ikari_dict_format::{
     ConjRecord, DICT_KIND_SYSTEM, DictEntryInput, DictSpec, FORMAT_VERSION, GRAMMAR_FILE_NAME,
-    GrammarSpec, PosRecord, SYSTEM_DICT_FILE_NAME, encode_dict, encode_grammar,
+    GrammarSpec, PosRecord, PosScheme, SYSTEM_DICT_FILE_NAME, encode_dict, encode_grammar,
     parse_grammar_layout,
 };
 
@@ -24,6 +24,7 @@ mod lex;
 #[cfg(feature = "dev-knobs")]
 mod mark_list;
 mod matrix;
+pub mod mozc;
 mod numeral;
 mod policy;
 #[cfg(feature = "dev-knobs")]
@@ -285,10 +286,22 @@ pub(crate) fn read_line_at(
     Ok(n)
 }
 
+/// 辞書の元データの出所
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum DictSource {
+    /// SudachiDict の lex.csv と matrix.def
+    #[default]
+    Sudachi,
+    /// Mozc の dictionary_oss（未実装）
+    Mozc,
+}
+
 /// `build` の追加の設定（`BuildConfig` は他の crate のテストが構造体リテラルで作るので、
 /// 後から足す設定はここに置く）。
 #[derive(Debug, Clone)]
 pub struct BuildOptions {
+    /// 元データの出所。`Mozc` のとき、下の Sudachi 用の設定は使わない
+    pub source: DictSource,
     pub policy: Policy,
     /// `lemma_rank` の判定に使う chiVe の語彙。`None` なら評価しない
     pub chive_vocab: Option<ChiveVocab>,
@@ -306,6 +319,7 @@ pub struct BuildOptions {
 impl Default for BuildOptions {
     fn default() -> Self {
         Self {
+            source: DictSource::default(),
             policy: Policy::builtin(),
             chive_vocab: None,
             chive_vocab_label: None,
@@ -662,7 +676,12 @@ pub fn build(cfg: &BuildConfig) -> Result<BuildReport, BuildError> {
 }
 
 pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport, BuildError> {
-    build_impl(cfg, opts, NO_TOTAL_OVERRIDES, NO_MARK_LIST).map(|(report, _)| report)
+    match opts.source {
+        DictSource::Sudachi => {
+            build_impl(cfg, opts, NO_TOTAL_OVERRIDES, NO_MARK_LIST).map(|(report, _)| report)
+        }
+        DictSource::Mozc => mozc::build(cfg, opts),
+    }
 }
 
 /// 総額の上書きの入力。feature `dev-knobs` がないときは型だけ空にして、`build_impl` の形は変えない（ADR 0087 §3.1）
@@ -717,6 +736,12 @@ fn build_impl(
     total_overrides: TotalOverridesArg<'_>,
     #[allow(unused_variables)] mark_list: MarkListArg<'_>,
 ) -> Result<(BuildReport, TotalOverridesOut), BuildError> {
+    // 開発用の入口（総額の上書き、当たった語の一覧）は `build_with` を通らないので、ここでも確かめる
+    if opts.source != DictSource::Sudachi {
+        return Err(BuildError::Config(
+            "this build path supports only the Sudachi source".into(),
+        ));
+    }
     if cfg.lex.is_empty() {
         return Err(BuildError::Config(
             "at least one lex file is required".into(),
@@ -921,6 +946,7 @@ fn build_impl(
         unk_right_id,
         unk_pos_id,
         unk_cost: cfg.unk_cost,
+        pos_scheme: PosScheme::UniDic,
         matrix: &matrix.costs,
         pos: &pos_records,
         conj: &conj_records,
