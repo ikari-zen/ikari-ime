@@ -567,15 +567,49 @@ fn real(root: &Path, consts: &LibConsts) -> Result<(), Failure> {
     let RealInputs { dict, zenz, edge } = real_inputs(root, consts)?;
     log("実データのテスト（--ignored）");
     for test in real_tests() {
-        exec(
-            cargo(root)
-                .args(test)
-                .env("IKARI_DICT_DIR", &dict)
-                .env("IKARI_ZENZ_MODEL", &zenz)
-                .env("IKARI_EDGE_MODEL", &edge),
-        )?;
+        let mut command = cargo(root);
+        command
+            .args(test)
+            .env("IKARI_DICT_DIR", &dict)
+            .env("IKARI_ZENZ_MODEL", &zenz)
+            .env("IKARI_EDGE_MODEL", &edge);
+        // テスト名で絞っているものは、改名すると 0 件のまま成功してしまう。実行した件数を数えて、0 件なら失敗にする
+        if run_counting_tests(&mut command)? == 0 {
+            return Err(Failure::new(format!(
+                "実データのテストが 1 件も実行されませんでした（テスト名を変えていないか）: {}",
+                test.join(" ")
+            )));
+        }
     }
     Ok(())
+}
+
+/// `cargo test` を実行し、通ったテストの件数（`test result: ok. N passed` の合計）を返す。
+/// 標準出力は終わってからそのまま流す（標準エラーは実行中に流れる）。
+fn run_counting_tests(command: &mut Command) -> Result<u64, Failure> {
+    let shown = format!("{command:?}");
+    let output = command
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| Failure::new(format!("{shown} を起動できません: {e}")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    if !output.status.success() {
+        return Err(Failure {
+            code: output.status.code().unwrap_or(1),
+            message: format!("{shown} が失敗しました（{}）", output.status),
+        });
+    }
+    Ok(count_passed_tests(&stdout))
+}
+
+/// libtest の `test result: ok. N passed; …` の行から、通った件数の合計を数える。
+fn count_passed_tests(stdout: &str) -> u64 {
+    stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("test result: ok. "))
+        .filter_map(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+        .sum()
 }
 
 /// 実データの `#[ignore]` テスト（cargo の引数。時間の上限を測るテストを含むものは `--release`。`cargo xtask cov --real` も同じものを流す）
@@ -724,4 +758,21 @@ fn perf(root: &Path) -> Result<(), Failure> {
             ])
             .env("IKARI_DICT_DIR", &dict),
     )
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::count_passed_tests;
+
+    #[test]
+    fn counts_passed_tests_over_all_binaries() {
+        let out = "running 1 test\ntest a ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
+        assert_eq!(count_passed_tests(out), 1);
+    }
+
+    #[test]
+    fn a_filter_that_matches_nothing_counts_zero() {
+        let out = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out\n";
+        assert_eq!(count_passed_tests(out), 0);
+    }
 }
