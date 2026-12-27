@@ -141,11 +141,9 @@ impl LeftContextRanker {
         let Some(left) = input.analysis.tokens.last() else {
             return false;
         };
-        let left = input.grammar.pos_attr(left.pos_id).head;
         let first = input.grammar.pos_attr(first.pos_id).head;
         // 助数詞の品詞は、名詞（助数詞可能）と接尾辞（名詞的,助数詞）
-        left.class == PosClass::Noun
-            && left.has(PosFlags::NUMERAL)
+        is_numeral_left(input.grammar, left.pos_id)
             && (first.has(PosFlags::COUNTER_NOUN) || first.has(PosFlags::COUNTER_SUFFIX))
     }
 
@@ -217,11 +215,21 @@ fn is_noun_like_suffix(grammar: &dyn Grammar, pos_id: u16) -> bool {
     side.has(PosFlags::NOMINAL_SUFFIX) && !side.has(PosFlags::COUNTER_SUFFIX)
 }
 
-/// 条件 1: 複合語の左の語の品詞か（名詞、または 形状詞の一般・タリ。助動詞の語幹のそう、よう、みたいは除く）
+/// 規則 C の左の語（数詞）か。次の語とのつながりなので、語の右側の品詞を見る（十一位 は接尾辞で終わるので数詞でない）
+fn is_numeral_left(grammar: &dyn Grammar, pos_id: u16) -> bool {
+    let side = grammar.pos_attr(pos_id).tail;
+    side.class == PosClass::Noun && side.has(PosFlags::NUMERAL)
+}
+
+/// 条件 1: 複合語の左の語の品詞か（名詞、または 形状詞の一般・タリ。助動詞の語幹のそう、よう、みたいは除く）。
+/// 次の語とのつながりなので、語の右側の品詞を見る。名詞的な接尾辞で終わる 1 語（障害物、五百円）は全体が名詞なので含める
+/// （接尾辞だけの語 物、円 は含めない）
 fn is_compound_left(grammar: &dyn Grammar, pos_id: u16) -> bool {
-    let side = grammar.pos_attr(pos_id).head;
+    let attr = grammar.pos_attr(pos_id);
+    let side = attr.tail;
     side.class == PosClass::Noun
         || (side.class == PosClass::AdjectivalNoun && !side.has(PosFlags::AUX_STEM))
+        || (side.has(PosFlags::NOMINAL_SUFFIX) && attr.head.class != PosClass::Suffix)
 }
 
 /// 条件 2: 辞書の候補で、ちょうど 1つの辞書の語（未知語でない）でできている
@@ -1153,5 +1161,32 @@ mod compound_tests {
             .collect();
         assert!(!LeftContextConfig::from_kv(&kv).unwrap().numeral_counter);
         assert!(LeftContextConfig::default().numeral_counter);
+    }
+
+    #[test]
+    fn left_words_are_judged_by_their_right_side() {
+        let mut g = crate::ranker::testutil::Env::new().grammar;
+        g.set_pos_scheme(crate::pos::PosScheme::IpaDic);
+        const KANJI_NUMERAL: &str = "名詞,数,漢数字,*,*,*,*";
+        const NOUN: &str = "名詞,一般,*,*,*,*,*";
+        const SUFFIX: &str = "名詞,接尾,助数詞,*,*,*,*";
+        let mut pair = |left: &str, right: &str| g.add_pos(&format!("{left}>{right}"));
+        // 十一位（数詞で始まり接尾辞で終わる）、五目釣り（数詞で始まり名詞で終わる）、第三（名詞で始まり数詞で終わる）
+        let (rank, fishing, third) = (
+            pair(KANJI_NUMERAL, SUFFIX),
+            pair(KANJI_NUMERAL, NOUN),
+            pair(NOUN, KANJI_NUMERAL),
+        );
+        let suffixed = pair(NOUN, SUFFIX);
+        let suffix_only = pair(SUFFIX, SUFFIX);
+        let with_particle = pair(NOUN, "助詞,格助詞,一般,*,*,*,に");
+        assert!(!is_numeral_left(&g, rank));
+        assert!(!is_numeral_left(&g, fishing));
+        assert!(is_numeral_left(&g, third));
+        assert!(is_compound_left(&g, fishing));
+        // 障害物（名詞で始まり名詞的な接尾辞で終わる）は全体が名詞。接尾辞だけの語と、助詞で終わる語は違う
+        assert!(is_compound_left(&g, suffixed));
+        assert!(!is_compound_left(&g, suffix_only));
+        assert!(!is_compound_left(&g, with_particle));
     }
 }
