@@ -94,6 +94,8 @@ STAGE_DATA="${DATA_DIR:-$MODELS_DATA}"
 [[ "$FRAMEWORKS_ONLY" -eq 0 || "$SKIP_RUST" -eq 0 ]] || die "--frameworks-only と --skip-rust は同時に使えません"
 
 [[ "$DISTRIBUTION" -eq 0 || "$SIGNING" == adhoc ]] || die "--distribution は --signing adhoc と一緒に使います（配布物は未署名。team の署名は開発用）"
+# 配る束に zenz（llama.cpp）を入れない（ADR 0089 §0 の 1・§17）
+[[ "$DISTRIBUTION" -eq 0 || "$LM_ZENZ" -eq 0 ]] || die "--distribution は --lm-zenz と一緒に使えません（配る束に llama.cpp を入れない。zenz は開発用。ADR 0089 §17）"
 [[ "$DISTRIBUTION" -eq 0 || "$ALLOW_STUB" -eq 0 ]] || die "--distribution は --allow-stub と一緒に使えません（配布物に FFI なしのスタブを入れない）"
 [[ "$DISTRIBUTION" -eq 0 || "$CONFIG" == release ]] || die "--distribution は --debug と一緒に使えません（開発用のコードが入る。#768）"
 # 配布のビルドでは、環境変数による差し替え（NOTICE の置き場、SentencePiece のソースの置き場）を受けない（SC-08。
@@ -104,6 +106,9 @@ if [[ "$DISTRIBUTION" -eq 1 ]]; then
 fi
 # 配る物は辞書とモデルを同梱する（ADR 0080 §0。0.1.0 から同梱）。データなしの束を配らない
 [[ "$DISTRIBUTION" -eq 0 || -n "$DATA_DIR" ]] || die "--distribution は --data-dir が要ります（配る物は辞書とモデルを同梱する。ADR 0080 §0）"
+# 配る束はモデル（models/）を檻役の束に入れる。モデルの無い配布物を作らない（ADR 0089 §9・§17）
+[[ "$DISTRIBUTION" -eq 0 || "$STAGE_MODELS" -eq 1 ]] || die "--distribution は --stage-models が要ります（配る束は ikari-reranker のモデルを同梱する。ADR 0089 §9・§17）"
+[[ "$DISTRIBUTION" -eq 0 || "$WITH_LM" -eq 1 ]] || die "--distribution は --no-lm と一緒に使えません（配る束は LM を同梱する）"
 OUT="$(bundle_out_dir)"
 # 開発用の adhoc のビルドと混ざらないよう、出力先を分ける
 [[ "$DISTRIBUTION" -eq 0 ]] || OUT="$OUT-dist"
@@ -128,6 +133,10 @@ RUST_TARGET=aarch64-apple-darwin
 # LM の推論を担う別プロセス（ADR 0060 Q4）。檻役の束（IkariLMCage.xpc/Contents/MacOS/）に置き、檻役が起動する（ADR 0077 §3.4）。
 # App Sandbox は檻役から引き継ぐ（entitlement は付けない。ネットワークなし）
 LM_HOST_NAME=ikari-lm-host
+# reranker の形式の識別子を照合する読み手のコードの印（エンジンに無く、LM の子にあること）。識別子の文字列そのもの
+# （`ikari-reranker-coreml/1`）は短い定数で、命令の即値になって文字列として残らない（実物の束で 0 件だった）ので、読み手の誤りの文を使う
+# （reranker/src/reranker.rs の `unknown format`）。xtask の scan の RERANKER_READER_MARK と同じ（試験が照らす）
+RERANKER_READER_MARK=": unknown format"
 LM_HOST_BUILT="$IKARI_ROOT/target/lm/$RUST_TARGET/release/$LM_HOST_NAME"
 # 檻役の実行ファイル（Rust の bin。llama.cpp は持たない）。LM の子とは別の target で作る（feature を混ぜない）
 LM_CAGE_NAME=ikari-lm-cage
@@ -501,6 +510,17 @@ verify_bundle() {
   fi
   echo "engine: no llama.cpp linked"
 
+  # エンジンに推論が無い（ADR 0089 §9）: Core ML をリンクしていない、形式の識別子の文字列が無い（識別子は reranker の子の読み手にだけ置く）
+  local engine_links
+  engine_links="$(otool -L "$XPC/Contents/MacOS/IkariEngine")" || die "エンジン（IkariEngine）のリンクを読めません（otool -L）"
+  [[ "$engine_links" == *"/usr/lib/"* ]] || die "エンジンのリンクの一覧が空です（Core ML の有無を確かめられない）"
+  [[ "$engine_links" != *CoreML.framework* ]] \
+    || die "エンジン（IkariEngine）が CoreML.framework をリンクしています（推論は子だけが持つ。ADR 0089 §9）"
+  if grep -aqF -- "$RERANKER_READER_MARK" "$XPC/Contents/MacOS/IkariEngine"; then
+    die "エンジン（IkariEngine）に reranker の形式を読むコードの印 ${RERANKER_READER_MARK} があります（ADR 0089 §9）"
+  fi
+  echo "engine: no Core ML linked, no reranker format reader"
+
   # エンジンの束に LM の子が無い（檻役の束に移した。ADR 0077 §3.4）
   [[ ! -e "$XPC/Contents/MacOS/$LM_HOST_NAME" ]] || die "エンジンの束に $LM_HOST_NAME があります（檻役の束だけに置く）"
 
@@ -579,6 +599,14 @@ verify_cage() {
   grep -q "XPCServices/IkariLMCage.xpc" "$APP/Contents/_CodeSignature/CodeResources" || die "ikari.app の署名が IkariLMCage.xpc を封印していません"
   # 檻役は llama.cpp を持たない（LM は子だけが持つ）
   if grep -aqE 'llama_model_load|ggml_backend' "$cage_exe"; then die "檻役（${LM_CAGE_NAME}）に llama.cpp が入っています"; fi
+  # 検査の空振りの確かめ: 形式を読むコードの印が、子（reranker を持つ）にはあること
+  grep -aqF -- "$RERANKER_READER_MARK" "$lm_host" || die "LM の子に reranker の形式を読むコードの印 ${RERANKER_READER_MARK} がありません（印が古く、エンジンの検査が空振りしうる）"
+  # 配る束は、子を含めてどこにも llama.cpp が無く、モデル（models/）が入っている（ADR 0089 §9・§17）
+  if [[ "$DISTRIBUTION" -eq 1 ]]; then
+    if grep -aqE 'llama_model_load|ggml_backend' "$lm_host"; then die "配る束の LM の子（${LM_HOST_NAME}）に llama.cpp が入っています（zenz は開発用。ADR 0089 §9）"; fi
+    [[ -n "$(find "$CAGE/Contents/Resources/models" -type f 2>/dev/null | head -1)" ]] \
+      || die "配る束の檻役の束に models/ がありません（モデルの無い配布物は通さない。ADR 0089 §9）"
+  fi
   echo "lm host: no entitlements (inherits the cage sandbox), sealed by the cage; cage: no llama.cpp"
 
   # 署名要件: 檻役が、自分の名前の口（殻）と匿名の口（エンジン）の要件を持ち、相手が檻役の要件を満たす

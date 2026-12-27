@@ -13,6 +13,9 @@ const ENGINE_EXE: &str = "Contents/XPCServices/IkariEngine.xpc/Contents/MacOS/Ik
 const DATA_CHILD_BODY: &[u8] =
     b"ureq/2 HTTPS_PROXY https://github.com/x/y/releases/latest getaddrinfo SecTrust";
 
+/// 偽の LM の子（reranker の形式を読むコードの印を持つ）
+const RERANKER_HOST_BODY: &[u8] = b"reranker x: unknown format";
+
 fn exe(body: &[u8]) -> Vec<u8> {
     [MACHO, body].concat()
 }
@@ -41,11 +44,11 @@ impl Fake {
             "Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-cage",
             &exe(b"cage"),
         );
-        // LM の子は llama.cpp を持ってよい
+        // 配る束の LM の子は llama.cpp を持たない（Core ML の子。ADR 0089 §9）
         write(
             &app,
             "Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-host",
-            &exe(b"llama_model_load ggml_backend"),
+            &exe(RERANKER_HOST_BODY),
         );
         write(&app, "Contents/Resources/keymap/ms-ime.tsv", b"a\tb\n");
         // 今の実物と同じく、取得の印は ikari-data にだけある（設定アプリは取得の核をリンクしていない）
@@ -520,4 +523,65 @@ fn macho_magic_is_detected() {
     }
     assert!(!is_macho(&dir.path().join("none")).unwrap());
     assert!(!is_macho(dir.path()).unwrap());
+}
+
+const LM_HOST_EXE: &str = "Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-host";
+
+/// 配る束は LM の子にも llama.cpp が無いこと（zenz を入れた子は通さない）
+#[test]
+fn llama_in_the_lm_host_of_a_distribution_bundle_fails() {
+    let fake = Fake::new(Edition::Offline);
+    write(
+        &fake.app(),
+        LM_HOST_EXE,
+        &exe(&[RERANKER_HOST_BODY, b" llama_model_load ggml_backend"].concat()),
+    );
+    let found = fake.problems(Edition::Offline);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|p| p.contains("ikari-lm-host") && p.contains("llama.cpp の印"))
+    );
+}
+
+/// エンジンが Core ML をリンクしていたら落ちる（子は持ってよい）
+#[test]
+fn an_engine_linking_core_ml_fails() {
+    let fake = Fake::new(Edition::Offline);
+    let load = b"/System/Library/Frameworks/CoreML.framework/Versions/A/CoreML";
+    write(
+        &fake.app(),
+        LM_HOST_EXE,
+        &exe(&[RERANKER_HOST_BODY, &load[..]].concat()),
+    );
+    assert_eq!(fake.problems(Edition::Offline), Vec::<String>::new());
+    write(
+        &fake.app(),
+        ENGINE_EXE,
+        &exe(&[b"engine ", &load[..]].concat()),
+    );
+    let found = fake.problems(Edition::Offline);
+    assert_one(&found, "CoreML.framework");
+    assert!(found[0].contains("IkariEngine"));
+}
+
+/// エンジンに形式を読むコードの印があったら落ち、子に無ければ（印が古い）落ちる
+#[test]
+fn the_reranker_reader_mark_is_absent_in_the_engine_and_present_in_the_host() {
+    let fake = Fake::new(Edition::Offline);
+    write(&fake.app(), ENGINE_EXE, &exe(b"engine y: unknown format"));
+    assert_one(&fake.problems(Edition::Offline), "形式を読むコードの印");
+    write(&fake.app(), ENGINE_EXE, &exe(b"engine"));
+    write(&fake.app(), LM_HOST_EXE, &exe(b"reranker"));
+    assert_one(&fake.problems(Edition::Offline), "空振りしうる");
+}
+
+/// build.sh（配る束の作りと検査）が、この検査と同じ印を使う（排他などは test-package.sh が実行して見る）
+#[test]
+fn build_sh_uses_the_same_reader_mark_and_checks_otool() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../macos/scripts/build.sh");
+    let script = std::fs::read_to_string(path).unwrap();
+    assert!(script.contains(&format!("RERANKER_READER_MARK=\"{RERANKER_READER_MARK}\"")));
+    assert!(script.contains("otool -L"));
 }
