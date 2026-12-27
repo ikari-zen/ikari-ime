@@ -61,7 +61,11 @@ impl Fake {
         for name in DICT_REQUIRED.iter().chain(&["BUILD_INFO"]) {
             write(&data, &format!("dict/{name}"), b"dict");
         }
-        write(&data, "NOTICE.txt", b"notice");
+        write(
+            &data,
+            "NOTICE.txt",
+            b"ikari-reranker CC BY-SA 4.0 modernbert-ja",
+        );
         write(&data, "licenses/Apache-2.0.txt", b"license");
         let fake = Fake { dir };
         fake.reseal();
@@ -473,6 +477,49 @@ fn a_gguf_in_a_distribution_bundle_fails() {
     std::fs::create_dir_all(at(&fake.data(), "models")).unwrap();
     fake.reseal();
     assert_one(&fake.problems(Edition::Normal), "zenz の gguf を置かない");
+}
+
+/// 表示が zenz の gguf を載せていると止まる。教師の名前だけなら通る（#867）
+#[test]
+fn a_notice_that_names_a_shipped_zenz_gguf_fails() {
+    let fake = Fake::new(Edition::Normal);
+    write(
+        &fake.data(),
+        "NOTICE.txt",
+        b"ikari-reranker\nzenz-v3.2-small-Q5_K_M.gguf",
+    );
+    fake.reseal();
+    let found = fake.problems(Edition::Normal);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().all(|p| p.contains("表示に配る束にないもの")));
+    // 教師の名前は重みの出どころとして載せてよい
+    write(
+        &fake.data(),
+        "NOTICE.txt",
+        b"ikari-reranker teacher: zenz-small",
+    );
+    fake.reseal();
+    assert!(fake.problems(Edition::Normal).is_empty());
+}
+
+/// 配る束の設定（require_cage_models: true）では、同梱のモデルの記載がない表示は落ちる。
+/// `Fake::check` は設定を偽にするので、この試験は設定を真にして直接流す
+#[test]
+fn a_distribution_notice_without_the_model_words_fails() {
+    let fake = Fake::new(Edition::Normal);
+    write(&fake.data(), "NOTICE.txt", b"ikari-reranker");
+    let path = at(&fake.data(), "NOTICE.txt");
+    let found = notice_text_problems(&path, true);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().any(|p| p.contains("CC BY-SA 4.0")));
+    assert!(found.iter().any(|p| p.contains("modernbert-ja")));
+}
+
+/// リポジトリの `docs/dist-notices/NOTICE.txt`（束に入る元）が、配る束の検査に通る
+#[test]
+fn the_shipped_notice_text_matches_the_distribution_bundle() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/dist-notices/NOTICE.txt");
+    assert_eq!(notice_text_problems(&path, true), Vec::<String>::new());
 }
 
 /// 名前の表は lib-data.sh と同じ（build.sh が置く物と、ここが許す物が食い違わない）
