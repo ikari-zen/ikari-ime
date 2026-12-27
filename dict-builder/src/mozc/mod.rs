@@ -1,6 +1,6 @@
 //! Mozc の辞書（dictionary_oss）から grammar.bin / system.dict を作る（`DictSource::Mozc`）。
 //!
-//! 流れ: id.def -> 連接表と文頭・文末のペナルティ（`boundary`）-> dictionary00〜09.txt（行フィルタ）-> 品詞表（左右 ID の組ごと）-> エンコード -> 書き出し。
+//! 流れ: id.def -> 連接表と文頭のペナルティ（`boundary`）-> dictionary00〜09.txt（行フィルタ）-> 品詞表（左右 ID の組ごと）-> エンコード -> 書き出し。
 //! Sudachi 用の判断（ポリシー、連接表の補正など）はここからは呼ばない。コストは、数字の表記の優先（`numeral`）のほかは
 //! Mozc の値のまま使い、表記の方針（`policy/mozc.tsv`）は `ime_penalty` に入れる。
 //! 町名・住所の連なり・外来語を足すときは、`extra` が作った lex.csv を `BuildOptions` の `notcore_lex` と `chain_lex` で受ける。
@@ -67,7 +67,7 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
 
     let ids = id_def::IdTable::read(&raw.join(ID_DEF_FILE))?;
     let mut matrix = matrix::read_connection(&raw.join(CONNECTION_FILE), ids.len())?;
-    boundary::Boundary::builtin()?.apply(&ids, &mut matrix)?;
+    boundary::PrefixRules::builtin()?.apply(&ids, &mut matrix)?;
     let classes = id_classes(&ids)?;
     let mut lexicon = lex::read_dictionaries(raw, &classes)?;
     numeral::prefer_kanji(&mut lexicon.rows, &ids);
@@ -112,8 +112,8 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
     let grammar_id = parse_grammar_layout(&grammar_bytes)?.grammar_id;
 
     let policy = policy::MozcPolicy::builtin()?;
-    let penalties = policy.penalties(&ids, &lexicon.rows, |left_id, right_id| {
-        i32::from(matrix.cost(BOS_EOS_ID, left_id)) + i32::from(matrix.cost(right_id, BOS_EOS_ID))
+    let penalties = policy.penalties(&ids, &lexicon.rows, |left_id| {
+        matrix.cost(BOS_EOS_ID, left_id)
     });
     drop(matrix);
     let (lemma_table, _) = lemma::derive(&ids, &lexicon.rows);
@@ -208,7 +208,11 @@ fn make_meta(cfg: &BuildConfig, report: &BuildReport) -> String {
     );
     line(
         "boundary",
-        &format_args!("{:016x}", boundary::fingerprint()),
+        &format_args!(
+            "{:016x}@{}%",
+            boundary::fingerprint(),
+            boundary::STRENGTH_PERCENT
+        ),
     );
     for (reason, count) in &report.skipped {
         line(&format!("skipped.{reason}"), count);
