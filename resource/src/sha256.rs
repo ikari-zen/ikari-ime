@@ -8,13 +8,15 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-const READ_BUFFER_BYTES: usize = 8 * 1024;
+/// 読み取りバッファ。数百 MB の weight.bin を子の起動のたびに照らすので、システムコールの回数を減らす（#756 の 7）。
+/// スタックに置かない大きさなのでヒープに取る。
+const READ_BUFFER_BYTES: usize = 1024 * 1024;
 pub(crate) const SHA256_HEX_LEN: usize = 64;
 
 /// 小文字 16 進 64 文字。
 pub fn sha256_reader(mut reader: impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; READ_BUFFER_BYTES];
+    let mut buf = vec![0u8; READ_BUFFER_BYTES];
     loop {
         match reader.read(&mut buf) {
             Ok(0) => break,
