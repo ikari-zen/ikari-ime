@@ -99,6 +99,27 @@ impl ExtraInputs {
         })
     }
 
+    /// 1 つでも無ければ失敗する（`--require-extra`）。無い入力はすべて挙げる
+    fn require_all(&self) -> Result<(), Failure> {
+        let missing: Vec<&str> = [
+            ("町字マスター", &self.town_csv),
+            ("郵便番号の変換表", &self.postal_csv),
+            ("外来語の一覧", &self.webwords_list),
+            ("絵文字の元データ", &self.emoji_json),
+        ]
+        .into_iter()
+        .filter(|(_, path)| path.is_none())
+        .map(|(name, _)| name)
+        .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(Failure::new(format!(
+            "--require-extra: 足す語彙の元データがありません（{}）。場所と取得の仕方は上のログ",
+            missing.join("、")
+        )))
+    }
+
     fn files(&self) -> impl Iterator<Item = &PathBuf> {
         [
             &self.town_csv,
@@ -245,6 +266,9 @@ pub(super) fn run(args: &Args) -> Result<(), Failure> {
         .join(format!("{chive_name}.txt"));
 
     let extra = ExtraInputs::find(&data.join("raw"), &consts, args)?;
+    if args.require_extra {
+        extra.require_all()?;
+    }
     for input in extra.files() {
         info.push_str(&info_line("input.", input)?);
     }
@@ -480,8 +504,32 @@ mod tests {
     }
 
     #[test]
-    fn no_extra_is_only_for_mozc() {
+    fn require_extra_names_every_missing_input() {
+        let (raw, consts) = extra_raw();
+        let args = parse(&["--require-extra"]);
+        let find = || ExtraInputs::find(raw.path(), &consts, &args).unwrap();
+        assert!(find().require_all().is_ok());
+        for (key, name) in [
+            ("EMOJI_DATA_JSON", "絵文字"),
+            ("WEBWORDS_LIST_PATH", "外来語"),
+            ("ABR_POSTAL_CSV", "郵便番号"),
+            ("ABR_TOWN_CSV", "町字マスター"),
+        ] {
+            std::fs::remove_file(raw.path().join(consts.get(key).unwrap())).unwrap();
+            let error = find().require_all().unwrap_err();
+            // 前に消したものも残って挙がる
+            assert!(error.message.contains(name), "{error}");
+            assert!(error.message.contains("絵文字"), "{error}");
+        }
+    }
+
+    #[test]
+    fn extra_switches_are_only_for_mozc() {
         assert!(run_command(parse(&["--no-extra"])).is_err());
+        assert!(run_command(parse(&["--require-extra"])).is_err());
+        for other in ["--no-extra", "--no-chain", "--no-webwords"] {
+            assert!(Cli::try_parse_from(["x", "--require-extra", other]).is_err());
+        }
         assert!(Cli::try_parse_from(["x", "--no-extra", "--no-chain"]).is_err());
     }
 

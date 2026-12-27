@@ -13,7 +13,7 @@ use ikari_dict_format::reading::{is_indexable_with_digits, normalize_key};
 
 use super::id_def::IdTable;
 use super::lex::{IdClass, MozcLexicon, MozcRow, fidelity_skip_reason, skip_reason};
-use super::unread::{has_unread_word, lacks_term_reading};
+use super::unread::{lacks_term_reading, mismatches_reading};
 use super::{ID_DEF_FILE, id_classes, lex};
 use crate::lex::{is_short_proper_noun, unescape_unicode};
 use crate::webwords::{self, LexConfig};
@@ -88,7 +88,7 @@ pub struct ExtraConfig {
 #[derive(Debug, Default)]
 pub struct ExtraReport {
     pub town: Option<TownReport>,
-    /// 読みに無い語が表記にあるので除いた、町名と連なりの行数
+    /// 読みと表記が合わないので除いた（`unread`）、町名と連なりの行数
     pub unread_towns: usize,
     pub unread_chains: usize,
     /// 外来語の行数
@@ -101,7 +101,7 @@ impl fmt::Display for ExtraReport {
             writeln!(f, "{town}")?;
             writeln!(
                 f,
-                "  dropped (surface has a word the reading lacks): town {} / chain {}",
+                "  dropped (surface does not match the reading): town {} / chain {}",
                 self.unread_towns, self.unread_chains
             )?;
         }
@@ -160,7 +160,7 @@ pub fn build_extra_lex(cfg: ExtraConfig) -> Result<ExtraReport, BuildError> {
         // 町名の lex.csv には Mozc に無い組だけがある。ここで当たった町名の連なりも除く
         let mut unread: Vec<(String, String)> = Vec::new();
         report.unread_towns = retain_rows(&out, |reading, surface| {
-            let drop = has_unread_word(reading, surface);
+            let drop = mismatches_reading(reading, surface);
             if drop {
                 unread.push((reading.to_owned(), surface.to_owned()));
             }

@@ -50,6 +50,9 @@ pub struct Args {
         conflicts_with_all = ["town_cost", "chain_cost", "chain_municipality_cost", "no_chain", "no_webwords", "webwords_cost"]
     )]
     no_extra: bool,
+    /// 町名・住所の連なり・外来語・絵文字・郵便番号の元データが 1 つでも無ければ、飛ばさずに失敗する（`--source mozc` だけ。判定用と配布用）
+    #[arg(long, conflicts_with_all = ["no_extra", "no_chain", "no_webwords"])]
+    require_extra: bool,
     /// 入力が前回と同じでも作り直す
     #[arg(long)]
     rebuild: bool,
@@ -205,8 +208,10 @@ pub fn run_command(args: Args) -> Result<(), Failure> {
     if args.mozc_raw.is_some() {
         return Err(Failure::new("--mozc-raw は --source mozc と一緒に使います"));
     }
-    if args.no_extra {
-        return Err(Failure::new("--no-extra は --source mozc と一緒に使います"));
+    if args.no_extra || args.require_extra {
+        return Err(Failure::new(
+            "--no-extra と --require-extra は --source mozc と一緒に使います",
+        ));
     }
     args.check_webwords_args()?;
     let root = repo_root();

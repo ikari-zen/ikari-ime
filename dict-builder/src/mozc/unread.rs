@@ -36,23 +36,37 @@ const TORI_READINGS: [&str; 14] = [
     "よう",
 ];
 
+/// 地番の区分の「乙」で終わる町名（`二名乙`）の読みの終わり。甲 と 丁 は別の読みの町名（朝日町甲/かぶと、下津町丁/よろ）があるので見ない
+const OTSU: char = '乙';
+const OTSU_READING: &str = "おつ";
+
 /// 1 字で 1 音に数えないかな
 const SMALL_KANA: [char; 9] = ['ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'ゃ', 'ゅ', 'ょ', 'ゎ'];
 
-/// 上の規則に当たらないが、目で見て、表記の終わりか始めの語が読みに無いと分かった行（読み, 表記）
-const ROWS: [(&str, &str); 4] = [
+/// 上の規則に当たらないが、目で見て、読みと表記が合わないと分かった行（読み, 表記）。表記の終わりか始めの語が読みに無いもの、
+/// 読みの「町」が表記に無いもの、別の町の読みが付いたもの
+const ROWS: [(&str, &str); 12] = [
     ("くりこまいなやしき", "栗駒稲屋敷上清水田"),
     ("わがちょういわさきしんでんあさひ", "和賀町岩崎新田旭ヶ丘"),
     ("すぎのさわ", "杉ノ沢山"),
     ("どうがさわ", "上堂ヶ沢"),
+    ("たかとおまちふじさわ", "高遠町藤澤荒"),
+    ("たかとおまちしひら", "高遠町芝平藤"),
+    ("たかとおまちしひら", "高遠町芝平長"),
+    ("かいなやまちょう", "加稲山"),
+    ("なかやまちょう", "中山"),
+    ("なべたちょう", "鍋田"),
+    ("へいじまちょう", "平島"),
+    ("さかえまち", "栄浜"),
 ];
 
-/// 町名の表記に、読み（ひらがな）に無い語があるか
-pub(super) fn has_unread_word(reading: &str, surface: &str) -> bool {
+/// 町名の表記に、読み（ひらがな）に無い語があるか、`ROWS` の行か
+pub(super) fn mismatches_reading(reading: &str, surface: &str) -> bool {
     lacks_term_reading(reading, surface)
         || han_count(surface) > sound_count(reading)
         || lacks_cho_or_tail(reading, surface)
         || lacks_tori(reading, surface)
+        || (surface.ends_with(OTSU) && !reading.ends_with(OTSU_READING))
         || ROWS.contains(&(reading, surface))
 }
 
@@ -133,9 +147,19 @@ mod tests {
             ("やちよどおり", "八千代通", false),
             ("きりとうし", "切通", false),
             ("やつおまちにしじんづう", "八尾町西神通", false),
+            // 乙
+            ("にみょう", "二名乙", true),
+            ("じゅうはっさいおつ", "十八才乙", false),
+            ("あさひちょうかぶと", "朝日町甲", false),
+            ("しもつちょうよろ", "下津町丁", false),
+            // 目で見た行
             ("くりこまいなやしき", "栗駒稲屋敷上清水田", true),
+            ("たかとおまちふじさわ", "高遠町藤澤荒", true),
+            ("たかとおまちふじさわ", "高遠町藤澤", false),
+            ("なかやまちょう", "中山", true),
+            ("なかやま", "中山", false),
         ] {
-            assert_eq!(has_unread_word(reading, surface), expected, "{surface}");
+            assert_eq!(mismatches_reading(reading, surface), expected, "{surface}");
         }
     }
 }
