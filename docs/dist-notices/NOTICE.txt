@@ -52,22 +52,6 @@ ikari-ime 本体のソースコード・バイナリ（Apache License 2.0）と�
        品詞区分のみを抽出（記事本文・文・記事名・カテゴリ名は含みません）
 
 ----------------------------------------------------------------------
-Mozc 版の辞書を同梱する場合（条件つき。採用は 2026-12-31 の判定のあとで決定）
-----------------------------------------------------------------------
-Mozc 版の辞書（Google。オープンソース版）を配布物に同梱する場合、その辞書ファイルには次の条件が適用されます。辞書のファイル名と同梱の形は採用時に記入します（未定）。
-
-- ライセンス（辞書のファイル。Mozc の LICENSE の `Files: src/data/dictionary*` の表示による）:
-  - IPAdic（mecab-ipadic-2.7.0-20070801）の表示: licenses/IPADIC-NAIST-ICOT.txt
-    著作権: Copyright 2000, 2001, 2002, 2003 Nara Institute of Science and Technology. All Rights Reserved.
-  - 沖縄方言辞典（Okinawa Dictionary）の表示: licenses/OKINAWA-DICT.txt（Public Domain Data）
-    出典: http://sourceforge.jp/projects/o-dic/
-- Mozc 本体の表示（BSD 3 条項。Copyright 2010-2018, Google Inc.）: licenses/MOZC-BSD-3-CLAUSE.txt
-  （辞書のファイル以外の Mozc のソースに適用される表示）
-- 出典: Mozc（Google）のオープンソース版の辞書。取得元の URL と版は採用時に記入（未定）
-- 加工: 採用時に記入（未定）
-- 注記: Web の大規模コーパス由来の語彙と郵便番号辞書は含まれません（Mozc の README.txt による）
-
-----------------------------------------------------------------------
 2. dict/grammar.bin（連接表・文法テーブル）
 ----------------------------------------------------------------------
 - ライセンス: Apache License 2.0（licenses/APACHE-2.0.txt）
