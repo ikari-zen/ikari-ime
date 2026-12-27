@@ -85,6 +85,26 @@ struct Node {
     prev: u32,
 }
 
+/// 文字種ではカタカナに入る区切りの記号（箇条書きの頭、並列の区切り）
+const MIDDLE_DOTS: [char; 2] = ['・', '･'];
+
+/// 左文脈の末尾が、語の続きでない（次の語が文節の頭に来る）文字か。
+///
+/// 読点、括弧、空白、ほかの記号、英字で終わるとき。数字は、英字に続くもの（ver2）だけを数える。3 や 2026 のような数は、
+/// 次に助数詞が続く（#854）ので語の続きとして扱う。
+fn ends_at_a_break(text: &str) -> bool {
+    let before_digits = text.trim_end_matches(|c| CharClass::of(c) == CharClass::Digit);
+    let Some(last) = before_digits.chars().next_back() else {
+        return false;
+    };
+    let ends_with_digits = before_digits.len() < text.len();
+    match CharClass::of(last) {
+        CharClass::Alpha => true,
+        CharClass::Other => !ends_with_digits,
+        _ => !ends_with_digits && MIDDLE_DOTS.contains(&last),
+    }
+}
+
 /// 1つの文の解析結果。`char_end` は文頭からの文字数（組み立てるときに末尾からの距離へ直す）。
 type SentenceTokens = Arc<SentenceAnalysis>;
 
@@ -114,6 +134,10 @@ pub struct LatticeContextAnalyzer {
     grammar: Arc<dyn Grammar>,
     /// 未知語の数字に当てる品詞（`unknown_digit_pos`）。None なら、ほかの未知語と同じ
     digit_pos: Option<PosIds>,
+    /// 記号や英数字で終わる左文脈のあとを、文頭（BOS）として扱うか（`ends_at_a_break`）。
+    /// Mozc の辞書だけ。文頭の助詞のペナルティは BOS からの連接に入っていて、記号からの連接には無いので、BOS に戻さないと
+    /// 「明日は、」のあとの にじゅうよっか が に十四日 になる。Sudachi の辞書では出力を変えない
+    breaks_restart: bool,
     /// 錠は、取り出すときとしまうときだけ持つ（解析の間は持たない）
     cache: Mutex<Option<Cache>>,
 }
@@ -121,10 +145,12 @@ pub struct LatticeContextAnalyzer {
 impl LatticeContextAnalyzer {
     pub fn new(dict: Arc<dyn Dictionary>, grammar: Arc<dyn Grammar>) -> Self {
         let digit_pos = unknown_digit_pos(&*grammar);
+        let breaks_restart = grammar.pos_scheme() == PosScheme::IpaDic;
         Self {
             dict,
             grammar,
             digit_pos,
+            breaks_restart,
             cache: Mutex::new(None),
         }
     }
@@ -443,14 +469,15 @@ impl ContextAnalyzer for LatticeContextAnalyzer {
             .chars()
             .next_back()
             .is_none_or(|c| SENTENCE_TERMINATORS.contains(&c));
+        let restarts = ends_sentence || (self.breaks_restart && ends_at_a_break(window));
         // 文が終わっていなければ、最後の文の終わり方の候補（先頭が最良）を BOS にする
         let open_ends: &[(u16, i32)] = match parts.last() {
-            Some(last) if !ends_sentence => &last.open_ends,
+            Some(last) if !restarts => &last.open_ends,
             _ => &[],
         };
         let (bos_right_id, bos_alternatives) = match (open_ends.first(), tokens.last()) {
             (Some(&(best, _)), _) => (best, open_ends[1..].to_vec()),
-            (None, Some(last)) if !ends_sentence => (last.right_id, Vec::new()),
+            (None, Some(last)) if !restarts => (last.right_id, Vec::new()),
             _ => (bos_eos, Vec::new()),
         };
         let content_count = tokens.iter().filter(|t| t.is_content).count();
@@ -577,6 +604,62 @@ mod tests {
         }
         // 文の途中は直前の語
         assert_eq!(an.analyze("春を", &[]).bos_right_id, ID_PARTICLE);
+    }
+
+    #[test]
+    fn a_break_is_a_symbol_or_a_word_in_latin_letters() {
+        for text in [
+            "明日は、",
+            "（",
+            "「",
+            "「はい」",
+            "予定:",
+            "日程 ",
+            "日程\u{3000}",
+            "東京・",
+            "ver2",
+            "ver２",
+            "iPhone",
+            "50%",
+        ] {
+            assert!(ends_at_a_break(text), "{text:?}");
+        }
+        // 数だけの末尾は助数詞が続く。語で終わるときも続き
+        for text in [
+            "",
+            "3",
+            "2026",
+            "第3",
+            "日程 3",
+            "（3",
+            "明日は",
+            "東京",
+            "サーバー",
+        ] {
+            assert!(!ends_at_a_break(text), "{text:?}");
+        }
+    }
+
+    /// 同じ辞書・文法を、品詞体系だけ替えて解析する
+    #[test]
+    fn breaks_restart_the_sentence_only_for_the_mozc_scheme() {
+        let analyzer_of = |scheme| {
+            let mut g = grammar();
+            g.set_pos_scheme(scheme);
+            let d = dict(&g);
+            LatticeContextAnalyzer::new(Arc::new(d), Arc::new(g))
+        };
+        for text in ["春を、", "春を（", "春を ", "春をver2"] {
+            let mozc = analyzer_of(PosScheme::IpaDic).analyze(text, &[]);
+            assert_eq!(mozc.bos_right_id, ID_BOS, "{text:?}");
+            assert!(mozc.bos_alternatives.is_empty(), "{text:?}");
+            let sudachi = analyzer_of(PosScheme::UniDic).analyze(text, &[]);
+            assert_eq!(sudachi.bos_right_id, ID_UNK, "{text:?}");
+            // トークンは変わらない（ほかの順位付けが使う）
+            assert_eq!(keys(&mozc), keys(&sudachi), "{text:?}");
+        }
+        let open = analyzer_of(PosScheme::IpaDic).analyze("春を", &[]);
+        assert_eq!(open.bos_right_id, ID_PARTICLE);
     }
 
     /// 終止形と連体形のように、同じ表記で右IDだけが違う語。EOS への連接は終止形に有利
