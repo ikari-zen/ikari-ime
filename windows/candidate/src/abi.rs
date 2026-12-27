@@ -93,7 +93,7 @@ fn start_platform(sink: RenderSink) -> Option<Running> {
     let name =
         ikari_pipe::candidate_pipe_name(&current_user_sid().ok()?, current_session_id().ok()?)
             .ok()?;
-    let listener = NamedPipeListener::bind(&name).ok()?;
+    let listener = NamedPipeListener::bind(&name, ikari_pipe::limits::Port::Candidate).ok()?;
     let closer = Box::new(listener.closer());
     crate::receiver::spawn(listener, Some(closer), sink, None).ok()
 }
