@@ -109,3 +109,6 @@ read-kan-nihonme	残る	adr0019			にほんめ	二本目	かなの数詞。日�
 read-kan-sanbonme	直る	adr0019			さんぼんめ	三本目	かなの数詞。サンボン目 が 1位、三本目 は 5位だった（サンボン が 三＋本 を覆う。#705）	dev	issue705
 read-kan-ichinin	直る	adr0019			いちにん	一人	かなの数詞。一任 が 1位、一人 は 3位だった（一任 が 一＋人 を覆う。#705）。期待は 一人	dev	issue705
 read-kan-sanbon	残る	adr0019			さんぼん	三本	かなの数詞。サンボン が 1位、三本 は 3位だった。#705 で 2位（三本 9462 に対し サンボン 8961。覆いの減点ではなく語のコストで負ける）	dev	issue705
+guard-no-num-kakoku	守る	adr0019			かこく	過酷	数の無い所。助数詞の か国・か所 を先に出す規則（Mozc 版の official_ka_counter）が、数詞のあと以外に漏れないこと。	dev	mozc-policy
+guard-no-num-kasho	守る	adr0019			かしょ	箇所	数の無い所。助数詞の か国・か所 を先に出す規則（Mozc 版の official_ka_counter）が、数詞のあと以外に漏れないこと。Sudachi 版は か所 が 1位（ADR 0019 §17）。期待は未確認	dev	mozc-policy
+guard-no-num-shuusei-kasho	守る	adr0019		修正	かしょ	箇所	数の無い所。助数詞の か国・か所 を先に出す規則（Mozc 版の official_ka_counter）が、数詞のあと以外に漏れないこと。Sudachi 版は か所 が 1位（ADR 0019 §17）。期待は未確認	dev	mozc-policy
