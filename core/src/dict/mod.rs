@@ -164,6 +164,11 @@ pub trait Grammar: Send + Sync {
         })
     }
 
+    /// 品詞名のある品詞の属性。範囲外・品詞名なしは None（使う側の「品詞が分かるときだけ」の判定をここに集める）
+    fn known_pos_attr(&self, pos_id: u16) -> Option<PosAttr> {
+        self.pos_name(pos_id).map(|_| self.pos_attr(pos_id))
+    }
+
     /// 変換が名指しで使う品詞の左右 ID。品詞表に無ければ None。
     fn special_pos(&self, which: SpecialPos) -> Option<PosIds> {
         match which {

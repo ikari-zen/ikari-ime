@@ -115,7 +115,7 @@ pub struct GrammarSpec<'a> {
     pub unk_right_id: u16,
     pub unk_pos_id: u16,
     pub unk_cost: i16,
-    /// 品詞名の体系。grammar_id には入らない（品詞名が入るので、体系が違えば grammar_id も変わる）
+    /// 品詞名の体系。0 以外のときだけ grammar_id に入る（UniDic の grammar_id は体系を足す前と同じ）
     pub pos_scheme: PosScheme,
     /// `matrix[next_left * prev_right_size + prev_right]`、長さ `prev_right_size * next_left_size`
     pub matrix: &'a [i16],
@@ -159,10 +159,13 @@ fn bad_section(name: &'static str, message: impl Into<String>) -> FormatError {
 
 /// grammar_id = FNV-1a 64 を `prev_right_size, next_left_size, bos_eos_id`（LE）、連接表セクション、
 /// 品詞表セクション、活用規則セクションのバイト列の順にかけた値。
+/// `pos_scheme` が 0（UniDic）以外のときだけ、最後に `pos_scheme`（LE）を足す
+/// （UniDic の grammar_id を、`pos_scheme` を足す前の版と同じに保つため）。
 pub fn compute_grammar_id(
     prev_right_size: u16,
     next_left_size: u16,
     bos_eos_id: u16,
+    pos_scheme: PosScheme,
     matrix_section: &[u8],
     pos_section: &[u8],
     conj_section: &[u8],
@@ -174,6 +177,9 @@ pub fn compute_grammar_id(
     h.update(matrix_section);
     h.update(pos_section);
     h.update(conj_section);
+    if pos_scheme != PosScheme::UniDic {
+        h.update(&(pos_scheme as u16).to_le_bytes());
+    }
     h.finish()
 }
 
@@ -191,6 +197,7 @@ pub fn verify_grammar_id(bytes: &[u8], layout: &GrammarLayout) -> Result<(), For
         layout.prev_right_size,
         layout.next_left_size,
         layout.bos_eos_id,
+        layout.pos_scheme,
         matrix,
         pos,
         conj,
@@ -292,6 +299,7 @@ pub fn encode_grammar(spec: &GrammarSpec<'_>) -> Result<Vec<u8>, FormatError> {
         spec.prev_right_size,
         spec.next_left_size,
         spec.bos_eos_id,
+        spec.pos_scheme,
         &matrix_section,
         &pos_section,
         &conj_section,
@@ -702,9 +710,15 @@ mod tests {
         let layout = parse_grammar_layout(&ipadic).unwrap();
         assert_eq!(layout.pos_scheme, PosScheme::IpaDic);
         verify_grammar_id(&ipadic, &layout).unwrap();
-        // 違うのはヘッダのこの欄だけ
+        // 違うのはヘッダのこの欄と grammar_id だけ（grammar_id は体系を含む）
+        assert_ne!(
+            parse_grammar_layout(&unidic).unwrap().grammar_id,
+            layout.grammar_id
+        );
         let mut patched = unidic.clone();
         patched[OFF_POS_SCHEME] = 1;
+        patched[OFF_GRAMMAR_ID..OFF_GRAMMAR_ID + 8]
+            .copy_from_slice(&layout.grammar_id.to_le_bytes());
         assert_eq!(patched, ipadic);
 
         // 知らない体系は開かない
@@ -802,6 +816,38 @@ mod tests {
         assert_eq!(hash(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(hash(b"a"), 0xaf63_dc4c_8601_ec8c);
         assert_eq!(hash(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn verify_grammar_id_detects_pos_scheme_mismatch() {
+        let mut bytes = encoded();
+        let layout = parse_grammar_layout(&bytes).unwrap();
+        // ヘッダの体系だけを書き換えても（grammar_id はそのまま）、検証で見つかる
+        bytes[OFF_POS_SCHEME] = PosScheme::IpaDic as u8;
+        let tampered = parse_grammar_layout(&bytes).unwrap();
+        assert_eq!(tampered.grammar_id, layout.grammar_id);
+        assert!(verify_grammar_id(&bytes, &tampered).is_err());
+    }
+
+    #[test]
+    fn grammar_id_depends_on_pos_scheme_only_when_not_unidic() {
+        let (m, p, c) = (&[1u8, 2][..], &[3u8][..], &[4u8][..]);
+        let unidic = compute_grammar_id(1, 1, 0, PosScheme::UniDic, m, p, c);
+        let ipadic = compute_grammar_id(1, 1, 0, PosScheme::IpaDic, m, p, c);
+        assert_ne!(unidic, ipadic);
+        // UniDic は体系を足す前の計算（FNV-1a 64 を 6 つの入力にかけた値）と同じ
+        let mut h = Fnv1a64::new();
+        for part in [
+            &1u16.to_le_bytes()[..],
+            &1u16.to_le_bytes(),
+            &0u16.to_le_bytes(),
+            m,
+            p,
+            c,
+        ] {
+            h.update(part);
+        }
+        assert_eq!(unidic, h.finish());
     }
 
     #[test]
