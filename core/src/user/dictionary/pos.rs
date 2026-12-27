@@ -270,7 +270,7 @@ pub struct PosOption {
 
 /// 動詞の活用型の候補（Sudachi の品詞表の名前）。語尾の検査（`expected_endings`）ができる型だけ。
 /// 実際に選べるのは、文法に品詞があるもの（[`verb_conj_types`]）。
-const VERB_CONJ_TYPE_CANDIDATES: &[&str] = &[
+pub(super) const VERB_CONJ_TYPE_CANDIDATES: &[&str] = &[
     "五段-カ行",
     "五段-ガ行",
     "五段-サ行",
