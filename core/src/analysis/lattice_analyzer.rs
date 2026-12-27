@@ -273,7 +273,7 @@ impl LatticeContextAnalyzer {
                 }
                 let node = &nodes[id as usize];
                 // 品詞を当てた数字は、一般の未知語としての終わり方も残す。Mozc の数詞は助詞への連接が悪く、
-                // 数詞だけにすると 3 のあとの は・が・から が 波・画・辛 に負ける
+                // 数詞だけにすると 3 のあとの は・が が 波・画 に負ける
                 let as_unknown = (self.digit_pos.is_some()
                     && node.unknown == Some(CharClass::Digit))
                 .then_some(unk.right_id);
