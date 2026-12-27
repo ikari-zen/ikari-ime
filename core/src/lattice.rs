@@ -29,6 +29,8 @@ pub(crate) struct Node {
     pub cost: i16,
     /// 住所・番号の助数詞の表記（番・番地 など。`ADDRESS_COUNTER_SURFACES`）の辞書のノードか。数詞 → これの辺を軽くする
     pub address_counter: bool,
+    /// 号（読み ごう。`GOU_COUNTER`）の辞書のノードか。数字 → これの辺を軽くする（`numeral_counter.gou_bonus`）
+    pub gou_counter: bool,
     /// 語（読み ご。`LANGUAGE_SUFFIX`）の辞書のノードか。か国 → これの辺を軽くする（`numeral_counter.language_bonus`。#222）
     pub language_suffix: bool,
     /// BOS からこのノード（自身の単語コストを含む）までの最小コスト
@@ -215,8 +217,6 @@ pub(crate) struct EdgeRules {
     volitional_class: SideTable<u8>,
     /// 規則 V が見る意志形の語（品詞体系ごと）
     volitional_word: VolitionalWord,
-    /// 数詞のあとで軽くする住所・番号の助数詞（品詞体系ごと）
-    address_counters: &'static [(&'static str, &'static str)],
     numeral_counter: NumeralCounterRule,
     /// pos_id -> `COUNTER_*`（規則 C2 が止まっていれば空）
     counter_class: SideTable<u8>,
@@ -263,16 +263,8 @@ const DAY_KA_READING: &str = "か";
 /// 数詞のあとで `address_bonus` を引く（読み, 表記）。住所・番号の助数詞のうち、同音の別の助数詞に負けるもの。
 /// 番（ばん）は 版・板 に、番地（ばんち）は 版地 に負ける（ADR 0030 §13）。表記は辞書の語を作るときに見て、`Node::address_counter` に持つ
 const ADDRESS_COUNTER_SURFACES: [(&str, &str); 2] = [("ばん", "番"), ("ばんち", "番地")];
-/// IPAdic（Mozc）の版。号 が 接尾,一般 で数詞からの連接が悪く、助数詞の 合 に負けるので足す
-const ADDRESS_COUNTER_SURFACES_IPADIC: [(&str, &str); 3] =
-    [("ばん", "番"), ("ばんち", "番地"), ("ごう", "号")];
-
-const fn address_counter_surfaces(scheme: PosScheme) -> &'static [(&'static str, &'static str)] {
-    match scheme {
-        PosScheme::UniDic => &ADDRESS_COUNTER_SURFACES,
-        PosScheme::IpaDic => &ADDRESS_COUNTER_SURFACES_IPADIC,
-    }
-}
+/// 数詞のあとで `gou_bonus` を引く（読み, 表記）。Mozc の 号 は 接尾,一般 で、助数詞の 合 より数詞からの連接が悪い
+const GOU_COUNTER: (&str, &str) = ("ごう", "号");
 
 /// か国（読み かこく。表記は か国・箇国・カ国 など）のあとの 語（読み, 表記）。3かこくご が 3か国後 になるのを防ぐ（#222）
 const COUNTRY_COUNTER_READING: &str = "かこく";
@@ -437,7 +429,6 @@ impl EdgeRules {
             volitional,
             volitional_class,
             volitional_word: volitional_word(grammar.pos_scheme()),
-            address_counters: address_counter_surfaces(grammar.pos_scheme()),
             adverb_noun,
             pos_class,
             noun_suru,
@@ -484,7 +475,6 @@ impl EdgeRules {
             volitional: VolitionalRule::disabled(),
             volitional_class: SideTable::empty(),
             volitional_word: volitional_word(PosScheme::UniDic),
-            address_counters: address_counter_surfaces(PosScheme::UniDic),
             numeral_counter: NumeralCounterRule::disabled(),
             counter_class: SideTable::empty(),
             compound_word: CompoundWordRule::disabled(),
@@ -620,7 +610,9 @@ impl Lattice {
         } else {
             0
         };
+        let gou = if next.gou_counter { -rule.gou_bonus } else { 0 };
         address
+            + gou
             + match self.rules.counter_class.as_next(next.pos_id) {
                 COUNTER_NOUN => -rule.bonus,
                 COUNTER_SUFFIX => {
@@ -864,6 +856,7 @@ fn build_inner(
 
     let counter_address =
         rules.numeral_counter.address_bonus != 0 || rules.numeral_counter.address_kana_bonus != 0;
+    let counter_gou = rules.numeral_counter.gou_bonus != 0;
     let counter_language = rules.numeral_counter.language_bonus != 0;
     let mut lat = Lattice {
         key: key.to_owned(),
@@ -920,10 +913,10 @@ fn build_inner(
                         .unwrap_or(i16::MAX),
                 ),
                 address_counter: counter_address
-                    && rules
-                        .address_counters
+                    && ADDRESS_COUNTER_SURFACES
                         .iter()
                         .any(|&(reading, surface)| reading == matched && surface == e.surface),
+                gou_counter: counter_gou && matched == GOU_COUNTER.0 && e.surface == GOU_COUNTER.1,
                 language_suffix: counter_language
                     && matched == LANGUAGE_SUFFIX.0
                     && e.surface == LANGUAGE_SUFFIX.1,
@@ -944,6 +937,7 @@ fn build_inner(
             pos_id,
             cost: unk.cost_per_char,
             address_counter: false,
+            gou_counter: false,
             language_suffix: false,
             best: 0,
         });
@@ -2276,6 +2270,7 @@ mod tests {
         ka_penalty: 0,
         address_bonus: 0,
         address_kana_bonus: 0,
+        gou_bonus: 0,
         language_bonus: 0,
     };
 
@@ -2355,6 +2350,7 @@ mod tests {
             ka_penalty: 0,
             address_bonus: 900,
             address_kana_bonus: 0,
+            gou_bonus: 0,
             language_bonus: 0,
         };
         let rules = EdgeRules::new_with_volitional(
@@ -2435,6 +2431,7 @@ mod tests {
             ka_penalty: 800,
             address_bonus: 0,
             address_kana_bonus: 0,
+            gou_bonus: 0,
             language_bonus: 0,
         };
         let rules = EdgeRules::new_with_volitional(
@@ -2474,6 +2471,7 @@ mod tests {
             ka_penalty: 0,
             address_bonus: 0,
             address_kana_bonus: 0,
+            gou_bonus: 0,
             language_bonus: 600,
         };
         let rules = EdgeRules::new_with_volitional(
@@ -2582,8 +2580,8 @@ mod tests {
         assert_eq!(ipadic_extra(IPA_NOUN, &pair(IPA_SURU, IPA_NOUN)), 3000);
         assert_eq!(ipadic_extra(IPA_NOUN, &pair(IPA_NOUN, IPA_SURU)), 0);
         // 名詞 → 接尾辞: 数詞かどうかは前の語の右側で決まる
-        assert_eq!(ipadic_extra(IPA_NOUN, IPA_SUFFIX), 6000);
-        assert_eq!(ipadic_extra(&pair(IPA_NUMERAL, IPA_NOUN), IPA_SUFFIX), 6000);
+        assert_eq!(ipadic_extra(IPA_NOUN, IPA_SUFFIX), 1000);
+        assert_eq!(ipadic_extra(&pair(IPA_NUMERAL, IPA_NOUN), IPA_SUFFIX), 1000);
         assert_eq!(ipadic_extra(&pair(IPA_NOUN, IPA_NUMERAL), IPA_SUFFIX), 0);
     }
 
@@ -2629,7 +2627,7 @@ mod tests {
     }
 
     #[test]
-    fn ipadic_address_rule_picks_gou_after_a_digit() {
+    fn ipadic_gou_rule_lightens_gou_after_a_digit() {
         let mut g = ipadic_grammar();
         let numeral = g.add_pos("名詞,数,アラビア数字,*,*,*,*");
         g.set_pos_info(
@@ -2654,7 +2652,7 @@ mod tests {
                 .unwrap();
             lat.edge_extra(unknown_node(&lat, 0), node)
         };
-        assert_eq!(extra(suffix), -4000);
+        assert_eq!(extra(suffix), -1000);
         assert_eq!(extra(counter), 0);
     }
 }
