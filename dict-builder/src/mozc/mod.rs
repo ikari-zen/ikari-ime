@@ -18,6 +18,7 @@ use crate::{
     write_atomically,
 };
 
+mod conj;
 mod extra;
 mod id_def;
 mod lemma;
@@ -106,10 +107,12 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
     drop(matrix);
     let grammar_id = parse_grammar_layout(&grammar_bytes)?.grammar_id;
 
+    let (lemma_table, _) = lemma::derive(&ids, &lexicon.rows);
     let entries = lexicon
         .rows
         .iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(i, row)| {
             Ok(DictEntryInput {
                 reading: &row.reading,
                 surface: &row.surface,
@@ -118,7 +121,7 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
                 cost: row.cost,
                 pos_id: pos_table.pos_id(row.left_id, row.right_id)?,
                 ime_penalty: 0,
-                lemma: lemma::lemma_of(&ids, row),
+                lemma: lemma_table.get(&ids, i, row),
             })
         })
         .collect::<Result<Vec<_>, BuildError>>()?;

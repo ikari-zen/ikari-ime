@@ -179,34 +179,6 @@ limitations under the License.
 - **加工**: ikari-ime が、上のダンプの記事の本文から片仮名の連なりを取り出し、語ごとの出現回数と出現した記事の数を数え、記事の有無とカテゴリから普通名詞と固有名詞（人名・地名・一般）の別を付け、辞書にある語と迷う語を除いた一覧（`webwords-<日付>.tsv`）を作成した。一覧が含むのは、語（表記）、出現回数、記事の数、区分だけである。記事の本文、文、記事の名前、カテゴリの名前は含まない
 - **使用方法**: 一覧は ikari-ime の GitHub の Release に、CC BY-SA 4.0 の表示つきで置く。`scripts/fetch-data.sh --only webwords` で `data/raw/webwords/` に置き、dict-builder の `webwords lex` が辞書（`system.dict`）に語を加える。ビルド済み配布物（ADR 0080。レーン 4〜6 未実装のため詳細は**未定**）では、この一覧を組み込んだビルド済み `system.dict` を同梱し、`system.dict` ファイル単体を CC BY-SA 4.0 として表示する（ikari-ime 本体のコードは Apache-2.0 のまま独立）。Wikipedia の本文は含めない
 
-### Mozc 辞書（Google。オープンソース版）
-
-- **適用の条件**: Mozc 版の辞書を配布物に同梱する場合にだけ、この節が適用されます。採用は 2026-12-31 の判定のあとで決まり、現時点では**未定**です。
-- **説明**: Google の日本語入力 Mozc のオープンソース版の辞書（`dictionary00.txt` 〜 `dictionary09.txt`、接続表 `connection_single_column.txt`、品詞の定義 `id.def`）。語彙の多くは IPAdic（mecab-ipadic-2.7.0-20070801）に基づき、そのほか Google が手で足した形容詞・動詞、沖縄方言辞典による固有名詞、複合語、カタカナ語を含みます。Web の大規模コーパスに由来する語彙、郵便番号辞書は含みません（配布元の README.txt に記載）。
-- **著作権**: Copyright 2010-2018, Google Inc.（Mozc 本体の表示。BSD 3 条項）
-- **ライセンスの適用範囲**: Mozc の LICENSE は、辞書のファイル（`src/data/dictionary*`）には BSD 3 条項ではなく、次の IPAdic の条件と沖縄方言辞典の条件を適用すると書いています。BSD 3 条項は、それ以外（Mozc のソースなど）に適用されます。
-- **出典**: Mozc（Google）のオープンソース版の辞書。取得元の URL と版は、採用時に記入する（**未定**）。
-- **使用方法**: リポジトリには辞書の元データを含めません（採用時に確定。`scripts/fetch-data.sh` での取得を想定）。ビルド済み配布物で同梱する場合は、ビルド済み辞書と一緒に、そばに `NOTICE.txt` と `licenses/` を置きます（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）。
-- **改変**: 採用時に記入する（dict-builder での加工の有無と内容）。
-
-#### IPAdic（mecab-ipadic-2.7.0-20070801）
-
-- **ライセンス**: IPAdic の表示（奈良先端科学技術大学院大学（NAIST）、ICOT Free Software の条件）。全文は `licenses/IPADIC-NAIST-ICOT.txt`
-- **著作権**: Copyright 2000, 2001, 2002, 2003 Nara Institute of Science and Technology. All Rights Reserved.
-- **出典**: IPAdic の mecab-ipadic-2.7.0-20070801（ipadic-2.7.0）。Mozc の README.txt に記載のバージョン
-- **無保証**: 全文のとおり、無保証（NO WARRANTY）
-
-#### 沖縄方言辞典（Okinawa Dictionary）
-
-- **ライセンス**: 原文の表示は Public Domain Data。使用・変更・配布に制限はありません。全文は `licenses/OKINAWA-DICT.txt`
-- **出典**: 沖縄方言辞典（http://sourceforge.jp/projects/o-dic/ 。Mozc の README.txt に記載）
-- **用途**: 固有名詞の語彙を補うために使用（Mozc の README.txt による）
-
-#### Mozc（BSD 3 条項）
-
-- **ライセンス**: BSD 3 条項。全文は `licenses/MOZC-BSD-3-CLAUSE.txt`
-- **適用範囲**: 上の「ライセンスの適用範囲」のとおり、辞書のファイル以外に適用されます
-
 ### emoji-data（iamcal/emoji-data）
 
 - **ライセンス**: MIT License
