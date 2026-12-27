@@ -161,8 +161,10 @@ fn real_grammar_reencodes_to_the_same_bytes() {
     let layout = parse_grammar_layout(&bytes).unwrap();
     assert_eq!(layout.pos_scheme, PosScheme::UniDic);
     let matrix: Vec<i16> = bytes[layout.matrix.clone()]
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
         .collect();
     let pos: Vec<_> = (0..layout.pos_count)
         .map(|id| read_pos_record(&bytes[layout.pos.clone()], layout.pos_count, id as u16).unwrap())
