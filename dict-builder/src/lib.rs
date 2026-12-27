@@ -245,6 +245,15 @@ impl From<ikari_dict_format::FormatError> for BuildError {
     }
 }
 
+/// 行番号付きの入力エラー
+pub(crate) fn input_error(path: &Path, line: usize, message: impl Into<String>) -> BuildError {
+    BuildError::Input {
+        file: path.to_path_buf(),
+        line,
+        message: message.into(),
+    }
+}
+
 /// 入力ファイルを開く。失敗したらパス付きの I/O エラーにする。
 pub(crate) fn open_reader(path: &Path) -> Result<BufReader<File>, BuildError> {
     const READ_BUFFER_BYTES: usize = 1 << 20;
@@ -292,7 +301,7 @@ pub enum DictSource {
     /// SudachiDict の lex.csv と matrix.def
     #[default]
     Sudachi,
-    /// Mozc の dictionary_oss（未実装）
+    /// Mozc の dictionary_oss（`BuildOptions::mozc_raw` のディレクトリ）
     Mozc,
 }
 
@@ -302,6 +311,8 @@ pub enum DictSource {
 pub struct BuildOptions {
     /// 元データの出所。`Mozc` のとき、下の Sudachi 用の設定は使わない
     pub source: DictSource,
+    /// Mozc の元データ（id.def、connection_single_column.txt、dictionary00〜09.txt）のディレクトリ。`Mozc` のとき必須
+    pub mozc_raw: Option<PathBuf>,
     pub policy: Policy,
     /// `lemma_rank` の判定に使う chiVe の語彙。`None` なら評価しない
     pub chive_vocab: Option<ChiveVocab>,
@@ -320,6 +331,7 @@ impl Default for BuildOptions {
     fn default() -> Self {
         Self {
             source: DictSource::default(),
+            mozc_raw: None,
             policy: Policy::builtin(),
             chive_vocab: None,
             chive_vocab_label: None,

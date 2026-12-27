@@ -9,7 +9,7 @@ use ikari_dict_builder::{
     BuildConfig, BuildOptions, ChainConfig, DEFAULT_CHAIN_COST, DEFAULT_CLUSTERS,
     DEFAULT_KMEANS_ITERS, DEFAULT_MUNICIPALITY_CHAIN_COST, DEFAULT_TOWN_COST, DictSource, Policy,
     PostalConfig, TownConfig, VectorsConfig, build_emoji_file, build_town_lex, build_vectors,
-    build_with, read_chive_vocab, verify, verify_vectors,
+    build_with, mozc, read_chive_vocab, verify, verify_vectors,
     webwords::{self, MIN_DF_FLOOR as WEBWORDS_MIN_DF_FLOOR, WebClass},
 };
 #[cfg(feature = "dev-knobs")]
@@ -19,6 +19,9 @@ use ikari_dict_format::VECTORS_FILE_NAME;
 const DEFAULT_UNK_POS: &str = "名詞,普通名詞,一般,*,*,*";
 const DEFAULT_UNK_COST: &str = "10000";
 const DEFAULT_LABEL: &str = "sudachi-core-20261015";
+/// `--source` の値（既定値を出所で変える `default_value_if` 用。`DictSource::Mozc` の clap の名前）
+const SOURCE_MOZC: &str = "mozc";
+const DEFAULT_MOZC_LABEL: &str = "mozc-oss";
 
 /// SudachiDict の CSV から ikari-ime の辞書（grammar.bin と system.dict）を作る。
 #[derive(Parser, Debug)]
@@ -31,15 +34,23 @@ struct Args {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// 元データの出所（mozc は未実装）
+    /// 元データの出所。mozc は `--lex` と `--matrix` の代わりに `--mozc-raw` を読む
     #[arg(long, value_enum, value_name = "SOURCE", default_value_t = DictSource::Sudachi)]
     source: DictSource,
+
+    /// Mozc の元データ（id.def、connection_single_column.txt、dictionary00〜09.txt）のディレクトリ（`--source mozc` のとき必須）
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with_all = ["verify", "lex", "notcore_lex", "chain_lex", "matrix", "policy", "chive_vocab", "policy_report", "allow_weak_connection"]
+    )]
+    mozc_raw: Option<PathBuf>,
 
     /// lex.csv（複数指定できる。small と core を連結して1つの辞書にする）
     #[arg(
         long,
         value_name = "FILE",
-        required_unless_present = "verify",
+        required_unless_present_any = ["verify", "mozc_raw"],
         conflicts_with = "verify"
     )]
     lex: Vec<PathBuf>,
@@ -56,7 +67,7 @@ struct Args {
     #[arg(
         long,
         value_name = "FILE",
-        required_unless_present = "verify",
+        required_unless_present_any = ["verify", "mozc_raw"],
         conflicts_with = "verify"
     )]
     matrix: Option<PathBuf>,
@@ -71,7 +82,7 @@ struct Args {
     out: Option<PathBuf>,
 
     /// 未知語に使う品詞（品詞1〜活用形をカンマで結合したもの）
-    #[arg(long, value_name = "POS", default_value = DEFAULT_UNK_POS)]
+    #[arg(long, value_name = "POS", default_value = DEFAULT_UNK_POS, default_value_if("source", SOURCE_MOZC, mozc::DEFAULT_UNK_POS))]
     unk_pos: String,
 
     /// 未知語1文字あたりのコスト
@@ -79,7 +90,7 @@ struct Args {
     unk_cost: i16,
 
     /// 辞書のメタ情報 `source` に入れるラベル
-    #[arg(long, value_name = "LABEL", default_value = DEFAULT_LABEL)]
+    #[arg(long, value_name = "LABEL", default_value = DEFAULT_LABEL, default_value_if("source", SOURCE_MOZC, DEFAULT_MOZC_LABEL))]
     label: String,
 
     /// コスト調整ポリシー（述語<TAB>値の TSV）。省略すると同梱の policy/default.tsv
@@ -452,8 +463,15 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // clap の required_unless_present で保証されているが、unwrap は使わない
-    let (Some(matrix), Some(out_dir)) = (args.matrix, args.out) else {
+    if (args.source == DictSource::Mozc) != args.mozc_raw.is_some() {
+        return Err("--source mozc and --mozc-raw must be given together".into());
+    }
+    // clap の required_unless_present で保証されているが、unwrap は使わない（mozc は matrix.def を読まない）
+    let matrix = match args.source {
+        DictSource::Sudachi => args.matrix,
+        DictSource::Mozc => Some(PathBuf::new()),
+    };
+    let (Some(matrix), Some(out_dir)) = (matrix, args.out) else {
         return Err("--matrix and --out are required".into());
     };
     let cfg = BuildConfig {
@@ -466,6 +484,7 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut opts = BuildOptions {
         source: args.source,
+        mozc_raw: args.mozc_raw.clone(),
         notcore_lex: args.notcore_lex.clone(),
         chain_lex: args.chain_lex.clone(),
         allow_weak_connection: args.allow_weak_connection,
@@ -549,6 +568,24 @@ mod tests {
         assert_eq!(parse(&[]).unwrap(), DictSource::Sudachi);
         assert_eq!(parse(&["--source", "mozc"]).unwrap(), DictSource::Mozc);
         assert!(parse(&["--source", "unidic"]).is_err());
+    }
+
+    #[test]
+    fn mozc_raw_replaces_the_sudachi_inputs_and_defaults() {
+        let parse = |argv: &[&str]| Args::try_parse_from([&["b", "--out", "o"], argv].concat());
+        let mozc = parse(&["--source", "mozc", "--mozc-raw", "raw"]).unwrap();
+        assert_eq!(mozc.mozc_raw, Some(PathBuf::from("raw")));
+        assert_eq!(mozc.unk_pos, mozc::DEFAULT_UNK_POS);
+        assert_eq!(mozc.label, DEFAULT_MOZC_LABEL);
+        let sudachi = parse(&["--lex", "l", "--matrix", "m"]).unwrap();
+        assert_eq!(sudachi.unk_pos, DEFAULT_UNK_POS);
+        assert_eq!(sudachi.label, DEFAULT_LABEL);
+        // Sudachi 用の入力や設定とは混ぜられない
+        assert!(parse(&["--source", "mozc", "--mozc-raw", "raw", "--lex", "l"]).is_err());
+        assert!(parse(&["--source", "mozc", "--mozc-raw", "raw", "--policy", "p"]).is_err());
+        assert!(parse(&["--source", "mozc"]).is_err());
+        // 出所と入力の食い違いは、書き出す前に止める
+        assert!(run(parse(&["--mozc-raw", "raw"]).unwrap()).is_err());
     }
 
     #[test]
