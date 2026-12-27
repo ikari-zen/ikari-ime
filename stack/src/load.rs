@@ -89,7 +89,7 @@ pub fn layer_dictionaries(
     options: LoadOptions,
     warnings: &mut Vec<String>,
 ) -> Result<Layered, StackError> {
-    let user_dict = user_dir.and_then(|ud| match load_user_dictionary(ud, grammar) {
+    let user_dict = user_dir.and_then(|ud| match load_user_dictionary(ud, grammar, warnings) {
         Ok(d) => d,
         Err(e) => {
             warnings.push(format!("ユーザー辞書を使えません: {e}"));
@@ -136,16 +136,22 @@ fn load_it_pack(
     builtin_it_pack()?.build(grammar, system)
 }
 
-/// ユーザー辞書を開いて展開する。空、またはファイルがなければ None。
+/// ユーザー辞書を開いて展開する。展開できない語は飛ばして `warnings` に足す。
+/// 使える語が無いか、ファイルがなければ None。
 fn load_user_dictionary(
     dir: &UserDir,
     grammar: &dyn Grammar,
+    warnings: &mut Vec<String>,
 ) -> Result<Option<ikari_core::InMemoryDictionary>, ikari_core::UserDataError> {
     let user = UserDictionary::open(&dir.user_dict_tsv())?;
-    if user.is_empty() {
-        return Ok(None);
+    let (dict, skipped) = user.build_usable(grammar);
+    if let Some(first) = skipped.first() {
+        warnings.push(format!(
+            "ユーザー辞書の {} 語を使えません（ほかの語は使います）: {first}",
+            skipped.len()
+        ));
     }
-    Ok(Some(user.build(grammar)?))
+    Ok((skipped.len() < user.len()).then_some(dict))
 }
 
 /// vectors.bin を開く。

@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
 use super::mozc::infer_ichidan;
-use super::pos::pos_defs;
+use super::pos::{VERB_CONJ_TYPE_CANDIDATES, mozc_map, pos_defs};
 use super::*;
 use crate::dict::{DenseGrammar, Dictionary, PosInfo, UnknownParams};
+use crate::pos::PosScheme;
 
 /// 活用規則をモックした文法（grammar.bin v2 の代わり）
 pub(crate) struct MockGrammar {
@@ -336,6 +337,27 @@ fn build_errors_are_specific() {
 }
 
 #[test]
+fn build_usable_skips_only_the_words_it_cannot_expand() {
+    let g = MockGrammar::new();
+    let mut d = UserDictionary::default();
+    d.add(entry("いかり", "ikari-ime", "短縮よみ")).unwrap();
+    // モックに無い品詞
+    d.add(entry("つくる", "作る", "動詞:五段-ラ行")).unwrap();
+    d.add(entry("かきすすめる", "書き進める", "動詞:下一段-マ行"))
+        .unwrap();
+    let (dict, skipped) = d.build_usable(&g);
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].to_string().contains("作る"), "{}", skipped[0]);
+    assert_eq!(lookup(&dict, "いかり").len(), 1);
+    assert!(lookup(&dict, "つくる").is_empty());
+    assert!(!lookup(&dict, "かきすすめ").is_empty());
+    // 登録と取り込みの検査は、1 語でもあればエラーのまま
+    assert!(d.build(&g).is_err());
+    let errors = d.check(&g).errors;
+    assert!(errors.iter().any(|e| e.contains("「作る」")), "{errors:?}");
+}
+
+#[test]
 fn mozc_nouns_and_verbs() {
     let tsv = "!Microsoft IME Dictionary Tool\n\
                いかり\tikari-ime\t名詞\tコメント\n\
@@ -488,4 +510,118 @@ fn check_reports_missing_pos() {
             .iter()
             .any(|e| e.contains("文法に品詞がありません"))
     );
+}
+
+/// IPA 品詞体系の文法。品詞は渡した名前だけ、左右 ID は 1 から
+fn ipadic_grammar(names: &[&str]) -> DenseGrammar {
+    let size = u16::try_from(names.len()).unwrap() + 1;
+    let mut g = DenseGrammar::new(
+        size,
+        size,
+        0,
+        UnknownParams {
+            left_id: 1,
+            right_id: 1,
+            pos_id: 0,
+            cost_per_char: 1,
+        },
+    );
+    g.set_pos_scheme(PosScheme::IpaDic);
+    for (id, name) in (1..).zip(names) {
+        g.add_pos_pair((id, name), (id, name), 1000);
+    }
+    g
+}
+
+#[test]
+fn every_simple_pos_has_an_ipadic_name() {
+    let simple_names = pos_defs()
+        .iter()
+        .filter(|d| d.conj != Conj::Required)
+        .map(|d| d.simple.clone())
+        .chain(
+            mozc_map()
+                .iter()
+                .map(|(_, simple)| simple.clone())
+                .filter(|simple| simple != MOZC_ICHIDAN),
+        )
+        .chain(
+            VERB_CONJ_TYPE_CANDIDATES
+                .iter()
+                .map(|t| format!("{VERB_POS}{VERB_TYPE_SEPARATOR}{t}")),
+        );
+    for simple in simple_names {
+        let pos = resolve_pos(&simple).unwrap();
+        let reading = if simple == "動詞:サ行変格" {
+            "あいする"
+        } else {
+            "あ"
+        };
+        let name = scheme_pos_name(PosScheme::IpaDic, &pos, &simple, reading);
+        assert!(name.is_ok(), "{simple}: {name:?}");
+        // Sudachi の辞書では user_pos.tsv の名前のまま
+        assert_eq!(
+            scheme_pos_name(PosScheme::UniDic, &pos, &simple, reading).unwrap(),
+            pos.name
+        );
+    }
+}
+
+#[test]
+fn ipadic_names_depend_on_the_ending_of_the_reading() {
+    let name = |simple: &str, reading: &str| {
+        let pos = resolve_pos(simple).unwrap();
+        scheme_pos_name(PosScheme::IpaDic, &pos, simple, reading)
+            .map(str::to_owned)
+            .ok()
+    };
+    let is = |found: Option<String>, conj_type: &str| found.is_some_and(|n| n.contains(conj_type));
+    assert!(is(name("形容詞", "たかい"), "形容詞・アウオ段"));
+    assert!(is(name("形容詞", "うつくしい"), "形容詞・イ段"));
+    assert!(is(name("形容詞", "おおきい"), "形容詞・イ段"));
+    assert!(is(name("動詞:五段-カ行", "かく"), "五段・カ行イ音便"));
+    for reading in ["ぐぐっていく", "すぎゆく"] {
+        assert!(is(name("動詞:五段-カ行", reading), "五段・カ行促音便"));
+    }
+    assert!(is(name("動詞:サ行変格", "あいする"), "サ変・−スル"));
+    assert!(is(name("動詞:サ行変格", "あんずる"), "サ変・−ズル"));
+    // 表に無い活用型
+    assert_eq!(name("動詞:文語下二段-カ行", "あく"), None);
+}
+
+#[test]
+fn packs_build_with_the_ipadic_names() {
+    let g = ipadic_grammar(&[
+        "名詞,一般,*,*,*,*,*",
+        "名詞,固有名詞,一般,*,*,*,*",
+        "名詞,固有名詞,組織,*,*,*,*",
+    ]);
+    let empty = InMemoryDictionary::new(g.grammar_id());
+    let dict = builtin_it_pack().unwrap().build(&g, &empty).unwrap();
+    let proper = g.pos_id("名詞,固有名詞,一般,*,*,*,*").unwrap();
+    assert_eq!(
+        lookup(&dict, "えーだぶりゅーえす"),
+        vec![("AWS".to_string(), proper)]
+    );
+}
+
+#[test]
+fn ipadic_check_reports_missing_pos_and_rules() {
+    let g = ipadic_grammar(&["名詞,一般,*,*,*,*,*", "動詞,自立,*,*,一段,基本形,*"]);
+    let r = check_pos_table(
+        &g,
+        &["下一段-ラ行".to_string(), "文語下二段-カ行".to_string()],
+    );
+    let has = |needle: &str| r.errors.iter().any(|e| e.contains(needle));
+    assert!(has("固有名詞: 文法に品詞がありません"), "{:?}", r.errors);
+    assert!(has(
+        "動詞:下一段-ラ行: 終止形から 連用形 を導く活用規則がありません"
+    ));
+    assert!(has(
+        "動詞:文語下二段-カ行: この辞書の品詞体系に対応する品詞がありません"
+    ));
+    // 上一段・下一段の行は IPA 品詞体系では区別しない。五段は品詞が無いので選べない
+    let types = verb_conj_types(&g);
+    assert!(types.contains(&"上一段-マ行".to_string()));
+    assert!(!types.iter().any(|t| t.starts_with("五段")));
 }
