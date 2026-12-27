@@ -178,9 +178,11 @@ impl PosSide {
     }
 
     /// 複合語の右端として、語全体を内容語にするか。接尾辞は、それより前に内容語を含む（未就学「児」）。
+    /// 補助の動詞も同じ（お預かり「する」、お帰り「なさい」）。
     /// 助数詞は除く（「何度」「数回」は「3回」と同じく数量）
     fn makes_compound_content(self) -> bool {
         self.has(PosFlags::CONTENT)
+            || self.class == PosClass::Verb
             || (self.class == PosClass::Suffix && !self.has(PosFlags::COUNTER_SUFFIX))
     }
 
@@ -243,7 +245,7 @@ impl PosAttr {
         }
         if self.tail.class == PosClass::Suffix {
             PosClass::Noun
-        } else if self.tail.has(PosFlags::CONTENT) || self.tail.has(PosFlags::NUMERAL) {
+        } else if self.tail.makes_compound_content() || self.tail.has(PosFlags::NUMERAL) {
             self.tail.class
         } else {
             self.head.class
@@ -292,7 +294,7 @@ impl PosAttr {
 
     /// 左端が接頭詞の語の役割。`Prefix` は次の語を同じ文節に取り込むので、接頭詞だけの語に限る。複合語は、
     /// 同じ語が 1 つの品詞で載っている場合（名詞の「再起動」）と同じ役割にする。右端が助詞や補助の動詞でも
-    /// （お読みに、お帰りなさい）、前の語には付けない
+    /// （お読みに、お預かりする）、前の語には付けない
     fn prefixed_role(self) -> SegmentRole {
         match self.tail.class {
             PosClass::Prefix => SegmentRole::Prefix,
@@ -388,6 +390,13 @@ mod tests {
             ("第一", PREFIX, "名詞,数,漢数字,*,*,*,*", Compound, false),
             ("お問い合わせ", PREFIX, VERB, Start, true),
             (
+                "お預かりする",
+                PREFIX,
+                "動詞,自立,*,*,サ変・スル,基本形,*",
+                Start,
+                true,
+            ),
+            (
                 "お読みに",
                 PREFIX,
                 "助詞,格助詞,一般,*,*,*,に",
@@ -444,6 +453,12 @@ mod tests {
             ("第一", PREFIX, "名詞,数,漢数字,*,*,*,*", "名詞"),
             ("不必要", PREFIX, "名詞,形容動詞語幹,*,*,*,*,*", "形状詞"),
             ("お問い合わせ", PREFIX, VERB, "動詞"),
+            (
+                "お預かりする",
+                PREFIX,
+                "動詞,自立,*,*,サ変・スル,基本形,*",
+                "動詞",
+            ),
             ("お読みに", PREFIX, "助詞,格助詞,一般,*,*,*,に", "接頭辞"),
             ("同じ", ADNOMINAL, ADNOMINAL, "連体詞"),
             ("同じ場所", ADNOMINAL, SAHEN, "名詞"),
