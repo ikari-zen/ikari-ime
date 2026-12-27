@@ -17,8 +17,8 @@
 #   --distribution   配布用（未署名の公開物。ADR 0069 §6、#40）。--signing adhoc が要る。Smoke を同梱せず、エンジンの許可リストからも外す。出力は <種別>-adhoc-dist/
 #   --edition normal|offline  版（ADR 0080 §7.3）。既定は normal。offline は取得の部品（ikari-data）を作らず置かず、Rust の online の feature も付けない。
 #                    束の中のどこにも network.* の entitlement が無いことを検査する。出力先は <…>-offline/、dmg の名前に -offline が付く
-#   --data-dir <data>  同梱するデータ（辞書とモデル）の元（cargo xtask data install の --src と同じ並び。<data>/build/dict/、<data>/raw/zenz/）。
-#                    束の中のエンジンの XPC の Resources/data/ に置き、署名のあと、封印を検査する（zenz の gguf は --lm-zenz のときだけ置き、sha256 も検査する。配る束には置かない）（ADR 0080 §3.4）。
+#   --data-dir <data>  同梱するデータ（辞書）の元（cargo xtask data install の --src と同じ並び。<data>/build/dict/）。
+#                    束の中のエンジンの XPC の Resources/data/ に置き、署名のあと、封印を検査する（zenz の gguf は束に入れない。--lm-zenz のときも）（ADR 0080 §3.4）。
 #                    付けなければデータなしの束（開発用。今までどおり）。--distribution のときは必須
 #   --stage-models   ikari-reranker のモデルを、檻役の束の Resources/models/<ID>/ へ写す（--data-dir が要る。元は <data>/raw/models/<ID>/、
 #                    `cargo xtask data fetch --only reranker` で取る。表との照合と写しは `cargo xtask model stage`。ADR 0089 §7。シェルは判断しない）
@@ -365,8 +365,8 @@ assemble_bundled_data() {
     return
   fi
   log "同梱のデータを置く: $DATA_DIR -> $BUNDLED_DATA_DEST"
-  # zenz の gguf は開発用（--lm-zenz）のときだけ置く。配る束には置かない（--distribution は --lm-zenz と併用できない。ADR 0089 §7.1・§9）
-  stage_bundled_data "$DATA_DIR" "$BUNDLED_DATA_DEST" "$BUNDLED_DATA_LIST" "$LM_ZENZ"
+  # zenz の gguf は束に入れない（--lm-zenz のときも。開発者が自分でデータの置き場に置く。ADR 0089 §7.1・§9）
+  stage_bundled_data "$DATA_DIR" "$BUNDLED_DATA_DEST" "$BUNDLED_DATA_LIST"
 }
 
 assemble_bundle() {
@@ -694,16 +694,15 @@ verify_offline() {
   echo "offline edition: no $DATA_NAME, no network.* in any of $scanned Mach-O files"
 }
 
-# 同梱のデータの封印（ADR 0080 §3.4）。署名のあとに 1 バイトでも変わると落ちる。zenz は --lm-zenz のときだけ入り、sha256 は表（resource/src/models.rs）と照らす
+# 同梱のデータの封印（ADR 0080 §3.4）。署名のあとに 1 バイトでも変わると落ちる。zenz の gguf は束に入れない（models/ があれば落ちる）
 verify_bundled_data() {
   if [[ -z "$DATA_DIR" ]]; then
     [[ ! -e "$BUNDLED_DATA_DEST" ]] || die "--data-dir が無いのに束に data/ があります"
     return
   fi
-  local problem model_arg=none model_note="no zenz model (product bundles have none)"
-  if [[ "$LM_ZENZ" -eq 1 ]]; then model_arg="$(pinned_model_sha256)"; model_note="model matches the pinned sha256"; fi
-  problem="$(bundled_data_seal_error "$APP" "$BUNDLED_DATA_LIST" "$model_arg")" || die "同梱のデータ: $problem"
-  echo "bundled data: sealed by the engine signature, $(wc -l <"$BUNDLED_DATA_LIST" | tr -d ' ') files match the staged sha256, $model_note"
+  local problem
+  problem="$(bundled_data_seal_error "$APP" "$BUNDLED_DATA_LIST")" || die "同梱のデータ: $problem"
+  echo "bundled data: sealed by the engine signature, $(wc -l <"$BUNDLED_DATA_LIST" | tr -d ' ') files match the staged sha256, no zenz model"
 }
 
 # 配布用: 開発用の偽の殻（`#if DEBUG`）が実行ファイルに無いこと（#768）。短い文字列は strings に出ないので、シンボルの型名で見る。
