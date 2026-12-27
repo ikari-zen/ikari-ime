@@ -270,6 +270,16 @@ const GOU_COUNTER: (&str, &str) = ("ごう", "号");
 const COUNTRY_COUNTER_READING: &str = "かこく";
 const LANGUAGE_SUFFIX: (&str, &str) = ("ご", "語");
 
+/// 公用文の か の助数詞の表記。数詞などが前に付いた 1 語（三か所）を `ka_word_bonus` で軽くする
+const OFFICIAL_KA_COUNTER_SURFACES: [&str; 3] = ["か所", "か月", "か国"];
+
+/// 数を表す語と か所・か月・か国 が 1 語になった表記（三か所、数か所、何か所）か。か所 だけの語は含めない
+fn is_numbered_ka_counter(surface: &str) -> bool {
+    OFFICIAL_KA_COUNTER_SURFACES
+        .iter()
+        .any(|counter| surface.len() > counter.len() && surface.ends_with(counter))
+}
+
 /// 品詞の属性（左 ID 側）の規則 C2 の分類
 fn counter_class_of_side(side: PosSide) -> u8 {
     if side.class == PosClass::Noun && side.has(PosFlags::NUMERAL) {
@@ -459,6 +469,19 @@ impl EdgeRules {
             return 0;
         }
         self.compound_word.bonus
+    }
+
+    /// 数を表す語と か所 などの 1 語（`is_numbered_ka_counter`）で、助数詞で終わるもののコストから引く値
+    #[inline]
+    fn ka_word_bonus(&self, pos_id: u16, surface: &str) -> i32 {
+        let bonus = self.numeral_counter.ka_word_bonus;
+        if bonus == 0
+            || self.counter_class.as_prev(pos_id) != COUNTER_SUFFIX
+            || !is_numbered_ka_counter(surface)
+        {
+            return 0;
+        }
+        bonus
     }
 
     /// 補正なし（今までの変換と同じ）
@@ -740,11 +763,12 @@ impl Lattice {
         ]
     }
 
-    /// 辞書のノードに掛かった複合名詞の補正（引かれた値。dev-knobs のときだけ）
+    /// 辞書のノードに掛かった語の補正（複合名詞と `ka_word_bonus`。引かれた値。dev-knobs のときだけ）
     #[cfg(feature = "dev-knobs")]
     pub(crate) fn compound_bonus_of(&self, node: &Node, surface: &str) -> i32 {
         self.rules
             .compound_word_bonus(node.pos_id, surface, (node.end - node.start) as usize)
+            + self.rules.ka_word_bonus(node.pos_id, surface)
     }
 
     /// このラティスの辺の補正（同じ設定で別の読みのラティスを作るため）
@@ -909,8 +933,11 @@ fn build_inner(
                 right_id: e.right_id,
                 pos_id: e.pos_id,
                 cost: e.cost.saturating_add(e.penalty).saturating_sub(
-                    i16::try_from(rules.compound_word_bonus(e.pos_id, e.surface, chars))
-                        .unwrap_or(i16::MAX),
+                    i16::try_from(
+                        rules.compound_word_bonus(e.pos_id, e.surface, chars)
+                            + rules.ka_word_bonus(e.pos_id, e.surface),
+                    )
+                    .unwrap_or(i16::MAX),
                 ),
                 address_counter: counter_address
                     && ADDRESS_COUNTER_SURFACES
@@ -2272,6 +2299,7 @@ mod tests {
         address_kana_bonus: 0,
         gou_bonus: 0,
         language_bonus: 0,
+        ka_word_bonus: 0,
     };
 
     #[test]
@@ -2352,6 +2380,7 @@ mod tests {
             address_kana_bonus: 0,
             gou_bonus: 0,
             language_bonus: 0,
+            ka_word_bonus: 0,
         };
         let rules = EdgeRules::new_with_volitional(
             &g,
@@ -2433,6 +2462,7 @@ mod tests {
             address_kana_bonus: 0,
             gou_bonus: 0,
             language_bonus: 0,
+            ka_word_bonus: 0,
         };
         let rules = EdgeRules::new_with_volitional(
             &g,
@@ -2473,6 +2503,7 @@ mod tests {
             address_kana_bonus: 0,
             gou_bonus: 0,
             language_bonus: 600,
+            ka_word_bonus: 0,
         };
         let rules = EdgeRules::new_with_volitional(
             &g,
@@ -2532,6 +2563,7 @@ mod tests {
     const IPA_SAHEN: &str = "名詞,サ変接続,*,*,*,*,*";
     const IPA_NUMERAL: &str = "名詞,数,漢数字,*,*,*,*";
     const IPA_SUFFIX: &str = "名詞,接尾,一般,*,*,*,*";
+    const IPA_COUNTER: &str = "名詞,接尾,助数詞,*,*,*,*";
     const IPA_NI: &str = "助詞,格助詞,一般,*,*,*,に";
     const IPA_SURU: &str = "動詞,自立,*,*,サ変・スル,基本形,*";
     const IPA_SHIYO: &str = "動詞,自立,*,*,サ変・スル,未然ウ接続,*";
@@ -2624,6 +2656,26 @@ mod tests {
         );
         assert_eq!(lat.edge_extra(ni, shiyo), -1000);
         assert_eq!(lat.edge_extra(shiyo, u), 0);
+    }
+
+    #[test]
+    fn ipadic_ka_word_bonus_lightens_only_numbered_official_ka_counters() {
+        let mut g = ipadic_grammar();
+        let word = g.add_pos(&format!("{IPA_NUMERAL}>{IPA_COUNTER}"));
+        let counter = g.add_pos(IPA_COUNTER);
+        let noun = g.add_pos(IPA_NOUN);
+        let cost_of = |surface: &str, pos: u16, rules: &EdgeRules| {
+            let mut d = TestDict::new(g.grammar_id());
+            d.add("さんかしょ", surface, ID_NOUN, ID_NOUN, 5000, pos);
+            word_node(&build_r("さんかしょ", &d, &g, rules), 0, 5).cost
+        };
+        let on = ipadic_rules(&g);
+        assert_eq!(cost_of("三か所", word, &on), 3750);
+        // 別の表記、名詞で終わる語、数の付かない助数詞だけの語、規則なし は変えない
+        assert_eq!(cost_of("三箇所", word, &on), 5000);
+        assert_eq!(cost_of("三か所", noun, &on), 5000);
+        assert_eq!(cost_of("か所", counter, &on), 5000);
+        assert_eq!(cost_of("三か所", word, &EdgeRules::none()), 5000);
     }
 
     #[test]

@@ -112,3 +112,27 @@ read-kan-sanbon	残る	adr0019			さんぼん	三本	かなの数詞。サンボ
 guard-no-num-kakoku	守る	adr0019			かこく	過酷	数の無い所。助数詞の か国・か所 を先に出す規則（Mozc 版の official_ka_counter）が、数詞のあと以外に漏れないこと。	dev	mozc-policy
 guard-no-num-kasho	守る	adr0019			かしょ	箇所	数の無い所。助数詞の か国・か所 を先に出す規則（Mozc 版の official_ka_counter）が、数詞のあと以外に漏れないこと。Sudachi 版は か所 が 1位（ADR 0019 §17）で、この方針と合わない。期待は確認済み（2026-12-27）	dev	mozc-policy
 guard-no-num-shuusei-kasho	守る	adr0019		修正	かしょ	箇所	数の無い所。助数詞の か国・か所 を先に出す規則（Mozc 版の official_ka_counter）が、数詞のあと以外に漏れないこと。Sudachi 版は か所 が 1位（ADR 0019 §17）で、この方針と合わない。期待は確認済み（2026-12-27）	dev	mozc-policy
+left-a-3-kasho	直る	adr0019		3	かしょ	か所	確定した 3 のあと。Mozc 版は 箇所 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	dev	issue854
+left-a-3-kagetsu	直る	adr0019		3	かげつ	か月	確定した 3 のあと。Mozc 版は 花月 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	dev	issue854
+left-a-3-kakoku	直る	adr0019		3	かこく	か国	確定した 3 のあと。Mozc 版は 化国 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	test	issue854
+left-kan-san-kasho	直る	adr0019		三	かしょ	か所	確定した 三 のあと。Mozc 版は ケ所 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	test	issue854
+left-kan-san-kagetsu	守る	adr0019		三	かげつ	か月	確定した 三 のあと。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	dev	issue854
+left-kan-san-kakoku	守る	adr0019		三	かこく	か国	確定した 三 のあと。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	dev	issue854
+left-zen-3-kasho	直る	adr0019		３	かしょ	か所	全角数字のあと。Mozc 版は 箇所 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	test	issue854
+left-a-2026-kagetsu	直る	adr0019		2026	かげつ	か月	2 桁以上の数字のあと。Mozc 版は 花月 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	dev	issue854
+left-kan-juu-kasho	守る	adr0019		十	かしょ	か所	漢数字のあと。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	dev	issue854
+left-suu-kasho	直る	adr0019		数	かしょ	か所	確定した 数 のあと。Mozc 版は カ所 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	dev	issue854
+read-kan-suu-kasho	直る	adr0019			すうかしょ	数か所	かなの数詞。Mozc 版は 数カ所 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	dev	issue854
+read-kan-suu-kagetsu	直る	adr0019			すうかげつ	数か月	かなの数詞。Mozc 版は 数ヶ月 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	test	issue854
+read-kan-san-kasho	直る	adr0019			さんかしょ	三か所|3か所	かなの数詞。Mozc 版は 参加書 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	dev	issue854
+read-kan-san-kagetsu	直る	adr0019			さんかげつ	三か月|3か月	かなの数詞。Mozc 版は 三ヶ月 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	dev	issue854
+read-kan-ni-kasho	直る	adr0019			にかしょ	二か所|2か所	かなの数詞。Mozc 版は に箇所 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	test	issue854
+read-kan-go-kasho	直る	adr0019			ごかしょ	五か所|5か所	かなの数詞。Mozc 版は ご箇所 が 1位だった。数字のあとは か所・か月・か国（ユーザー確認済み 2026-12-27）	dev	issue854
+guard-read-sankakoku	守る	adr0019			さんかこく	参加国|三か国|三カ国	参加国 も 三か国 も自然（同音の 参加国 を不正解にしない）	dev	issue854
+guard-no-num-gaitou-kasho	守る	adr0019		該当	かしょ	箇所	直前が数字でない所は 箇所（ユーザー確認済み 2026-12-27）。Sudachi 版は か所 が 1位	dev	issue854
+guard-no-num-mondaino-kasho	守る	adr0019		問題の	かしょ	箇所	直前が数字でない所は 箇所（ユーザー確認済み 2026-12-27）。Sudachi 版は か所 が 1位	test	issue854
+guard-no-num-mittsuno-kasho	守る	adr0019		3つの	かしょ	箇所	直前が数字でない所は 箇所（ユーザー確認済み 2026-12-27）。Sudachi 版は か所 が 1位	dev	issue854
+guard-no-num-kasho-wo	守る	adr0019			かしょを	箇所を	直前が数字でない所は 箇所（ユーザー確認済み 2026-12-27）。Sudachi 版は か所を が 1位	dev	issue854
+guard-left-3-ha	守る	adr0019		3	は	は	確定した数字のあとの助詞。数詞の連接だけにすると 波 になる	dev	issue854
+guard-left-3-ga	守る	adr0019		3	が	が	確定した数字のあとの助詞。数詞の連接だけにすると 画 になる	dev	issue854
+guard-left-3-ji	守る	adr0019		3	じ	時|次	確定した数字のあとの 時。助数詞の連接を増幅すると 字 になる	test	issue854

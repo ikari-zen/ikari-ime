@@ -28,7 +28,7 @@ use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
 use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin, Segment};
 use crate::dict::{Dictionary, Grammar, IME_EXCLUDED, SYSTEM_SLOT, WordEntry, WordId};
-use crate::pos::{PosClass, PosFlags, ProperKind};
+use crate::pos::{PosClass, PosFlags, PosScheme, ProperKind};
 
 const CONFIG_PREFIX: &str = names::LEFT_CONTEXT;
 const CONFIG_KEYS: [&str; 5] = [
@@ -42,6 +42,9 @@ const CONFIG_KEYS: [&str; 5] = [
 /// `numeral_counter` の値: 0 で無効、それ以外で有効
 const NUMERAL_COUNTER_OFF: u8 = 0;
 const NUMERAL_COUNTER_ON: u8 = 1;
+
+/// か の助数詞の読み（か所、か月、か国）。か・ヶ・ケ・カ・箇 の表記ゆれがある
+const KA_COUNTER_READINGS: [&str; 3] = ["かしょ", "かげつ", "かこく"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LeftContextConfig {
@@ -114,7 +117,8 @@ impl LeftContextRanker {
         // 同音異義語の名詞どうしの比較を乱すため。左文脈が文法で決めるのは、動詞、助動詞、副詞などの品詞。
         // 例外（規則 C）: 左文脈の最後の語が数詞なら、助数詞の名詞（時、分、円）も増幅する。
         // 助数詞が接尾辞（次、墳、園）か名詞かという品詞の違いだけで 6000 の差が付くのを消すため
-        if is_noun(input.grammar, first.pos_id) && !self.is_counter_after_numeral(input, first) {
+        let counter_after_numeral = self.is_counter_after_numeral(input, first);
+        if is_noun(input.grammar, first.pos_id) && !counter_after_numeral {
             return 0;
         }
         // 名詞的な接尾辞（海、界、家、化）も名詞と同じく内容を担う語で、同音の名詞（解、会、か）との比較は
@@ -130,7 +134,14 @@ impl LeftContextRanker {
         }
         let excess = (conn.abs() - self.cfg.threshold).max(0) * conn.signum();
         let delta = (f64::from(self.cfg.weight) * f64::from(excess)).round() as i32;
-        delta.clamp(-self.cfg.max_total, self.cfg.max_total)
+        // Mozc では、よく使う助数詞（時、回、階）が語彙ごとの ID を持ち、語のコスト（ほぼ 0）の分が連接に入っている。
+        // 連接だけを増幅すると、まれな助数詞（字、波）に負けるので、数詞のあとの助数詞は重くしない（#854）
+        let max = if counter_after_numeral && input.grammar.pos_scheme() == PosScheme::IpaDic {
+            0
+        } else {
+            self.cfg.max_total
+        };
+        delta.clamp(-self.cfg.max_total, max)
     }
 
     /// 規則 C: 左文脈の最後のトークンが 名詞,数詞 で、`first` の品詞が助数詞か
@@ -171,7 +182,8 @@ impl LeftContextRanker {
         let mut per_cand: Vec<Option<usize>> = Vec::with_capacity(cands.len());
         let mut joined = String::new();
         for cand in cands {
-            let Some(seg) = single_dictionary_word(cand) else {
+            let Some(seg) = single_dictionary_word(cand).filter(|seg| !skips_compound(input, seg))
+            else {
                 per_cand.push(None);
                 continue;
             };
@@ -234,6 +246,18 @@ fn is_compound_left(grammar: &dyn Grammar, pos_id: u16) -> bool {
                 attr.head.class,
                 PosClass::Noun | PosClass::Prefix | PosClass::AdjectivalNoun
             ))
+}
+
+/// か所・ヶ所・ケ所 などの助数詞か。地名（三ケ所）や一般名詞（数カ所）の表記との複合語に当てると、辞書の表記の方針
+/// （か所 を先に出す）と違う表記だけが加点される。表記の順は辞書に任せる（Mozc だけ。#854）
+fn skips_compound(input: &RankInput<'_>, seg: &Segment) -> bool {
+    input.grammar.pos_scheme() == PosScheme::IpaDic
+        && KA_COUNTER_READINGS.contains(&seg.reading.as_str())
+        && input
+            .grammar
+            .pos_attr(seg.pos_id)
+            .head
+            .has(PosFlags::COUNTER_SUFFIX)
 }
 
 /// 条件 2: 辞書の候補で、ちょうど 1つの辞書の語（未知語でない）でできている
@@ -1165,6 +1189,50 @@ mod compound_tests {
             .collect();
         assert!(!LeftContextConfig::from_kv(&kv).unwrap().numeral_counter);
         assert!(LeftContextConfig::default().numeral_counter);
+    }
+
+    const IPA_NUMERAL: &str = "名詞,数,漢数字,*,*,*,*";
+    const IPA_COUNTER: &str = "名詞,接尾,助数詞,*,*,*,*";
+    const IPA_PLACE: &str = "名詞,固有名詞,地域,一般,*,*,*";
+
+    fn ipadic_env() -> Env {
+        let mut env = Env::new();
+        env.grammar.set_pos_scheme(PosScheme::IpaDic);
+        for name in [IPA_NUMERAL, IPA_COUNTER, IPA_PLACE] {
+            env.grammar.add_pos(name);
+        }
+        env
+    }
+
+    #[test]
+    fn ipadic_counters_after_a_numeral_are_never_made_heavier() {
+        let env = ipadic_env();
+        let mut cands = vec![
+            env.cand("じ", "時", IPA_COUNTER, BAD_LEFT),
+            env.cand("じ", "字", IPA_COUNTER, SUFFIX_LEFT),
+        ];
+        assert_eq!(env.run("三", IPA_NUMERAL, &mut cands), vec![0, -CAP]);
+        // Sudachi（UniDic）では、今までどおり重くする
+        let env = Env::new();
+        let mut cands = vec![env.cand("じ", "時", COUNTER_NOUN, BAD_LEFT)];
+        assert_eq!(env.run("三", NUMERAL, &mut cands), vec![CAP]);
+    }
+
+    #[test]
+    fn ipadic_ka_counters_get_no_compound_bonus_from_a_place_name() {
+        // 三 + かしょ: 地名の 三ケ所 で ケ所 だけを加点しない。ほかの助数詞（条）は今までどおり
+        let run = |reading: &str, surface: &str, joined_reading: &str, joined: &str| {
+            let mut env = ipadic_env();
+            env.add("さん", "三", IPA_NUMERAL, 3000);
+            env.add(joined_reading, joined, IPA_PLACE, 6000);
+            let mut cands = vec![env.cand(reading, surface, IPA_COUNTER, NOUN_LEFT)];
+            env.run("三", IPA_NUMERAL, &mut cands)
+        };
+        assert_eq!(run("かしょ", "ケ所", "さんかしょ", "三ケ所"), vec![0]);
+        assert_eq!(
+            run("じょう", "条", "さんじょう", "三条"),
+            vec![-CAP - BONUS]
+        );
     }
 
     #[test]
