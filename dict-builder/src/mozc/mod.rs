@@ -2,9 +2,11 @@
 //!
 //! 流れ: id.def -> 連接表 -> dictionary00〜09.txt（行フィルタ）-> 品詞表（左右 ID の組ごと）-> エンコード -> 書き出し。
 //! Sudachi 用の判断（ポリシー、異字同訓、連接表の補正など）はここからは呼ばない。コストは、数字の表記の優先（`numeral`）のほかは Mozc の値のまま使う。
+//! 町名・住所の連なり・外来語を足すときは、`extra` が作った lex.csv を `BuildOptions` の `notcore_lex` と `chain_lex` で受ける。
 //! 活用規則は、利用者の語（ユーザー辞書）のために `user_conj` が作る。
 
 use std::fmt;
+use std::path::Path;
 
 use ikari_dict_format::{
     DICT_KIND_SYSTEM, DictEntryInput, DictSpec, FORMAT_VERSION, GRAMMAR_FILE_NAME, GrammarSpec,
@@ -16,6 +18,7 @@ use crate::{
     write_atomically,
 };
 
+mod extra;
 mod id_def;
 mod lemma;
 mod lex;
@@ -24,6 +27,12 @@ mod numeral;
 mod postable;
 mod user_conj;
 
+use extra::ExtraKind;
+
+pub use extra::{
+    DEFAULT_CHAIN_COST, DEFAULT_MUNICIPALITY_CHAIN_COST, DEFAULT_TOWN_COST, DEFAULT_WEBWORDS_COST,
+    ExtraConfig, ExtraReport, build_extra_lex,
+};
 pub use lex::{
     MozcRow, SKIP_DECORATION, SKIP_DIGIT_READING, SKIP_HYPHEN, SKIP_KANA_EDIT, SKIP_KANJI_ADDED,
 };
@@ -35,15 +44,16 @@ const CONNECTION_FILE: &str = "connection_single_column.txt";
 pub const DEFAULT_UNK_POS: &str = "名詞,一般,*,*,*,*,*";
 
 /// Mozc の辞書を作る。`BuildConfig` の `lex` と `matrix` は使わず、`BuildOptions::mozc_raw` のディレクトリを読む。
+/// `notcore_lex` と `chain_lex` は、`build_extra_lex` で作ったもの（左右 ID が Mozc のもの）だけを受ける。
 pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport, BuildError> {
     let Some(raw) = &opts.mozc_raw else {
         return Err(BuildError::Config(
             "the Mozc source needs the directory of the raw dictionary (--mozc-raw)".into(),
         ));
     };
-    if !cfg.lex.is_empty() || !opts.notcore_lex.is_empty() || !opts.chain_lex.is_empty() {
+    if !cfg.lex.is_empty() {
         return Err(BuildError::Config(
-            "lex files are for the Sudachi source; the Mozc source reads only --mozc-raw".into(),
+            "--lex is for the Sudachi source; the Mozc source reads --mozc-raw".into(),
         ));
     }
     if cfg.label.contains(['\n', '\r']) {
@@ -52,13 +62,23 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
 
     let ids = id_def::IdTable::read(&raw.join(ID_DEF_FILE))?;
     let matrix = matrix::read_connection(&raw.join(CONNECTION_FILE), ids.len())?;
-    let classes: Vec<lex::IdClass> = (0..ids.len())
-        .map(|id| u16::try_from(id).map(|id| lex::IdClass::of(ids.name(id))))
-        .collect::<Result<_, _>>()
-        .map_err(|_| BuildError::Config("too many ids".into()))?;
+    let classes = id_classes(&ids)?;
     let mut lexicon = lex::read_dictionaries(raw, &classes)?;
     numeral::prefer_kanji(&mut lexicon.rows, &ids);
     let pos_table = postable::PosTable::new(&ids, &lexicon.rows, &user_conj::aliases(&ids))?;
+    // 品詞表（利用者の語のコストの統計を含む）を作ったあとで足す。grammar.bin は足さないときと同じになる
+    let extra_files: Vec<(ExtraKind, &Path)> = [
+        (ExtraKind::Word, &opts.notcore_lex),
+        (ExtraKind::Chain, &opts.chain_lex),
+    ]
+    .into_iter()
+    .flat_map(|(kind, paths)| paths.iter().map(move |path| (kind, path.as_path())))
+    .collect();
+    let extra_entries = if extra_files.is_empty() {
+        0
+    } else {
+        extra::add_rows(&mut lexicon, &ids, &classes, &extra_files)?
+    };
     let conj_rules = user_conj::rules(&pos_table)?;
 
     let unk = pos_table.find(&cfg.unk_pos).ok_or_else(|| {
@@ -110,7 +130,7 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
         rows_read: lexicon.rows_read,
         skipped: lexicon.skipped.clone(),
         entries: entries.len(),
-        notcore_entries: 0,
+        notcore_entries: extra_entries,
         // rows は読みで整列済み
         readings: entries.chunk_by(|a, b| a.reading == b.reading).count(),
         pos_count: pos_table.len(),
@@ -142,6 +162,14 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
     Ok(report)
 }
 
+/// ID ごとの行の分類
+fn id_classes(ids: &id_def::IdTable) -> Result<Vec<lex::IdClass>, BuildError> {
+    (0..ids.len())
+        .map(|id| u16::try_from(id).map(|id| lex::IdClass::of(ids.name(id))))
+        .collect::<Result<_, _>>()
+        .map_err(|_| BuildError::Config("too many ids".into()))
+}
+
 /// `key=value\n` のメタ情報。日時と入力のパスは入れない（出力を決定的にするため）。
 fn make_meta(cfg: &BuildConfig, report: &BuildReport) -> String {
     let mut meta = String::new();
@@ -155,6 +183,9 @@ fn make_meta(cfg: &BuildConfig, report: &BuildReport) -> String {
     line("unk_cost", &cfg.unk_cost);
     line("rows_read", &report.rows_read);
     line("entries", &report.entries);
+    if report.notcore_entries > 0 {
+        line("extra_entries", &report.notcore_entries);
+    }
     line("readings", &report.readings);
     line("pos_count", &report.pos_count);
     line("lemma_count", &report.lemma_count);

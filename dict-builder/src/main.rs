@@ -42,7 +42,7 @@ struct Args {
     #[arg(
         long,
         value_name = "DIR",
-        conflicts_with_all = ["verify", "lex", "notcore_lex", "chain_lex", "matrix", "policy", "chive_vocab", "policy_report", "allow_weak_connection"]
+        conflicts_with_all = ["verify", "lex", "matrix", "policy", "chive_vocab", "policy_report", "allow_weak_connection"]
     )]
     mozc_raw: Option<PathBuf>,
 
@@ -171,6 +171,34 @@ enum Command {
         /// 出力する postal.tsv のパス
         #[arg(long, value_name = "FILE", requires = "postal_csv")]
         postal_out: Option<PathBuf>,
+    },
+    /// Mozc の辞書に足す語彙（町名、住所の連なり、外来語）の lex.csv を、Mozc の左右 ID で作る。Mozc に既にある語は除く。
+    /// できたファイルは `--source mozc` のビルドに渡す（town_lex.csv と webwords_lex.csv は `--notcore-lex`、chain_lex.csv は `--chain-lex`）
+    MozcExtra {
+        /// Mozc の元データのディレクトリ
+        #[arg(long, value_name = "DIR")]
+        mozc_raw: PathBuf,
+        /// ABR の mt_town_all.csv。省略すると町名と住所の連なりを作らない
+        #[arg(long, value_name = "FILE")]
+        town_csv: Option<PathBuf>,
+        /// 外来語の一覧（schema=2）。省略すると作らない
+        #[arg(long, value_name = "FILE")]
+        webwords_list: Option<PathBuf>,
+        /// 出力先のディレクトリ
+        #[arg(long, value_name = "DIR")]
+        out_dir: PathBuf,
+        /// 町名の行のコスト
+        #[arg(long, value_name = "COST", default_value_t = mozc::DEFAULT_TOWN_COST, allow_negative_numbers = true)]
+        town_cost: i16,
+        /// 住所の連なりの行のコスト
+        #[arg(long, value_name = "COST", default_value_t = mozc::DEFAULT_CHAIN_COST, allow_negative_numbers = true)]
+        chain_cost: i16,
+        /// 「都道府県 + 市区町村」だけの連なりの行のコスト
+        #[arg(long, value_name = "COST", default_value_t = mozc::DEFAULT_MUNICIPALITY_CHAIN_COST, allow_negative_numbers = true)]
+        chain_municipality_cost: i16,
+        /// 外来語の行のコストの基準
+        #[arg(long, value_name = "COST", default_value_t = mozc::DEFAULT_WEBWORDS_COST, allow_negative_numbers = true)]
+        webwords_cost: i16,
     },
     /// Wikipedia 日本語版から集めた外来語の収集・判定・辞書の行の生成（ADR 0055。issue #113）
     Webwords {
@@ -417,6 +445,31 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                 .map(|(csv, out)| PostalConfig { csv, out }),
         })?;
         println!("{report}");
+        eprintln!("built in {:.2?}", started.elapsed());
+        return Ok(());
+    }
+    if let Some(Command::MozcExtra {
+        mozc_raw,
+        town_csv,
+        webwords_list,
+        out_dir,
+        town_cost,
+        chain_cost,
+        chain_municipality_cost,
+        webwords_cost,
+    }) = args.command
+    {
+        let report = mozc::build_extra_lex(&mozc::ExtraConfig {
+            mozc_raw,
+            town_csv,
+            webwords_list,
+            out_dir,
+            town_cost,
+            chain_cost,
+            chain_municipality_cost,
+            webwords_cost,
+        })?;
+        print!("{report}");
         eprintln!("built in {:.2?}", started.elapsed());
         return Ok(());
     }

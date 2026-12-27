@@ -118,12 +118,12 @@ impl MozcLexicon {
         Ok(())
     }
 
-    fn skip(&mut self, reason: &'static str, count: usize) {
+    pub(super) fn skip(&mut self, reason: &'static str, count: usize) {
         *self.skipped.entry(reason).or_insert(0) += count;
     }
 
     /// 整列し、同じ（読み, 表記, 左右 ID）の行は最も安いものだけ残す
-    fn finish(&mut self) {
+    pub(super) fn finish(&mut self) {
         fn key(row: &MozcRow) -> (&str, &str, u16, u16) {
             (&row.reading, &row.surface, row.left_id, row.right_id)
         }
@@ -238,7 +238,7 @@ fn to_hiragana(c: char) -> char {
 /// 飾りの記号・波ダッシュ・ハイフンの規則は、Sudachi 版の `ExclusionRule` に倣う（ただし飾りの記号の集合は
 /// `DECORATION_MARKS` で、`★☆♡♥~、` の 6 字が多い）（2 文字以上、記号の品詞は対象外、
 /// 飾りの記号は固有名詞なら対象外、波ダッシュとハイフンは読みに長音記号があれば対象外）。品詞は左右の ID のどちらかで決める。
-fn fidelity_skip_reason(row: &MozcRow, class: IdClass) -> Option<&'static str> {
+pub(super) fn fidelity_skip_reason(row: &MozcRow, class: IdClass) -> Option<&'static str> {
     if KANJI_ADDED_ROWS.contains(&(row.reading.as_str(), row.surface.as_str())) {
         return Some(SKIP_KANJI_ADDED);
     }
@@ -378,7 +378,7 @@ fn surface_fits_reading(reading: &str, surface: &str) -> bool {
 ///
 /// ひらがなと長音以外（`・`、`～`、英字、記号、アイヌ語の小書き仮名）は打てない読みなので入れない。
 /// `・` の行は、`・` の無い読みで同じ表記の行が別にあるので、Sudachi 版のように取り除いて足すこともしない。
-fn skip_reason(reading: &str) -> Option<&'static str> {
+pub(super) fn skip_reason(reading: &str) -> Option<&'static str> {
     if reading.chars().any(char::is_numeric) {
         Some(SKIP_DIGIT_READING)
     } else if is_indexable(reading) {
