@@ -926,10 +926,11 @@ R の Rewriter と LM、U のユーザーデータは、契約さえあれば A 
 | | 扱い |
 | --- | --- |
 | 取り込んでよいもの | google/mozc のオープンソース版の辞書（dictionary_oss）の `dictionary00.txt`〜`dictionary09.txt`、`id.def`、`connection_single_column.txt` |
+| 取り込んでよいもの（2026-12-28 ユーザー決定で追加） | google/mozc の `src/data/rules/boundary.def`（文頭・文末のペナルティの規則。ADR 0093 §4.6）。Mozc 本体の BSD 3 条項が当たる。原文のまま `dict-builder/third_party/mozc/` に置き、ソースでの表示はファイルの頭の著作権と条件の文で満たす。配布物での表示は §23.3 |
 | 今までどおり写さないもの | Mozc のそのほかのデータ（記号、顔文字、絵文字、Rewriter 用の表など）と、ほかの IME のデータ。§12.2 の Rewriter のデータは自作のまま（絵文字は [ADR 0027](0027-emoji-input.md) の例外） |
 | 対象でないもの | Google 日本語入力の製品版の辞書。Mozc の README.txt によると、オープンソース版には Web のコーパスから作った大きな語彙と、郵便番号辞書が入っていない |
 
-元データはリポジトリに入れない。テスト用の `testdata/mozc-mini/` は手で作った値で、Mozc の辞書の写しではない。
+元データは、`boundary.def` を除いて、リポジトリに入れない。テスト用の `testdata/mozc-mini/` は手で作った値で、Mozc の辞書の写しではない。
 
 ### 23.3 ライセンス表示の義務
 

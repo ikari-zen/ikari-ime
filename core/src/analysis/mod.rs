@@ -54,9 +54,6 @@ impl AnalyzedContext {
     /// 文節 0〜i-1 のいま選ばれている候補の語（`segments`）を、トークンとして後ろに足した左文脈（ADR 0006 §3.1-1）。
     /// 解析器は通さない。足した語の `char_end` ぶん既存のトークンをずらし、`bos_right_id` は最後の語の右IDにする
     /// （`bos_alternatives` は空）。`segments` が空なら `self` の複製。
-    ///
-    /// 前の文節が記号で終わっても、文頭には戻さない（意図した違い。`LatticeContextAnalyzer` は Mozc 版で戻す）。
-    /// 前の文節は同じ変換の中の語で、右ID が分かっているので、ラティスの中と同じくその語からの連接で続ける。
     pub fn extended(
         &self,
         segments: &[Segment],
