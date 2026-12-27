@@ -39,7 +39,8 @@ struct Host {
 impl Host {
     fn start(engine: ikari_engine::Engine) -> Host {
         let name = unique_name();
-        let listener = NamedPipeListener::bind(&name).expect("bind the pipe");
+        let listener = NamedPipeListener::bind(&name, ikari_pipe::limits::Port::Engine)
+            .expect("bind the pipe");
         let closer = listener.closer();
         let engine = Arc::new(EngineSlot::opened(Arc::new(engine)));
         let thread = thread::spawn(move || serve(listener, engine).expect("serve"));
