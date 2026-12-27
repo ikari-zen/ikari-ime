@@ -118,8 +118,10 @@ fn godan(
 /// 形容詞。語幹の最後の音で活用型が分かれるが、語尾は同じ。
 /// 連用ゴザイ接続（高う）と口語基本形（高え）は語幹の音も変わるので作らない。
 ///
-/// `literary` は文語基本形（高し、美し）の語尾。文語基本形は id.def では活用型の列が `*`。
-fn adjective(conj_type: &'static str, literary: &str) -> Paradigm {
+/// `literary` は文語基本形（高し）の語尾。文語基本形は id.def では活用型の列が `*`。イ段は、語尾が付かない形になるのは
+/// 「しい」の語（美し）だけで、同じ活用型の 大きい・かわいい に当てると、実在しない 大き・かわい ができる。規則は語幹を見て
+/// 分けられないので、イ段では作らない（`None`）。
+fn adjective(conj_type: &'static str, literary: Option<&str>) -> Paradigm {
     let mut paradigm = plain(
         ADJECTIVE,
         conj_type,
@@ -137,12 +139,12 @@ fn adjective(conj_type: &'static str, literary: &str) -> Paradigm {
             ("連用テ接続", "く"),
         ],
     );
-    paradigm.forms.push(Form {
+    paradigm.forms.extend(literary.map(|ending| Form {
         conj_type: NO_TYPE,
         form: LITERARY_BASE_FORM,
-        ending: literary.to_owned(),
+        ending: ending.to_owned(),
         ids: (NO_TYPE, LITERARY_BASE_FORM),
-    });
+    }));
     paradigm
 }
 
@@ -294,8 +296,8 @@ fn paradigms() -> Vec<Paradigm> {
                 ("連用形", "り"),
             ],
         ),
-        adjective("形容詞・アウオ段", "し"),
-        adjective("形容詞・イ段", ""),
+        adjective("形容詞・アウオ段", Some("し")),
+        adjective("形容詞・イ段", None),
     ]
 }
 
@@ -497,7 +499,7 @@ mod tests {
             "形容詞・イ段",
             "い",
             "ガル接続= 仮定形=けれ 仮定縮約１=けりゃ 仮定縮約２=きゃ 体言接続=き 命令ｅ=かれ \
-             未然ウ接続=かろ 未然ヌ接続=から 連用タ接続=かっ 連用テ接続=く 文語基本形=",
+             未然ウ接続=かろ 未然ヌ接続=から 連用タ接続=かっ 連用テ接続=く",
         ),
     ];
 

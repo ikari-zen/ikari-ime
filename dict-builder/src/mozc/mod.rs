@@ -1,6 +1,6 @@
 //! Mozc の辞書（dictionary_oss）から grammar.bin / system.dict を作る（`DictSource::Mozc`）。
 //!
-//! 流れ: id.def -> 連接表 -> dictionary00〜09.txt（行フィルタ）-> 品詞表（左右 ID の組ごと）-> エンコード -> 書き出し。
+//! 流れ: id.def -> 連接表と文頭のペナルティ（`boundary`）-> dictionary00〜09.txt（行フィルタ）-> 品詞表（左右 ID の組ごと）-> エンコード -> 書き出し。
 //! Sudachi 用の判断（ポリシー、連接表の補正など）はここからは呼ばない。コストは、数字の表記の優先（`numeral`）のほかは
 //! Mozc の値のまま使い、表記の方針（`policy/mozc.tsv`）は `ime_penalty` に入れる。
 //! 町名・住所の連なり・外来語を足すときは、`extra` が作った lex.csv を `BuildOptions` の `notcore_lex` と `chain_lex` で受ける。
@@ -19,6 +19,7 @@ use crate::{
     write_atomically,
 };
 
+mod boundary;
 mod conj;
 mod extra;
 mod id_def;
@@ -65,7 +66,8 @@ pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildRepor
     }
 
     let ids = id_def::IdTable::read(&raw.join(ID_DEF_FILE))?;
-    let matrix = matrix::read_connection(&raw.join(CONNECTION_FILE), ids.len())?;
+    let mut matrix = matrix::read_connection(&raw.join(CONNECTION_FILE), ids.len())?;
+    boundary::PrefixRules::builtin()?.apply(&ids, &mut matrix)?;
     let classes = id_classes(&ids)?;
     let mut lexicon = lex::read_dictionaries(raw, &classes)?;
     numeral::prefer_kanji(&mut lexicon.rows, &ids);
@@ -203,6 +205,14 @@ fn make_meta(cfg: &BuildConfig, report: &BuildReport) -> String {
     line(
         "policy",
         &format_args!("{:016x}", report.policy_fingerprint),
+    );
+    line(
+        "boundary",
+        &format_args!(
+            "{:016x}@{}%",
+            boundary::fingerprint(),
+            boundary::STRENGTH_PERCENT
+        ),
     );
     for (reason, count) in &report.skipped {
         line(&format!("skipped.{reason}"), count);

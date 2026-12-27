@@ -1,8 +1,9 @@
 //! 実物の Mozc の辞書でビルドする（重い。`IKARI_MOZC_RAW` に元データのディレクトリを指定して `--release -- --ignored`）。
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use ikari_core::{Context, Converter, open_dir};
 use ikari_dict_builder::mozc::{
     SKIP_DECORATION, SKIP_DIGIT_READING, SKIP_HYPHEN, SKIP_KANA_EDIT, SKIP_KANJI_ADDED,
 };
@@ -75,6 +76,23 @@ const PRESENT: [(&str, &str); 16] = [
     ("みよこ", "美代子"),
 ];
 
+const PARTICLE_NI: &str = "助詞,格助詞,一般,*,*,*,に";
+const NOUN: &str = "名詞,一般,*,*,*,*,*";
+
+/// 文頭の助詞が安すぎて崩れていた読みと、1 位の表記（に十四日 になっていた。ADR 0093 §4.6）
+const SENTENCE_HEAD_TOP: [(&str, &str); 1] = [("にじゅうよっか", "二十四日")];
+
+/// 辞書だけ（LM・学習なし、左文脈なし）の 1 位の表記
+fn top1(dict_dir: &Path, reading: &str) -> String {
+    let loaded = open_dir(dict_dir).unwrap();
+    let converter = Converter::builder(loaded.dict, loaded.grammar)
+        .build()
+        .unwrap();
+    let mut conversion = converter.convert_until(reading, &Context::new(), None);
+    let page = conversion.page_until(0, None).unwrap();
+    page.candidates[0].surface.clone()
+}
+
 /// 左右が同じ組の品詞の ID
 fn id_of(bytes: &[u8], g: &GrammarLayout, name: &str) -> u16 {
     (0..g.pos_count)
@@ -88,6 +106,7 @@ fn id_of(bytes: &[u8], g: &GrammarLayout, name: &str) -> u16 {
 #[ignore = "needs the real Mozc dictionary (IKARI_MOZC_RAW)"]
 fn real_dictionary_builds_with_the_right_matrix_direction() {
     let raw = PathBuf::from(std::env::var_os(RAW_ENV).expect("set IKARI_MOZC_RAW"));
+    let raw_connections = fs::read_to_string(raw.join("connection_single_column.txt")).unwrap();
     let out = tempfile::tempdir().unwrap();
     let cfg = BuildConfig {
         lex: Vec::new(),
@@ -156,10 +175,24 @@ fn real_dictionary_builds_with_the_right_matrix_direction() {
     let ids = 1..g.prev_right_size;
     assert!(ids.clone().all(|id| cost(id, g.bos_eos_id) == 0));
     assert!(ids.clone().all(|id| cost(g.bos_eos_id, id) > 0));
+    // 文頭の格助詞には、元の連接に boundary.def の値（に は 3000 の 70%）が足され、名詞は元のまま
+    let raw_bos = |next: u16| {
+        // 1 行目は ID の数。続く最初の n 行が BOS からの連接
+        let line = raw_connections.lines().nth(1 + usize::from(next)).unwrap();
+        line.parse::<i16>().unwrap()
+    };
+    for (name, penalty) in [(PARTICLE_NI, 2100), (NOUN, 0)] {
+        let id = id_of(&bytes, &g, name);
+        assert_eq!(cost(g.bos_eos_id, id) - raw_bos(id), penalty, "{name}");
+    }
     // 「し → ます」は「ます → し」より安い
     let (shi, masu) = (
         id_of(&bytes, &g, SURU_CONTINUATIVE),
         id_of(&bytes, &g, MASU),
     );
     assert!(cost(shi, masu) < cost(masu, shi));
+
+    for (reading, surface) in SENTENCE_HEAD_TOP {
+        assert_eq!(top1(out.path(), reading), surface, "{reading}");
+    }
 }

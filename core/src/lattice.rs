@@ -348,7 +348,10 @@ impl<T: Copy + Default> SideTable<T> {
         }
     }
 
+    // as_prev・as_next と `EdgeRules::{prev_word, next_word}` は、Viterbi の内側のループで辺ごとに呼ぶ。インライン化されないと
+    // Sudachi 版の変換が数 % 遅くなるので、コンパイラの判断に任せない
     /// 辺の前の語としての分類。範囲外は既定値（どの規則にも当たらない分類）
+    #[inline(always)]
     fn as_prev(&self, pos_id: u16) -> T {
         self.tail
             .get(usize::from(pos_id))
@@ -357,6 +360,7 @@ impl<T: Copy + Default> SideTable<T> {
     }
 
     /// 辺の次の語（と覆う名詞）としての分類
+    #[inline(always)]
     fn as_next(&self, pos_id: u16) -> T {
         self.head
             .get(usize::from(pos_id))
@@ -505,12 +509,14 @@ impl EdgeRules {
     }
 
     /// 辺の前の語の分類を `table` で引く。未知語は既定値（どの規則にも当たらない分類）
+    #[inline(always)]
     fn prev_word<T: Copy + Default>(table: &SideTable<T>, node: &Node) -> T {
         node.word
             .map_or(T::default(), |_| table.as_prev(node.pos_id))
     }
 
     /// 辺の次の語（と覆う名詞）の分類を `table` で引く。未知語は既定値
+    #[inline(always)]
     fn next_word<T: Copy + Default>(table: &SideTable<T>, node: &Node) -> T {
         node.word
             .map_or(T::default(), |_| table.as_next(node.pos_id))
