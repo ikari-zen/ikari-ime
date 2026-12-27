@@ -3,6 +3,7 @@
 //! (a) 活用する語で左右の ID が同じなら、id.def の語彙（7 列目）。
 //! (b) 語彙が `*` の活用語は、同じ品詞・活用型の基本形の行から導いた語尾の規則（`conj.rs`）で辞書形を作る。作った（読み, 表記）が
 //!     基本形の ID の行に無ければ採らない。
+//! 五段は語尾の表、`サ変・スル` の語幹が空の形は固定の `する`（`conj.rs`）。活用型が `*` の活用語は対象外（`Lemmas::excluded_rows`）。
 //! どちらでもなければ表記のまま（左右の ID が違う行は複合で、片側の語彙は語全体の辞書形ではない）。
 
 use std::collections::BTreeMap;
@@ -20,6 +21,27 @@ const NO_VALUE: &str = "*";
 const BASE_FORM: &str = "基本形";
 /// 検証の外れの例を残す数（活用形ごと）
 const MAX_MISS_EXAMPLES: usize = 3;
+const GODAN_PREFIX: &str = "五段";
+const SURU_TYPE: &str = "サ変・スル";
+const SURU: &str = "する";
+
+/// 五段の活用型の、基本形の語尾。`五段動詞`（行を問わない型）は `None`
+fn godan_nominal_ending(conj_type: &str) -> Option<char> {
+    [
+        ("カ行", 'く'),
+        ("ガ行", 'ぐ'),
+        ("サ行", 'す'),
+        ("タ行", 'つ'),
+        ("ナ行", 'ぬ'),
+        ("バ行", 'ぶ'),
+        ("マ行", 'む'),
+        ("ラ行", 'る'),
+        ("ワ行", 'う'),
+    ]
+    .into_iter()
+    .find(|(row, _)| conj_type.contains(row))
+    .map(|(_, ending)| ending)
+}
 
 /// 行の lemma の (a)。左右の ID が同じ活用語は id.def の語彙、それ以外は表記のまま
 pub fn lemma_of<'a>(ids: &'a IdTable, row: &'a MozcRow) -> &'a str {
@@ -33,6 +55,9 @@ pub fn lemma_of<'a>(ids: &'a IdTable, row: &'a MozcRow) -> &'a str {
 #[derive(Debug, Default)]
 pub struct Lemmas {
     derived: Vec<Option<String>>,
+    /// 対象外の行の数: 活用型が `*` の活用語（形容詞の文語基本形、動詞の体言接続特殊２など）で、語彙も `*` のもの。
+    /// 規則を導く手がかり（同じ活用型の基本形の行）が無いので、lemma=表記のまま。検証の分母にも入らない
+    pub excluded_rows: usize,
 }
 
 impl Lemmas {
@@ -113,7 +138,18 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
 
     let mut lemmas = Lemmas {
         derived: vec![None; rows.len()],
+        excluded_rows: 0,
     };
+    for id in 0..id_count {
+        let cols: Vec<&str> = ids.name(id as u16).splitn(COLUMNS, ',').collect();
+        if cols.len() == COLUMNS
+            && cols[GROUP_COLUMNS - 1] == NO_VALUE
+            && cols[COL_FORM] != NO_VALUE
+            && cols[COL_LEXEME] == NO_VALUE
+        {
+            lemmas.excluded_rows += by_id[id].len();
+        }
+    }
     let mut stats = Vec::new();
     // 基本形の行は、そのまま辞書形（語彙が `*` のとき）。lemma_of の (a) が表記を返すので、ここでは何もしない
     let mut base_cache: BTreeMap<&str, conj::BaseIndex<'_>> = BTreeMap::new();
@@ -136,7 +172,18 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
             .iter()
             .map(|&i| (rows[i].reading.as_str(), rows[i].surface.as_str()))
             .collect();
-        let rules = conj::learn(base, &forms);
+        let conj_type = group.rsplit(',').next().unwrap_or_default();
+        let pos = parse(ids.name(*id));
+        let form = pos.as_ref().map_or("", |p| p.form);
+        let godan = conj_type.starts_with(GODAN_PREFIX)
+            && conj::godan_candidates(form, None, "", "").is_some();
+        // 五段は語尾の表で作る。それ以外は投票で規則を導く
+        let rules = if godan {
+            conj::RuleSet::default()
+        } else {
+            conj::learn(base, &forms)
+        };
+        let nominal = godan_nominal_ending(conj_type);
 
         let mut stat = FormStat {
             id: *id,
@@ -146,8 +193,15 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
         };
         for &i in members {
             let row = &rows[i];
-            let mut candidates = rules.candidates(&row.reading, &row.surface).peekable();
-            let Some(first) = candidates.peek().cloned() else {
+            let candidates: Vec<(String, String)> = if godan {
+                conj::godan_candidates(form, nominal, &row.reading, &row.surface)
+                    .unwrap_or_default()
+            } else if conj_type == SURU_TYPE && conj::suru_dictionary_form(&row.surface).is_some() {
+                vec![(SURU.to_owned(), SURU.to_owned())]
+            } else {
+                rules.candidates(&row.reading, &row.surface).collect()
+            };
+            let Some(first) = candidates.first().cloned() else {
                 stat.no_rule += 1;
                 if stat.no_rule_examples.len() < MAX_MISS_EXAMPLES {
                     stat.no_rule_examples
@@ -155,8 +209,10 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
                 }
                 continue;
             };
-            // 最多票の規則で実在すれば ok。ほかの規則で実在するものは rescued（`五段動詞` のように語尾が一意に決まらない型）
+            // 先頭の候補（最多票の規則、五段は型の語尾）で実在すれば ok。ほかの候補で実在するものは rescued
+            // （`五段動詞` のように語尾が一意に決まらない型）
             let found = candidates
+                .into_iter()
                 .enumerate()
                 .find(|(_, (r, s))| base.contains(r, s));
             match found {
@@ -257,6 +313,47 @@ mod tests {
         assert_eq!(lemmas.get(&table, 1, &rows[1]), "食べ");
     }
 
+    #[test]
+    fn godan_suru_and_the_mixed_godan_type() {
+        let table = ids(&[
+            "動詞,自立,*,*,五段動詞,基本形,*",
+            "動詞,自立,*,*,五段動詞,仮定形,*",
+            "動詞,自立,*,*,五段動詞,連用タ接続,*",
+            "動詞,自立,*,*,サ変・スル,基本形,*",
+            "動詞,自立,*,*,サ変・スル,連用形,*",
+        ]);
+        let rows = vec![
+            row("しぬ", 1, "死ぬ"),
+            row("いいはなつ", 1, "言い放つ"),
+            row("かく", 1, "書く"),
+            row("する", 4, "する"),
+            row("しね", 2, "死ね"),
+            row("かけ", 2, "書け"),
+            row("いいはなっ", 3, "言い放っ"),
+            row("し", 5, "し"),
+            row("しな", 2, "死な"),
+        ];
+        let (lemmas, stats) = derive(&table, &rows);
+        let lemma = |i: usize| lemmas.get(&table, i, &rows[i]);
+        assert_eq!(lemma(4), "死ぬ");
+        assert_eq!(lemma(5), "書く");
+        assert_eq!(lemma(6), "言い放つ");
+        assert_eq!(lemma(7), "する");
+        // 型の違う語尾の候補（死なす など）には落ちない
+        assert_eq!(lemma(8), "死な");
+        assert_eq!(stats.iter().find(|s| s.id == 3).unwrap().ok, 1);
+    }
+
+    #[test]
+    fn counts_rows_of_untyped_inflecting_ids_as_excluded() {
+        let table = ids(&["形容詞,自立,*,*,*,文語基本形,*"]);
+        let rows = vec![row("よろし", 1, "宜し")];
+        let (lemmas, stats) = derive(&table, &rows);
+        assert_eq!(lemmas.excluded_rows, 1);
+        assert!(stats.is_empty());
+        assert_eq!(lemmas.get(&table, 0, &rows[0]), "宜し");
+    }
+
     /// 実物の検証。`IKARI_MOZC_RAW=<raw dir> cargo test -p ikari-dict-builder real_lemma -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -267,7 +364,7 @@ mod tests {
         let raw = std::path::Path::new(&raw);
         let table = IdTable::read(&raw.join("id.def")).unwrap();
         let lexicon = crate::mozc::lex::read_dictionaries(raw, table.len()).unwrap();
-        let (_, stats) = derive(&table, &lexicon.rows);
+        let (lemmas, stats) = derive(&table, &lexicon.rows);
         let (mut rows, mut ok) = (0, 0);
         for s in &stats {
             if s.rows == 0 {
@@ -288,10 +385,11 @@ mod tests {
                 note
             );
         }
+        println!("excluded (conj type *) rows={}", lemmas.excluded_rows);
         println!(
             "TOTAL ok={ok} rows={rows} {:.2}%",
             100.0 * ok as f64 / rows as f64
         );
-        assert!(ok * 100 >= rows * 95, "agreement fell below 95%");
+        assert!(ok * 100 >= rows * 98, "agreement fell below 98%");
     }
 }
