@@ -28,14 +28,11 @@ readonly TMP
 failures=0
 fail() { printf 'FAIL: %s\n' "$*" >&2; failures=$((failures + 1)); }
 
-# ---- 偽のデータの元（<data>/build/dict、<data>/raw/zenz）
-MODEL_NAME="$(pinned_model_file)"
-[[ -n "$MODEL_NAME" ]] || { echo "モデルのファイル名を表から読めません" >&2; exit 1; }
+# ---- 偽のデータの元（<data>/build/dict。zenz の raw/zenz は束に入れないので置かない）
+GGUF_NAME="zenz-test.gguf"
 SRC="$TMP/src"
-mkdir -p "$SRC/build/dict" "$SRC/raw/zenz"
+mkdir -p "$SRC/build/dict"
 for f in "${BUNDLED_DICT_REQUIRED[@]}" emoji.tsv BUILD_INFO; do printf 'dict-%s-payload-0123456789' "$f" >"$SRC/build/dict/$f"; done
-printf 'fake-model-payload-0123456789' >"$SRC/raw/zenz/$MODEL_NAME"
-FAKE_MODEL_SHA="$(sha256_file "$SRC/raw/zenz/$MODEL_NAME")"
 
 # 偽の束を作って署名する（内側の XPC を先に、外側のアプリを後に）
 resign() { # <app>
@@ -62,24 +59,24 @@ make_app() { # <出力先の app>
 }
 
 # 新しい偽の束を $TMP/<名前>/ikari.app に作り、その app のパスを出す
-fresh() {
+fresh() { # <名前>
   local name="$1"
   mkdir -p "$TMP/$name"
   make_app "$TMP/$name/ikari.app"
   printf '%s' "$TMP/$name/ikari.app"
 }
 
-expect_ok() { # <名前> <app> [モデルの sha256]
+expect_ok() { # <名前> <app>
   local name="$1" app="$2" problem
-  if problem="$(bundled_data_seal_error "$app" "$app.sha256" ${3:+"$3"})"; then
+  if problem="$(bundled_data_seal_error "$app" "$app.sha256")"; then
     echo "ok: $name"
   else
     fail "$name が落ちた: $problem"
   fi
 }
-expect_ng() { # <名前> <理由に含まれる言葉> <app> [モデルの sha256]
+expect_ng() { # <名前> <理由に含まれる言葉> <app>
   local name="$1" want="$2" app="$3" problem
-  if problem="$(bundled_data_seal_error "$app" "$app.sha256" ${4:+"$4"})"; then
+  if problem="$(bundled_data_seal_error "$app" "$app.sha256")"; then
     fail "$name が通ってしまった"
   elif [[ "$problem" != *"$want"* ]]; then
     fail "$name の理由が想定と違う（'$want' を含まない）: $problem"
@@ -88,86 +85,75 @@ expect_ng() { # <名前> <理由に含まれる言葉> <app> [モデルの sha25
   fi
 }
 
-# 表（resource/src/models.rs）から読めている
-if [[ "$(pinned_model_sha256)" =~ ^[0-9a-f]{64}$ ]]; then echo "ok: 表のモデルの sha256 を読める"; else fail "表のモデルの sha256 を読めない"; fi
-
 # ---- 正しい束
 app="$(fresh good)"
-expect_ok "正しい束（モデルの sha256 を合わせる）" "$app" "$FAKE_MODEL_SHA"
-expect_ng "モデルの sha256 が表の値と違う（既定は表の値）" "表の値と違います" "$app"
-expect_ng "モデルの sha256 を別の値で指定" "表の値と違います" "$app" "$(printf '%064d' 0)"
+app="$(fresh good)"
+expect_ok "正しい束（zenz の gguf を置かない）" "$app"
+[[ ! -e "$app/$BUNDLED_DATA_REL/models" ]] && echo "ok: models/ を置かない" || fail "models/ を置いてしまった"
 [[ -f "$app/$BUNDLED_DATA_REL/NOTICE.txt" ]] && echo "ok: NOTICE.txt を置いた" || fail "NOTICE.txt を置いていない"
+
+# ---- zenz の gguf は束に入れない（--lm-zenz のときも。ADR 0089 §7.1・§9）
+app="$(fresh gguf-add)"
+mkdir -p "$app/$BUNDLED_DATA_REL/models"
+printf 'x' >"$app/$BUNDLED_DATA_REL/models/$GGUF_NAME"
+resign "$app"
+printf '%s  models/%s\n' "$(sha256_file "$app/$BUNDLED_DATA_REL/models/$GGUF_NAME")" "$GGUF_NAME" >>"$app.sha256"
+expect_ng "gguf を足して署名し直す（一覧も揃える）" "gguf を置かない" "$app"
+app="$(fresh gguf-empty-dir)"
+mkdir -p "$app/$BUNDLED_DATA_REL/models"
+resign "$app"
+expect_ng "空の models/ を足して署名し直す" "models/ があります" "$app"
 
 # ---- 署名のあとの変更（署名し直さない）
 app="$(fresh flip)"
 printf 'X' | dd of="$app/$BUNDLED_DATA_REL/dict/system.dict" bs=1 seek=3 count=1 conv=notrunc 2>/dev/null
-expect_ng "辞書の 1 バイトを書き換える" "署名を検証できません" "$app" "$FAKE_MODEL_SHA"
-
-app="$(fresh flip-model)"
-printf 'X' | dd of="$app/$BUNDLED_DATA_REL/models/$MODEL_NAME" bs=1 seek=0 count=1 conv=notrunc 2>/dev/null
-expect_ng "モデルの 1 バイトを書き換える" "署名を検証できません" "$app" "$FAKE_MODEL_SHA"
+expect_ng "辞書の 1 バイトを書き換える" "署名を検証できません" "$app"
 
 app="$(fresh add)"
 printf 'evil' >"$app/$BUNDLED_DATA_REL/dict/extra.bin"
-expect_ng "ファイルを足す" "署名を検証できません" "$app" "$FAKE_MODEL_SHA"
+expect_ng "ファイルを足す" "署名を検証できません" "$app"
 
 app="$(fresh del)"
 rm "$app/$BUNDLED_DATA_REL/dict/vectors.bin"
-expect_ng "ファイルを消す" "署名を検証できません" "$app" "$FAKE_MODEL_SHA"
+expect_ng "ファイルを消す" "署名を検証できません" "$app"
 
 # ---- 署名し直された束（封印は通るので、一覧と表との照合で落ちること）
 app="$(fresh resign-flip)"
 printf 'X' | dd of="$app/$BUNDLED_DATA_REL/dict/grammar.bin" bs=1 seek=2 count=1 conv=notrunc 2>/dev/null
 resign "$app"
-expect_ng "書き換えて署名し直す" "sha256 が、置いたときと違います" "$app" "$FAKE_MODEL_SHA"
+expect_ng "書き換えて署名し直す" "sha256 が、置いたときと違います" "$app"
 
 app="$(fresh resign-add)"
 printf 'evil' >"$app/$BUNDLED_DATA_REL/dict/extra.bin"
 resign "$app"
-expect_ng "ファイルを足して署名し直す" "置いたときと違います" "$app" "$FAKE_MODEL_SHA"
+expect_ng "ファイルを足して署名し直す" "置いたときと違います" "$app"
 
 app="$(fresh resign-del)"
 rm "$app/$BUNDLED_DATA_REL/dict/vectors.bin"
 resign "$app"
-expect_ng "ファイルを消して署名し直す" "封印していません" "$app" "$FAKE_MODEL_SHA"
-
-app="$(fresh resign-model)"
-printf 'other-model-payload' >"$app/$BUNDLED_DATA_REL/models/$MODEL_NAME"
-resign "$app"
-expect_ng "モデルを差し替えて署名し直す" "sha256 が、置いたときと違います" "$app" "$FAKE_MODEL_SHA"
-
-# 一覧も差し替えた場合は、表のモデルの sha256 が最後の砦になる
-app="$(fresh resign-model-list)"
-printf 'other-model-payload' >"$app/$BUNDLED_DATA_REL/models/$MODEL_NAME"
-resign "$app"
-sed -i '' "s|^[0-9a-f]\{64\}  models/|$(sha256_file "$app/$BUNDLED_DATA_REL/models/$MODEL_NAME")  models/|" "$app.sha256"
-expect_ng "モデルと一覧を差し替えて署名し直す（表の sha256 で落ちる）" "表の値と違います" "$app" "$FAKE_MODEL_SHA"
-expect_ok "同じ束でも、差し替えたモデルの sha256 を正とすれば通る（検査が値で決まる確認）" "$app" \
-  "$(sha256_file "$app/$BUNDLED_DATA_REL/models/$MODEL_NAME")"
+expect_ng "ファイルを消して署名し直す" "封印していません" "$app"
 
 # ---- 一覧・場所がない
 app="$(fresh nolist)"
 rm "$app.sha256"
-expect_ng "一覧がない" "一覧がありません" "$app" "$FAKE_MODEL_SHA"
+expect_ng "一覧がない" "一覧がありません" "$app"
 app="$(fresh nodata)"
 rm -rf "${app:?}/$BUNDLED_DATA_REL"
-expect_ng "データの場所がない" "場所がありません" "$app" "$FAKE_MODEL_SHA"
+expect_ng "データの場所がない" "場所がありません" "$app"
 
 # ---- データの元の検査（足りなければ落ちる。die は exit するので別のシェルで）
-for missing in build/dict/system.dict "raw/zenz/$MODEL_NAME"; do
-  src2="$TMP/src-missing"
-  rm -rf "$src2"
-  cp -R "$SRC" "$src2"
-  rm "$src2/$missing"
-  if (check_data_source "$src2") >/dev/null 2>&1; then fail "$missing が無い元が通ってしまった"; else echo "ok: $missing が無い元は落ちる"; fi
-done
+src2="$TMP/src-missing"
+rm -rf "$src2"
+cp -R "$SRC" "$src2"
+rm "$src2/build/dict/system.dict"
+if (check_data_source "$src2") >/dev/null 2>&1; then fail "辞書が無い元が通ってしまった"; else echo "ok: 辞書が無い元は落ちる"; fi
 if (check_data_source "$SRC") >/dev/null 2>&1; then echo "ok: 揃った元は通る"; else fail "揃った元が落ちた"; fi
 
 # ---- シンボリックリンクも一覧の対象（署名し直しても、置いたときの一覧と違えば落ちる）
 app="$(fresh symlink)"
 ln -s system.dict "$app/$BUNDLED_DATA_REL/dict/link"
 resign "$app"
-expect_ng "シンボリックリンクを足して署名し直す" "置いたときと違います" "$app" "$FAKE_MODEL_SHA"
+expect_ng "シンボリックリンクを足して署名し直す" "置いたときと違います" "$app"
 
 # ---- 版の印（macos/Frameworks/.edition。--skip-rust が使う）
 mark="$TMP/edition-mark"
@@ -400,6 +386,22 @@ for var in IKARI_NOTICE_DIR IKARI_SPM_SRC; do
     fail "--distribution の $var の理由が想定と違う: $out"
   fi
 done
+
+# --distribution は --lm-zenz と一緒に使えない（配る束に llama.cpp を入れない。ADR 0089 §17）。--stage-models が無いと通さない（models/ の無い配布物）
+if out="$("$IKARI_SCRIPTS_DIR/build.sh" --signing adhoc --distribution --lm-zenz --data-dir "$TMP" --stage-models 2>&1)"; then
+  fail "--distribution --lm-zenz が通ってしまった"
+elif [[ "$out" == *"--distribution は --lm-zenz と一緒に使えません"* ]]; then
+  echo "ok: --distribution --lm-zenz は落ちる"
+else
+  fail "--distribution --lm-zenz の理由が想定と違う: $out"
+fi
+if out="$("$IKARI_SCRIPTS_DIR/build.sh" --signing adhoc --distribution --data-dir "$TMP" 2>&1)"; then
+  fail "--distribution が --stage-models なしで通ってしまった"
+elif [[ "$out" == *"--distribution は --stage-models が要ります"* ]]; then
+  echo "ok: --distribution は --stage-models なしでは落ちる"
+else
+  fail "--distribution の --stage-models なしの理由が想定と違う: $out"
+fi
 
 if out="$("$IKARI_SCRIPTS_DIR/build.sh" --edition nope 2>&1)"; then
   fail "--edition nope が通ってしまった"
