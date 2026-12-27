@@ -517,6 +517,8 @@ verify_bundle() {
   [[ "$engine_links" == *"/usr/lib/"* ]] || die "エンジンのリンクの一覧が空です（Core ML の有無を確かめられない）"
   [[ "$engine_links" != *CoreML.framework* ]] \
     || die "エンジン（IkariEngine）が CoreML.framework をリンクしています（推論は子だけが持つ。ADR 0089 §9）"
+  [[ "$engine_links" != *CoreAI.framework* ]] \
+    || die "エンジン（IkariEngine）が CoreAI.framework をリンクしています（推論は子だけが持つ。ADR 0089 §9、ADR 0091 §4）"
   if grep -aqF -- "$RERANKER_READER_MARK" "$XPC/Contents/MacOS/IkariEngine"; then
     die "エンジン（IkariEngine）に reranker の形式を読むコードの印 ${RERANKER_READER_MARK} があります（ADR 0089 §9）"
   fi
