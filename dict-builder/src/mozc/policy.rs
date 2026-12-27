@@ -28,6 +28,7 @@ const MAX_ADD: i16 = 10_000;
 /// 読みの組の既定を、いちばん安いほかの表記より安くする差（Sudachi 版の `kun_lemma_default` と同じ）
 const KUN_MARGIN: i16 = 50;
 
+const POS1_NOUN: &str = "名詞";
 const POS1_VERB: &str = "動詞";
 const POS1_ADJECTIVE: &str = "形容詞";
 const POS2_MAIN: &str = "自立";
@@ -37,8 +38,8 @@ const KA_COUNTER_HEAD: char = 'か';
 const KA_COUNTER_KANJI: [char; 3] = ['月', '国', '所'];
 
 const ZUKE: &str = "づけ";
-/// 公用文でも「づける」と書く語の漢字（近づける、基づける）
-const ZUKE_KANA_KANJI: [char; 2] = ['近', '基'];
+/// 「づける」のままにする語の漢字。近づく・基づく は公用文でも仮名。気づく は五段の形に当てないので、気づける だけを変えない
+const ZUKE_KANA_KANJI: [char; 3] = ['近', '基', '気'];
 
 /// 1 つの単位を 2 回繰り返す読みの、いちばん短い長さ（ぺらぺら。ママ、ココ は対象にしない）
 const REPEATED_UNIT_MIN_CHARS: usize = 4;
@@ -57,6 +58,8 @@ const GODAN_ENDINGS: [(char, &str); 9] = [
     ('む', "まみむめもん"),
     ('る', "らりるれろっん"),
 ];
+/// 一段活用の活用型（一段、一段・クレル など）
+const ICHIDAN: &str = "一段";
 const ICHIDAN_ENDINGS: [&str; 7] = ["", "る", "れ", "ろ", "よ", "ん", "りゃ"];
 const ADJECTIVE_ENDINGS: [&str; 11] = [
     "",
@@ -206,9 +209,7 @@ impl MozcPolicy {
                 && starts_with_ka_counter(&row.surface)
         });
         add(self.okurigana_zuke, &|| {
-            row.left_id == row.right_id
-                && ids.name(row.left_id).split(',').next() == Some(POS1_VERB)
-                && has_kanji_before_zuke(&row.surface)
+            is_noun_or_ichidan(ids.name(row.left_id)) && has_kanji_before_zuke(&row.surface)
         });
         if let Some(v) = self.words.get(&(row.reading.clone(), row.surface.clone())) {
             total = total.saturating_add(*v);
@@ -256,6 +257,16 @@ fn has_kanji_before_zuke(surface: &str) -> bool {
         .split_once(ZUKE)
         .and_then(|(before, _)| before.chars().next_back())
         .is_some_and(|c| is_han(c) && !ZUKE_KANA_KANJI.contains(&c))
+}
+
+/// 「づける」の活用（一段）か、その名詞（位置づけ）か。五段の仮定形（色づけば）は「づく」の語なので外す
+fn is_noun_or_ichidan(pos: &str) -> bool {
+    let mut fields = pos.split(',');
+    match fields.next() {
+        Some(POS1_NOUN) => true,
+        Some(POS1_VERB) => fields.nth(3).is_some_and(|t| t.starts_with(ICHIDAN)),
+        _ => false,
+    }
 }
 
 /// 異字同訓の表の 1 項目（`KunEntry`）と、その送り仮名
@@ -336,7 +347,7 @@ fn inflects(tail: &str, conj_type: &str, okurigana: &str) -> bool {
     let Some(ending) = okurigana.strip_prefix(&tail[..tail.len() - last.len_utf8()]) else {
         return false;
     };
-    if conj_type.starts_with("一段") {
+    if conj_type.starts_with(ICHIDAN) {
         last == 'る' && ICHIDAN_ENDINGS.contains(&ending)
     } else if conj_type.starts_with("形容詞") {
         last == 'い' && ADJECTIVE_ENDINGS.contains(&ending)
@@ -408,15 +419,13 @@ mod tests {
         3 動詞,自立,*,*,五段動詞,連用タ接続,*\n\
         4 動詞,自立,*,*,一段,連用形,*\n\
         5 動詞,非自立,*,*,五段動詞,連用タ接続,*\n\
-        6 名詞,接尾,一般,*,*,*,*\n\
-        7 動詞,自立,*,*,五段動詞,連用形,*\n";
+        6 動詞,自立,*,*,五段動詞,連用形,*\n";
     const NOUN: u16 = 1;
     const COUNTER: u16 = 2;
     const GODAN_TA: u16 = 3;
-    const ICHIDAN: u16 = 4;
+    const ICHIDAN_CONT: u16 = 4;
     const AUX: u16 = 5;
-    const SUFFIX: u16 = 6;
-    const GODAN_CONT: u16 = 7;
+    const GODAN_CONT: u16 = 6;
 
     fn ids() -> IdTable {
         let dir = tempfile::tempdir().unwrap();
@@ -512,16 +521,22 @@ mod tests {
     }
 
     #[test]
-    fn okurigana_zuke_needs_a_verb_with_a_kanji_before_it() {
+    fn okurigana_zuke_needs_the_ichidan_verb_or_its_noun_with_a_kanji_before_it() {
         let rows = [
-            row("けつろんづけ", ICHIDAN, 0, "結論づけ"),
-            row("けつろんづけ", ICHIDAN, 0, "結論付け"),
-            row("ちかづけ", ICHIDAN, 0, "近づけ"),
-            row("とりかたづけ", ICHIDAN, 0, "取りかたづけ"),
-            row("づけ", ICHIDAN, 0, "づけ"),
-            row("いちづけ", SUFFIX, 0, "位置づけ"),
+            row("けつろんづけ", ICHIDAN_CONT, 0, "結論づけ"),
+            row("けつろんづけ", ICHIDAN_CONT, 0, "結論付け"),
+            row("ちかづけ", ICHIDAN_CONT, 0, "近づけ"),
+            row("とりかたづけ", ICHIDAN_CONT, 0, "取りかたづけ"),
+            row("づけ", ICHIDAN_CONT, 0, "づけ"),
+            row("いちづけ", NOUN, 0, "位置づけ"),
+            row("きづけ", ICHIDAN_CONT, 0, "気づけ"),
+            // 五段の「づく」
+            row("いろづけ", GODAN_CONT, 0, "色づけ"),
         ];
-        assert_eq!(penalties("okurigana_zuke\t7", &rows), [7, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            penalties("okurigana_zuke\t7", &rows),
+            [7, 0, 0, 0, 0, 7, 0, 0]
+        );
     }
 
     #[test]
