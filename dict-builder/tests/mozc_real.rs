@@ -76,6 +76,7 @@ const PRESENT: [(&str, &str); 16] = [
 ];
 
 const PARTICLE_NI: &str = "助詞,格助詞,一般,*,*,*,に";
+const NOUN: &str = "名詞,一般,*,*,*,*,*";
 
 /// 左右が同じ組の品詞の ID
 fn id_of(bytes: &[u8], g: &GrammarLayout, name: &str) -> u16 {
@@ -90,6 +91,7 @@ fn id_of(bytes: &[u8], g: &GrammarLayout, name: &str) -> u16 {
 #[ignore = "needs the real Mozc dictionary (IKARI_MOZC_RAW)"]
 fn real_dictionary_builds_with_the_right_matrix_direction() {
     let raw = PathBuf::from(std::env::var_os(RAW_ENV).expect("set IKARI_MOZC_RAW"));
+    let raw_connections = fs::read_to_string(raw.join("connection_single_column.txt")).unwrap();
     let out = tempfile::tempdir().unwrap();
     let cfg = BuildConfig {
         lex: Vec::new(),
@@ -158,8 +160,16 @@ fn real_dictionary_builds_with_the_right_matrix_direction() {
     let ids = 1..g.prev_right_size;
     assert!(ids.clone().all(|id| cost(id, g.bos_eos_id) == 0));
     assert!(ids.clone().all(|id| cost(g.bos_eos_id, id) > 0));
-    // 文頭の格助詞には、連接表の値に boundary.def の値（に は 3000 の 70%）が足されている
-    assert!(cost(g.bos_eos_id, id_of(&bytes, &g, PARTICLE_NI)) >= 2100);
+    // 文頭の格助詞には、元の連接に boundary.def の値（に は 3000 の 70%）が足され、名詞は元のまま
+    let raw_bos = |next: u16| {
+        // 1 行目は ID の数。続く最初の n 行が BOS からの連接
+        let line = raw_connections.lines().nth(1 + usize::from(next)).unwrap();
+        line.parse::<i16>().unwrap()
+    };
+    for (name, penalty) in [(PARTICLE_NI, 2100), (NOUN, 0)] {
+        let id = id_of(&bytes, &g, name);
+        assert_eq!(cost(g.bos_eos_id, id) - raw_bos(id), penalty, "{name}");
+    }
     // 「し → ます」は「ます → し」より安い
     let (shi, masu) = (
         id_of(&bytes, &g, SURU_CONTINUATIVE),
