@@ -17,14 +17,39 @@ pub const SKIP_DIGIT_READING: &str = "mozc_digit_in_reading";
 /// 誤った読みから正しい表記を出すための行。読みに無い表記を出すので入れない
 pub const SKIP_SPELLING_CORRECTION: &str = "mozc_spelling_correction";
 
-/// 読みに無い文字を表記に足した行（`ややこしい` → `ややっこしい`、`れごーるど` → `ゴールド`、`しげ` → `志げ子`）。
-/// 入力に忠実であるため、候補に出さない（同じ長さのかなの置き換え `ず`/`づ`、`ば`/`ヴ` は表記の揺れなので残す）
+/// 読みに無い文字を足した・抜いた・別の文字にした行（`ややこしい` → `ややっこしい`、`れごーるど` → `ゴールド`、`しげ` → `志げ子`）。
+/// 入力に忠実であるため、候補に出さない。かなは読みと順に合わせ、許容表（`TOLERANCE_*`。`ず`/`づ`、`ば`/`ヴ` など）の置き換えだけ残す
 pub const SKIP_KANA_EDIT: &str = "mozc_surface_kana_edit";
 /// 読みに無い飾りの記号（`♪★☆！？。…`、`~`）を含む表記の行（`恋しよう♪`、`L'Arc~en~Ciel`）
 pub const SKIP_DECORATION: &str = "mozc_decoration_mark";
 
 const DICTIONARY_FILES: usize = 10;
+/// 和語・漢語の途中のハイフン（`す‐ぐ`/スグ）。音も表記の一部でもない
+pub const SKIP_HYPHEN: &str = "mozc_hyphen_inside_native_word";
 const SPELLING_CORRECTION_TAG: &str = "SPELLING_CORRECTION";
+
+/// 品詞（左 ID）から決める、行の分類。固有名詞と記号は、飾りの記号を名前・記号そのものとして持つので除外しない
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IdClass {
+    pub proper_noun: bool,
+    pub symbol: bool,
+}
+
+const POS_SEPARATOR: char = ',';
+const POS1_SYMBOL: &str = "記号";
+const POS2_PROPER_NOUN: &str = "固有名詞";
+
+impl IdClass {
+    /// id.def の品詞名（`名詞,固有名詞,地域,一般,*,*,県名`）から
+    pub fn of(pos_name: &str) -> Self {
+        let mut fields = pos_name.split(POS_SEPARATOR);
+        let pos1 = fields.next();
+        Self {
+            proper_noun: fields.next() == Some(POS2_PROPER_NOUN),
+            symbol: pos1 == Some(POS1_SYMBOL),
+        }
+    }
+}
 
 /// Mozc の辞書の 1 行（`読み<TAB>左 ID<TAB>右 ID<TAB>コスト<TAB>表記`）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,23 +70,23 @@ pub struct MozcLexicon {
 }
 
 /// `raw` の dictionary00〜09.txt をすべて読む。1 つでも無ければエラー（欠けた辞書を黙って作らない）。
-pub fn read_dictionaries(raw: &Path, id_count: usize) -> Result<MozcLexicon, BuildError> {
+pub fn read_dictionaries(raw: &Path, ids: &[IdClass]) -> Result<MozcLexicon, BuildError> {
     let mut lexicon = MozcLexicon::default();
     for i in 0..DICTIONARY_FILES {
-        lexicon.add_file(&raw.join(format!("dictionary{i:02}.txt")), id_count)?;
+        lexicon.add_file(&raw.join(format!("dictionary{i:02}.txt")), ids)?;
     }
     lexicon.finish();
     Ok(lexicon)
 }
 
 impl MozcLexicon {
-    fn add_file(&mut self, path: &Path, id_count: usize) -> Result<(), BuildError> {
+    fn add_file(&mut self, path: &Path, ids: &[IdClass]) -> Result<(), BuildError> {
         let mut reader = open_reader(path)?;
         let mut line = String::new();
         let mut lineno = 1;
         while read_line_at(&mut reader, &mut line, path, lineno)? > 0 {
             self.rows_read += 1;
-            match parse_line(&line, id_count).map_err(|m| input_error(path, lineno, m))? {
+            match parse_line(&line, ids).map_err(|m| input_error(path, lineno, m))? {
                 Ok(row) => self.rows.push(row),
                 Err(reason) => self.skip(reason, 1),
             }
@@ -91,7 +116,8 @@ impl MozcLexicon {
 }
 
 /// 1 行を読む。`Ok(Err(理由))` は、形は正しいが辞書に入れない行。
-fn parse_line(line: &str, id_count: usize) -> Result<Result<MozcRow, &'static str>, String> {
+fn parse_line(line: &str, ids: &[IdClass]) -> Result<Result<MozcRow, &'static str>, String> {
+    let id_count = ids.len();
     let cols: Vec<&str> = line.split('\t').collect();
     let [reading, left, right, cost, surface, tags @ ..] = cols.as_slice() else {
         return Err(format!("expected 5 columns, found {}", cols.len()));
@@ -121,43 +147,156 @@ fn parse_line(line: &str, id_count: usize) -> Result<Result<MozcRow, &'static st
         _ => return Err(format!("unknown tag {tags:?}")),
     }
     Ok(
-        match skip_reason(&row.reading).or_else(|| fidelity_skip_reason(&row)) {
+        match skip_reason(&row.reading)
+            .or_else(|| fidelity_skip_reason(&row, ids[usize::from(row.left_id)]))
+        {
             Some(reason) => Err(reason),
             None => Ok(row),
         },
     )
 }
 
-/// 読みに無い飾りの記号。波ダッシュは、読みに長音記号があるとき（`あま〜い`/`あまーい`）は長音の表記なので対象にしない
-const DECORATION_MARKS: [char; 15] = [
-    '！', '？', '!', '?', '。', '…', '‥', '♪', '♫', '♬', '★', '☆', '♡', '♥', '~',
+/// 読みに無い飾りの記号。波ダッシュは、読みに長音記号があるとき（`あま〜い`/`あまーい`）は長音の表記なので対象にしない。
+/// `、` は除く（`。` と同じ。例外なし）。`・` は除かない: 外来語の名前の区切りとして付く行が約 3 万あり、読みから落ちる音の無い区切りで、
+/// 語の意味を足す文字ではないため
+const DECORATION_MARKS: [char; 16] = [
+    '！', '？', '!', '?', '。', '、', '…', '‥', '♪', '♫', '♬', '★', '☆', '♡', '♥', '~',
 ];
 const WAVE_DASHES: [char; 2] = ['\u{301C}', '\u{FF5E}'];
 const PROLONGED_SOUND_MARK: char = 'ー';
-/// 読みに音が無い区切り（語の一部として読みから落ちる）。読みの数えから外す
-const SILENT_SEPARATORS: [char; 10] = ['・', ' ', '　', '·', '.', '．', '、', ',', '-', '‐'];
+/// 読みに音が無い区切り。照合から外す
+const SILENT_SEPARATORS: [char; 6] = ['・', ' ', '　', '·', '.', '．'];
+/// ハイフンの類。読みの長音に当たるか、音が無いか（`ケ−ジ`/`けーじ`、`セブン−イレブン`）
+const HYPHENS: [char; 9] = [
+    '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '-',
+    '\u{FF0D}',
+];
 /// 「ヴ」の直後の小さい母音（`ヴァ` は `ば`・`ゔぁ` と同じ 1 音）
 const SMALL_VOWELS: [char; 10] = ['ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ'];
 const VU: [char; 2] = ['ヴ', 'ゔ'];
-/// 最低 1 音ある、かな以外の連なり（漢字・英字・記号）が読みに持つ音数
-const MIN_READING_PER_NON_KANA_RUN: usize = 1;
+
+// 読み（左）と表記（右）のかなの許容される置き換え。ひらがなに直したあとの文字で、向きは問わない。
+// 種類ごとに名前を付けてあるので、ユーザーの決定で外せる（`KANA_TOLERANCES` から抜く）。
+/// づ/ず、ぢ/じ（四つ仮名）
+const TOLERANCE_ZU_JI: &[(char, char)] = &[('ず', 'づ'), ('じ', 'ぢ')];
+/// ヴ とば行（`ヴァ` は `ば` と同じ 1 音に畳んである）
+const TOLERANCE_VU: &[(char, char)] = &[
+    ('ば', 'ゔ'),
+    ('び', 'ゔ'),
+    ('ぶ', 'ゔ'),
+    ('べ', 'ゔ'),
+    ('ぼ', 'ゔ'),
+];
+/// ゑ/え、ゐ/い（歴史的仮名遣い）
+const TOLERANCE_OLD_KANA: &[(char, char)] = &[('え', 'ゑ'), ('い', 'ゐ')];
+/// を/お
+const TOLERANCE_WO: &[(char, char)] = &[('お', 'を')];
+/// 助詞の は/わ、へ/え
+const TOLERANCE_PARTICLE: &[(char, char)] = &[('わ', 'は'), ('え', 'へ')];
+/// ヶ・ケ・ヵ は、地名で か・が・こ・げ・の を表す（`三ヶ月`/`みかづき`、`上ケ`/`あげ`、`三ケ瀬`/`さのせ`）
+const TOLERANCE_KE: &[(char, char)] = &[
+    ('か', 'ゖ'),
+    ('か', 'け'),
+    ('か', 'ゕ'),
+    ('が', 'ゖ'),
+    ('が', 'け'),
+    ('が', 'ゕ'),
+    ('こ', 'ゖ'),
+    ('こ', 'け'),
+    ('こ', 'ゕ'),
+    ('げ', 'ゖ'),
+    ('げ', 'け'),
+    ('げ', 'ゕ'),
+    ('の', 'ゖ'),
+    ('の', 'け'),
+    ('の', 'ゕ'),
+];
+/// 大小のかな（っ/つ、ゃ/や など）
+const TOLERANCE_SMALL: &[(char, char)] = &[
+    ('ぁ', 'あ'),
+    ('ぃ', 'い'),
+    ('ぅ', 'う'),
+    ('ぇ', 'え'),
+    ('ぉ', 'お'),
+    ('っ', 'つ'),
+    ('ゃ', 'や'),
+    ('ゅ', 'ゆ'),
+    ('ょ', 'よ'),
+    ('ゎ', 'わ'),
+    ('ゕ', 'か'),
+    ('ゖ', 'け'),
+];
+const KANA_TOLERANCES: &[&[(char, char)]] = &[
+    TOLERANCE_ZU_JI,
+    TOLERANCE_VU,
+    TOLERANCE_OLD_KANA,
+    TOLERANCE_WO,
+    TOLERANCE_PARTICLE,
+    TOLERANCE_KE,
+    TOLERANCE_SMALL,
+];
+/// 繰り返し記号（ゝ ゞ）。読みの任意の 1 音に当たる
+const ITERATION_MARKS: [char; 2] = ['ゝ', 'ゞ'];
+/// 母音ごとのかな（長音記号が直前の音の母音を表すかの判定）
+const VOWEL_ROWS: [(char, &str); 5] = [
+    ('あ', "ぁあかがさざただなはばぱまゃやらゎわ"),
+    ('い', "ぃいきぎしじちぢにひびぴみりゐ"),
+    ('う', "ぅうくぐすずっつづぬふぶぷむゅゆるゔ"),
+    ('え', "ぇえけげせぜてでねへべぺめれゑ"),
+    ('お', "ぉおこごそぞとどのほぼぽもょよろを"),
+];
 
 fn is_kana(c: char) -> bool {
     matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ' | 'ー')
 }
 
-/// 読みと表記の整合（入力に忠実）で入れない理由。読みは `skip_reason` を通ったあとのもの。
-fn fidelity_skip_reason(row: &MozcRow) -> Option<&'static str> {
-    let multi_char = row.surface.chars().nth(1).is_some();
-    let has_wave = row.surface.chars().any(|c| WAVE_DASHES.contains(&c));
-    let has_mark = row.surface.chars().any(|c| DECORATION_MARKS.contains(&c));
-    if multi_char && (has_mark || (has_wave && !row.reading.contains(PROLONGED_SOUND_MARK))) {
-        Some(SKIP_DECORATION)
-    } else if !surface_fits_reading(&row.reading, &row.surface) {
-        Some(SKIP_KANA_EDIT)
-    } else {
-        None
+fn to_hiragana(c: char) -> char {
+    match c {
+        '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
+        'ヽ' => 'ゝ',
+        'ヾ' => 'ゞ',
+        _ => c,
     }
+}
+
+fn vowel_of(c: char) -> Option<char> {
+    VOWEL_ROWS
+        .iter()
+        .find(|(_, row)| row.contains(c))
+        .map(|(v, _)| *v)
+}
+
+/// 読みと表記の整合（入力に忠実）で入れない理由。読みは `skip_reason` を通ったあとのもの。
+///
+/// 飾りの記号・波ダッシュ・ハイフンの規則は、Sudachi 版の `ExclusionRule` と同じ意味（2 文字以上、記号の品詞は対象外、
+/// 飾りの記号は固有名詞なら対象外、波ダッシュとハイフンは読みに長音記号があれば対象外）。品詞は左 ID で決める。
+fn fidelity_skip_reason(row: &MozcRow, class: IdClass) -> Option<&'static str> {
+    let multi_char = row.surface.chars().nth(1).is_some();
+    if multi_char && !class.symbol {
+        let long_vowel = row.reading.contains(PROLONGED_SOUND_MARK);
+        let has_wave = row.surface.chars().any(|c| WAVE_DASHES.contains(&c));
+        let has_mark = row.surface.chars().any(|c| DECORATION_MARKS.contains(&c));
+        if (has_wave && !long_vowel) || (has_mark && !class.proper_noun) {
+            return Some(SKIP_DECORATION);
+        }
+        if !long_vowel && has_hyphen_between_native(&row.surface) {
+            return Some(SKIP_HYPHEN);
+        }
+    }
+    if surface_fits_reading(&row.reading, &row.surface) {
+        None
+    } else {
+        Some(SKIP_KANA_EDIT)
+    }
+}
+
+/// ハイフンの両隣がひらがなか漢字（`す‐ぐ`/スグ）。カタカナや英字の綴りの区切りは名前の一部なので対象にしない
+fn has_hyphen_between_native(surface: &str) -> bool {
+    let is_native = |c: char| matches!(c, '\u{3041}'..='\u{3096}') || crate::policy::is_han(c);
+    let chars: Vec<char> = surface.chars().collect();
+    chars
+        .windows(3)
+        .any(|w| HYPHENS.contains(&w[1]) && is_native(w[0]) && is_native(w[2]))
 }
 
 /// 「ヴ」＋小さい母音を 1 音として数える文字列
@@ -172,29 +311,93 @@ fn sounds(text: &str) -> impl Iterator<Item = char> + '_ {
     })
 }
 
-/// 表記のかな部分の音数が、読みの音数と合うか。
-///
-/// かな以外の連なり（漢字・英字など）は、読みの 1 音以上に当たる。同じ長さのかなの置き換えは通す
-/// （内容は見ない）。かなの足し・抜きは、音数が合わなくなるので落ちる。
-fn surface_fits_reading(reading: &str, surface: &str) -> bool {
-    let reading_sounds = sounds(reading).count();
-    let (mut kana, mut runs, mut in_run) = (0, 0, false);
+/// 表記の一部
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Piece {
+    Kana(char),
+    /// かな以外（漢字・英字・記号）の連なり。読みの 1 音以上に当たる
+    Gap,
+    /// ハイフンの類。読みの長音 1 つに当たるか、何にも当たらない
+    Hyphen,
+}
+
+fn pieces(surface: &str) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
     for c in sounds(surface).filter(|c| !SILENT_SEPARATORS.contains(c)) {
-        if is_kana(c) {
-            kana += 1;
-            in_run = false;
+        // 語のあとの飾りの記号（固有名詞の `ミニモニ。`）は音を持たない。先頭や、かな以外の連なりの中では、ふつうの記号
+        let silent_mark =
+            DECORATION_MARKS.contains(&c) && matches!(out.last(), Some(Piece::Kana(_)));
+        let piece = if silent_mark {
+            continue;
+        } else if HYPHENS.contains(&c) {
+            Piece::Hyphen
+        } else if is_kana(c) {
+            Piece::Kana(to_hiragana(c))
+        } else if out.last() == Some(&Piece::Gap) {
+            continue;
         } else {
-            if !in_run {
-                runs += 1;
+            Piece::Gap
+        };
+        out.push(piece);
+    }
+    out
+}
+
+/// 読みの `i` 番目の音に、表記のかな `s`（ひらがな）が当たるか
+fn kana_matches(reading: &[char], i: usize, s: char) -> bool {
+    let r = reading[i];
+    if r == s {
+        return true;
+    }
+    if ITERATION_MARKS.contains(&s) {
+        return r != PROLONGED_SOUND_MARK;
+    }
+    // 長音記号と、直前の音の母音
+    let previous_vowel = i.checked_sub(1).and_then(|p| vowel_of(reading[p]));
+    if s == PROLONGED_SOUND_MARK {
+        return previous_vowel.is_some() && previous_vowel == vowel_of(r) && r != 'ー';
+    }
+    if r == PROLONGED_SOUND_MARK {
+        return previous_vowel == Some(s);
+    }
+    KANA_TOLERANCES.iter().any(|table| {
+        table
+            .iter()
+            .any(|&(a, b)| (a, b) == (r, s) || (a, b) == (s, r))
+    })
+}
+
+/// 表記を読みに位置合わせできるか。
+///
+/// かなは読みと順に一致する（許容表の置き換えを除く）。かな以外の連なりは、読みの 1 音以上の部分に当たる。
+/// かなの足し・抜き・許容表にない置き換えは合わなくなる。
+fn surface_fits_reading(reading: &str, surface: &str) -> bool {
+    let reading: Vec<char> = sounds(reading).map(to_hiragana).collect();
+    let n = reading.len();
+    // reach[i]: ここまでの表記で、読みの先頭 i 音を使い切れる
+    let mut reach = vec![false; n + 1];
+    reach[0] = true;
+    for piece in pieces(surface) {
+        let mut next = vec![false; n + 1];
+        for i in (0..=n).filter(|&i| reach[i]) {
+            match piece {
+                Piece::Kana(s) => {
+                    if i < n && kana_matches(&reading, i, s) {
+                        next[i + 1] = true;
+                    }
+                }
+                Piece::Gap => next[i + 1..].fill(true),
+                Piece::Hyphen => {
+                    next[i] = true;
+                    if i < n && reading[i] == PROLONGED_SOUND_MARK {
+                        next[i + 1] = true;
+                    }
+                }
             }
-            in_run = true;
         }
+        reach = next;
     }
-    if runs == 0 {
-        kana == reading_sounds
-    } else {
-        kana + runs * MIN_READING_PER_NON_KANA_RUN <= reading_sounds
-    }
+    reach[n]
 }
 
 /// 読みから見て、辞書に入れない理由。
@@ -218,9 +421,14 @@ mod tests {
     use super::*;
 
     const ID_COUNT: usize = 10;
+    const PROPER_ID: u16 = 5;
+    const SYMBOL_ID: u16 = 6;
 
     fn parse(line: &str) -> Result<Result<MozcRow, &'static str>, String> {
-        parse_line(line, ID_COUNT)
+        let mut ids = [IdClass::default(); ID_COUNT];
+        ids[usize::from(PROPER_ID)].proper_noun = true;
+        ids[usize::from(SYMBOL_ID)].symbol = true;
+        parse_line(line, &ids)
     }
 
     #[test]
@@ -267,6 +475,30 @@ mod tests {
             ("ややこしい", "ややっこしい", Some(SKIP_KANA_EDIT)),
             ("れごーるど", "ゴールド", Some(SKIP_KANA_EDIT)),
             ("せつ", "せつ子", Some(SKIP_KANA_EDIT)),
+            ("いやみたらしい", "嫌味ったらしい", Some(SKIP_KANA_EDIT)),
+            ("こがしこい", "こざかしい", Some(SKIP_KANA_EDIT)),
+            ("こがしこい", "小ざかしい", Some(SKIP_KANA_EDIT)),
+            ("くちうるさゅう", "くちゅうるさう", Some(SKIP_KANA_EDIT)),
+            ("すぬい", "スニイ", Some(SKIP_KANA_EDIT)),
+            ("てぃぬくぶ", "ティヌクビ", Some(SKIP_KANA_EDIT)),
+            ("みやこ", "みよ子", Some(SKIP_KANA_EDIT)),
+            ("さきじゅうあ", "酒じゅうかあ", Some(SKIP_KANA_EDIT)),
+            ("ゆえ", "いえ", Some(SKIP_KANA_EDIT)),
+            // 長音の省略は、表記が読みに足りない（長音つきの表記が別にある）
+            ("ぷろしーじゃー", "プロシージャ", Some(SKIP_KANA_EDIT)),
+            ("きょうはきみ", "今日は、きみ", Some(SKIP_DECORATION)),
+            ("せつこ", "せつ子", None),
+            ("いやみったらしい", "嫌味ったらしい", None),
+            ("らるくあんしえる", "L'Arc～en～Ciel", Some(SKIP_DECORATION)),
+            ("やばい", "ヤヴァイ", None),
+            ("ことずかれ", "ことづかれ", None),
+            ("たけお", "タケヲ", None),
+            ("ちゃあ", "ちゃー", None),
+            ("あおい", "あをい", None),
+            ("こんにちは", "こんにちわ", None),
+            ("すず", "すゞ", None),
+            ("けーじ", "ケ−ジ", None),
+            ("せぶんいれぶんじゃぱん", "セブン−イレブン・ジャパン", None),
             ("こいしよう", "恋しよう♪", Some(SKIP_DECORATION)),
             ("あきえだ", "秋★枝", Some(SKIP_DECORATION)),
             (
@@ -289,6 +521,28 @@ mod tests {
             let got = parse(&format!("{reading}\t1\t1\t0\t{surface}")).unwrap();
             assert_eq!(got.err(), reason, "{reading} {surface}");
         }
+    }
+
+    #[test]
+    fn decoration_marks_stay_in_proper_nouns_and_symbols() {
+        for (reading, id, surface, kept) in [
+            ("あきえだ", 1, "秋★枝", false),
+            ("あきえだ", PROPER_ID, "秋★枝", true),
+            ("もーむす", PROPER_ID, "モー娘。", true),
+            ("もーむす", 1, "モー娘。", false),
+            ("えがお", SYMBOL_ID, "(^^)!", true),
+            ("えがお", 1, "(^^)!", false),
+            // 波ダッシュは固有名詞でも、読みに長音記号がなければ除く
+            ("らるくあんしえる", PROPER_ID, "L'Arc～en～Ciel", false),
+            ("あまーい", PROPER_ID, "あま〜い", true),
+        ] {
+            let got = parse(&format!("{reading}\t{id}\t{id}\t0\t{surface}")).unwrap();
+            assert_eq!(got.is_ok(), kept, "{surface} id {id}");
+        }
+        let got = parse("すぐ\t1\t1\t0\tす‐ぐ").unwrap();
+        assert_eq!(got.err(), Some(SKIP_HYPHEN));
+        let got = parse("せぶんいれぶん\t1\t1\t0\tセブン‐イレブン").unwrap();
+        assert!(got.is_ok());
     }
 
     #[test]

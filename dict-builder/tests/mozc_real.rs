@@ -3,16 +3,56 @@
 use std::fs;
 use std::path::PathBuf;
 
+use ikari_dict_builder::mozc::{SKIP_DECORATION, SKIP_DIGIT_READING, SKIP_HYPHEN, SKIP_KANA_EDIT};
 use ikari_dict_builder::{
     BuildConfig, BuildOptions, DictSource, SKIP_DUPLICATE, build_with, mozc, verify,
 };
 use ikari_dict_format::{
-    GRAMMAR_FILE_NAME, GrammarLayout, matrix_cost, parse_grammar_layout, read_pos_record,
+    GRAMMAR_FILE_NAME, GrammarLayout, SYSTEM_DICT_FILE_NAME, index_get, matrix_cost,
+    parse_dict_layout, parse_grammar_layout, read_pos_record, read_raw_entry, read_surface,
+    unpack_index_value,
 };
 
 const RAW_ENV: &str = "IKARI_MOZC_RAW";
 const SURU_CONTINUATIVE: &str = "動詞,自立,*,*,サ変・スル,連用形,*";
 const MASU: &str = "助動詞,*,*,*,特殊・マス,基本形,ます";
+
+/// 除外の理由ごとの上限。2026-12 の実物の件数（飾り記号 17、ハイフン 2、かなの足し・抜き 235、読みの数字 313）に余裕を見た値
+const SKIP_LIMITS: [(&str, usize); 4] = [
+    (SKIP_DECORATION, 25),
+    (SKIP_HYPHEN, 5),
+    (SKIP_KANA_EDIT, 300),
+    (SKIP_DIGIT_READING, 350),
+];
+/// 残ってはいけない行（読みに無い文字を足した・読みと違うかなの表記）
+const ABSENT: [(&str, &str); 14] = [
+    ("いやみたらしい", "嫌味ったらしい"),
+    ("いやみたらしい", "厭味ったらしい"),
+    ("いやみたらしい", "嫌みったらしい"),
+    ("ややこしい", "ややっこしい"),
+    ("れごーるど", "ゴールド"),
+    ("こがしこい", "こざかしい"),
+    ("こがしこい", "小ざかしい"),
+    ("くちうるさゅう", "くちゅうるさう"),
+    ("すぬい", "スニイ"),
+    ("てぃぬくぶ", "ティヌクビ"),
+    ("みやこ", "みよ子"),
+    ("さきじゅうあ", "酒じゅうかあ"),
+    ("こいしよう", "恋しよう♪"),
+    ("あきえだ", "秋★枝"),
+];
+/// 残るべき行（表記の揺れ・固有名詞の飾り・正しい読みの行）
+const PRESENT: [(&str, &str); 9] = [
+    ("やばい", "ヤヴァイ"),
+    ("ことずかれ", "ことづかれ"),
+    ("たけお", "タケヲ"),
+    ("いやみったらしい", "厭味ったらしい"),
+    ("ややこしい", "ややこしい"),
+    ("もーむす", "モー娘。"),
+    ("すず", "すゞ"),
+    ("あおい", "あをい"),
+    ("ばいおりん", "ヴァイオリン"),
+];
 
 /// 左右が同じ組の品詞の ID
 fn id_of(bytes: &[u8], g: &GrammarLayout, name: &str) -> u16 {
@@ -50,10 +90,35 @@ fn real_dictionary_builds_with_the_right_matrix_direction() {
     let skipped_total: usize = report.skipped.values().sum();
     assert_eq!(report.entries + skipped_total, report.rows_read);
     assert!(duplicates > 0);
-    // 重複を除いた除外（読みと印、読みに無い文字）は、読んだ行の 1% 未満
-    let removed = skipped_total - duplicates;
-    assert!(removed * 100 < report.rows_read, "removed {removed} rows");
     assert!(report.entries * 100 > report.rows_read * 94);
+    // 理由ごとの上限（実測に少し余裕を見た値）。ヴなどの許容が壊れて正当な行が落ちると、上限を超える
+    for (reason, max) in SKIP_LIMITS {
+        let count = skipped(reason);
+        assert!(count <= max, "{reason}: {count} > {max}");
+    }
+
+    // 入力に忠実でない行は出力に無く、正当な表記の揺れの行は残る
+    let dict = fs::read(out.path().join(SYSTEM_DICT_FILE_NAME)).unwrap();
+    let layout = parse_dict_layout(&dict).unwrap();
+    let has = |reading: &str, surface: &str| {
+        let Some(value) = index_get(&dict[layout.index.clone()], reading).unwrap() else {
+            return false;
+        };
+        let (first, count) = unpack_index_value(value);
+        (first..first + count).any(|i| {
+            let e = read_raw_entry(&dict[layout.entries.clone()], i).unwrap();
+            read_surface(&dict[layout.strings.clone()], &e) == Some(surface)
+        })
+    };
+    for (reading, surface) in ABSENT {
+        assert!(
+            !has(reading, surface),
+            "{reading} {surface} must not be kept"
+        );
+    }
+    for (reading, surface) in PRESENT {
+        assert!(has(reading, surface), "{reading} {surface} must be kept");
+    }
 
     let bytes = fs::read(out.path().join(GRAMMAR_FILE_NAME)).unwrap();
     let g = parse_grammar_layout(&bytes).unwrap();
