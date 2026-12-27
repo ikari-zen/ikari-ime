@@ -97,6 +97,8 @@ pub(in crate::ranker) const PARTICLE_AUX_MARK: i32 = -1;
 
 /// 「助詞 + 非自立の動詞や助動詞」（に + する、と + なる など）の候補か。辞書の語だけでできていて、
 /// どの語も内容語でない。機能語の連なりのうち、これに限る（い + し のような助詞の羅列の分割は含めない）。
+/// IPAdic の ある・なる・いる は自立の側が選ばれて内容語になるので、助詞のあとに続くときは補助的な動詞とみなす
+/// （`PosAttr::is_auxiliary_use`。UniDic では常に偽）。
 pub(in crate::ranker) fn is_particle_plus_auxiliary(
     grammar: &dyn Grammar,
     cand: &Candidate,
@@ -107,7 +109,7 @@ pub(in crate::ranker) fn is_particle_plus_auxiliary(
     let pos_of = |seg: &Segment| {
         seg.word
             .map(|_| grammar.pos_attr(seg.pos_id))
-            .filter(|attr| !attr.is_content())
+            .filter(|attr| !attr.is_content() || attr.is_auxiliary_use())
     };
     let attrs: Option<Vec<PosAttr>> = cand.segments.iter().map(pos_of).collect();
     let Some(attrs) = attrs else {
@@ -134,6 +136,8 @@ pub(in crate::ranker) fn is_continuing_form(grammar: &dyn Grammar, cand: &Candid
 mod tests {
     use super::*;
     use crate::candidate::CandidateOrigin;
+    use crate::dict::{DenseGrammar, UnknownParams, WordId};
+    use crate::pos::PosScheme;
 
     fn cand(surface: &str, score: i32) -> Candidate {
         Candidate {
@@ -218,5 +222,83 @@ mod tests {
         })
         .apply(&mut c, &[-1, 0], &[0, -i32::MAX]);
         assert_eq!(scores(&c), vec![i32::MAX - 1, i32::MAX]);
+    }
+
+    const NI: &str = "助詞,格助詞,一般,*,*,*,に";
+    const NARU: &str = "動詞,自立,*,*,五段・ラ行,基本形,なる";
+    const NARI: &str = "動詞,自立,*,*,五段・ラ行,連用タ接続,なる";
+    const ARU: &str = "動詞,自立,*,*,五段・ラ行,基本形,ある";
+    const TA: &str = "助動詞,*,*,*,特殊・タ,基本形,た";
+
+    /// 品詞名の並びの候補が「助詞 + 補助的な動詞」か
+    fn is_marked(scheme: PosScheme, pos_names: &[&str]) -> bool {
+        let mut grammar = DenseGrammar::new(
+            1,
+            1,
+            0,
+            UnknownParams {
+                left_id: 0,
+                right_id: 0,
+                pos_id: 0,
+                cost_per_char: 1,
+            },
+        );
+        grammar.set_pos_scheme(scheme);
+        let mut c = cand("", 0);
+        for name in pos_names {
+            let pos_id = grammar.add_pos(name);
+            c.segments.push(Segment {
+                reading: String::new(),
+                surface: String::new(),
+                word: Some(WordId { dict: 0, index: 0 }),
+                left_id: 0,
+                right_id: 0,
+                pos_id,
+            });
+        }
+        is_particle_plus_auxiliary(&grammar, &c)
+    }
+
+    #[test]
+    fn ipadic_independent_aru_naru_iru_after_a_particle_are_auxiliary() {
+        let marked = |names: &[&str]| is_marked(PosScheme::IpaDic, names);
+        let iru = "動詞,自立,*,*,一段,基本形,いる";
+        for verb in [NARU, ARU, iru] {
+            assert!(marked(&[NI, verb]), "{verb}");
+            // 助詞がなければ対象外
+            assert!(!marked(&[verb, TA]), "{verb}");
+        }
+        // に + なっ + た
+        assert!(marked(&[NI, NARI, TA]));
+        // 1 語の「なるまい」
+        let narumai = format!("{NARU}>助動詞,*,*,*,不変化型,基本形,まい");
+        assert!(marked(&[NI, &narumai]));
+        // する と、非自立の側は前から対象
+        assert!(marked(&[NI, "動詞,自立,*,*,サ変・スル,基本形,*"]));
+        assert!(marked(&[NI, "動詞,非自立,*,*,五段・ラ行,基本形,なる"]));
+    }
+
+    #[test]
+    fn ipadic_other_content_verbs_after_a_particle_are_not_auxiliary() {
+        let marked = |names: &[&str]| is_marked(PosScheme::IpaDic, names);
+        // に + 鳴る、に + 要る
+        assert!(!marked(&[NI, "動詞,自立,*,*,五段動詞,基本形,*"]));
+        assert!(!marked(&[NI, "動詞,自立,*,*,五段・ラ行,基本形,いる"]));
+        // 別の内容語を含む 1 語（あるカード、なりがち、ならなくなる）
+        for tail in [
+            "名詞,一般,*,*,*,*,*",
+            "名詞,接尾,形容動詞語幹,*,*,*,がち",
+            "動詞,自立,*,*,五段動詞,基本形,*",
+        ] {
+            assert!(!marked(&[NI, &format!("{ARU}>{tail}")]), "{tail}");
+        }
+    }
+
+    #[test]
+    fn unidic_judgement_is_by_dependent_verbs_only() {
+        let marked = |names: &[&str]| is_marked(PosScheme::UniDic, names);
+        let ni = "助詞,格助詞,*,*,*,*";
+        assert!(marked(&[ni, "動詞,非自立可能,*,*,五段-ラ行,終止形-一般"]));
+        assert!(!marked(&[ni, "動詞,一般,*,*,五段-ラ行,終止形-一般"]));
     }
 }
