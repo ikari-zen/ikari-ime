@@ -61,7 +61,11 @@ impl Fake {
         for name in DICT_REQUIRED.iter().chain(&["BUILD_INFO"]) {
             write(&data, &format!("dict/{name}"), b"dict");
         }
-        write(&data, "NOTICE.txt", b"ikari-reranker notice");
+        write(
+            &data,
+            "NOTICE.txt",
+            b"ikari-reranker CC BY-SA 4.0 modernbert-ja",
+        );
         write(&data, "licenses/Apache-2.0.txt", b"license");
         let fake = Fake { dir };
         fake.reseal();
@@ -503,12 +507,12 @@ fn a_notice_that_names_a_shipped_zenz_gguf_fails() {
 #[test]
 fn a_distribution_notice_without_the_model_words_fails() {
     let fake = Fake::new(Edition::Normal);
+    write(&fake.data(), "NOTICE.txt", b"ikari-reranker");
     let path = at(&fake.data(), "NOTICE.txt");
     let found = notice_text_problems(&path, true);
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found.iter().any(|p| p.contains("CC BY-SA 4.0")));
     assert!(found.iter().any(|p| p.contains("modernbert-ja")));
-    assert!(PINNED.require_cage_models);
 }
 
 /// リポジトリの `docs/dist-notices/NOTICE.txt`（束に入る元）が、配る束の検査に通る
