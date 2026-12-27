@@ -18,8 +18,9 @@ pub(super) fn content_segments<'a>(
     cand.segments.iter().filter(move |seg| {
         dictionary_origin
             && seg.word.is_some()
-            && grammar.pos_name(seg.pos_id).is_some()
-            && grammar.pos_attr(seg.pos_id).is_content()
+            && grammar
+                .known_pos_attr(seg.pos_id)
+                .is_some_and(|a| a.is_content())
     })
 }
 

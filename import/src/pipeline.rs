@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ikari_core::pos::is_content_word;
 use ikari_core::user::{LearningStore, Profile, ProfileWeight, SegmentKey, extract_named};
 use ikari_core::{AnalyzedContext, ContextToken, Dictionary, Grammar, WordVectors};
 
@@ -207,8 +206,8 @@ fn context_token(tok: &AlignedToken, env: &Env<'_>) -> ContextToken {
     let is_content = tok.kind == TokenKind::Dictionary
         && env
             .grammar
-            .pos_name(tok.pos_id)
-            .is_some_and(is_content_word);
+            .known_pos_attr(tok.pos_id)
+            .is_some_and(|a| a.is_content());
     ContextToken {
         surface: tok.surface.clone(),
         lemma,

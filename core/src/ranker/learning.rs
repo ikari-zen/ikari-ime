@@ -399,7 +399,7 @@ fn word_role_factor(own: Option<PosAttr>, rival: Option<PosAttr>, factor: f32) -
 
 /// 品詞の属性。品詞表に無い（品詞名がない）ときは None
 fn pos_attr_of(grammar: &dyn Grammar, pos_id: u16) -> Option<PosAttr> {
-    grammar.pos_name(pos_id).map(|_| grammar.pos_attr(pos_id))
+    grammar.known_pos_attr(pos_id)
 }
 
 /// 候補ごとの加点（正の値）
