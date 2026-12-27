@@ -3,12 +3,13 @@
 //! 入力は、ある活用型の基本形の行（読み, 表記）の集合と、別の活用形の行の集合。活用形の行ごとに、基本形の行と語幹が共通になる
 //! 切り方（読みの末尾 `remove_r` を外して `add_r` を足し、表記の末尾 `remove_s` を外して `add_s` を足す）をすべて数え、
 //! 票の多い規則を使う。読みと表記は別々に切る（`来` の読みは形ごとに変わるが、表記の語幹は変わらない）。
-//! 同じ票なら、かな以外の文字を外す・足す数が少ない規則、次に外す文字が少ない規則を取る（一段の `食べ` -> `食べる` は、語幹 `食` に
+//! かな以外の文字を外す・足す規則は使わない。同じ票なら、外す文字が少ない規則を取る（一段の `食べ` -> `食べる` は、語幹 `食` に
 //! `べる` を足す規則と同じ票になる）。語幹の末尾を足しただけの規則（`べ`->`べる` は `` -> `る` の言い換え）は、短い規則が
 //! あれば捨てる。
 //!
 //! 五段は語尾が行ごとに固定なので、投票でなく表（`godan_candidates`）で作る。語幹が空になる `サ変・スル` の `し`・`せ` なども固定（`suru_dictionary_form`）。
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 /// 切る長さの上限（文字数）。活用語尾は最大でも 3〜4 文字（`行って` -> `行く` で読みの 2 文字）
@@ -42,23 +43,6 @@ impl Rule {
             format!("{reading_stem}{}", self.add_reading),
             format!("{surface_stem}{}", self.add_surface),
         ))
-    }
-
-    /// 外す・足す表記の、かなでない文字の数（語尾は普通かなだけ。漢字を外したり足したりする規則は偶然の一致のことが多い）
-    fn non_kana(&self) -> usize {
-        let is_kana = |c: char| matches!(c, '\u{3040}'..='\u{30ff}');
-        self.remove_surface
-            .chars()
-            .chain(self.add_surface.chars())
-            .filter(|&c| !is_kana(c))
-            .count()
-    }
-
-    fn strip_len(&self) -> (usize, usize) {
-        (
-            self.remove_reading.chars().count() + self.remove_surface.chars().count(),
-            self.add_reading.chars().count() + self.add_surface.chars().count(),
-        )
     }
 }
 
@@ -148,10 +132,26 @@ impl<'a> BaseIndex<'a> {
     }
 }
 
+/// 集計の間の規則（外す読み, 足す読み, 外す表記, 足す表記）。組の数が多いので、残すものだけを `Rule` にする
+type RuleKey<'a> = (&'a str, &'a str, &'a str, &'a str);
+
+/// 外す・足す表記が、かなだけか（語尾は普通かなだけ。漢字を外したり足したりする規則は、別の語に替える偶然の一致）
+fn is_kana_only(&(_, _, remove_surface, add_surface): &RuleKey<'_>) -> bool {
+    remove_surface
+        .chars()
+        .chain(add_surface.chars())
+        .all(|c| matches!(c, '\u{3040}'..='\u{30ff}'))
+}
+
+/// 外す文字の数と、足す文字の数
+fn affix_chars(&(rr, ar, rs, a_s): &RuleKey<'_>) -> (usize, usize) {
+    let chars = |a: &str, b: &str| a.chars().count() + b.chars().count();
+    (chars(rr, rs), chars(ar, a_s))
+}
+
 /// `base`（基本形の行）を手がかりに、`forms`（ある活用形の行の（読み, 表記））の規則を導く
 pub fn learn(base: &BaseIndex<'_>, forms: &[Pair<'_>]) -> RuleSet {
     let index = &base.stems;
-    type RuleKey<'a> = (&'a str, &'a str, &'a str, &'a str);
     let mut votes: HashMap<RuleKey<'_>, usize> = HashMap::new();
     let mut seen: HashSet<RuleKey<'_>> = HashSet::new();
     for &(reading, surface) in forms {
@@ -170,41 +170,11 @@ pub fn learn(base: &BaseIndex<'_>, forms: &[Pair<'_>]) -> RuleSet {
         }
     }
 
-    let mut ranked: Vec<(Rule, usize)> = votes
+    let mut ranked: Vec<(RuleKey<'_>, usize)> = votes
         .into_iter()
-        .map(|((rr, ar, rs, a_s), n)| {
-            (
-                Rule {
-                    remove_reading: rr.to_owned(),
-                    add_reading: ar.to_owned(),
-                    remove_surface: rs.to_owned(),
-                    add_surface: a_s.to_owned(),
-                },
-                n,
-            )
-        })
+        .filter(|(key, _)| is_kana_only(key))
         .collect();
-    ranked.sort_by(|(a, na), (b, nb)| {
-        nb.cmp(na)
-            .then_with(|| a.non_kana().cmp(&b.non_kana()))
-            .then_with(|| a.strip_len().cmp(&b.strip_len()))
-            .then_with(|| {
-                (
-                    &a.remove_reading,
-                    &a.add_reading,
-                    &a.remove_surface,
-                    &a.add_surface,
-                )
-                    .cmp(&(
-                        &b.remove_reading,
-                        &b.add_reading,
-                        &b.remove_surface,
-                        &b.add_surface,
-                    ))
-            })
-    });
-    // 語尾の規則は、かな以外を外したり足したりしない（漢字を別の語に替える規則は偶然の一致）
-    ranked.retain(|(rule, _)| rule.non_kana() == 0);
+    ranked.sort_by_cached_key(|&(key, n)| (Reverse(n), affix_chars(&key), key));
     drop_redundant(&mut ranked);
     let top = ranked.first().map_or(0, |(_, n)| *n);
     // 1 票だけの規則は偶然の一致のことが多い。行が少ない活用形（`サ変` の 1〜2 行など）だけは 1 票を認める
@@ -215,12 +185,24 @@ pub fn learn(base: &BaseIndex<'_>, forms: &[Pair<'_>]) -> RuleSet {
     };
     ranked.retain(|(_, n)| *n * MIN_VOTE_DIVISOR >= top && *n >= min_votes);
     ranked.truncate(MAX_RULES);
-    RuleSet { rules: ranked }
+    let rules = ranked
+        .into_iter()
+        .map(|((rr, ar, rs, a_s), n)| {
+            let rule = Rule {
+                remove_reading: rr.to_owned(),
+                add_reading: ar.to_owned(),
+                remove_surface: rs.to_owned(),
+                add_surface: a_s.to_owned(),
+            };
+            (rule, n)
+        })
+        .collect();
+    RuleSet { rules }
 }
 
 /// 語幹の末尾の文字を足しただけの規則（読みも表記も、外す語尾と足す語尾が同じ文字で始まる）を、その文字を除いた規則が
 /// あれば捨てる
-fn drop_redundant(ranked: &mut Vec<(Rule, usize)>) {
+fn drop_redundant(ranked: &mut Vec<(RuleKey<'_>, usize)>) {
     fn reduce<'a>(remove: &'a str, add: &'a str) -> (&'a str, &'a str) {
         let (mut remove, mut add) = (remove, add);
         while let (Some(r), Some(a)) = (remove.chars().next(), add.chars().next()) {
@@ -232,17 +214,12 @@ fn drop_redundant(ranked: &mut Vec<(Rule, usize)>) {
         }
         (remove, add)
     }
-    let all: HashSet<Rule> = ranked.iter().map(|(r, _)| r.clone()).collect();
-    ranked.retain(|(rule, _)| {
-        let (rr, ar) = reduce(&rule.remove_reading, &rule.add_reading);
-        let (rs, a_s) = reduce(&rule.remove_surface, &rule.add_surface);
-        let reduced = Rule {
-            remove_reading: rr.to_owned(),
-            add_reading: ar.to_owned(),
-            remove_surface: rs.to_owned(),
-            add_surface: a_s.to_owned(),
-        };
-        reduced == *rule || !all.contains(&reduced)
+    let all: HashSet<RuleKey<'_>> = ranked.iter().map(|&(key, _)| key).collect();
+    ranked.retain(|&(key, _)| {
+        let (rr, ar) = reduce(key.0, key.1);
+        let (rs, a_s) = reduce(key.2, key.3);
+        let reduced = (rr, ar, rs, a_s);
+        reduced == key || !all.contains(&reduced)
     });
 }
 
