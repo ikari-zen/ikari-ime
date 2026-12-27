@@ -183,7 +183,7 @@ impl Launcher for JobLauncher {
             .transpose()?;
         let cwd_ptr = cwd.as_ref().map_or(ptr::null(), |c| c.as_ptr());
 
-        // 環境は明示して渡す（.NET の実行時の設定を引き継がせない）
+        // 環境は明示して渡す（渡すものの一覧は `child_environment`）
         let env_block = environment_block(&super::child_environment(std::env::vars_os()))?;
         // SAFETY: すべて 0 の値は、この構造体として正しい（使う欄はこのあと埋める）
         let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };

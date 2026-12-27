@@ -103,6 +103,8 @@ japanese.OtherVersion=インストール済みの版: %1
 english.OtherVersion=Installed version: %1
 japanese.SmartAppControl=この PC では Smart App Control が有効です。ikari には署名がまだ無いので、署名が付くまで、この PC では ikari を使えません。
 english.SmartAppControl=Smart App Control is on for this PC. ikari is not signed yet, so it cannot be used on this PC until it is signed.
+japanese.UacOff=この PC ではユーザーアカウント制御（UAC）が切られています。管理者のアカウントではすべてのアプリが高い権限で動くため、ikari で日本語を変換できません。
+english.UacOff=User Account Control (UAC) is off on this PC. For administrator accounts every app runs with elevated rights, so ikari cannot convert Japanese.
 japanese.FinishedFresh=入力方式に ikari を足してください（設定 → 時刻と言語 → 言語と地域 → 日本語 → 言語のオプション → キーボードの追加）。インストーラは入力方式の一覧を変えません。
 english.FinishedFresh=Add ikari as an input method (Settings → Time & language → Language & region → Japanese → Language options → Add a keyboard). Setup does not change your input method list.
 japanese.FinishedUpdate=サインアウトすると全部のアプリで新しい版になります。
@@ -176,6 +178,10 @@ const
   SacPolicyKey = 'SYSTEM\CurrentControlSet\Control\CI\Policy';
   SacPolicyValue = 'VerifiedAndReputablePolicyState';
   SacEnforced = 1;
+  { UAC の状態（0 = 切られている。値が無ければ有効として扱う） }
+  UacPolicyKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System';
+  UacPolicyValue = 'EnableLUA';
+  UacOff = 0;
   AttrDirectory = $10;
 
 var
@@ -281,7 +287,7 @@ function InitializeSetup: Boolean;
 var
   Installed: String;
   InstalledPacked, ThisPacked: Int64;
-  Sac: Cardinal;
+  Sac, Uac: Cardinal;
 begin
   Result := True;
   if not IsAdmin then
@@ -293,6 +299,13 @@ begin
   { Smart App Control（ADR 0069 §3 の 5。切る手順は案内しない） }
   if RegQueryDWordValue(HKLM64, SacPolicyKey, SacPolicyValue, Sac) and (Sac = SacEnforced) then
     if SuppressibleMsgBox(CustomMessage('SmartAppControl'), mbInformation, MB_OKCANCEL, IDOK) = IDCANCEL then
+    begin
+      Result := False;
+      exit;
+    end;
+  { UAC が切られていると、管理者のアカウントでは変換が動かない（ADR 0067 §5）。入れる前に知らせる。止めはしない }
+  if RegQueryDWordValue(HKLM64, UacPolicyKey, UacPolicyValue, Uac) and (Uac = UacOff) then
+    if SuppressibleMsgBox(CustomMessage('UacOff'), mbInformation, MB_OKCANCEL, IDOK) = IDCANCEL then
     begin
       Result := False;
       exit;
