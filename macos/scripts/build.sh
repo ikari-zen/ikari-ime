@@ -365,7 +365,8 @@ assemble_bundled_data() {
     return
   fi
   log "同梱のデータを置く: $DATA_DIR -> $BUNDLED_DATA_DEST"
-  stage_bundled_data "$DATA_DIR" "$BUNDLED_DATA_DEST" "$BUNDLED_DATA_LIST"
+  # zenz の gguf は開発用（--lm-zenz）のときだけ置く。配る束には置かない（--distribution は --lm-zenz と併用できない。ADR 0089 §7.1・§9）
+  stage_bundled_data "$DATA_DIR" "$BUNDLED_DATA_DEST" "$BUNDLED_DATA_LIST" "$LM_ZENZ"
 }
 
 assemble_bundle() {
@@ -693,15 +694,16 @@ verify_offline() {
   echo "offline edition: no $DATA_NAME, no network.* in any of $scanned Mach-O files"
 }
 
-# 同梱のデータの封印（ADR 0080 §3.4）。署名のあとに 1 バイトでも変わると落ちる。モデルの sha256 は表（resource/src/models.rs）と照らす
+# 同梱のデータの封印（ADR 0080 §3.4）。署名のあとに 1 バイトでも変わると落ちる。zenz は --lm-zenz のときだけ入り、sha256 は表（resource/src/models.rs）と照らす
 verify_bundled_data() {
   if [[ -z "$DATA_DIR" ]]; then
     [[ ! -e "$BUNDLED_DATA_DEST" ]] || die "--data-dir が無いのに束に data/ があります"
     return
   fi
-  local problem
-  problem="$(bundled_data_seal_error "$APP" "$BUNDLED_DATA_LIST")" || die "同梱のデータ: $problem"
-  echo "bundled data: sealed by the engine signature, $(wc -l <"$BUNDLED_DATA_LIST" | tr -d ' ') files match the staged sha256, model matches the pinned sha256"
+  local problem model_arg=none model_note="no zenz model (product bundles have none)"
+  if [[ "$LM_ZENZ" -eq 1 ]]; then model_arg="$(pinned_model_sha256)"; model_note="model matches the pinned sha256"; fi
+  problem="$(bundled_data_seal_error "$APP" "$BUNDLED_DATA_LIST" "$model_arg")" || die "同梱のデータ: $problem"
+  echo "bundled data: sealed by the engine signature, $(wc -l <"$BUNDLED_DATA_LIST" | tr -d ' ') files match the staged sha256, $model_note"
 }
 
 # 配布用: 開発用の偽の殻（`#if DEBUG`）が実行ファイルに無いこと（#768）。短い文字列は strings に出ないので、シンボルの型名で見る。

@@ -43,7 +43,7 @@ resign() { # <app>
   codesign --force --options runtime --timestamp=none -s - "$app/$BUNDLED_XPC_REL" >/dev/null 2>&1
   codesign --force --options runtime --timestamp=none -s - "$app" >/dev/null 2>&1
 }
-make_app() { # <出力先の app>
+make_app() { # <出力先の app> [zenz を置くか 0|1。既定 1（開発用の束）]
   local app="$1" xpc
   xpc="$app/$BUNDLED_XPC_REL"
   mkdir -p "$app/Contents/MacOS" "$xpc/Contents/MacOS"
@@ -57,15 +57,15 @@ make_app() { # <出力先の app>
   plutil -insert CFBundleIdentifier -string test.ikari.fake.xpc "$xpc/Contents/Info.plist"
   plutil -insert CFBundleExecutable -string fakexpc "$xpc/Contents/Info.plist"
   plutil -insert CFBundlePackageType -string XPC! "$xpc/Contents/Info.plist"
-  stage_bundled_data "$SRC" "$app/$BUNDLED_DATA_REL" "$app.sha256"
+  stage_bundled_data "$SRC" "$app/$BUNDLED_DATA_REL" "$app.sha256" "${2:-1}"
   resign "$app"
 }
 
 # 新しい偽の束を $TMP/<名前>/ikari.app に作り、その app のパスを出す
-fresh() {
+fresh() { # <名前> [zenz を置くか 0|1。既定 1]
   local name="$1"
   mkdir -p "$TMP/$name"
-  make_app "$TMP/$name/ikari.app"
+  make_app "$TMP/$name/ikari.app" "${2:-1}"
   printf '%s' "$TMP/$name/ikari.app"
 }
 
@@ -97,6 +97,18 @@ expect_ok "正しい束（モデルの sha256 を合わせる）" "$app" "$FAKE_
 expect_ng "モデルの sha256 が表の値と違う（既定は表の値）" "表の値と違います" "$app"
 expect_ng "モデルの sha256 を別の値で指定" "表の値と違います" "$app" "$(printf '%064d' 0)"
 [[ -f "$app/$BUNDLED_DATA_REL/NOTICE.txt" ]] && echo "ok: NOTICE.txt を置いた" || fail "NOTICE.txt を置いていない"
+
+# ---- 配る束（zenz の gguf を置かない。ADR 0089 §7.1・§9）
+app="$(fresh dist 0)"
+expect_ok "配る束は gguf が無くて通る（none）" "$app" none
+[[ ! -e "$app/$BUNDLED_DATA_REL/models" ]] && echo "ok: 配る束に models/ を置かない" || fail "配る束に models/ を置いてしまった"
+expect_ng "配る束に gguf が入っていたら落ちる（開発用の束を none で検査）" "gguf を置かない" "$(fresh dist-with-gguf 1)" none
+app="$(fresh dist-add 0)"
+mkdir -p "$app/$BUNDLED_DATA_REL/models"
+printf 'x' >"$app/$BUNDLED_DATA_REL/models/$MODEL_NAME"
+resign "$app"
+printf '%s  models/%s\n' "$(sha256_file "$app/$BUNDLED_DATA_REL/models/$MODEL_NAME")" "$MODEL_NAME" >>"$app.sha256"
+expect_ng "配る束に gguf を足して署名し直す（一覧も揃える）" "gguf を置かない" "$app" none
 
 # ---- 署名のあとの変更（署名し直さない）
 app="$(fresh flip)"
@@ -159,9 +171,15 @@ for missing in build/dict/system.dict "raw/zenz/$MODEL_NAME"; do
   rm -rf "$src2"
   cp -R "$SRC" "$src2"
   rm "$src2/$missing"
-  if (check_data_source "$src2") >/dev/null 2>&1; then fail "$missing が無い元が通ってしまった"; else echo "ok: $missing が無い元は落ちる"; fi
+  # 辞書が無ければどちらでも落ちる。gguf が無いのは、開発用（zenz あり）だけ落ち、配る束（zenz なし）は通る
+  if [[ "$missing" == build/dict/* ]]; then
+    if (check_data_source "$src2" 0) >/dev/null 2>&1; then fail "$missing が無い元が通ってしまった"; else echo "ok: $missing が無い元は落ちる"; fi
+  else
+    if (check_data_source "$src2" 1) >/dev/null 2>&1; then fail "$missing が無い元が zenz ありで通ってしまった"; else echo "ok: $missing が無い元は zenz ありなら落ちる"; fi
+    if (check_data_source "$src2" 0) >/dev/null 2>&1; then echo "ok: $missing が無い元は zenz なしなら通る"; else fail "$missing が無い元が zenz なし（配る束）で落ちた"; fi
+  fi
 done
-if (check_data_source "$SRC") >/dev/null 2>&1; then echo "ok: 揃った元は通る"; else fail "揃った元が落ちた"; fi
+if (check_data_source "$SRC" 0) >/dev/null 2>&1 && (check_data_source "$SRC" 1) >/dev/null 2>&1; then echo "ok: 揃った元は通る"; else fail "揃った元が落ちた"; fi
 
 # ---- シンボリックリンクも一覧の対象（署名し直しても、置いたときの一覧と違えば落ちる）
 app="$(fresh symlink)"

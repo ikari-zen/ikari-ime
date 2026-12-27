@@ -4,7 +4,7 @@
 #
 # 置き場所: <ikari.app>/Contents/XPCServices/IkariEngine.xpc/Contents/Resources/data/
 #   dict/{grammar.bin,system.dict,vectors.bin}（必須）、dict/{emoji.tsv,postal.tsv,BUILD_INFO}（あれば）、
-#   models/<モデル>.gguf（必須）、NOTICE.txt と licenses/（どちらも必須。docs/dist-notices/ に無ければ止める。D-05）
+#   models/<モデル>.gguf（開発用の --lm-zenz のときだけ。配る束には置かない。置いてあれば検査が止める。ADR 0089 §7.1・§9）、NOTICE.txt と licenses/（どちらも必須。docs/dist-notices/ に無ければ止める。D-05）
 # 元のデータの並びは `cargo xtask data install` の --src と同じ（<src>/build/dict/、<src>/raw/zenz/）。
 #
 # 判断はここに足さない。置く物の名前と sha256 の「正」は Rust の表（resource/src/models.rs）、
@@ -31,30 +31,36 @@ pinned_model_sha256() {
 }
 
 # データの元（--data-dir）に、必須のファイルが揃っているか。揃っていなければ die
-check_data_source() { # <data のディレクトリ>
-  local src="$1" model file
+# 第 2 引数が 1 のときだけ zenz の gguf も要る（開発用の --lm-zenz。既定は要らない）
+check_data_source() { # <data のディレクトリ> [zenz も要るか 0|1]
+  local src="$1" with_zenz="${2:-0}" model file
   [[ -d "$src" ]] || die "--data-dir がディレクトリではありません: $src"
-  model="$(pinned_model_file)"
-  [[ -n "$model" ]] || die "$BUNDLED_MODELS_RS からモデルのファイル名を読めません"
   for file in "${BUNDLED_DICT_REQUIRED[@]}"; do
     [[ -s "$src/build/dict/$file" ]] || die "辞書がありません: ${src}/build/dict/${file}（scripts/build-dict.sh）"
   done
+  [[ "$with_zenz" -eq 1 ]] || return 0
+  model="$(pinned_model_file)"
+  [[ -n "$model" ]] || die "$BUNDLED_MODELS_RS からモデルのファイル名を読めません"
   [[ -s "$src/raw/zenz/$model" ]] || die "モデルがありません: ${src}/raw/zenz/${model}（cargo xtask data fetch）"
 }
 
 # データの元を、束の中に置き、置いた物の一覧（sha256 と相対パス。元のファイルから数える）を <一覧> に書く。
 # <dest> は束の中のデータの置き場所（`<ikari.app>/$BUNDLED_DATA_REL`）
-stage_bundled_data() { # <data のディレクトリ> <dest> <一覧>
-  local src="$1" dest="$2" list="$3" model file rel
-  check_data_source "$src"
-  model="$(pinned_model_file)"
+# 第 4 引数が 1 のときだけ zenz の gguf を置く（開発用の --lm-zenz。既定は置かない。配る束は置かない）
+stage_bundled_data() { # <data のディレクトリ> <dest> <一覧> [zenz を置くか 0|1]
+  local src="$1" dest="$2" list="$3" with_zenz="${4:-0}" model="" file rel
+  check_data_source "$src" "$with_zenz"
+  [[ "$with_zenz" -eq 0 ]] || model="$(pinned_model_file)"
   rm -rf "$dest"
-  mkdir -p "$dest/dict" "$dest/models"
+  mkdir -p "$dest/dict"
   for file in "${BUNDLED_DICT_REQUIRED[@]}" "${BUNDLED_DICT_OPTIONAL[@]}"; do
     [[ -f "$src/build/dict/$file" ]] || continue
     cp "$src/build/dict/$file" "$dest/dict/$file"
   done
-  cp "$src/raw/zenz/$model" "$dest/models/$model"
+  if [[ -n "$model" ]]; then
+    mkdir -p "$dest/models"
+    cp "$src/raw/zenz/$model" "$dest/models/$model"
+  fi
   # 表示と許諾文は配布の条件。無いまま配る物ができないよう、無ければ止める
   [[ -s "$BUNDLED_NOTICE_DIR/NOTICE.txt" ]] || die "同梱データの NOTICE.txt がない、または空です: $BUNDLED_NOTICE_DIR/NOTICE.txt"
   [[ -n "$(find "$BUNDLED_NOTICE_DIR/licenses" -type f -size +0c 2>/dev/null | head -n 1)" ]] || die "同梱データの許諾文（licenses/ の中身のあるファイル）がありません: $BUNDLED_NOTICE_DIR/licenses"
@@ -67,7 +73,9 @@ stage_bundled_data() { # <data のディレクトリ> <dest> <一覧>
     [[ -f "$src/build/dict/$file" ]] || continue
     printf '%s  dict/%s\n' "$(sha256_file "$src/build/dict/$file")" "$file" >>"$list"
   done
-  printf '%s  models/%s\n' "$(sha256_file "$src/raw/zenz/$model")" "$model" >>"$list"
+  if [[ -n "$model" ]]; then
+    printf '%s  models/%s\n' "$(sha256_file "$src/raw/zenz/$model")" "$model" >>"$list"
+  fi
   while IFS= read -r -d '' file; do
     rel="${file#"$dest"/}"
     case "$rel" in dict/* | models/*) continue ;; esac
@@ -79,8 +87,9 @@ stage_bundled_data() { # <data のディレクトリ> <dest> <一覧>
 #   1. 束の署名の検証（codesign --verify --deep --strict）。署名のあとに 1 バイトでも変わると落ちる
 #   2. データの全ファイルが、XPC の束の CodeResources に載っている（封印から漏れていない）
 #   3. 束の中のデータが、一覧（置いたときの sha256）と過不足なく一致する
-#   4. モデルが、アプリに埋めた表の sha256（resource/src/models.rs）と一致する
-bundled_data_seal_error() { # <ikari.app> <一覧> [モデルの sha256（既定は表の値）]
+#   4. モデルが、アプリに埋めた表の sha256（resource/src/models.rs）と一致する。
+#      第 3 引数が none のとき（配る束）は逆に、モデル（models/ のファイル）が 1 つも無い（zenz は開発用。ADR 0089 §7.1・§9）
+bundled_data_seal_error() { # <ikari.app> <一覧> [モデルの sha256（既定は表の値）| none]
   local app="$1" list="$2" want_model_sha="${3:-$(pinned_model_sha256)}"
   local data="$app/$BUNDLED_DATA_REL" xpc="$app/$BUNDLED_XPC_REL" resources sum rel got model_line
   [[ -d "$data" ]] || { echo "同梱のデータの場所がありません: $data"; return 1; }
@@ -106,6 +115,11 @@ bundled_data_seal_error() { # <ikari.app> <一覧> [モデルの sha256（既定
     [[ "$got" == "$sum" ]] || { echo "data/$rel の sha256 が、置いたときと違います"; return 1; }
   done <"$list"
 
+  if [[ "$want_model_sha" == none ]]; then
+    [[ -z "$(find "$data/models" -type f 2>/dev/null | head -n 1)" ]] && ! grep -qE '  models/' "$list" \
+      || { echo "モデル（models/ のファイル）が入っています（配る束に zenz の gguf を置かない）"; return 1; }
+    return 0
+  fi
   model_line="$(grep -E '  models/[^/]+$' "$list" || true)"
   [[ "$(printf '%s\n' "$model_line" | grep -c .)" -eq 1 ]] || { echo "モデルがちょうど 1 つではありません"; return 1; }
   [[ "${model_line%% *}" == "$want_model_sha" ]] || { echo "モデルの sha256 が、アプリに埋めた表の値と違います"; return 1; }

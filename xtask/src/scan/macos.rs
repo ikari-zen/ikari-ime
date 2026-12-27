@@ -18,10 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ikari_resource::{ZENZ_SMALL_FILE_NAME, ZENZ_SMALL_SHA256};
-
 use super::{find_dev_lm, find_dev_strings, find_llama, find_probe};
-use crate::data::sha256::sha256_file;
 
 /// 版（ADR 0080 §7.3。`build.sh --edition` と同じ名前）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -99,9 +96,10 @@ const SEAL_KEY_PREFIX: &str = "Resources/data/";
 pub const DICT_REQUIRED: &[&str] = &["grammar.bin", "system.dict", "vectors.bin"];
 pub const DICT_OPTIONAL: &[&str] = &["emoji.tsv", "postal.tsv", "BUILD_INFO"];
 const DICT_DIR: &str = "dict";
+/// zenz の gguf の置き場。配る束では空（あれば止める。ADR 0089 §7.1・§9）
 const MODELS_DIR: &str = "models";
 /// データの場所の直下に置いてよいもの（`NOTICE.txt` と `licenses/` は配布の条件なので必須。下の `bundled_data_problems`）
-const DATA_TOP_DIRS: &[&str] = &[DICT_DIR, MODELS_DIR, "licenses"];
+const DATA_TOP_DIRS: &[&str] = &[DICT_DIR, "licenses"];
 const DATA_TOP_FILES: &[&str] = &["NOTICE.txt"];
 
 /// Mach-O の先頭の 4 バイト（64 ビット、32 ビット、fat、fat 64）
@@ -112,17 +110,13 @@ const MACHO_MAGICS: &[[u8; 4]] = &[
     [0xca, 0xfe, 0xba, 0xbf],
 ];
 
-/// プリセットのモデルの名前と sha256（表の値。テストでは差し替える）
-struct Pinned<'a> {
-    model_file: &'a str,
-    model_sha256: &'a str,
+/// 検査の設定（テストでは差し替える）。配る束には zenz の gguf を置かない（ADR 0089 §7.1・§9）ので、zenz の名前や sha256 は持たない
+struct Pinned {
     /// 檻役の束に ikari-reranker の同梱が必須か。配る束（この検査の用途）は真。試験の偽の束は偽にできる
     require_cage_models: bool,
 }
 
-const PINNED: Pinned<'static> = Pinned {
-    model_file: ZENZ_SMALL_FILE_NAME,
-    model_sha256: ZENZ_SMALL_SHA256,
+const PINNED: Pinned = Pinned {
     require_cage_models: true,
 };
 
@@ -143,7 +137,7 @@ fn check_with(app: &Path, edition: Edition, pinned: &Pinned) -> Result<Vec<Strin
     problems.extend(smoke_problems(&entries));
     problems.extend(data_helper_problems(app, edition, &entries)?);
     problems.extend(executable_problems(app, edition, &entries)?);
-    problems.extend(bundled_data_problems(app, pinned)?);
+    problems.extend(bundled_data_problems(app)?);
     // 檻役の束の ikari-reranker は、表と完全に合うこと。この検査は配る束（dmg の中）に使うので、同梱が無ければ誤り
     // （ADR 0089 §9・§17。開発の束は `--no-lm` や `--lm-zenz` で作るが、`scan-product --macos-app` には渡さない）
     let reranker_rows = crate::model::stage::models_for(None).map_err(|e| e.to_string())?;
@@ -391,7 +385,7 @@ fn non_empty(path: &Path) -> bool {
 }
 
 /// 同梱のデータ（ADR 0080 §3.1、§3.4）
-fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, String> {
+fn bundled_data_problems(app: &Path) -> Result<Vec<String>, String> {
     let data = at(app, DATA_REL);
     if !data.is_dir() {
         return Ok(vec![format!(
@@ -402,7 +396,7 @@ fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, Str
     let mut problems = Vec::new();
     let entries = walk(&data)?;
     for entry in &entries {
-        if let Some(problem) = data_entry_problem(entry, pinned) {
+        if let Some(problem) = data_entry_problem(entry) {
             problems.push(format!("{}: {problem}", entry.path.display()));
         }
     }
@@ -433,21 +427,6 @@ fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, Str
             at(&data, "licenses").display()
         ));
     }
-    let model = at(&data, &format!("{MODELS_DIR}/{}", pinned.model_file));
-    match model.is_file() {
-        false => problems.push(format!("{}: モデルがありません", model.display())),
-        true => {
-            let got = sha256_file(&model)
-                .map_err(|e| format!("{} を読めません: {e}", model.display()))?;
-            if got != pinned.model_sha256 {
-                problems.push(format!(
-                    "{}: モデルの sha256 が表の値と違います（{got}。表は {}。resource/src/models.rs）",
-                    model.display(),
-                    pinned.model_sha256
-                ));
-            }
-        }
-    }
     // データの全ファイルが、エンジンの束の署名に載っている（封印から漏れていない）
     let resources = at(app, XPC_CODE_RESOURCES);
     let seal = std::fs::read(&resources).map_err(|e| {
@@ -469,26 +448,35 @@ fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, Str
 }
 
 /// データの場所の 1 項目が、置いてよい物か（よければ None）
-fn data_entry_problem(entry: &Entry, pinned: &Pinned) -> Option<String> {
+fn data_entry_problem(entry: &Entry) -> Option<String> {
     if entry.kind == Kind::Symlink {
         return Some("同梱のデータにシンボリックリンクを置かない".to_owned());
     }
     let parts: Vec<&str> = entry.rel.split('/').collect();
+    // zenz の gguf（開発用）は配る束に置かない。models/ は空のフォルダも含めて置かない
+    if parts.first() == Some(&MODELS_DIR) {
+        return Some(format!(
+            "配る束に zenz の gguf を置かない（{MODELS_DIR}/ は空。ADR 0089 §7.1・§9。製品の LM のモデルは檻役の束にある）"
+        ));
+    }
     let allowed = match (parts.as_slice(), entry.kind) {
         ([dir], Kind::Dir) => DATA_TOP_DIRS.contains(dir),
         ([file], Kind::File) => DATA_TOP_FILES.contains(file),
         ([DICT_DIR, file], Kind::File) => {
             DICT_REQUIRED.contains(file) || DICT_OPTIONAL.contains(file)
         }
-        ([MODELS_DIR, file], Kind::File) => *file == pinned.model_file,
         (["licenses", ..], _) => true,
         _ => false,
     };
     (!allowed).then(|| {
         format!(
-            "同梱のデータに置く物ではありません（{DICT_DIR}/ の {}、{MODELS_DIR}/{}、{}、licenses/ だけ）",
-            DICT_REQUIRED.iter().chain(DICT_OPTIONAL).copied().collect::<Vec<_>>().join("・"),
-            pinned.model_file,
+            "同梱のデータに置く物ではありません（{DICT_DIR}/ の {}、{}、licenses/ だけ）",
+            DICT_REQUIRED
+                .iter()
+                .chain(DICT_OPTIONAL)
+                .copied()
+                .collect::<Vec<_>>()
+                .join("・"),
             DATA_TOP_FILES.join("・")
         )
     })
