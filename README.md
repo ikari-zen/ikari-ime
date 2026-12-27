@@ -268,6 +268,19 @@ scripts/check.sh --real       # 実データを使うテスト（辞書とモデ
 
 `scripts/check.sh --real` は、`data/raw/kanakanji-edge/kanakanji-edge-33m-Q8_0.gguf` も要ります。このファイルは取得の道具がまだ取らないため、手で置いてください。
 
+### 配布物の確かめ方（配り始めてから）
+
+ビルド済みのアプリは、まだ配っていません（0.1.0 から macOS 版を GitHub の Releases だけで配る予定です）。配り始めたら、ファイルを開く前に、次の 3 つを確かめてください。同じ内容を、各版のリリースノートと [SECURITY.md](SECURITY.md) にも書きます。コマンドは「ターミナル」で、ダウンロードしたフォルダに移動してから実行します。
+
+1. **SHA-256 の値**（Release の `SHA256SUMS` も取ります）: `shasum -a 256 --ignore-missing -c SHA256SUMS`。dmg の行が `OK` で、`FAILED` が無いことが合格の条件です。
+2. **作られた経過の証明**（GitHub CLI の `gh` が必要です）: `gh attestation verify <dmg のファイル名> -R ikari-zen/ikari-ime --signer-workflow ikari-zen/ikari-ime/.github/workflows/release.yml --source-ref refs/tags/<その版のタグ。例: v0.1.0>`。成功して終了コードが 0 になることが合格の条件です。
+3. **作者の署名**（`minisign` が必要です。Release の `SHA256SUMS.minisig` も取ります）: `minisign -Vm SHA256SUMS -P <作者の公開鍵の文字列>`。「Signature and comment signature verified」と出ることが合格の条件です。
+
+作者の公開鍵: （未定。配布の開始までに、ここと [SECURITY.md](SECURITY.md) に書きます。この 2 か所が正です）
+作者の鍵の ID: （未定）
+
+1 つでも失敗したら、そのファイルは開かないでください。公開の Issue には書かず、[SECURITY.md](SECURITY.md) の方法で非公開で知らせてください。公開鍵も GitHub の中に置くので、GitHub のアカウントが乗っ取られた場合の限界があります（[SECURITY.md](SECURITY.md) の「約束しないこと」）。鍵 ID を控えておくと、鍵が替わったときに気づけます。
+
 ## 6. AI にソースを読ませるとき
 
 このリポジトリは、AI（Claude Code など）にソースを読ませて、自分でビルドして使う使い方を想定しています。

@@ -44,7 +44,8 @@ ikari-ime の 0.x の配布物は、Apple の開発者署名・公証（Develope
 - **macOS（ターミナル）**:
 
   ```sh
-  shasum -a 256 -c SHA256SUMS
+  shasum -a 256 --ignore-missing -c SHA256SUMS
+  # 合格の条件: ダウンロードしたファイルの行が OK で、FAILED の行が無いこと
   # 個別のファイルだけ調べる場合:
   shasum -a 256 <ダウンロードしたファイル名>
   ```
@@ -60,19 +61,25 @@ ikari-ime の 0.x の配布物は、Apple の開発者署名・公証（Develope
 そのファイルが、このリポジトリ（`ikari-zen/ikari-ime`）の公開 workflow からどのコミットで作られたかを、GitHub の公開台帳で確認します（GitHub CLI `gh` が必要です）。
 
 ```sh
-gh attestation verify <ダウンロードしたファイル名> -R ikari-zen/ikari-ime
+gh attestation verify <ダウンロードしたファイル名> -R ikari-zen/ikari-ime \
+  --signer-workflow ikari-zen/ikari-ime/.github/workflows/release.yml \
+  --source-ref refs/tags/<確かめる版のタグ。例: v0.1.0>
 ```
+
+`--signer-workflow` と `--source-ref` で、「公式のリリース用の workflow が、その版のタグから作った」ものだけを通します。成功した旨が出て、終了コードが 0 であることが合格の条件です。
 
 ### 3. 作者の鍵による `SHA256SUMS` の署名（minisign 形式）
 
 GitHub アカウントや CI から独立して、作者本人が手元の鍵で `SHA256SUMS` を認めたことを確かめます。
 
-- **作者の公開鍵の置き場所と値**: **未定**（配布の開始までに README、`SECURITY.md`、リポジトリに公開する予定です）。
+- **作者の公開鍵の置き場所と値**: 正は [README.md](../README.md) と [SECURITY.md](../SECURITY.md) に書いたものです。値は**未定**です（配布の開始までに書きます）。
 - 公開鍵の公開後に確認するときのコマンド例（`minisign` が必要です）:
 
   ```sh
-  minisign -Vm SHA256SUMS -p <公開鍵ファイル>
+  minisign -Vm SHA256SUMS -P <公開鍵の文字列>
   ```
+
+  「Signature and comment signature verified」と出て、終了コードが 0 であることが合格の条件です。
 
 > [!WARNING]
 > **確かめに 1 つでも失敗した場合（ハッシュが合わない、証明や署名の検証に通らない場合）は、そのファイルを開いたり実行したりしないでください。**
