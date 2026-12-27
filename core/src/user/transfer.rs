@@ -38,13 +38,31 @@ const SECTION_NAMES: [&str; 4] = [
     INGEST_SOURCES_SECTION_NAME,
 ];
 
-/// インポートした件数
+/// インポートした件数。`user_dict_entries` は、使えない語（`warnings`）も含む取り込む語の数。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportSummary {
     pub profile_domains: usize,
     pub user_dict_entries: usize,
     pub learning_rows: usize,
     pub ingest_sources: usize,
+    /// 取り込むが変換には使われない語（`check_export` に文法を渡したときだけ。渡さなければ空）。
+    /// 変換側（`UserDictionary::build_usable`）が飛ばす語と同じ。
+    pub warnings: Vec<ImportWarning>,
+}
+
+/// 取り込みの警告。語は取り込まれる（ファイルには残る）が、今の文法では展開できず、変換に使われない。
+/// 利用者のデータ（語）が入るので、ログに書かないこと。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportWarning {
+    /// 起きたセクション（今は `user_dict` だけ）
+    pub section: &'static str,
+    /// セクションの中の行番号（1 始まり。ヘッダが 1 行目）
+    pub line: usize,
+    pub reading: String,
+    pub surface: String,
+    pub pos: String,
+    /// 使えない理由
+    pub reason: String,
 }
 
 fn section_header(name: &str) -> String {
@@ -189,10 +207,25 @@ fn validate_tagged(
     let bodies = split_sections(text).map_err(|e| (None, e))?;
     let profile = Profile::parse_settings(&bodies[0]).map_err(tag(0))?;
     let user_dict = UserDictionary::parse(&bodies[1]).map_err(tag(1))?;
-    if let Some(grammar) = grammar {
-        // 展開できない語は、取り込んでも変換に使われない（組み立て直しで警告になるだけ）ので、ここで知らせる
-        user_dict.build(grammar).map_err(tag(1))?;
-    }
+    // 展開できない語は、取り込んでも変換に使われない（変換側は語単位で飛ばす）。
+    // 取り込みも拒まず、飛ばす語と理由を警告として返す。
+    let warnings = grammar.map_or_else(Vec::new, |grammar| {
+        user_dict
+            .unusable_entries(grammar)
+            .into_iter()
+            .map(|(index, error)| {
+                let e = &user_dict.entries()[index];
+                ImportWarning {
+                    section: SECTION_NAMES[1],
+                    line: index + 2,
+                    reading: e.reading.clone(),
+                    surface: e.surface.clone(),
+                    pos: e.pos.clone(),
+                    reason: error.to_string(),
+                }
+            })
+            .collect()
+    });
     if purpose == Purpose::Import {
         LearningStore::check_import_limits(&bodies[2]).map_err(tag(2))?;
     }
@@ -205,6 +238,7 @@ fn validate_tagged(
             user_dict_entries: user_dict.len(),
             learning_rows,
             ingest_sources: sources.list().len(),
+            warnings,
         },
         bodies,
     })
@@ -224,7 +258,7 @@ pub enum ExportIssueKind {
     SchemaUnsupported,
     /// 形式が壊れている（行の列数、未知のセクション、足りないセクションなど）
     Parse,
-    /// 値が不正（品詞が文法で展開できないなど）
+    /// 値が不正（学習の上限を超えるなど。文法で展開できない語は拒まず `ImportSummary::warnings`）
     InvalidEntry,
     Io,
 }
@@ -282,7 +316,7 @@ impl ExportIssue {
 }
 
 /// `validate_export` の、失敗の理由（セクションと分類）を返す版。`grammar` があれば、
-/// ユーザー辞書の品詞が文法で展開できることも確かめる。インポートの前の検証なので、学習の上限も見る。何も書かない。
+/// ユーザー辞書の品詞が文法で展開できない語は、拒まずに `ImportSummary::warnings` で返す。インポートの前の検証なので、学習の上限も見る。何も書かない。
 pub fn check_export(
     text: &str,
     grammar: Option<&dyn Grammar>,
@@ -541,5 +575,66 @@ mod tests {
         assert_eq!(missing.section, None);
         let unknown = issue(&format!("{good}[extra]\nx\n"));
         assert_eq!(unknown.kind, ExportIssueKind::Parse);
+    }
+
+    fn backup_with(entries: &[(&str, &str, &str)]) -> String {
+        let a = tempfile::tempdir().unwrap();
+        let da = UserDir::new(a.path());
+        populated(&da);
+        let mut d = UserDictionary::default();
+        for (r, s, p) in entries {
+            d.add(UserDictEntry {
+                reading: (*r).into(),
+                surface: (*s).into(),
+                pos: (*p).into(),
+                comment: String::new(),
+            })
+            .unwrap();
+        }
+        d.save(&da.user_dict_tsv()).unwrap();
+        export_text(&da).unwrap()
+    }
+
+    #[test]
+    fn check_export_skips_unusable_words_with_warnings() {
+        use super::super::dictionary::tests::MockGrammar;
+        let g = MockGrammar::new();
+        // 使える語、モックに無い品詞の語、使える語の順
+        let mixed = backup_with(&[
+            ("いかり", "ikari-ime", "短縮よみ"),
+            ("つくる", "作る", "動詞:五段-ラ行"),
+            ("かきすすめる", "書き進める", "動詞:下一段-マ行"),
+        ]);
+        let summary = check_export(&mixed, Some(&g)).unwrap();
+        assert_eq!(summary.user_dict_entries, 3);
+        assert_eq!(summary.warnings.len(), 1);
+        let w = &summary.warnings[0];
+        assert_eq!((w.section, w.line), ("user_dict", 3));
+        assert_eq!((w.reading.as_str(), w.surface.as_str()), ("つくる", "作る"));
+        assert_eq!(w.pos, "動詞:五段-ラ行");
+        assert!(w.reason.contains("作る"), "{}", w.reason);
+        // 取り込みは全語をそのまま書く（飛ばすのは変換のとき）
+        let a = tempfile::tempdir().unwrap();
+        let da = UserDir::new(a.path());
+        assert_eq!(import_text(&da, &mixed).unwrap().user_dict_entries, 3);
+        assert_eq!(UserDictionary::open(&da.user_dict_tsv()).unwrap().len(), 3);
+
+        // 全部使えない
+        let all_bad = backup_with(&[
+            ("つくる", "作る", "動詞:五段-ラ行"),
+            ("とる", "取る", "動詞:五段-ラ行"),
+        ]);
+        let summary = check_export(&all_bad, Some(&g)).unwrap();
+        assert_eq!((summary.user_dict_entries, summary.warnings.len()), (2, 2));
+        assert_eq!(summary.warnings[1].line, 3);
+
+        // 全部使える、空、文法なし
+        let ok = backup_with(&[("いかり", "ikari-ime", "短縮よみ")]);
+        assert!(check_export(&ok, Some(&g)).unwrap().warnings.is_empty());
+        let empty = backup_with(&[]);
+        let summary = check_export(&empty, Some(&g)).unwrap();
+        assert_eq!(summary.user_dict_entries, 0);
+        assert!(summary.warnings.is_empty());
+        assert!(check_export(&mixed, None).unwrap().warnings.is_empty());
     }
 }

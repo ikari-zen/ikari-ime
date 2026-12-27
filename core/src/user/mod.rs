@@ -35,8 +35,8 @@ pub use learning::{
 pub use profile::{PROFILE_SCHEMA, Profile, ProfileDomain, ProfileWeight};
 pub use recent::{RecentChoices, RecentClock};
 pub use transfer::{
-    EXPORT_SCHEMA, ExportIssue, ExportIssueKind, ImportSummary, check_export, export_text,
-    import_text, validate_export,
+    EXPORT_SCHEMA, ExportIssue, ExportIssueKind, ImportSummary, ImportWarning, check_export,
+    export_text, import_text, validate_export,
 };
 pub use util::{
     PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, create_private_dir_all, create_private_new, fnv1a64,

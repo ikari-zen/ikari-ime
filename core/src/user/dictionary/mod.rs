@@ -229,6 +229,15 @@ impl UserDictionary {
         (dict, skipped)
     }
 
+    /// 展開できない語の（`entries()` の添字, 理由）。`build_usable` が飛ばす語と同じ（取り込みの警告に使う）。
+    pub fn unusable_entries(&self, grammar: &dyn Grammar) -> Vec<(usize, UserDataError)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| expand_entry(grammar, e).err().map(|err| (i, err)))
+            .collect()
+    }
+
     /// `build` と同じ作り方で、項目のコストを `cost_of(項目の添字, 品詞の代表ID と user_cost)` で決める
     /// （語彙集が英字を、カタカナの後ろに置くため）。
     pub(crate) fn build_with_costs(
