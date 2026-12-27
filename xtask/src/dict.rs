@@ -14,6 +14,8 @@ use crate::data::consts::LibConsts;
 use crate::data::run::{Failure, cargo, git, log, repo_root, run as exec};
 use crate::data::sha256::sha256_file;
 
+mod mozc;
+
 const BUILD_INFO_FORMAT: &str = "format=1";
 const OUTPUT_PREFIX: &str = "output.";
 const BUILDER_PACKAGE: &str = "ikari-dict-builder";
@@ -22,12 +24,26 @@ const UNSET_COST: &str = "default";
 const WEBWORDS_PROPER_CLASSES: [&str; 3] = ["proper.person", "proper.place", "proper.general"];
 const WEBWORDS_REPORT_FILE: &str = "webwords-report.md";
 
+/// 辞書の元データの出所（dict-builder の `--source` と同じ名前）
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+enum Source {
+    #[default]
+    Sudachi,
+    Mozc,
+}
+
 /// 辞書（grammar.bin、system.dict、vectors.bin）を data/raw/ から data/build/dict/ に作る（SudachiDict Full: small + core + notcore。ADR 0012 §11.3）
 #[derive(Debug, clap::Args)]
 pub struct Args {
     /// data のディレクトリ（既定はリポジトリの data/）
     #[arg(long)]
     data: Option<PathBuf>,
+    /// 元データの出所。mozc は `--mozc-raw` を読んで data/build/dict-mozc/ に作る（毎回作り直す。下の掃引用の引数は使えない）
+    #[arg(long, value_enum, default_value_t = Source::Sudachi)]
+    source: Source,
+    /// Mozc の元データ（id.def、connection_single_column.txt、dictionary00〜09.txt）のディレクトリ
+    #[arg(long, value_name = "DIR")]
+    mozc_raw: Option<PathBuf>,
     /// 入力が前回と同じでも作り直す
     #[arg(long)]
     rebuild: bool,
@@ -177,6 +193,12 @@ fn webwords_lex_args(
 }
 
 pub fn run_command(args: Args) -> Result<(), Failure> {
+    if args.source == Source::Mozc {
+        return mozc::run(&args);
+    }
+    if args.mozc_raw.is_some() {
+        return Err(Failure::new("--mozc-raw は --source mozc と一緒に使います"));
+    }
     args.check_webwords_args()?;
     let root = repo_root();
     let consts = LibConsts::load(&root).map_err(|e| Failure::new(e.to_string()))?;

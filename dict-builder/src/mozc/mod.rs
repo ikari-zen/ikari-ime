@@ -1,22 +1,153 @@
 //! Mozc の辞書（dictionary_oss）から grammar.bin / system.dict を作る（`DictSource::Mozc`）。
 //!
-//! 契約だけのスタブ。Sudachi 用の判断（ポリシー、異字同訓、連接表の補正など）はここからは呼ばない。
+//! 流れ: id.def -> 連接表 -> dictionary00〜09.txt（行フィルタ）-> 品詞表（左右 ID の組ごと）-> エンコード -> 書き出し。
+//! Sudachi 用の判断（ポリシー、異字同訓、連接表の補正など）はここからは呼ばない。コストは Mozc の値のまま使う。
+//! 活用規則はまだ作らない（空）。
 
-use crate::{BuildConfig, BuildError, BuildOptions, BuildReport};
+use std::fmt;
 
-/// Mozc の辞書の 1 行（`読み<TAB>左 ID<TAB>右 ID<TAB>コスト<TAB>表記`）
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MozcRow {
-    pub reading: String,
-    pub left_id: u16,
-    pub right_id: u16,
-    pub cost: i16,
-    pub surface: String,
+use ikari_dict_format::{
+    DICT_KIND_SYSTEM, DictEntryInput, DictSpec, FORMAT_VERSION, GRAMMAR_FILE_NAME, GrammarSpec,
+    PosScheme, SYSTEM_DICT_FILE_NAME, encode_dict, encode_grammar, parse_grammar_layout,
+};
+
+use crate::{
+    BOS_EOS_ID, BuildConfig, BuildError, BuildOptions, BuildReport, ConjStats, PolicyStats,
+    write_atomically,
+};
+
+mod id_def;
+mod lemma;
+mod lex;
+mod matrix;
+mod postable;
+
+pub use lex::MozcRow;
+
+const ID_DEF_FILE: &str = "id.def";
+const CONNECTION_FILE: &str = "connection_single_column.txt";
+/// 未知語に使う品詞の既定（id.def の名前）。Mozc の id.def に未知語専用の ID は無いので、Sudachi 版の
+/// `名詞,普通名詞,一般` にあたる、語彙の無い一般名詞にする
+pub const DEFAULT_UNK_POS: &str = "名詞,一般,*,*,*,*,*";
+
+/// Mozc の辞書を作る。`BuildConfig` の `lex` と `matrix` は使わず、`BuildOptions::mozc_raw` のディレクトリを読む。
+pub(crate) fn build(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport, BuildError> {
+    let Some(raw) = &opts.mozc_raw else {
+        return Err(BuildError::Config(
+            "the Mozc source needs the directory of the raw dictionary (--mozc-raw)".into(),
+        ));
+    };
+    if !cfg.lex.is_empty() || !opts.notcore_lex.is_empty() || !opts.chain_lex.is_empty() {
+        return Err(BuildError::Config(
+            "lex files are for the Sudachi source; the Mozc source reads only --mozc-raw".into(),
+        ));
+    }
+    if cfg.label.contains(['\n', '\r']) {
+        return Err(BuildError::Config("label must be a single line".into()));
+    }
+
+    let ids = id_def::IdTable::read(&raw.join(ID_DEF_FILE))?;
+    let matrix = matrix::read_connection(&raw.join(CONNECTION_FILE), ids.len())?;
+    let lexicon = lex::read_dictionaries(raw, ids.len())?;
+    let pos_table = postable::PosTable::new(&ids, &lexicon.rows)?;
+
+    let unk = pos_table.find(&cfg.unk_pos).ok_or_else(|| {
+        BuildError::Config(format!(
+            "unknown-word part of speech `{}` not found in {ID_DEF_FILE}",
+            cfg.unk_pos
+        ))
+    })?;
+    let grammar_bytes = encode_grammar(&GrammarSpec {
+        prev_right_size: matrix.prev_right_size,
+        next_left_size: matrix.next_left_size,
+        bos_eos_id: BOS_EOS_ID,
+        unk_left_id: unk.left_id,
+        unk_right_id: unk.right_id,
+        unk_pos_id: unk.pos_id,
+        unk_cost: cfg.unk_cost,
+        pos_scheme: PosScheme::IpaDic,
+        matrix: &matrix.costs,
+        pos: &pos_table.records(),
+        conj: &[],
+    })?;
+    drop(matrix);
+    let grammar_id = parse_grammar_layout(&grammar_bytes)?.grammar_id;
+
+    let entries = lexicon
+        .rows
+        .iter()
+        .map(|row| {
+            Ok(DictEntryInput {
+                reading: &row.reading,
+                surface: &row.surface,
+                left_id: row.left_id,
+                right_id: row.right_id,
+                cost: row.cost,
+                pos_id: pos_table.pos_id(row.left_id, row.right_id)?,
+                ime_penalty: 0,
+                lemma: lemma::lemma_of(&ids, row),
+            })
+        })
+        .collect::<Result<Vec<_>, BuildError>>()?;
+
+    let mut lemmas: Vec<&str> = entries.iter().map(|e| e.lemma).collect();
+    lemmas.sort_unstable();
+    lemmas.dedup();
+    let mut report = BuildReport {
+        rows_read: lexicon.rows_read,
+        skipped: lexicon.skipped.clone(),
+        entries: entries.len(),
+        notcore_entries: 0,
+        // rows は読みで整列済み
+        readings: entries.chunk_by(|a, b| a.reading == b.reading).count(),
+        pos_count: pos_table.len(),
+        lemma_count: lemmas.len(),
+        policy: PolicyStats::default(),
+        policy_fingerprint: 0,
+        conj_rules: 0,
+        conj_stats: ConjStats::default(),
+        connection: None,
+        grammar_bytes: grammar_bytes.len() as u64,
+        dict_bytes: 0,
+    };
+    drop(lemmas);
+    let dict_bytes = encode_dict(&DictSpec {
+        grammar_id,
+        kind: DICT_KIND_SYSTEM,
+        entries: &entries,
+        meta: &make_meta(cfg, &report),
+    })?;
+    report.dict_bytes = dict_bytes.len() as u64;
+
+    write_atomically(
+        &cfg.out_dir,
+        &[
+            (GRAMMAR_FILE_NAME, &grammar_bytes),
+            (SYSTEM_DICT_FILE_NAME, &dict_bytes),
+        ],
+    )?;
+    Ok(report)
 }
 
-/// Mozc の辞書を作る。まだ実装していないので、必ず設定のエラーを返す（何も書き出さない）。
-pub(crate) fn build(_cfg: &BuildConfig, _opts: &BuildOptions) -> Result<BuildReport, BuildError> {
-    Err(BuildError::Config(
-        "building from the Mozc dictionary (--source mozc) is not implemented yet".into(),
-    ))
+/// `key=value\n` のメタ情報。日時と入力のパスは入れない（出力を決定的にするため）。
+fn make_meta(cfg: &BuildConfig, report: &BuildReport) -> String {
+    let mut meta = String::new();
+    let mut line = |key: &str, value: &dyn fmt::Display| {
+        meta.push_str(&format!("{key}={value}\n"));
+    };
+    line("source", &cfg.label);
+    line("builder_version", &env!("CARGO_PKG_VERSION"));
+    line("format_version", &FORMAT_VERSION);
+    line("unk_pos", &cfg.unk_pos);
+    line("unk_cost", &cfg.unk_cost);
+    line("rows_read", &report.rows_read);
+    line("entries", &report.entries);
+    line("readings", &report.readings);
+    line("pos_count", &report.pos_count);
+    line("lemma_count", &report.lemma_count);
+    line("conj_rules", &report.conj_rules);
+    for (reason, count) in &report.skipped {
+        line(&format!("skipped.{reason}"), count);
+    }
+    meta
 }

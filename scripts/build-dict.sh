@@ -3,7 +3,10 @@
 #
 #   scripts/build-dict.sh [--data <data のディレクトリ>] [--rebuild] [--town-cost <コスト>] [--chain-cost <コスト>] [--chain-municipality-cost <コスト>] [--no-chain] [--policy <ファイル>]
 #                       [--no-webwords] [--webwords-min-df <N>] [--webwords-cost <コスト>] [--webwords-proper-offset <区分>=<値>]...
+#   scripts/build-dict.sh --source mozc --mozc-raw <Mozc の元データのディレクトリ> [--data <data のディレクトリ>]
 #
+#   --source mozc Mozc の辞書（id.def、connection_single_column.txt、dictionary00〜09.txt）から data/build/dict-mozc/ に作る（既定は sudachi）。
+#                 data/build/dict/ には触らない。毎回作り直す。chiVe があれば vectors.bin も作る。下の Sudachi 用の引数は使えない
 #   --rebuild    入力が前回と同じでも作り直す
 #   --town-cost  ABR の地名の行のコスト（掃引用。省略すると dict-builder の既定。ADR 0030 §4）
 #   --chain-cost 住所の連なり（都道府県 + 市区町村 + 町名）の行のコスト（掃引用。ADR 0030 §12）
