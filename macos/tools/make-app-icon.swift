@@ -1,4 +1,6 @@
 #!/usr/bin/env swift
+// 注意: 2026-12-29 以降の AppIcon.icns は app-icon-src/ のデザイン（icon.svg）を iconutil で変換したもの。
+// このスクリプトは旧デザイン（赤い地の錨）の生成用で、実行すると AppIcon.icns を旧デザインで上書きする。
 // 設定アプリ「ikari 設定」のアプリのアイコン（錨）を .icns で生成する（ADR 0005 §3.2、§11.3）。
 // 使い方: swift macos/tools/make-app-icon.swift [出力ディレクトリ]
 // 既定の出力先は macos/Resources/settings（AppIcon.icns。生成物はコミットする。build.sh は生成しない）。
