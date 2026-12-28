@@ -90,6 +90,34 @@
         {"type_text": "hi"},
         {"press": "f1", "expect": [{"type": "consume"}]}
       ]
+    },
+    {
+      "name": "kanji sent as text joins the reading being composed",
+      "from": "#891 / ADR 0095 §3",
+      "steps": [
+        {"type_text": "ka"},
+        {"press": "漢", "expect": [{"type": "set_marked_text", "text": "か漢", "highlighted_length": 2}], "engine": [{"type": "prefetch", "reading": "か漢"}]},
+        {"press": "enter", "expect": [{"type": "commit", "text": "か漢"}]}
+      ]
+    },
+    {
+      "name": "kanji sent as text starts a composition when nothing is composed",
+      "from": "#891 / ADR 0095 §3",
+      "steps": [
+        {"press": "漢", "expect": [{"type": "set_marked_text", "text": "漢", "highlighted_length": 1}], "engine": [{"type": "prefetch", "reading": "漢"}]},
+        {"type_text": "ji", "expect": [{"type": "set_marked_text", "text": "漢j", "highlighted_length": 1}, {"type": "set_marked_text", "text": "漢じ", "highlighted_length": 2}]},
+        {"press": "escape", "expect": [{"type": "set_marked_text", "text": ""}]}
+      ]
+    },
+    {
+      "name": "kanji outside the BMP sent as text is one character of the reading",
+      "from": "#891 / ADR 0095 §3",
+      "steps": [
+        {"press": "𠮷", "expect": [{"type": "set_marked_text", "text": "𠮷", "highlighted_length": 2}]},
+        {"press": "漢", "expect": [{"type": "set_marked_text", "text": "𠮷漢", "highlighted_length": 3}]},
+        {"press": "backspace", "expect": [{"type": "set_marked_text", "text": "𠮷", "highlighted_length": 2}]},
+        {"press": "backspace", "expect": [{"type": "set_marked_text", "text": ""}]}
+      ]
     }
   ]
 }
