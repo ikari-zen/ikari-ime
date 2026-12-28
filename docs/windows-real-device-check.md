@@ -496,8 +496,8 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 | Win32 の Edit（WinForms の TextBox。`UseSystemPasswordChar`） | 行が出ない | 打鍵がそのまま入った（`ka `） |
 | WPF の TextBox | app=scopes[0] tip=skipped | 変換できた |
 | WPF の PasswordBox | 行が出ない | 打鍵がそのまま入った（`ka `） |
-| 資格情報の入力（Win32 の CredUI。ユーザー名） | app=not-set(vt=0) tip=failed(GetProperty 0x80004005) | 変換の動作（ログは通常の欄と同じ） |
-| 同じ窓の password 欄 | 行が出ない（Tab の 1 行は、移る前のユーザー名の欄の読み取り） | 欄の中身は読めず、ログのみ |
+| 資格情報の入力（Win32 の CredUI。ユーザー名） | app=not-set(vt=0) tip=failed(GetProperty 0x80004005) | 欄の中身は読めず、ログのみ（通常の欄と同じ行） |
+| 同じ窓の password 欄 | 行が出ない（Tab の 1 行は、移る前のユーザー名の欄の読み取り） | 欄の中身は読めず、ログのみ（行が出ない） |
 | Edge: text / password | scopes[0] / scopes[61] disabled=1 empty=1 | 変換できた / そのまま入った |
 | Chrome 159: text / password | scopes[0] / scopes[61] disabled=1 empty=1 | 変換できた / そのまま入った |
 | Firefox 162: text / password | scopes[0] / scopes[31] disabled=1 empty=0 | 変換できた / そのまま入った |
