@@ -39,12 +39,27 @@ enum CandidatePanelGeometry {
 
     /// パネルを置いてよい範囲。ふつうは `visibleFrame`。
     /// 文字が Dock の範囲にあるとき（フルスクリーンのアプリなど）は、文字の所まで広げる。広げないと、パネルが
-    /// `visibleFrame` の端まで押し戻されて文字から離れる。広げるのは文字の位置までなので、文字より外側には出ない
+    /// `visibleFrame` の端まで押し戻されて文字から離れる。広げるのは文字の位置までなので、文字より外側には出ない。
+    /// 広げるのは左と下だけで、右と上は広げない（右は左へずらすだけで、上は文字の下に置くので、どちらも文字から離れない）
     static func usableFrame(for anchor: CGRect, on screen: PanelScreen) -> CGRect {
         let visible = screen.visibleFrame
         let minX = min(visible.minX, max(anchor.minX, screen.frame.minX))
         let minY = min(visible.minY, max(anchor.minY, screen.frame.minY))
         return CGRect(x: minX, y: minY, width: visible.maxX - minX, height: visible.maxY - minY)
+    }
+
+    /// 計算に使えるアンカー。有限でない値は 0 にし（shell-core の `sanitize_coordinate` と同じ）、画面の外の部分は
+    /// 画面の端に寄せる。寄せないと、画面の上にはみ出した矩形で、パネルも画面の外に出る
+    static func clampedAnchor(_ anchor: CGRect, to frame: CGRect) -> CGRect {
+        func finite(_ value: CGFloat) -> CGFloat { value.isFinite ? value : 0 }
+        func clamp(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat { min(max(value, low), high) }
+        let x = finite(anchor.origin.x)
+        let y = finite(anchor.origin.y)
+        let minX = clamp(x, frame.minX, frame.maxX)
+        let maxX = clamp(x + finite(anchor.size.width), minX, frame.maxX)
+        let minY = clamp(y, frame.minY, frame.maxY)
+        let maxY = clamp(y + finite(anchor.size.height), minY, frame.maxY)
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
     /// 上下に隙間を足したアンカー。上下を決める計算にも隙間が入るよう、置いたあとではなく渡す前に足す
@@ -61,24 +76,25 @@ enum CandidatePanelGeometry {
             x: (frame.minX * scale).rounded(.down) / scale, y: y / scale, width: frame.width, height: frame.height)
     }
 
-    /// パネルの枠と、文字の上下どちらに置いたか。`fallbackFrame` は、画面の一覧が取れないときに使う範囲
+    /// パネルの枠と、文字の上下どちらに置いたか。画面が 1 つもなければ nil
     static func place(
-        size: CGSize, reservedHeight: CGFloat, anchor: CGRect, screens: [PanelScreen], fallbackFrame: CGRect
-    ) -> (frame: CGRect, side: PanelSide) {
-        let screen = screen(for: anchor, in: screens)
+        size: CGSize, reservedHeight: CGFloat, anchor: CGRect, screens: [PanelScreen]
+    ) -> (frame: CGRect, side: PanelSide)? {
+        guard let screen = screen(for: anchor, in: screens) else { return nil }
+        let anchor = clampedAnchor(anchor, to: screen.frame)
         let padded = paddedAnchor(anchor)
         var request = Ikari_Shell_V1_PanelLayoutRequest()
         request.anchor = .init(padded)
         request.width = Double(size.width)
         request.height = Double(size.height)
         request.reservedHeight = Double(reservedHeight)
-        request.visibleFrame = .init(screen.map { usableFrame(for: anchor, on: $0) } ?? fallbackFrame)
+        request.visibleFrame = .init(usableFrame(for: anchor, on: screen))
         // 上下は shell-core が決める。決められないとき（FFI なし）はアンカーの下に置く
         let placement = ShellPanelGeometry.layout(request)
         let side: PanelSide = placement?.side ?? .below
         let frame =
             placement.map { CGRect($0.frame) }
             ?? CGRect(x: padded.minX, y: padded.minY - size.height, width: size.width, height: size.height)
-        return (pixelAligned(frame, side: side, scale: screen?.backingScale ?? 1), side)
+        return (pixelAligned(frame, side: side, scale: screen.backingScale), side)
     }
 }
