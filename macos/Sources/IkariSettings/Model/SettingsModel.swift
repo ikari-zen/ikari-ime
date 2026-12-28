@@ -67,12 +67,17 @@ final class SettingsModel {
             requestedDevice: Ikari_Engine_V1_LmDevice
         )?
     let presets: KeymapPresetTable
+    /// Core AI の欄（ADR 0091 §5）
+    let coreAi: CoreAiModel
     private let bridge: any SettingsBridge
     /// 殻が返した設定の行（shell-core に渡す今の値）
     private var entries: [String: String] = [:]
 
-    init(bridge: any SettingsBridge, presets: KeymapPresetTable = .bundled()) {
+    init(
+        bridge: any SettingsBridge, presets: KeymapPresetTable = .bundled(), coreAi: CoreAiModel? = nil
+    ) {
         self.bridge = bridge
+        self.coreAi = coreAi ?? CoreAiModel(bridge: bridge)
         self.presets = presets
         show([:])
     }
@@ -85,6 +90,7 @@ final class SettingsModel {
         await reloadSettings()
         await reloadProfile()
         await reloadLMRuntime()
+        await coreAi.reload()
     }
 
     /// LM が CPU で動いているときの案内。出す条件と文は shell-core（`SettingsCore.lmNotice`）。ここは出すだけ

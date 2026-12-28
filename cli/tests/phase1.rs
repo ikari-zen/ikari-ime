@@ -379,6 +379,28 @@ fn learn_show_and_reset_by_layer() {
     assert!(env.ok(&["learn", "show"]).contains("initial=0"));
 }
 
+/// 全部のリセットは、退避した学習ファイル（`.bad`）も消す。層を選んだリセットでは残す
+#[test]
+fn learn_reset_all_removes_quarantined_files() {
+    let env = Env::new();
+    seed_learning(&env);
+    let names = ["learning.tsv.bad", "learning.tsv.bad.1"];
+    for name in names {
+        fs::write(env.user().join(name), "garbage\n").unwrap();
+    }
+    for layer in ["usage", "initial"] {
+        env.ok(&["learn", "reset", "--layer", layer]);
+        for name in names {
+            assert!(env.user().join(name).exists(), "{layer} {name}");
+        }
+    }
+    env.ok(&["learn", "reset", "--layer", "all"]);
+    for name in names {
+        assert!(!env.user().join(name).exists(), "{name}");
+    }
+    assert!(env.user().join("learning.tsv").exists());
+}
+
 #[test]
 fn corrupt_learning_file_is_an_error_and_is_left_alone() {
     let env = Env::new();
@@ -618,6 +640,16 @@ fn ingest_run_list_candidates_accept_remove() {
         "{list}"
     );
     assert!(list.contains("ingest-prompt-v1"));
+    // 台帳にはファイル名だけ。対応表がなければ「元ファイルなし」
+    let ledger = fs::read_to_string(env.user().join("ingest_sources.tsv")).unwrap();
+    assert!(!ledger.contains(file.parent().unwrap().to_str().unwrap()));
+    assert!(!list.contains("元ファイルなし"), "{list}");
+    fs::remove_file(env.user().join("ingest_paths.tsv")).unwrap();
+    assert!(env.ok(&["ingest", "list"]).contains("元ファイルなし"));
+    fs::write(env.user().join("ingest_paths.tsv"), "broken").unwrap();
+    let (code, _) = env.fails(&["ingest", "list"]);
+    assert_eq!(code, Some(1));
+    fs::remove_file(env.user().join("ingest_paths.tsv")).unwrap();
 
     // 同じファイルは二重に取り込まない
     let (code, stderr) = env.fails(&["ingest", "run", file.to_str().unwrap()]);

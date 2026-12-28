@@ -26,7 +26,10 @@ pub fn is_allowed(body: Option<&EnvelopeBody>) -> bool {
         | EnvelopeBody::ExportData(_)
         | EnvelopeBody::ImportData(_)
         | EnvelopeBody::GetProfile(_)
-        | EnvelopeBody::SetProfile(_) => true,
+        | EnvelopeBody::SetProfile(_)
+        // 取得した Core AI の組を置く・消す（ADR 0091 §10.2。設定画面のボタン。この 2 つだけ通す）
+        | EnvelopeBody::InstallCoreAi(_)
+        | EnvelopeBody::RemoveCoreAi(_) => true,
         EnvelopeBody::HelloReply(_)
         | EnvelopeBody::BeginSession(_)
         | EnvelopeBody::Ack(_)
@@ -137,6 +140,8 @@ mod tests {
             EnvelopeBody::ImportData(Default::default()),
             EnvelopeBody::GetProfile(Default::default()),
             EnvelopeBody::SetProfile(Default::default()),
+            EnvelopeBody::InstallCoreAi(Default::default()),
+            EnvelopeBody::RemoveCoreAi(Default::default()),
         ];
         for body in allowed {
             let frame = engine_frame(4, Some(body));

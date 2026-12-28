@@ -124,4 +124,8 @@ impl Grammar for GrammarFile {
     fn conj_rules(&self) -> &[ConjRule] {
         &self.conj_rules
     }
+
+    fn prefault(&self, keep_going: &dyn Fn() -> bool) -> bool {
+        crate::mapped::prefault(&self.mmap, keep_going)
+    }
 }

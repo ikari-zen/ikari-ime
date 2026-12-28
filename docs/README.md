@@ -27,11 +27,13 @@ ikari-ime（日本語入力メソッド）の文書の索引です。文書は�
 | [ikari-ime_spec.md](ikari-ime_spec.md) | 要件定義書。最初に「基本原則」を読むと方針が分かります |
 | [adr/README.md](adr/README.md) | 設計の判断の索引（ADR） |
 | [user-feedback.md](user-feedback.md) | ユーザーの指摘と、それを受けた決定（具体例つき） |
+| [learning-retention-tools.md](learning-retention-tools.md) | 学習の保持（上限での刈り込み）の測定の道具の使い方（`ikari-eval retention`。#782。値は決めていない） |
 | [unmeasured-values.md](unmeasured-values.md) | 計測なしの値が残っている場所の一覧（計測で決めたら消していく） |
 | [history/README.md](history/README.md) | 検討の経緯（試したこと、やめた案とその理由） |
 | [../CLAUDE.md](../CLAUDE.md) | AI エージェント向けの指示。作者の開発の運用も含みます |
 | [../eval/reports/README.md](../eval/reports/README.md) | 評価の結果の索引 |
 | [../macos/README.md](../macos/README.md) | macOS 版（Swift の殻、設定アプリ）の注意 |
+| [coreai-cage-check.md](coreai-cage-check.md) | 取得した Core AI のモデルの置き場を実機で確かめる手順（ADR 0091） |
 | [webwords-update.md](webwords-update.md) | 外来語の一覧の更新手順（保守者向け） |
 | [publish-checklist.md](publish-checklist.md) | リポジトリを公開するときの手順書（保守者向け） |
 

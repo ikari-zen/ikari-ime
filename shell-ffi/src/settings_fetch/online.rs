@@ -95,6 +95,46 @@ fn start_with(
         .map_err(fetch_error)
 }
 
+/// この機種の Core AI の組の取得を始める（`ikari-data model fetch --core-ai <ID> --arch <語>`。ADR 0091 §5、§10.2）。
+/// 利用者がボタンを押したときだけ呼ぶ。URL は渡さない（`ikari-data` が自分の表から引く）。
+/// `id` と `arch` は、ここでも表と完全一致で照らす（合わなければ `IKARI_SHELL_ERR_ARG` で、子を起こさず `*out` も書かない）。
+/// 様子と文は `ikari_settings_fetch_poll`、解放は `ikari_settings_fetch_free`（取得と同じ）。
+///
+/// # Safety
+/// `id`・`arch` は `(ptr, len)` が読めるか null。`out` は書き込める。`msg` は null か書き込める。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ikari_settings_core_ai_fetch_start(
+    id: *const u8,
+    id_len: usize,
+    arch: *const u8,
+    arch_len: usize,
+    out: *mut *mut IkariSettingsFetch,
+    msg: *mut IkariShellBuf,
+) -> i32 {
+    if out.is_null() {
+        return IKARI_SHELL_ERR_NULL;
+    }
+    // SAFETY: 呼び出しの約束
+    let (id, arch) = unsafe { (crate::bytes(id, id_len), crate::bytes(arch, arch_len)) };
+    let (Ok(id), Ok(arch)) = (std::str::from_utf8(id), std::str::from_utf8(arch)) else {
+        return IKARI_SHELL_ERR_ARG;
+    };
+    if !core_ai_request_is_known(id, arch) {
+        return IKARI_SHELL_ERR_ARG;
+    }
+    let request = FetchRequest::CoreAi {
+        id: id.to_owned(),
+        arch: arch.to_owned(),
+    };
+    // SAFETY: 呼び出しの約束
+    unsafe { start_and_write(&ProductLauncher, &request, out, msg) }
+}
+
+/// 表に、この ID の行があり、その行にこの機種の組があるか（完全一致）
+fn core_ai_request_is_known(id: &str, arch: &str) -> bool {
+    ikari_shell_core::settings::core_ai_target(arch).is_some_and(|(known, _)| known == id)
+}
+
 /// 版の確認を始める（`ikari-data version-check`。ADR 0076 §6）。様子と文は `ikari_settings_fetch_poll`、
 /// 解放は `ikari_settings_fetch_free`（取得と同じ）。
 ///

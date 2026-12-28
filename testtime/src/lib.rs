@@ -4,9 +4,14 @@
 //! 環境変数 `IKARI_TEST_TIME_SCALE`（正の有限の数。既定 1）で、計算の長さ、待ち時間、
 //! 上限と下限の値を同じ比率で伸ばす。不正な値（0、負、数でない、無限）は 1 として扱う。
 //! 倍率が 1 のときは、渡した値をそのまま返す。
-//! テストが起こす子のプロセスを、期限つきで待つ口（[`TestChild`]）も持つ。
+//! テストが起こす子のプロセスを、期限つきで待つ口（[`TestChild`]）と、起こすスクリプトを書く口
+//! （`write_executable`。Unix だけ）も持つ。
 
 use std::io::Read;
+#[cfg(unix)]
+use std::io::Write;
+#[cfg(unix)]
+use std::path::Path;
 use std::process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::sync::OnceLock;
 use std::thread;
@@ -53,6 +58,29 @@ pub fn report(elapsed: Duration, expected: impl std::fmt::Display) -> String {
         "elapsed={elapsed:?} expected={expected} {TIME_SCALE_ENV}={}",
         scale()
     )
+}
+
+/// すぐあとに起動するスクリプトを `path` に書き、実行できるようにする。
+///
+/// このプロセスで `path` を書き込み用に開かない（別のシェルに書かせる）。開くと、その間に別のテストのスレッドが
+/// 起こした子が書き込み用の fd を引き継ぎ、子が exec するまで残る。その間に `path` を起動すると、Linux では
+/// 「Text file busy」（ETXTBSY）で失敗する（#886）
+#[cfg(unix)]
+pub fn write_executable(path: &Path, body: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", r#"cat >"$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn the script writer");
+    // 書いたら捨てて、入力の終わりを知らせる
+    let mut stdin = writer.stdin.take().expect("the script writer has a stdin");
+    stdin
+        .write_all(body.as_bytes())
+        .expect("send the script to the writer");
+    drop(stdin);
+    let status = writer.wait().expect("wait for the script writer");
+    assert!(status.success(), "write {}: {status}", path.display());
 }
 
 /// 子の終わりを見に行く間隔
@@ -181,6 +209,16 @@ mod tests {
     #[should_panic(expected = "did not exit in time")]
     fn a_hanging_child_fails_the_test_at_the_limit() {
         spawn_self("hang", Duration::from_millis(50)).output();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_written_script_runs_at_once() {
+        let path = std::env::temp_dir().join(format!("ikari-testtime-{}.sh", std::process::id()));
+        write_executable(&path, "#!/bin/sh\necho \"got $1\"\n");
+        let output = Command::new(&path).arg("it").output();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(output.unwrap().stdout, b"got it\n");
     }
 
     #[test]

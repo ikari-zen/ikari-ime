@@ -80,14 +80,48 @@ public struct EditionCapabilities: Sendable, Equatable {
     /// 「ファイルから取り込む」
     public let fileImport: Bool
 
-    public init(edition: Edition, versionCheck: Bool, fileImport: Bool) {
+    /// 「Core AI を取得」（ADR 0091 §5.1。オフライン版と、表に組が無いときは false）
+    public let coreAiFetch: Bool
+
+    public init(edition: Edition, versionCheck: Bool, fileImport: Bool, coreAiFetch: Bool = false) {
         self.edition = edition
         self.versionCheck = versionCheck
         self.fileImport = fileImport
+        self.coreAiFetch = coreAiFetch
     }
 
     /// 値を取れないとき（FFI のないビルド、呼び出しの失敗）の値。通信する機能を出さない側に倒す
     public static let unavailable = EditionCapabilities(edition: .normal, versionCheck: false, fileImport: true)
+}
+
+/// Core AI の取得（`ikari-data model fetch --core-ai`。ADR 0091 §5）の様子。文は Rust が作る（`text`）
+public struct CoreAiFetchProgress: Sendable, Equatable {
+    public enum Phase: Sendable, Equatable { case running, done, failed, cancelled }
+    public let phase: Phase
+    public let received: UInt64
+    public let total: UInt64?
+    public let text: String
+
+    public init(phase: Phase, received: UInt64, total: UInt64?, text: String) {
+        self.phase = phase
+        self.received = received
+        self.total = total
+        self.text = text
+    }
+}
+
+/// 走っている Core AI の取得。画面の模型と試験は、この形の偽物を差し替える
+public protocol CoreAiFetching: AnyObject, Sendable {
+    func poll() -> CoreAiFetchProgress?
+    func cancel()
+}
+
+/// Core AI の取得を始める口（失敗は利用者に見せる文）
+public typealias CoreAiFetchStarter = @Sendable (_ modelID: String, _ arch: String) -> Result<any CoreAiFetching, CoreAiFetchStartError>
+
+public struct CoreAiFetchStartError: Error, Sendable, Equatable {
+    public let message: String
+    public init(message: String) { self.message = message }
 }
 
 #if IKARI_HAS_SHELL_FFI
@@ -301,8 +335,51 @@ public enum ShellSettings {
         return EditionCapabilities(
             edition: edition,
             versionCheck: out.version_check != 0,
-            fileImport: out.file_import != 0)
+            fileImport: out.file_import != 0,
+            coreAiFetch: out.core_ai_fetch != 0)
     }
+
+    /// `ikari_settings_core_ai_fetch_start`。利用者がボタンを押したときだけ呼ぶ
+    public static let startCoreAiFetch: CoreAiFetchStarter = { modelID, arch in
+        var handle: OpaquePointer?
+        var msg = IkariShellBuf(ptr: nil, len: 0)
+        let status = withIkariStr(modelID) { id in
+            withIkariStr(arch) { arch in
+                ikari_settings_core_ai_fetch_start(id.ptr, id.len, arch.ptr, arch.len, &handle, &msg)
+            }
+        }
+        let text = String(decoding: takeRustBuf(msg), as: UTF8.self)
+        guard status == Int32(IKARI_SHELL_OK.rawValue), let handle else {
+            return .failure(CoreAiFetchStartError(message: text))
+        }
+        return .success(FFICoreAiFetch(handle: handle))
+    }
+}
+
+/// `IkariSettingsFetch` のハンドル（解放は deinit で 1 回）
+private final class FFICoreAiFetch: CoreAiFetching, @unchecked Sendable {
+    private let handle: OpaquePointer
+    init(handle: OpaquePointer) { self.handle = handle }
+    deinit { ikari_settings_fetch_free(handle) }
+
+    func poll() -> CoreAiFetchProgress? {
+        var status = IkariSettingsFetchStatus()
+        var text = IkariShellBuf(ptr: nil, len: 0)
+        let result = ikari_settings_fetch_poll(handle, &status, &text)
+        let message = String(decoding: takeRustBuf(text), as: UTF8.self)
+        guard result == Int32(IKARI_SHELL_OK.rawValue) else { return nil }
+        let phase: CoreAiFetchProgress.Phase =
+            switch status.phase {
+            case 0: .running
+            case 1: .done
+            case 3: .cancelled
+            default: .failed
+            }
+        return CoreAiFetchProgress(
+            phase: phase, received: status.received, total: status.has_total != 0 ? status.total : nil, text: message)
+    }
+
+    func cancel() { _ = ikari_settings_fetch_cancel(handle) }
 }
 
 #else
@@ -336,6 +413,9 @@ public enum ShellSettings {
     public static func app(_ body: Ikari_Settings_V1_AppRequest.OneOf_Body) -> Ikari_Settings_V1_AppReply.OneOf_Body? { nil }
     public static func validate(_ text: String) -> Ikari_Shell_V1_SettingsValidation? { nil }
     public static func editionCapabilities() -> EditionCapabilities? { nil }
+    public static let startCoreAiFetch: CoreAiFetchStarter = { _, _ in
+        .failure(CoreAiFetchStartError(message: ""))
+    }
 }
 
 /// FFI のないビルド。配置は決められない（呼び手が代わりの値を使う）。

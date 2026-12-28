@@ -153,7 +153,7 @@
 - [ ] Release を作れるアカウント（作者）に、2 要素認証（パスキーか物理キー）を設定したこと。SMS や認証アプリだけにしない（ADR 0076 §18.2。アカウントを取られると、偽の版を「新しい版」として勧めうるため）。**未確認**。
 - [x] タグを守る ruleset を入れたこと（Settings → Rules → Rulesets、対象はタグ）。対象は `v*`（アプリ）と `webwords-*`（データ）。作れる者を絞り、付け替え（force push）と削除を禁じる。（2026-11-23 確認: Ruleset「protect tags」が active。禁じるのは creation、update、non_fast_forward、deletion。バイパスは Admin のロールだけ。「protect main」と違ってバイパスがあるのは、作成を絞るとき作者自身が作れなくなるのを避けるため。なお `abr-mirror-*` が対象に含まれているかは**未確認**。）
 - [x] Releases を immutable（公開したら資産とタグを変えられない）にしたこと。Settings → General で有効にした（2026-11-23 確認: `GET /immutable-releases` が `enabled: true`）。公開した Release から効く。すでに公開したものには遡らない。
-- [ ] 作者のリリースの鍵（minisign。Ed25519）を手元で作成・保管し、公開鍵を [README.md](../README.md)・[SECURITY.md](../SECURITY.md)・リポジトリ内（および [antivirus-false-positive.md](antivirus-false-positive.md)）へ記載したこと（ADR 0069 §5。秘密鍵は CI に置かない）。鍵の作成と公開鍵の配置先は**未確認**（未作成）。
+- [ ] 作者のリリースの鍵（minisign。Ed25519）を手元で作成・保管し、公開鍵と鍵 ID を、正である [README.md](../README.md) と [SECURITY.md](../SECURITY.md) に書き、写しの [リリースノート](release-notes/0.1.0.md)・[antivirus-false-positive.md](antivirus-false-positive.md) にもそろえて記載したこと（ADR 0069 §5。秘密鍵は CI に置かない）。鍵の作成と公開鍵の配置先は**未確認**（未作成）。
 
 #### 実機確認が前提の項目（確認は作者／リード。すべて未確認）
 
@@ -267,17 +267,21 @@
   ```sh
   # 作業用の一時ディレクトリで実行（リポジトリの外なので -R を付ける）
   gh release download v0.1.0 -R ikari-zen/ikari-ime
-  shasum -a 256 -c SHA256SUMS
-  gh attestation verify ikari-0.1.0-macos-arm64-adhoc.dmg -R ikari-zen/ikari-ime
-  gh attestation verify ikari-0.1.0-macos-arm64-adhoc-offline.dmg -R ikari-zen/ikari-ime
+  shasum -a 256 --ignore-missing -c SHA256SUMS
+  gh attestation verify ikari-0.1.0-macos-arm64-adhoc.dmg -R ikari-zen/ikari-ime \
+    --signer-workflow ikari-zen/ikari-ime/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
+  gh attestation verify ikari-0.1.0-macos-arm64-adhoc-offline.dmg -R ikari-zen/ikari-ime \
+    --signer-workflow ikari-zen/ikari-ime/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
   ```
 
-  （注: 証明の対象は dmg で、`SHA256SUMS` 自体ではない。下書きの段階での `gh release download` と `gh attestation verify` の実際の動きは**未確認**。）
+  合格の条件: `shasum` の 2 つの dmg の行が `OK`（`FAILED` が無い）、`gh attestation verify` が 2 回とも成功して終了コード 0。
+
+  （注: 証明の対象は dmg で、`SHA256SUMS` 自体ではない。`--signer-workflow` と `--source-ref` の指定が、下書きの段階の証明で通るかも**未確認**。下書きの段階での `gh release download` と `gh attestation verify` の実際の動きは**未確認**。）
 - [ ] ダウンロードした通常版・オフライン版の両 dmg を開き（または読み取り専用でマウントし）、直下に `ikari.app` と案内ファイル `INSTALL.txt` の 2 つだけが入っていること、および `INSTALL.txt` に「未確認」「下書き」の印が残っていないことを確かめる。
 - [ ] 下書きのリリースノートの本文（workflow が入れた仮の案内文）を、**本来のリリースノート**へ書き換える。次を必ず含める:
   - 変更の概要（[CHANGELOG.md](../CHANGELOG.md) と整合）
   - 同梱した辞書・モデルの一覧（名前、元データの版、モデルの版、ライセンス、出典、前の版から元データを上げたか。ADR 0080 §4 の 4・§8 の 3）
-  - 3 つの証拠の確かめ方への案内（[README.md](../README.md)・[antivirus-false-positive.md](antivirus-false-positive.md)）
+  - 3 つの証拠の確かめ方への案内（[README.md](../README.md)・[antivirus-false-positive.md](antivirus-false-positive.md)）と、作者の鍵 ID（毎回書く。ADR 0070 §7）
   - セキュリティの修正を含む版では、先頭にその旨とログアウト等の案内（ADR 0070 §4 の 1・4）
 
 ---
@@ -295,8 +299,10 @@
 - [ ] 添付の前に、手元で公開鍵による検証が通ることを確かめる。
 
   ```sh
-  minisign -Vm SHA256SUMS -p <公開鍵ファイル>
+  minisign -Vm SHA256SUMS -P <公開鍵の文字列（README の値）>
   ```
+
+  合格の条件: 「Signature and comment signature verified」と出て、終了コード 0。
 
 - [ ] **公開前の下書き Release に** `SHA256SUMS.minisig` を添付する（Web UI の下書き編集画面、または `gh release upload v0.1.0 SHA256SUMS.minisig -R ikari-zen/ikari-ime`）。
   - **重要（immutable releases）**: 一度公開すると資産を追加・変更・削除できない。必ず公開前に `SHA256SUMS.minisig` が下書きに付いていることを目視確認する。
@@ -335,10 +341,13 @@
 
   ```sh
   gh release download v0.1.0 -R ikari-zen/ikari-ime
-  shasum -a 256 -c SHA256SUMS
-  gh attestation verify <ダウンロードした dmg> -R ikari-zen/ikari-ime
-  minisign -Vm SHA256SUMS -p <公開鍵ファイル>
+  shasum -a 256 --ignore-missing -c SHA256SUMS
+  gh attestation verify <ダウンロードした dmg> -R ikari-zen/ikari-ime \
+    --signer-workflow ikari-zen/ikari-ime/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
+  minisign -Vm SHA256SUMS -P <公開鍵の文字列（README の値）>
   ```
+
+  合格の条件: dmg の行が `OK`、`gh attestation verify` が成功、minisign が「Signature and comment signature verified」。すべて終了コード 0。
 
 - 通常版の設定画面の「新しい版を確認」の確認は、0.1.0 では対象外（macOS の設定アプリに、このボタンがまだ無い。2026-11-26 ユーザー決定）。ボタンを足す版で確かめる。
 - [ ] 署名・検証に使った一時作業ディレクトリを消す。

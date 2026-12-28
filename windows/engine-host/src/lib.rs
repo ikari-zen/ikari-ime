@@ -39,7 +39,8 @@ use prost::Message;
 /// エンジンのパイプで断る理由（固定の文。要求の中身は入れない）
 const ADMIN_REFUSED_MESSAGE: &str = "admin requests are not accepted on the engine pipe";
 
-/// 管理の要求（ADR 0005 §8。ユーザー辞書、学習の状態・書き出し・取り込み・消去、プロファイル）か。
+/// 管理の要求（ADR 0005 §8。ユーザー辞書、学習の状態・書き出し・取り込み・消去、プロファイル。取得した Core AI の組
+/// （ADR 0091 §10.2）も設定画面だけが送るので、ここに入れる）か。
 /// これらは設定のパイプ（`settings_pipe`。中継の許可リストを通る）だけが受ける。TIP が話すエンジンのパイプでは受けない
 /// （どのアプリの中の TIP からでも学習が読み書きできてしまわないように）。
 /// `match` はワイルドカードを持たない: 要求の種類が増えたら、ここでコンパイルが通らなくなり、どちらのパイプで受けるかを決めさせる。
@@ -54,7 +55,9 @@ fn is_admin_request(body: &envelope::Body) -> bool {
         | B::ExportData(_)
         | B::ImportData(_)
         | B::GetProfile(_)
-        | B::SetProfile(_) => true,
+        | B::SetProfile(_)
+        | B::InstallCoreAi(_)
+        | B::RemoveCoreAi(_) => true,
         B::Hello(_)
         | B::HelloReply(_)
         | B::BeginSession(_)

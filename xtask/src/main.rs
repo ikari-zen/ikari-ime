@@ -21,6 +21,7 @@ mod licenses;
 mod model;
 mod perf;
 mod scan;
+mod scan_links;
 mod webwords;
 
 #[derive(Debug, Parser)]
@@ -52,6 +53,8 @@ enum Command {
     Licenses(licenses::Args),
     /// 製品のビルドの exe と DLL に、開発用の文字列と動的な C ランタイムが無いことを調べる（ADR 0067 §4.4・§6）。--stage でインストーラに入れるフォルダを調べる
     ScanProduct(scan::Args),
+    /// macOS の実行ファイルのリンクの検査（Core AI は弱いリンクだけ、macOS 26 にあるライブラリだけ。ADR 0091 §8）
+    ScanLinks(scan_links::Args),
     /// Wikipedia 日本語版のダンプから外来語の一覧を作る（メンテナー用。ADR 0055 §5.1。issue #113）
     Webwords(webwords::Args),
     /// ikari-reranker のアーカイブを作る（pack）、束へ写す（stage）（ADR 0089 §5。中身はレーン C）
@@ -81,6 +84,7 @@ fn main() -> ExitCode {
         Command::Cov(args) => cov::run(args),
         Command::Licenses(args) => licenses::run(args),
         Command::ScanProduct(args) => scan::run(args),
+        Command::ScanLinks(args) => scan_links::run(args),
         Command::Webwords(args) => webwords::run(args),
         Command::Model(args) => model::run(args),
     };
@@ -121,6 +125,7 @@ mod tests {
                 "cov",
                 "licenses",
                 "scan-product",
+                "scan-links",
                 "webwords",
                 "model"
             ]

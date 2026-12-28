@@ -20,6 +20,7 @@ pub mod replay;
 pub mod report;
 pub mod resolve_keys;
 pub mod retention;
+pub mod retention_synth;
 pub mod rss;
 pub mod run;
 pub mod scenario;

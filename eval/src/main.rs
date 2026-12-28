@@ -115,7 +115,7 @@ fn run_main() -> Result<ExitCode, Box<dyn Error>> {
         Some(Command::Align(args)) => run_align(args),
         Some(Command::ResolveKeys(args)) => run_resolve_keys(args),
         Some(Command::Replay(args)) => run_replay_mode(args),
-        Some(Command::Retention(args)) => run_retention(args),
+        Some(Command::Retention(args)) => run_retention(*args),
         None => run_eval(cli.run),
     }
 }
@@ -475,7 +475,7 @@ fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
         lm_host: args.lm_host.clone(),
         ranker_config: ranker_config.clone(),
         lm_deadline: args.lm_deadline_ms.map(Duration::from_millis),
-        engine_log: args.replay_segment_ops_ms.is_some(),
+        engine_log: args.replay_segment_ops_ms.is_some() || args.replay_engine_log.is_some(),
     };
     let segment_ops = args
         .replay_segment_ops_ms
@@ -509,8 +509,13 @@ fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
         elapsed: started.elapsed(),
     };
     print!("{}", render_replay(&meta, &summarize_replay(&outcomes)));
+    let log = setup.engine_log.then(|| engine.finish()).flatten();
+    if let Some(path) = &args.replay_engine_log {
+        let log = log.as_deref().ok_or("the engine wrote no engine.log")?;
+        std::fs::write(path, log).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
     if segment_ops.is_some() {
-        let log = engine.finish().unwrap_or_default();
+        let log = log.unwrap_or_default();
         let times = parse_log_times(&log);
         print!(
             "{}",
@@ -559,9 +564,10 @@ fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
         prune_order_unconditional_last_by_count,
     };
     use ikari_eval::retention::{
-        Retention, RetentionConfig, items_from_cases, manual_clock, pick_pairs, render,
-        render_pair_regressions,
+        Retention, RetentionConfig, check_days, items_from_cases, manual_clock, pick_pairs, render,
+        render_cost, render_pair_regressions,
     };
+    use ikari_eval::retention_synth::{Fillers, SynthSpec, long_context_fillers};
     args.engine.ranker = RankerSet::Full;
     let mut cases = Vec::new();
     for p in &args.sets {
@@ -585,17 +591,30 @@ fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let orders: Vec<(String, PruneOrderFn)> = args
+    let orders: Vec<(String, PruneOrderFn, bool)> = args
         .orders
         .iter()
-        .map(|o| match o.as_str() {
-            "current" => Ok((o.clone(), default_prune_order as PruneOrderFn)),
-            "c" => Ok((o.clone(), prune_order_unconditional_last as PruneOrderFn)),
-            "c2" => Ok((
-                o.clone(),
-                prune_order_unconditional_last_by_count as PruneOrderFn,
-            )),
-            other => Err(format!("--orders {other}: expected current, c or c2")),
+        .map(|o| {
+            let (base, skip_bag) = match o.strip_suffix("+d") {
+                Some(base) => (base, true),
+                None => (o.as_str(), false),
+            };
+            match base {
+                "current" => Ok((o.clone(), default_prune_order as PruneOrderFn, skip_bag)),
+                "c" => Ok((
+                    o.clone(),
+                    prune_order_unconditional_last as PruneOrderFn,
+                    skip_bag,
+                )),
+                "c2" => Ok((
+                    o.clone(),
+                    prune_order_unconditional_last_by_count as PruneOrderFn,
+                    skip_bag,
+                )),
+                other => Err(format!(
+                    "--orders {other}: expected current, c or c2 (optionally with +d)"
+                )),
+            }
         })
         .collect::<Result<_, _>>()?;
     let cfg = RetentionConfig {
@@ -606,8 +625,13 @@ fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
         save_every: args.save_every,
         max_rank: args.max_rank,
         pairs: args.pairs,
-        floor_percent: args.floor_percent,
+        floor_percent: 0,
+        max_bytes: args.max_bytes,
     };
+    check_days(
+        cfg.ks.iter().copied().max().unwrap_or(0),
+        cfg.commits_per_day,
+    )?;
     let runner = Retention {
         converter: &setup.converter,
         store: &store,
@@ -622,45 +646,92 @@ fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
     let targets = runner.pick_targets(&items, cfg.targets, cfg.max_rank, &pair_readings);
     let mut pairs = runner.learnable_pairs(&targets, candidate_pairs, cfg.max_rank);
     pairs.truncate(cfg.pairs);
-    let used: HashSet<&str> = targets
+    let mut used: HashSet<String> = targets
         .iter()
-        .map(|t| t.reading.as_str())
-        .chain(pairs.iter().map(|p| p.0.reading.as_str()))
+        .map(|t| t.reading.clone())
+        .chain(pairs.iter().map(|p| p.0.reading.clone()))
         .collect();
-    let fillers: Vec<_> = items
+    let probes = runner.pick_probes(&items, args.probes, cfg.max_rank, &used);
+    used.extend(probes.iter().map(|p| p.reading.clone()));
+    let real_fillers: Vec<_> = items
         .iter()
         .filter(|i| !used.contains(i.reading.as_str()))
         .cloned()
         .collect();
     eprintln!(
-        "targets={} pairs={} fillers={}",
+        "targets={} pairs={} probes={} fillers={} ({})",
         targets.len(),
         pairs.len(),
-        fillers.len()
+        probes.len(),
+        real_fillers.len(),
+        args.fillers
     );
-    let by_order: Vec<_> = orders
-        .iter()
-        .map(|(name, order)| {
-            let results: Vec<_> = cfg
-                .caps
-                .iter()
-                .map(|&cap| {
-                    eprintln!("order={name} cap={cap}");
-                    runner.run_cap(cap, &targets, &pairs, &fillers, &cfg, *order)
-                })
-                .collect();
-            (name.clone(), results)
-        })
-        .collect();
-    let label = format!("ranker=full・LM なし、{}", setup.description);
-    print!(
-        "{}",
-        render(&by_order, &cfg, targets.len(), pairs.len(), &label)
-    );
-    print!(
-        "{}",
-        render_pair_regressions(&by_order, &pairs, args.list_limit)
-    );
+    // 詰め物の元の組（`synth` だけ内容語の数で掃引する）
+    let sources: Vec<(String, Fillers)> = match args.fillers.as_str() {
+        "synth" => args
+            .content_words
+            .iter()
+            .map(|&cw| {
+                (
+                    format!("synth 内容語 {cw}"),
+                    Fillers::Synth(SynthSpec {
+                        content_words: cw,
+                        noctx_percent: args.synth_noctx_percent,
+                        words: args.synth_words,
+                        readings: args.synth_readings,
+                        vocab: args.synth_vocab,
+                        explicit_percent: args.synth_explicit_percent,
+                        seed: args.synth_seed,
+                    }),
+                )
+            })
+            .collect(),
+        "long" => vec![(
+            format!("long {} 字", args.long_context_chars),
+            Fillers::Items(long_context_fillers(&real_fillers, args.long_context_chars)),
+        )],
+        _ => vec![("real".to_owned(), Fillers::Items(real_fillers))],
+    };
+    for (source_name, fillers) in &sources {
+        let by_order: Vec<_> = orders
+            .iter()
+            .flat_map(|(name, order, skip_bag)| {
+                args.floor_percent
+                    .iter()
+                    .map(move |&f| (name, *order, *skip_bag, f))
+            })
+            .map(|(name, order, skip_bag, floor)| {
+                let cfg = RetentionConfig {
+                    floor_percent: floor,
+                    ..cfg.clone()
+                };
+                let results: Vec<_> = cfg
+                    .caps
+                    .iter()
+                    .map(|&cap| {
+                        eprintln!("source={source_name} order={name} floor={floor} cap={cap}");
+                        runner.run_cap(
+                            cap, &targets, &pairs, &probes, fillers, &cfg, order, skip_bag,
+                        )
+                    })
+                    .collect();
+                (format!("{name}@{floor}%"), results)
+            })
+            .collect();
+        let label = format!(
+            "ranker=full・LM なし、{}、詰め物 {source_name}",
+            setup.description
+        );
+        print!(
+            "{}",
+            render(&by_order, &cfg, targets.len(), pairs.len(), &label)
+        );
+        print!("{}", render_cost(&by_order, &cfg));
+        print!(
+            "{}",
+            render_pair_regressions(&by_order, &pairs, args.list_limit)
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 

@@ -42,6 +42,7 @@ impl KindSpec {
 pub(crate) const KIND_SH_EPISODE: &str = "sh_episode";
 pub(crate) const KIND_SH_MODE: &str = "sh_mode";
 pub(crate) const KIND_SH_ENGINE: &str = "sh_engine";
+pub(crate) const KIND_SH_SUSPEND: &str = "sh_suspend";
 pub(crate) const KIND_SH_PREV_EXIT: &str = "sh_prev_exit";
 pub(crate) const KIND_SH_PANIC: &str = "sh_panic";
 
@@ -94,6 +95,8 @@ const LANGS: &[&str] = &["ja", "en"];
 const VIAS: &[&str] = &["key", "os"];
 // 前回の終わり方（`runmark::Exit` の語と 1 対 1。ADR 0051 §4.1）
 const EXITS: &[&str] = &["clean", "term", "crash", "unknown"];
+// 休止の出入り（殻の `SuspendPhase` と 1 対 1）
+const SUSPEND_PHASES: &[&str] = &["enter", "exit"];
 // panic のあったスレッド（殻は要求を処理する主スレッドか、それ以外）
 const PANIC_THREADS: &[&str] = &["main", "other"];
 
@@ -181,8 +184,25 @@ pub(crate) const SCHEMA: &[KindSpec] = &[
             "breaker_open",
             "reconnect",
             "resync",
+            // #808: かな候補だけになった理由の内訳と、そのとき殻が待った上限（ms）。末尾に足した列
+            "fallback_timeout",
+            "fallback_suspended",
+            "fallback_unavailable",
+            "fallback_invalid",
+            "fallback_error",
+            "fallback_wait_ms",
         ],
         tags: &[],
+        loc_key: None,
+    },
+    // #808: 殻がエンジンを呼ばずに休む（breaker）間の出入り。`ago_ms` は行の時刻から引くと事象の時刻
+    KindSpec {
+        kind: KIND_SH_SUSPEND,
+        num_keys: &["ago_ms"],
+        tags: &[TagSpec {
+            key: "phase",
+            values: SUSPEND_PHASES,
+        }],
         loc_key: None,
     },
     KindSpec {
@@ -359,6 +379,29 @@ mod tests {
         .unwrap();
         assert_eq!(ok.kind, "sh_episode");
         assert_eq!(ok.note, "keys=9 bs=-1 mode=romaji end=commit_cand");
+        // #808: かな候補だけになった理由の内訳と、休止の出入り
+        let fb = validate(&event(
+            "sh_engine",
+            &[
+                ("fallback_convs", 1),
+                ("fallback_timeout", 1),
+                ("fallback_wait_ms", 512),
+            ],
+            &[],
+        ))
+        .unwrap();
+        assert_eq!(
+            fb.note,
+            "fallback_convs=1 fallback_timeout=1 fallback_wait_ms=512"
+        );
+        let sus = validate(&event(
+            "sh_suspend",
+            &[("ago_ms", 300000)],
+            &[("phase", "exit")],
+        ))
+        .unwrap();
+        assert_eq!(sus.note, "ago_ms=300000 phase=exit");
+        assert!(validate(&event("sh_suspend", &[], &[("phase", "reading")])).is_err());
         // 値のない事象も通る
         assert_eq!(validate(&event("sh_engine", &[], &[])).unwrap().note, "");
     }
@@ -422,6 +465,7 @@ mod tests {
             KIND_SH_EPISODE,
             KIND_SH_MODE,
             KIND_SH_ENGINE,
+            KIND_SH_SUSPEND,
             KIND_SH_PREV_EXIT,
             KIND_SH_PANIC,
         ] {

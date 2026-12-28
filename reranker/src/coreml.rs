@@ -27,7 +27,7 @@ use crate::api::Units;
 use crate::feeds::{DType, Dst, InputDesc};
 
 /// 出力の名前（入出力の記述の `io.<段>.outputs`）。
-pub const OUTPUT: &str = "scores";
+pub const OUTPUT: &str = crate::spec::OUTPUT;
 
 fn ns_error(e: &NSError) -> String {
     e.localizedDescription().to_string()

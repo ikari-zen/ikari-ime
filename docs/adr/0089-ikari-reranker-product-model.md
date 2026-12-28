@@ -234,12 +234,14 @@ pub struct ModelSpec {
 - **守りの考えが変わる**: 子が読むのは束（署名で封印）ではなく、書ける場所の写し。真正性は**檻役が子を起こす前に、表の sha256 で写しを照らす**ことで保つ（照らすのは子ではなく檻役。子が乗っ取られて写しを書き換えても、次に子を起こす前に檻役が見つけ、写しとコンパイルの結果を消して束から写し直す）。表は檻役の実行ファイルの中にあり、束の署名で封印されている。
 - **残る害（1）照合と読み込みの間の窓**: 写しも、コンパイルの結果も、子と同じ Sandbox（檻役のコンテナ）の中にある。走っている子が乗っ取られると、写しを書き換えられる。子は読み込みのあと写しを読み直さないので、その子の中では効かないが、次の子が読むまでの間に書き換えられた物は、次の起動の照合で見つかる。**照合は子がいない間に行う**（檻役は 1 本の接続に子 1 つ。エンジンは前の子を止めてから次を起こす。§8.6）。生きている子があるときは、檻役は写しの用意をせず `Busy` を返す（上の追記。窓は閉じる。製品はエンジン 1 つ）。
 - **残る害（2）コンパイルの結果は照合の外**: 前の子が書いた物を次の子が読み、実行する。乗っ取られた子は、次の子が使うコンパイルの結果を書き換えられる（ADR 0077 §5 の「前のモデルが置いたファイルを、次の子が読める」と同じ種類。写しの照合では見つからない）。0077 §5 の勧め（モデルを替えたらコンテナを消す）は §7.3 の 1 で当てる。毎回の起動で消すと毎回冷える。
+- Core AI の形では、`coreai-cache` が正常終了のあとも消えず、照合の外のまま残る。檻の外の `aned` には檻が効かない（ADR 0091 §14.2）。
 - どちらも、檻の子が乗っ取られたあとの話で、子に届くのは表で照らしたモデルと採点の要求だけ（ADR 0072 段 2）。`SECURITY.md` の限界に書く。
 
 ### 7.5 ディスクと、利用者への説明
 
 - 檻役のコンテナに、写し（約 130 MB）とコンパイルの結果（大きさは S5）が残る。場所は `~/Library/Containers/<檻役の bundle ID>/`（既定は `io.github.ikari-zen…` の檻役の ID）。
 - **アプリを消しても、コンテナは消えない**（macOS はアプリを消してもコンテナを残す。README のアンインストールの手順は今、エンジンのコンテナだけを「任意で消す」に挙げていて、**檻役のコンテナが無い**）。README のアンインストールの手順と、プライバシーとディスクの使い方の説明（`docs/privacy.md` 相当。置き場はレーン E が決める）に、檻役のコンテナの場所・中身（モデルの写しとコンパイルの結果。利用者の入力は置かない）・消してよいこと（次に使うとき写し直し、冷えた読み込みになる）を書く。
+- **Core AI を取得した利用者のとき（ADR 0091 §5、§6）**: 同じコンテナに、取得した機種ごとの組（`ikari-models/<ID>/core-ai-<機種>/`。約 265 MB の見込み）が加わる。設定画面の「Core AI を削除」で消せ、コンテナごと消してもよい（取り直しになる）。README のアンインストールの手順は、この場所と中身を書いた（L4）。取得で通信することは、README の「プライバシー」と `SECURITY.md` に書いた（配信元に IP アドレスと機種ごとの URL が伝わる。入力は送らない。オフライン版は Core AI なし、自動の更新なし）。
 
 ## 8. 決定 6: 子のプロセスで Core ML を動かす形
 
@@ -451,7 +453,7 @@ ranker の設定のキー（`--ranker-config` と stack の kv。`git grep '"zen
 | 子の起動と照合（`engine/src/lm_cage.rs`・`model_check.rs`・`model_select.rs`、`lm/src/host/cage.rs`、`ikari-lm-host` の `--model <GGUF>`・`--gpu`） | §8.1。照合は表の ID とファイルごとの値で | A・B |
 | ranker の型と名前（`lm`、`core`、`stack`） | §10 | N |
 | `engine/src/lib.rs` の `MODEL_FILE_NAME`、`engine/src/tests.rs` の `IKARI_ZENZ_MODEL` | 定数は `lm-zenz` の中へ。試験の環境変数は開発用のまま | B |
-| `scripts/setup.sh`・`install-data.sh`・`fetch-data.sh`・`lib.sh`、`macos/scripts/lib-data.sh`・`test-package.sh` | reranker を `raw/models/<ID>/` から置く。zenz は `--lm-zenz` のときだけ | C |
+| `scripts/setup.sh`・`install-data.sh`・`fetch-data.sh`・`lib.sh`、`macos/scripts/lib-data.sh`・`test-package.sh` | reranker を `raw/models/<ID>/` から置く。zenz の gguf は束に入れない（`--lm-zenz` のときも。§7.1。2026-12-28 に、build.sh の変更の項の「`--lm-zenz` のビルドは zenz を束に入れない」に合わせて整理。決定の変更ではない。#864） | C |
 | `xtask/src/data/`、`xtask/src/check.rs`・`check/installer.rs`・`cov`、`xtask/src/scan/` | 表から読む。feature の名前を `lm-zenz` に | C |
 | `eval`・`cli` の `--lm` | §8.7。snapshot の基準に reranker の構成を足す（§0 の 8 の「全セットで 1 位が悪化しない」に要る） | A・B |
 | `.github/workflows/ci.yml`・`release.yml` | macOS の製品は `reranker` だけ。`lm-zenz` のビルドと試験は CI に残す。Windows の job は名前の置き換えだけ | D |
