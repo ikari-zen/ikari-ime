@@ -35,6 +35,7 @@ pub mod panel_limits;
 pub mod panel_pb;
 pub mod postal;
 pub mod scenario;
+pub mod sent_text;
 pub mod settings;
 pub mod shortcode;
 pub mod small_letters;
@@ -146,6 +147,7 @@ mod tests {
             is_repeat: false,
             secure: false,
             layout_text: None,
+            sent_text: false,
         });
         let _ = shell.dispatch(event, &mut NoText);
         shell

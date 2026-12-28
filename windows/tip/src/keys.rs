@@ -202,6 +202,7 @@ pub fn key_event(raw: &RawKey<'_>) -> Option<ShellEvent> {
         is_repeat: raw.is_repeat,
         secure: raw.secure,
         layout_text: None,
+        sent_text: raw.vk == vk::PACKET,
     }))
 }
 
@@ -314,6 +315,13 @@ mod tests {
         let units: Vec<u16> = "漢".encode_utf16().collect();
         assert_eq!(packets.feed(&units), PacketText::Whole("漢".to_owned()));
         assert_eq!(key_of(&raw(vk::PACKET, "漢")), character("漢"));
+        // 送られた文字の印。どの文字を読みに入れるかは shell-core が決める
+        for (code, sent) in [(vk::PACKET, true), (0x41, false)] {
+            let Some(ShellEvent::Key(input)) = key_event(&raw(code, "k")) else {
+                panic!("Key でない");
+            };
+            assert_eq!(input.sent_text, sent);
+        }
         // 制御文字は、ふつうのキーと同じく文字にしない
         assert_eq!(key_of(&raw(vk::PACKET, "\r")), KeyKind::Other);
     }

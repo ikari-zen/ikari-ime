@@ -230,6 +230,7 @@ pub(crate) fn key_from_pb(key: pb::KeyInput) -> Result<KeyInput> {
         is_repeat: key.is_repeat,
         secure: key.secure,
         layout_text,
+        sent_text: false,
     })
 }
 
@@ -785,6 +786,7 @@ mod tests {
                     is_repeat: true,
                     secure: false,
                     layout_text: None,
+                    sent_text: false,
                 })
             })
             .collect();
@@ -795,6 +797,7 @@ mod tests {
                 is_repeat: false,
                 secure: true,
                 layout_text: None,
+                sent_text: false,
             }),
             ShellEvent::Key(KeyInput {
                 layout_text: Some("a".into()),
