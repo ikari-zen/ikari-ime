@@ -212,7 +212,7 @@ pub(super) fn spawn(
     startup.StartupInfo.hStdError = std_handles[2];
     startup.lpAttributeList = attrs.as_ptr();
 
-    // 環境は明示して渡す（Vulkan のローダーの設定を引き継がせない）
+    // 環境は明示して渡す（渡すものの一覧は `cmdline::child_environment`）
     let env_block = environment_block(&cmdline::child_environment(std::env::vars_os()))?;
     let flags = CREATE_NO_WINDOW
         | CREATE_SUSPENDED

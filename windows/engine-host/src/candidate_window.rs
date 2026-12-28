@@ -44,26 +44,14 @@ pub fn candidate_exe(engine_exe: &Path) -> Option<PathBuf> {
     Some(dir.join(CANDIDATE_DIR_NAME).join(CANDIDATE_EXE_NAME))
 }
 
-/// .NET の実行時の設定を渡す環境変数の名前の先頭（大文字小文字を区別しない）。子（候補窓）には引き継がせない
-const RUNTIME_ENV_PREFIXES: [&str; 3] = ["CORECLR_", "DOTNET_", "COMPLUS_"];
 /// .NET の診断の口を切る環境変数（子に必ず渡す）
 const DIAGNOSTICS_OFF: (&str, &str) = ("DOTNET_EnableDiagnostics", "0");
 
-/// 子（候補窓）に渡す環境。親の環境から .NET の実行時の設定（`CORECLR_*`、`DOTNET_*`、`COMPlus_*`）を落とし、
-/// 診断の口を切る設定を足す。名前の大文字小文字の順に並べる（OS の環境ブロックの決まり）。
+/// 子（候補窓）に渡す環境。一覧は `ikari_sandbox::environment`。
 pub fn child_environment(
     parent: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = parent
-        .into_iter()
-        .filter(|(name, _)| {
-            let upper = name.to_string_lossy().to_ascii_uppercase();
-            !RUNTIME_ENV_PREFIXES.iter().any(|p| upper.starts_with(p))
-        })
-        .collect();
-    env.push((DIAGNOSTICS_OFF.0.into(), DIAGNOSTICS_OFF.1.into()));
-    env.sort_by_key(|(name, _)| name.to_string_lossy().to_ascii_uppercase());
-    env
+    ikari_sandbox::environment::child_environment(parent, |_| false, DIAGNOSTICS_OFF)
 }
 
 /// 起動し直す間隔と回数の上限（純粋。Mac でテストする）。
@@ -286,29 +274,36 @@ fn start_watching(stop: Arc<StopSignal>) -> Option<Arc<os::Job>> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn child_environment_drops_runtime_settings_and_turns_diagnostics_off() {
-        let os = |s: &str| OsString::from(s);
-        let parent = vec![
-            (os("Path"), os("C:\\x")),
-            (os("CORECLR_ENABLE_PROFILING"), os("1")),
-            (os("DOTNET_DbgEnableMiniDump"), os("1")),
-            (os("DOTNET_EnableDiagnostics"), os("1")),
-            (os("COMPlus_ReadyToRun"), os("0")),
-            (os("dotnet_gcServer"), os("1")),
-            (os("SystemRoot"), os("C:\\Windows")),
-        ];
-        let env = child_environment(parent);
-        let names: Vec<String> = env
-            .iter()
-            .map(|(n, _)| n.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, ["DOTNET_EnableDiagnostics", "Path", "SystemRoot"]);
-        assert_eq!(env[0].1, os("0"));
-    }
-
     use super::*;
     use std::collections::VecDeque as Queue;
+
+    #[test]
+    fn child_environment_passes_only_the_listed_names_and_turns_diagnostics_off() {
+        let os = |s: &str| OsString::from(s);
+        let env = child_environment(
+            [
+                "windir",
+                "SystemRoot",
+                "Path",
+                "CORECLR_ENABLE_PROFILING",
+                "dotnet_enablediagnostics",
+                "COMPlus_ReadyToRun",
+                "COREHOST_TRACE",
+                "LOCALAPPDATA",
+                "LOCALAPPDATA2",
+                "OTHER",
+            ]
+            .map(|name| (os(name), os("x"))),
+        );
+        let expected = [
+            ("DOTNET_EnableDiagnostics", "0"),
+            ("LOCALAPPDATA", "x"),
+            ("SystemRoot", "x"),
+            ("windir", "x"),
+        ]
+        .map(|(name, value)| (os(name), os(value)));
+        assert_eq!(env, expected);
+    }
 
     #[test]
     fn the_candidate_exe_is_in_the_candidate_folder_next_to_the_engine() {

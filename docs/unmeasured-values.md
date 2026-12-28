@@ -32,7 +32,7 @@
 | `lm/src/host/cage.rs` | 檻役への依頼の返事の締め切り（停止、挨拶、起動、事前の起動）、親の見張りの間隔、子の数の上限 | 仮置き。実装のレーンで計測してユーザーに確かめる |
 | `lm/src/host/cage.rs`（`INSTALL_*`）、`engine/src/core_ai.rs` | Core AI の組を置く・消すときの返事と作業の上限、子を降ろす待ち、`busy` で試し直す回数と間隔 | 暫定。実機で測る（[coreai-cage-check.md](coreai-cage-check.md) §3） |
 | `resource/src/core_ai.rs` | Core AI の manifest の行数、パスの長さと深さ、大きさの上限、使える macOS の下限 | 暫定。実物の最大（10 ファイル、185 字、深さ 7）に余裕をもたせた。下限は 27.0〜27.2 で読めるかを確かめて決める |
-| `lm/src/host/scorer.rs` | LM の子の起動と採点 1 回の締め切り（取り消した要求の待ちの合計にも同じ値を使う）、取り消して返事のない要求の数の上限、失敗で諦める回数、全部読む締め切り | 仮置き（ADR 0060 Q4 の (3)）。`MAX_ABANDONED`: 取り消しの間隔が約 470ms より短いと 30 秒より先に回収する。一時的に詰まった正常な子も対象になりうる |
+| `lm/src/host/scorer.rs` | LM の子の起動と採点 1 回の締め切り（取り消した要求の待ちの合計にも同じ値を使う）、取り消して返事のない要求の数の上限、失敗で諦める回数、全部読む締め切り | 仮置き（ADR 0060 Q4 の (3)）。`MAX_ABANDONED`: 取り消しの間隔が約 470ms より短いと 30 秒より先に回収する。一時的に詰まった正常な子も対象になりうる。送り口の枠の上限（`SEND_QUEUE_BOUND`）は `MAX_ABANDONED` から決まる |
 | `core/src/converter/options.rs` | A* の取り出し回数の上限（`DEFAULT_MAX_ASTAR_POPS`） | 測った範囲は、評価の全 48 セットと人工の長い読みで打ち切り 0 回（#794）。値は掃引していない。`ikari-eval` の「A* 打ち切り」で回数を見る |
 | `engine/src/settings.rs` | GPU に載せているときのアイドル解放までの時間 | 計測なしの暫定値。ユーザー了承済み（2026-11-14。ADR 0059） |
 | `engine/src/rewarm.rs`、`core/src/mapped.rs` | 辞書の温め直しの、入力の途切れ、間隔、最後の入力からの上限（`QUIET` `INTERVAL` `ACTIVE_WINDOW`）と、1 度に読む大きさ（`CHUNK_BYTES`） | 暫定・未計測（#808）。メモリ圧をかけた再生の前後比較と、`dict_rewarm` の行を見て決める |

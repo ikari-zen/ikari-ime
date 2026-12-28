@@ -311,15 +311,13 @@ fn reranker_spec() -> &'static ikari_resource::ModelSpec {
 /// 偽の子に台本の場所を足して起動する包みのシェル（表のモデルの子の引数には `--model` が無い）
 #[cfg(unix)]
 fn preset_wrapper(dir: &Path, script: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let wrapper = dir.join("fake-preset-host");
     let body = format!(
         "#!/bin/sh\nexec '{}' --model '{}' \"$@\"\n",
         fake_host().display(),
         script.display()
     );
-    std::fs::write(&wrapper, body).unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ikari_testtime::write_executable(&wrapper, &body);
     wrapper
 }
 
