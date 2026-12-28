@@ -12,6 +12,7 @@
 //! - `VK_PACKET`（ソフトが送った文字。#891）も、`KeyInput::sent_text` を付けて `shell-core` に渡す（漢字だけが読みに入る）。BMP の外の字は
 //!   サロゲートの高位と低位が別々のキーで届く。高位は食べて覚え、低位が来たら 1 字にして渡す。`shell-core` が
 //!   その字を素通しと決めたら、高位はもう食べたのでアプリに渡せない。代わりに TIP がその字を文書に入れる。
+//!   合成中に来て素通しになった字も、確定した文字列を追い越さないように、TIP が文書に入れる。
 //!
 //! # 入力先（`ShellEvent::Activate` / `Deactivate`）
 //! - 文書のフォーカス（`ITfThreadMgrEventSink::OnSetFocus`）が移ったら、`Deactivate` と `Activate` を送る。
@@ -768,8 +769,8 @@ impl TextService_Impl {
         let Some(mut press) = keyboard::read(wparam, lparam) else {
             return false;
         };
-        // 分かれて届いた字（高位はもう食べてある）。素通しになったら、TIP が文書に入れる
-        let mut joined = None;
+        // 素通しになったら、TIP が文書に入れる字（アプリに渡すと欠けるか、順序が変わるもの）
+        let mut insert_if_passed = None;
         {
             let Ok(mut state) = self.state.try_borrow_mut() else {
                 return false;
@@ -780,10 +781,18 @@ impl TextService_Impl {
                 let packet = state.packets.feed(&press.packet_units);
                 log::packet(test, press.packet_units.len(), packet.kind());
                 match packet {
-                    PacketText::Whole(text) => press.text = text,
+                    PacketText::Whole(text) => {
+                        // 合成の確定は、標準の Win32 の欄ではキーの文字より後に入ることがある（実機で確認）。
+                        // 合成中に来た字をアプリに渡すと、確定した文字列を追い越す
+                        if state.composition.is_some() && !text.chars().any(char::is_control) {
+                            insert_if_passed = Some(text.clone());
+                        }
+                        press.text = text;
+                    }
                     PacketText::Joined(text) => {
+                        // 高位はもう食べたので、アプリに渡せない
                         press.text.clone_from(&text);
-                        joined = Some(text);
+                        insert_if_passed = Some(text);
                     }
                     PacketText::AwaitLow => {
                         drop(state);
@@ -829,7 +838,7 @@ impl TextService_Impl {
         let outcome = run_event(&this, Some(context), event, Mode::Sync);
         meter.finish(Kind::Key, stamp, outcome.is_some());
         let mut eaten = outcome.unwrap_or(false);
-        if !eaten && let Some(text) = joined {
+        if !eaten && let Some(text) = insert_if_passed {
             eaten = insert_text(&this, context, text);
         }
         if eaten
