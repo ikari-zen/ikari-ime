@@ -94,9 +94,10 @@ message KeymapIntent {
 
 // 画面の操作 1 つ（SettingsIntent）
 message Intent {
-  // 17〜19 は add/remove/reset_shared_exclude（ADR 0046 で廃止）。番号と名前は再利用しない
-  reserved 17, 18, 19;
-  reserved "add_shared_exclude", "remove_shared_exclude", "reset_shared_exclude";
+  // 17〜19 は add/remove/reset_shared_exclude（ADR 0046 で廃止）、12 は candidate_hide_when_confident
+  // （ADR 0096 §9 の Q4 で廃止）。番号と名前は再利用しない
+  reserved 12, 17, 18, 19;
+  reserved "candidate_hide_when_confident", "add_shared_exclude", "remove_shared_exclude", "reset_shared_exclude";
   oneof kind {
     ikari.shell.v1.InputMethodKind input_method = 1;
     ikari.shell.v1.KeymapPreset keymap_preset = 2;
@@ -109,8 +110,6 @@ message Intent {
     bool postal_japanese = 9;
     bool postal_english = 10;
     bool postal_te_prefix = 11;
-    // 廃止予定（ADR 0096 §5・§9 の Q4）。レーン 4 が使う所と一緒に消し、番号と名前を reserved にする
-    bool candidate_hide_when_confident = 12;
     bool unicode_notation = 13;
     bool date_weekday_dates = 14;
     bool emoji_small_letters = 15;

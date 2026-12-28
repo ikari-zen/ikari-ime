@@ -34,7 +34,6 @@ fn bool_intent(key: &str, on: bool) -> Option<SettingsIntent> {
     use SettingsIntent as I;
     Some(match key {
         KEY_PAGING_WRAP => I::PagingWrap(on),
-        KEY_CANDIDATE_HIDE_WHEN_CONFIDENT => I::CandidateHideWhenConfident(on),
         KEY_ENGINE_LM => I::LmEnabled(on),
         KEY_EMOJI_SHORTCODE => I::EmojiShortcode(on),
         KEY_EMOJI_SMALL_LETTERS => I::EmojiSmallLetters(on),

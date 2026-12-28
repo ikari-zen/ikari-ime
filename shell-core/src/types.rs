@@ -691,8 +691,6 @@ pub struct SettingsSnapshot {
     pub unicode_notation: bool,
     /// `date.weekday_dates`
     pub date_weekday_dates: bool,
-    /// `candidate.hide_when_confident`
-    pub candidate_hide_when_confident: bool,
     /// `clause.min_chars`（1..10。ADR 0050）
     pub clause_min_chars: u32,
     /// `developer.lm_status`（ADR 0061。候補窓に LM の様子を出す。殻だけが読む）

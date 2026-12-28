@@ -462,7 +462,7 @@ pub(crate) struct RunArgs {
     /// 省略時は `ConvertOptions.lm_budget`（max(30ms, 6ms×読みの文字数)、上限 300ms）
     #[arg(long)]
     pub(crate) lm_deadline_ms: Option<u64>,
-    /// 確信ありとする、1位と2位の score の差のしきい値（#787）。省略時はエンジンと同じ値
+    /// 確信ありとする、1位と2位の score の差のしきい値（#787）。省略時は評価の既定
     /// （`--lm` なしは `CONFIDENT_GAP_WITHOUT_LM`、あり（`--lm` 付き）は `CONFIDENT_GAP_WITH_LM`）
     #[arg(long)]
     pub(crate) confident_gap: Option<i32>,

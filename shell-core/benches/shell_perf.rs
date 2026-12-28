@@ -921,7 +921,6 @@ fn convert_reply(page: &ScriptPage) -> v1::ConvertReply {
             .collect(),
         has_next: page.has_next,
         lm_applied: page.lm_applied,
-        confident: page.confident,
         ..Default::default()
     }
 }

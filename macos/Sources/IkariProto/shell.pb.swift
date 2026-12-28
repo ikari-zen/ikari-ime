@@ -1697,12 +1697,6 @@ public nonisolated struct Ikari_Shell_V1_SettingsSnapshot: @unchecked Sendable {
     set {_uniqueStorage()._dateWeekdayDates = newValue}
   }
 
-  /// 廃止予定（ADR 0096 §5・§9 の Q4）。レーン 4 が使う所と一緒に消し、番号と名前を reserved にする
-  public var candidateHideWhenConfident: Bool {
-    get {_storage._candidateHideWhenConfident}
-    set {_uniqueStorage()._candidateHideWhenConfident = newValue}
-  }
-
   public var clauseMinChars: UInt32 {
     get {_storage._clauseMinChars}
     set {_uniqueStorage()._clauseMinChars = newValue}
@@ -3906,7 +3900,7 @@ nonisolated extension Ikari_Shell_V1_PanelPlacement: SwiftProtobuf.Message, Swif
 
 nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SettingsSnapshot"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_method\0\u{3}keymap_preset\0\u{3}keymap_overrides\0\u{3}paging_wrap\0\u{3}page_size\0\u{3}engine_lm\0\u{3}engine_idle_unload_secs\0\u{3}engine_lm_deadline_ms\0\u{3}engine_convert_wait_ms\0\u{4}\u{2}emoji_shortcode\0\u{3}emoji_shortcode_exclude\0\u{3}emoji_small_letters\0\u{3}postal_japanese\0\u{3}postal_english\0\u{3}postal_te_prefix\0\u{3}unicode_notation\0\u{3}date_weekday_dates\0\u{3}candidate_hide_when_confident\0\u{3}clause_min_chars\0\u{3}developer_lm_status\0\u{3}engine_lm_compute\0\u{b}context_shared_exclude\0\u{c}\u{a}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_method\0\u{3}keymap_preset\0\u{3}keymap_overrides\0\u{3}paging_wrap\0\u{3}page_size\0\u{3}engine_lm\0\u{3}engine_idle_unload_secs\0\u{3}engine_lm_deadline_ms\0\u{3}engine_convert_wait_ms\0\u{4}\u{2}emoji_shortcode\0\u{3}emoji_shortcode_exclude\0\u{3}emoji_small_letters\0\u{3}postal_japanese\0\u{3}postal_english\0\u{3}postal_te_prefix\0\u{3}unicode_notation\0\u{3}date_weekday_dates\0\u{4}\u{2}clause_min_chars\0\u{3}developer_lm_status\0\u{3}engine_lm_compute\0\u{b}context_shared_exclude\0\u{b}candidate_hide_when_confident\0\u{c}\u{a}\u{1}\u{c}\u{13}\u{1}")
 
   fileprivate class _StorageClass {
     var _inputMethod: Ikari_Shell_V1_InputMethodKind = .unspecified
@@ -3926,7 +3920,6 @@ nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, Sw
     var _postalTePrefix: Bool = false
     var _unicodeNotation: Bool = false
     var _dateWeekdayDates: Bool = false
-    var _candidateHideWhenConfident: Bool = false
     var _clauseMinChars: UInt32 = 0
     var _developerLmStatus: Bool = false
     var _engineLmCompute: String = String()
@@ -3957,7 +3950,6 @@ nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, Sw
       _postalTePrefix = source._postalTePrefix
       _unicodeNotation = source._unicodeNotation
       _dateWeekdayDates = source._dateWeekdayDates
-      _candidateHideWhenConfident = source._candidateHideWhenConfident
       _clauseMinChars = source._clauseMinChars
       _developerLmStatus = source._developerLmStatus
       _engineLmCompute = source._engineLmCompute
@@ -3996,7 +3988,6 @@ nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, Sw
         case 16: try { try decoder.decodeSingularBoolField(value: &_storage._postalTePrefix) }()
         case 17: try { try decoder.decodeSingularBoolField(value: &_storage._unicodeNotation) }()
         case 18: try { try decoder.decodeSingularBoolField(value: &_storage._dateWeekdayDates) }()
-        case 19: try { try decoder.decodeSingularBoolField(value: &_storage._candidateHideWhenConfident) }()
         case 20: try { try decoder.decodeSingularUInt32Field(value: &_storage._clauseMinChars) }()
         case 21: try { try decoder.decodeSingularBoolField(value: &_storage._developerLmStatus) }()
         case 22: try { try decoder.decodeSingularStringField(value: &_storage._engineLmCompute) }()
@@ -4059,9 +4050,6 @@ nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, Sw
       if _storage._dateWeekdayDates != false {
         try visitor.visitSingularBoolField(value: _storage._dateWeekdayDates, fieldNumber: 18)
       }
-      if _storage._candidateHideWhenConfident != false {
-        try visitor.visitSingularBoolField(value: _storage._candidateHideWhenConfident, fieldNumber: 19)
-      }
       if _storage._clauseMinChars != 0 {
         try visitor.visitSingularUInt32Field(value: _storage._clauseMinChars, fieldNumber: 20)
       }
@@ -4097,7 +4085,6 @@ nonisolated extension Ikari_Shell_V1_SettingsSnapshot: SwiftProtobuf.Message, Sw
         if _storage._postalTePrefix != rhs_storage._postalTePrefix {return false}
         if _storage._unicodeNotation != rhs_storage._unicodeNotation {return false}
         if _storage._dateWeekdayDates != rhs_storage._dateWeekdayDates {return false}
-        if _storage._candidateHideWhenConfident != rhs_storage._candidateHideWhenConfident {return false}
         if _storage._clauseMinChars != rhs_storage._clauseMinChars {return false}
         if _storage._developerLmStatus != rhs_storage._developerLmStatus {return false}
         if _storage._engineLmCompute != rhs_storage._engineLmCompute {return false}

@@ -110,7 +110,7 @@ Swift の替え玉が本物と違うもの（かな入力の合成器が文字�
 | `keymap-presets.json` | キー割り当てのプリセット | 2 |
 | `segments.json` | 文節の移動、区切り直し、文節ごとの選択と確定（ADR 0006 §8.2、§16） | 32 |
 | `reconversion.json` | 再変換と、Esc で元に戻す（ADR 0006 §9、§16.3）。1 件は `rust_only` | 27 |
-| `candidate-window.json` | ↑↓、3 行から 8 行への展開、番号キー、上に出たときの向き（ADR 0014） | 15 |
+| `candidate-window.json` | ↑↓、3 行から 8 行への展開、番号キー、上に出たときの向き（ADR 0014） | 16 |
 | `trailing-n.json` | 末尾の n を「ん」にする（FR-07） | 6 |
 | `shortcode.json` | 日本語のモードの絵文字のショートコード（ADR 0027）。1 件は `rust_only` | 10 |
 | `shell.json` | 殻の判断（セッション、英語のモード、モードの切り替え、メニュー）。全部 `rust_only` | 18 |

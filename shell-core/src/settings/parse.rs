@@ -95,9 +95,6 @@ fn apply_line(
         KEY_POSTAL_TE_PREFIX => set_switch(value, &mut settings.postal_te_prefix),
         KEY_UNICODE_NOTATION => set_switch(value, &mut settings.unicode_notation),
         KEY_DATE_WEEKDAY_DATES => set_switch(value, &mut settings.date_weekday_dates),
-        KEY_CANDIDATE_HIDE_WHEN_CONFIDENT => {
-            set_switch(value, &mut settings.candidate_hide_when_confident)
-        }
         KEY_DEVELOPER_LM_STATUS => set_switch(value, &mut settings.developer_lm_status),
         KEY_INPUT_METHOD => ok(input_method_from_name(value)
             .map(|method| settings.input_method = method)
@@ -223,7 +220,6 @@ pub fn is_known_key(key: &str) -> bool {
         | KEY_POSTAL_TE_PREFIX
         | KEY_UNICODE_NOTATION
         | KEY_DATE_WEEKDAY_DATES
-        | KEY_CANDIDATE_HIDE_WHEN_CONFIDENT
         | KEY_DEVELOPER_LM_STATUS
         | KEY_CLAUSE_MIN_CHARS => true,
         _ => key
@@ -333,10 +329,6 @@ pub fn effective_entries(settings: &SettingsSnapshot) -> Vec<(String, String)> {
             (
                 KEY_DATE_WEEKDAY_DATES,
                 switch_value(settings.date_weekday_dates).into(),
-            ),
-            (
-                KEY_CANDIDATE_HIDE_WHEN_CONFIDENT,
-                switch_value(settings.candidate_hide_when_confident).into(),
             ),
             (KEY_CLAUSE_MIN_CHARS, settings.clause_min_chars.to_string()),
             (
@@ -561,7 +553,6 @@ mod tests {
         shell_only.postal_english = true;
         shell_only.emoji_shortcode = true;
         shell_only.developer_lm_status = true;
-        shell_only.candidate_hide_when_confident = false;
         assert!(!engine_settings_differ(&base, &shell_only));
     }
 
@@ -693,7 +684,6 @@ mod tests {
             "postal.te_prefix=off".into(),
             "unicode.notation=off".into(),
             "date.weekday_dates=off".into(),
-            "candidate.hide_when_confident=on".into(),
             "clause.min_chars=3".into(),
             "developer.lm_status=off".into(),
         ];
@@ -789,24 +779,35 @@ mod tests {
         assert!(!is_known_key("context.shared_exclude"));
     }
 
-    // ---- 郵便番号、Unicode、曜日、候補の隠し方、絵文字
+    // ---- 廃止した `candidate.hide_when_confident`（ADR 0096 §9 の Q4）
+
+    #[test]
+    fn retired_hide_when_confident_is_ignored_and_keeps_the_other_lines() {
+        let result = parse("candidate.hide_when_confident\toff\npaging.size\t5\n");
+        assert_eq!(result.snapshot.page_size, 5);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].key, "candidate.hide_when_confident");
+        assert_eq!(result.issues[0].kind, SettingsIssueKind::UnknownKey);
+        assert!(!is_known_key("candidate.hide_when_confident"));
+    }
+
+    // ---- 郵便番号、Unicode、曜日、絵文字
 
     #[test]
     fn on_off_switches_default_parse_and_reject() {
         let d = default_snapshot();
         assert!(d.postal_japanese && !d.postal_english && !d.postal_te_prefix);
         assert!(!d.unicode_notation && !d.date_weekday_dates && !d.emoji_small_letters);
-        assert!(d.candidate_hide_when_confident && !d.emoji_shortcode);
+        assert!(!d.emoji_shortcode);
         let parsed = parse(
             "postal.japanese\toff\npostal.english\ton\npostal.te_prefix\ton\nunicode.notation\ton\n\
-             date.weekday_dates\ton\nemoji.small_letters\ton\nemoji.shortcode\ton\n\
-             candidate.hide_when_confident\toff",
+             date.weekday_dates\ton\nemoji.small_letters\ton\nemoji.shortcode\ton",
         );
         assert!(parsed.issues.is_empty());
         let s = parsed.snapshot;
         assert!(!s.postal_japanese && s.postal_english && s.postal_te_prefix);
         assert!(s.unicode_notation && s.date_weekday_dates && s.emoji_small_letters);
-        assert!(s.emoji_shortcode && !s.candidate_hide_when_confident);
+        assert!(s.emoji_shortcode);
         for key in [
             "postal.japanese",
             "postal.english",
@@ -815,7 +816,6 @@ mod tests {
             "date.weekday_dates",
             "emoji.small_letters",
             "emoji.shortcode",
-            "candidate.hide_when_confident",
         ] {
             let bad = parse(&format!("{key}\ttrue"));
             assert_eq!(bad.snapshot, default_snapshot(), "{key}");

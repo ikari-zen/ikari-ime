@@ -473,6 +473,20 @@ mod tests {
     }
 
     #[test]
+    fn paging_from_eight_to_nine_rows_does_not_swap_above_and_below() {
+        // 1 ページ目は 0 番を載せないので 8 行、2 ページ目は 9 行（ADR 0096 §3.2）。8 行なら下に入り、9 行は入らない位置でも、
+        // 状態機械が 1 ページ目から 9 行を見込んで渡すので、どちらのページも上（シナリオは candidate-window.json の paging）
+        let anchor = Rect::new(300.0, 220.0, 0.0, 18.0);
+        let reserved = Some(9.0 * ROW_HEIGHT);
+        let below_limit = anchor.min_y() - VISIBLE.min_y();
+        assert!((8.0 * ROW_HEIGHT..9.0 * ROW_HEIGHT).contains(&below_limit));
+        for rows in [3.0, 8.0, 9.0] {
+            let placed = layout_panel(&anchor, size(200.0, rows * ROW_HEIGHT), reserved, &VISIBLE);
+            assert_eq!(placed.side, PanelSide::Above, "{rows}");
+        }
+    }
+
+    #[test]
     fn below_keeps_the_top_edge_when_expanding() {
         let anchor = Rect::new(300.0, 700.0, 0.0, 18.0);
         let reserved = Some(9.0 * ROW_HEIGHT);

@@ -34,8 +34,6 @@ pub struct ConversionPage {
     pub candidates: Vec<CandidateItem>,
     pub has_next: bool,
     pub lm_applied: bool,
-    /// 1 位と 2 位の差が閾値以上（#69）。`convert` の返事だけで意味を持つ
-    pub confident: bool,
     pub engine_micros: u32,
     /// 区切り（`ConvertReply.layout`）。古いエンジンは `None` で、1 文節として扱う
     pub layout: Option<SegmentLayoutInfo>,
@@ -109,7 +107,6 @@ impl ConversionPage {
             candidates: reply.candidates.iter().map(candidate_item).collect(),
             has_next: reply.has_next,
             lm_applied: reply.lm_applied,
-            confident: reply.confident,
             engine_micros: reply.engine_micros,
             layout: reply.layout.as_ref().map(SegmentLayoutInfo::from_reply),
             lm_report: reply.lm_report.as_ref().map(LmReportInfo::from_reply),
@@ -123,7 +120,6 @@ impl ConversionPage {
             candidates: page.candidates.clone(),
             has_next: page.has_next,
             lm_applied: page.lm_applied,
-            confident: false,
             engine_micros: page.engine_micros,
             layout: None,
             lm_report: None,

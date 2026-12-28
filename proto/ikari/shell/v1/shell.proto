@@ -278,9 +278,10 @@ message PanelPlacement { Rect frame = 1; PanelSide side = 2; }
 // ---------------------------------------------------------------- 設定（ikari_settings_validate / rewrite。ADR 0041 §2.3）
 
 message SettingsSnapshot {
-  // 10 は context_shared_exclude（ADR 0046 で廃止）。番号と名前は再利用しない
-  reserved 10;
-  reserved "context_shared_exclude";
+  // 10 は context_shared_exclude（ADR 0046 で廃止）、19 は candidate_hide_when_confident（ADR 0096 §9 の Q4 で廃止）。
+  // 番号と名前は再利用しない
+  reserved 10, 19;
+  reserved "context_shared_exclude", "candidate_hide_when_confident";
   InputMethodKind input_method = 1;
   KeymapPreset keymap_preset = 2;
   map<string, string> keymap_overrides = 3;
@@ -298,8 +299,6 @@ message SettingsSnapshot {
   bool postal_te_prefix = 16;
   bool unicode_notation = 17;
   bool date_weekday_dates = 18;
-  // 廃止予定（ADR 0096 §5・§9 の Q4）。レーン 4 が使う所と一緒に消し、番号と名前を reserved にする
-  bool candidate_hide_when_confident = 19;
   uint32 clause_min_chars = 20;
   bool developer_lm_status = 21;
   // `engine.lm_compute` の語（`neural-engine`・`gpu`・`cpu`。ADR 0089 §8.6。追加だけ。空は未指定で、読む側は既定）

@@ -231,8 +231,6 @@ pub struct ScriptPage {
     pub has_next: bool,
     #[serde(default)]
     pub lm_applied: bool,
-    #[serde(default)]
-    pub confident: bool,
     /// 区切り（`ConvertReply.layout`）。`convert` の返事だけに付ける（L-A2 で足した）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<ScriptLayout>,

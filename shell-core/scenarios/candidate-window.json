@@ -185,6 +185,28 @@
         {"press": "right", "expect": [{"type": "set_marked_text", "focused": 1, "segments": [2, 2], "text": "h5t1"}, {"type": "show_candidates", "candidates": [{"surface": "t2"}, {"surface": "t3"}, {"surface": "t4"}], "reserved_rows": 4}], "engine": []},
         {"press": "left", "expect": [{"type": "set_marked_text", "focused": 0, "segments": [2, 2], "text": "h5t1"}, {"type": "show_candidates", "candidates": [{"surface": "h2"}, {"surface": "h3"}, {"surface": "h4"}, {"surface": "h5"}], "reserved_rows": 4, "selected": 3}], "engine": []}
       ]
+    },
+    {
+      "name": "paging reserves the same rows so the side and the arrows do not change",
+      "from": "ADR 0014 §2.2、ADR 0096 §3.2",
+      "steps": [
+        {"type_text": "hi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "highlighted_length": 2, "text": "a1"}], "engine": [{"type": "convert", "reading": "ひ", "page_size": 9}]},
+        {"press": "down", "expect": [{"type": "show_candidates", "candidates": [{"surface": "a2"}, {"surface": "a3"}, {"surface": "a4"}], "reserved_rows": 9}], "engine": []},
+        {"host": {"type": "panel_shown", "side": "above"}, "expect": [], "engine": []},
+        {"press": "up"},
+        {"press": "up"},
+        {"press": "up"},
+        {"press": "up"},
+        {"press": "up"},
+        {"press": "up"},
+        {"press": "up"},
+        {"press": "up"},
+        {"press": "up", "expect": [{"type": "set_marked_text", "highlighted_length": 2, "text": "b1"}, {"type": "show_candidates", "candidates": [{"surface": "b1"}, {"surface": "b2"}, {"surface": "b3"}, {"surface": "b4"}, {"surface": "b5"}, {"surface": "b6"}, {"surface": "b7"}, {"surface": "b8"}, {"surface": "b9"}], "reserved_rows": 9, "selected": 0}], "engine": [{"type": "page", "conversion_id": 7, "index": 1}], "note": "2 ページ目は 9 行。見込む行は 1 ページ目から 9 なので、上下は変わらず、↑ は次のまま"},
+        {"press": "up", "expect": [{"type": "set_marked_text", "highlighted_length": 2, "text": "b2"}, {"type": "move_selection", "candidates": [{"surface": "b1"}, {"surface": "b2"}, {"surface": "b3"}, {"surface": "b4"}, {"surface": "b5"}, {"surface": "b6"}, {"surface": "b7"}, {"surface": "b8"}, {"surface": "b9"}], "reserved_rows": 9, "selected": 1}], "engine": []},
+        {"press": "down", "expect": [{"type": "set_marked_text", "highlighted_length": 2, "text": "b1"}, {"type": "move_selection", "candidates": [{"surface": "b1"}, {"surface": "b2"}, {"surface": "b3"}, {"surface": "b4"}, {"surface": "b5"}, {"surface": "b6"}, {"surface": "b7"}, {"surface": "b8"}, {"surface": "b9"}], "reserved_rows": 9, "selected": 0}], "engine": []},
+        {"press": "down", "expect": [{"type": "set_marked_text", "highlighted_length": 2, "text": "a9"}, {"type": "show_candidates", "candidates": [{"surface": "a2"}, {"surface": "a3"}, {"surface": "a4"}, {"surface": "a5"}, {"surface": "a6"}, {"surface": "a7"}, {"surface": "a8"}, {"surface": "a9"}], "reserved_rows": 9, "selected": 7}], "engine": []}
+      ]
     }
   ]
 }

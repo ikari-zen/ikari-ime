@@ -129,10 +129,8 @@ enum CandidateKind { CANDIDATE_KIND_UNSPECIFIED = 0; DICTIONARY = 1; HIRAGANA = 
 message ConvertReply { uint64 conversion_id = 1; uint32 page_index = 2; repeated Candidate candidates = 3; bool has_next = 4;
                        bool lm_applied = 5; uint32 engine_micros = 6;
                        SegmentLayout layout = 7;
-                       // 読み全体の候補の 1 位と 2 位の最終スコアの差が、閾値以上（#69。LM の有無で閾値が違う）。Convert の返事だけで意味を持つ
-                       // （Page の返事では false）。殻は、設定がオンのとき、true なら 1 位だけを出して一覧を出さない。古いエンジンは false
-                       // 廃止予定（ADR 0096 §5・§9 の Q4）。レーン 4 が、殻で使われなくなったのを確かめてから消し、番号と名前を reserved にする
-                       bool confident = 8;
+                       // 8 は confident（ADR 0096 §9 の Q4 で廃止）。番号と名前は再利用しない
+                       reserved 8; reserved "confident";
                        // 開発者向けの表示とログのための、その変換の LM の様子（ADR 0061）。振る舞いには使わない。
                        // 新しいエンジンは Convert の返事に常に入れる（Page の返事には入れない）。ない（古いエンジン）なら殻は表示しない
                        LmReport lm_report = 9; }   // 新しいエンジンは Convert の返事に常に入れる（focused = 0）。ない（古いエンジン）なら殻は1文節として扱う

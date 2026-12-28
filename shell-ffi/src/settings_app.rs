@@ -288,7 +288,6 @@ fn values_to_pb(values: &SettingsValues) -> pb::SettingsSnapshot {
         postal_te_prefix: values.postal_te_prefix,
         unicode_notation: values.unicode_notation,
         date_weekday_dates: values.date_weekday_dates,
-        candidate_hide_when_confident: values.candidate_hide_when_confident,
         clause_min_chars: values.clause_min_chars,
     }
 }
@@ -344,7 +343,6 @@ fn intent_from_pb(kind: Option<app::intent::Kind>) -> Result<SettingsIntent, i32
         K::PostalJapanese(v) => I::PostalJapanese(v),
         K::PostalEnglish(v) => I::PostalEnglish(v),
         K::PostalTePrefix(v) => I::PostalTePrefix(v),
-        K::CandidateHideWhenConfident(v) => I::CandidateHideWhenConfident(v),
         K::DeveloperLmStatus(v) => I::DeveloperLmStatus(v),
         K::UnicodeNotation(v) => I::UnicodeNotation(v),
         K::DateWeekdayDates(v) => I::DateWeekdayDates(v),

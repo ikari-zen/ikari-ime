@@ -58,7 +58,6 @@ pub struct SettingsValues {
     pub postal_te_prefix: bool,
     pub unicode_notation: bool,
     pub date_weekday_dates: bool,
-    pub candidate_hide_when_confident: bool,
     pub clause_min_chars: u32,
     pub developer_lm_status: bool,
 }
@@ -85,7 +84,6 @@ impl Default for SettingsValues {
             postal_te_prefix: d.postal_te_prefix,
             unicode_notation: d.unicode_notation,
             date_weekday_dates: d.date_weekday_dates,
-            candidate_hide_when_confident: d.candidate_hide_when_confident,
             clause_min_chars: d.clause_min_chars,
             developer_lm_status: d.developer_lm_status,
         }
@@ -167,10 +165,6 @@ impl SettingsValues {
         values.emoji_small_letters = toggle(KEY_EMOJI_SMALL_LETTERS, values.emoji_small_letters);
         values.unicode_notation = toggle(KEY_UNICODE_NOTATION, values.unicode_notation);
         values.date_weekday_dates = toggle(KEY_DATE_WEEKDAY_DATES, values.date_weekday_dates);
-        values.candidate_hide_when_confident = toggle(
-            KEY_CANDIDATE_HIDE_WHEN_CONFIDENT,
-            values.candidate_hide_when_confident,
-        );
         if let Some(n) = ranged(KEY_CLAUSE_MIN_CHARS, &CLAUSE_MIN_CHARS_RANGE) {
             values.clause_min_chars = n;
         }
@@ -344,7 +338,6 @@ pub enum SettingsIntent {
     PostalJapanese(bool),
     PostalEnglish(bool),
     PostalTePrefix(bool),
-    CandidateHideWhenConfident(bool),
     /// 範囲の外は範囲に丸める
     ClauseMinChars(i64),
     UnicodeNotation(bool),
@@ -543,11 +536,6 @@ impl SettingsValues {
             I::PostalTePrefix(on) => {
                 switch_changed(self.postal_te_prefix, *on, KEY_POSTAL_TE_PREFIX)
             }
-            I::CandidateHideWhenConfident(on) => switch_changed(
-                self.candidate_hide_when_confident,
-                *on,
-                KEY_CANDIDATE_HIDE_WHEN_CONFIDENT,
-            ),
             I::ClauseMinChars(n) => clamped_changed(
                 self.clause_min_chars,
                 *n,
@@ -784,10 +772,6 @@ mod tests {
         assert_eq!(
             set_of(plan(&v, SettingsIntent::PostalEnglish(true))),
             pair("postal.english", "on")
-        );
-        assert_eq!(
-            set_of(plan(&v, SettingsIntent::CandidateHideWhenConfident(false))),
-            pair("candidate.hide_when_confident", "off")
         );
         for unchanged in [
             SettingsIntent::InputMethod(InputMethodKind::Romaji),

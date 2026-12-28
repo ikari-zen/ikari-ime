@@ -14,7 +14,6 @@ use std::time::Duration;
 use clap::Parser;
 use ikari_core::user::{RecentClock, today_unix_day};
 use ikari_core::{Grammar, Profile, open_dir};
-use ikari_engine::{CONFIDENT_GAP_WITH_LM, CONFIDENT_GAP_WITHOUT_LM};
 use ikari_eval::ab::{render_profile_ab, run_profile_ab};
 use ikari_eval::ajimee::load_ajimee;
 use ikari_eval::align::{build_overrides, load_align_cases, write_align};
@@ -35,8 +34,9 @@ use ikari_eval::setup::{
     preset_profile,
 };
 use ikari_eval::{
-    EvalCase, EvalConfig, ReportMeta, RunOptions, SegmentCase, SplitSel, filter_cases, load_cases,
-    load_segment_cases, render_cases_tsv, render_markdown, rss, run_with, summarize,
+    CONFIDENT_GAP_WITH_LM, CONFIDENT_GAP_WITHOUT_LM, EvalCase, EvalConfig, ReportMeta, RunOptions,
+    SegmentCase, SplitSel, filter_cases, load_cases, load_segment_cases, render_cases_tsv,
+    render_markdown, rss, run_with, summarize,
 };
 use ikari_stack::RankerSet;
 
@@ -284,7 +284,7 @@ fn run_eval(args: RunArgs) -> Result<ExitCode, Box<dyn Error>> {
     };
     let results = run_with(&setup.converter, &filtered.cases, &cfg, &opts);
     let summary = summarize(&results);
-    // LM を付けた評価はエンジンの LM ありのしきい値、なしは LM なしの値（既定。--confident-gap で上書き）
+    // LM を付けた評価は LM ありのしきい値、なしは LM なしの値（既定。--confident-gap で上書き）
     let confident_gap = args.confident_gap.unwrap_or(if setup.lm_report.is_some() {
         CONFIDENT_GAP_WITH_LM
     } else {

@@ -712,7 +712,6 @@ fn snapshot_to_pb(snapshot: &SettingsSnapshot) -> pb::SettingsSnapshot {
         postal_te_prefix: snapshot.postal_te_prefix,
         unicode_notation: snapshot.unicode_notation,
         date_weekday_dates: snapshot.date_weekday_dates,
-        candidate_hide_when_confident: snapshot.candidate_hide_when_confident,
         clause_min_chars: snapshot.clause_min_chars,
     }
 }
@@ -747,7 +746,6 @@ pub fn snapshot_from_pb(snapshot: pb::SettingsSnapshot) -> Result<SettingsSnapsh
         postal_te_prefix: snapshot.postal_te_prefix,
         unicode_notation: snapshot.unicode_notation,
         date_weekday_dates: snapshot.date_weekday_dates,
-        candidate_hide_when_confident: snapshot.candidate_hide_when_confident,
         clause_min_chars: snapshot.clause_min_chars,
     })
 }

@@ -1544,14 +1544,6 @@ public nonisolated struct Ikari_Engine_V1_ConvertReply: @unchecked Sendable {
   /// Clears the value of `layout`. Subsequent reads from it will return its default value.
   public mutating func clearLayout() {_uniqueStorage()._layout = nil}
 
-  /// 読み全体の候補の 1 位と 2 位の最終スコアの差が、閾値以上（#69。LM の有無で閾値が違う）。Convert の返事だけで意味を持つ
-  /// （Page の返事では false）。殻は、設定がオンのとき、true なら 1 位だけを出して一覧を出さない。古いエンジンは false
-  /// 廃止予定（ADR 0096 §5・§9 の Q4）。レーン 4 が、殻で使われなくなったのを確かめてから消し、番号と名前を reserved にする
-  public var confident: Bool {
-    get {_storage._confident}
-    set {_uniqueStorage()._confident = newValue}
-  }
-
   /// 開発者向けの表示とログのための、その変換の LM の様子（ADR 0061）。振る舞いには使わない。
   /// 新しいエンジンは Convert の返事に常に入れる（Page の返事には入れない）。ない（古いエンジン）なら殻は表示しない
   public var lmReport: Ikari_Engine_V1_LmReport {
@@ -3731,7 +3723,7 @@ nonisolated extension Ikari_Engine_V1_Candidate: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension Ikari_Engine_V1_ConvertReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ConvertReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}conversion_id\0\u{3}page_index\0\u{1}candidates\0\u{3}has_next\0\u{3}lm_applied\0\u{3}engine_micros\0\u{1}layout\0\u{1}confident\0\u{3}lm_report\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}conversion_id\0\u{3}page_index\0\u{1}candidates\0\u{3}has_next\0\u{3}lm_applied\0\u{3}engine_micros\0\u{1}layout\0\u{4}\u{2}lm_report\0\u{b}confident\0\u{c}\u{8}\u{1}")
 
   fileprivate class _StorageClass {
     var _conversionID: UInt64 = 0
@@ -3741,7 +3733,6 @@ nonisolated extension Ikari_Engine_V1_ConvertReply: SwiftProtobuf.Message, Swift
     var _lmApplied: Bool = false
     var _engineMicros: UInt32 = 0
     var _layout: Ikari_Engine_V1_SegmentLayout? = nil
-    var _confident: Bool = false
     var _lmReport: Ikari_Engine_V1_LmReport? = nil
 
       // This property is used as the initial default value for new instances of the type.
@@ -3760,7 +3751,6 @@ nonisolated extension Ikari_Engine_V1_ConvertReply: SwiftProtobuf.Message, Swift
       _lmApplied = source._lmApplied
       _engineMicros = source._engineMicros
       _layout = source._layout
-      _confident = source._confident
       _lmReport = source._lmReport
     }
   }
@@ -3787,7 +3777,6 @@ nonisolated extension Ikari_Engine_V1_ConvertReply: SwiftProtobuf.Message, Swift
         case 5: try { try decoder.decodeSingularBoolField(value: &_storage._lmApplied) }()
         case 6: try { try decoder.decodeSingularUInt32Field(value: &_storage._engineMicros) }()
         case 7: try { try decoder.decodeSingularMessageField(value: &_storage._layout) }()
-        case 8: try { try decoder.decodeSingularBoolField(value: &_storage._confident) }()
         case 9: try { try decoder.decodeSingularMessageField(value: &_storage._lmReport) }()
         default: break
         }
@@ -3822,9 +3811,6 @@ nonisolated extension Ikari_Engine_V1_ConvertReply: SwiftProtobuf.Message, Swift
       try { if let v = _storage._layout {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
       } }()
-      if _storage._confident != false {
-        try visitor.visitSingularBoolField(value: _storage._confident, fieldNumber: 8)
-      }
       try { if let v = _storage._lmReport {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
       } }()
@@ -3844,7 +3830,6 @@ nonisolated extension Ikari_Engine_V1_ConvertReply: SwiftProtobuf.Message, Swift
         if _storage._lmApplied != rhs_storage._lmApplied {return false}
         if _storage._engineMicros != rhs_storage._engineMicros {return false}
         if _storage._layout != rhs_storage._layout {return false}
-        if _storage._confident != rhs_storage._confident {return false}
         if _storage._lmReport != rhs_storage._lmReport {return false}
         return true
       }

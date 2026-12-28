@@ -1386,17 +1386,17 @@ impl InputStateMachine {
 
     fn segment_action(&mut self, action: KeymapAction) -> Vec<ShellAction> {
         let actions = self.perform_segment_action(action);
-        if actions != [ShellAction::Consume] {
-            if let Some(episode) = self.episode_mut() {
-                match action {
-                    KeymapAction::SegmentFocusLeft | KeymapAction::SegmentFocusRight => {
-                        episode.seg_focus += 1;
-                    }
-                    KeymapAction::SegmentShrink | KeymapAction::SegmentExpand => {
-                        episode.seg_resize += 1;
-                    }
-                    _ => {}
+        if actions != [ShellAction::Consume]
+            && let Some(episode) = self.episode_mut()
+        {
+            match action {
+                KeymapAction::SegmentFocusLeft | KeymapAction::SegmentFocusRight => {
+                    episode.seg_focus += 1;
                 }
+                KeymapAction::SegmentShrink | KeymapAction::SegmentExpand => {
+                    episode.seg_resize += 1;
+                }
+                _ => {}
             }
         }
         actions
