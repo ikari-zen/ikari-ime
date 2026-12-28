@@ -141,6 +141,48 @@ impl PeerRejection {
     }
 }
 
+/// 受け口を作れなかったとき、その名前をいまだれが持っているか（起動の失敗の記録用。語だけを書く）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameHolder {
+    /// だれも持っていない（確かめるまでの間に空いた場合を含む）
+    Free,
+    /// 自分と同じ利用者
+    SameUser,
+    /// 別の利用者
+    OtherUser,
+    /// だれかが持っているが、持ち主を読ませない（ikari の受け口なら、自分の利用者には必ず読める）
+    NoAccess,
+    /// 分からない（ふさがっている、自分の SID が取れない、など）
+    Unknown,
+}
+
+impl NameHolder {
+    /// ログに出す固定の語
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Free => "free",
+            Self::SameUser => "same-user",
+            Self::OtherUser => "other-user",
+            Self::NoAccess => "no-access",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// 自分の SID と、その名前のパイプの持ち主の SID（読めなければ誤りの種類）から、名前の持ち主を決める。
+pub fn name_holder_of(
+    own_sid: Option<&str>,
+    owner_sid: Result<&str, std::io::ErrorKind>,
+) -> NameHolder {
+    match (own_sid, owner_sid) {
+        (_, Err(std::io::ErrorKind::NotFound)) => NameHolder::Free,
+        (_, Err(std::io::ErrorKind::PermissionDenied)) => NameHolder::NoAccess,
+        (Some(own), Ok(owner)) if own == owner => NameHolder::SameUser,
+        (Some(_), Ok(_)) => NameHolder::OtherUser,
+        (None, Ok(_)) | (_, Err(_)) => NameHolder::Unknown,
+    }
+}
+
 /// プロセスの利用者とセッション（パイプの持ち主の確認に使う）。取れなかったものは `None`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionUser<'a> {
@@ -341,6 +383,28 @@ mod tests {
 
     fn tip_engine(tip: &str, peer: &str) -> Result<(), PeerRejection> {
         verify_peer_path(SelfModule::Tip, tip, Endpoint::Engine, peer)
+    }
+
+    #[test]
+    fn name_holder_table() {
+        use std::io::ErrorKind;
+        const OWN: &str = "S-1-5-21-1-2-3-1001";
+        let cases = [
+            (Some(OWN), Err(ErrorKind::NotFound), "free"),
+            (Some(OWN), Ok(OWN), "same-user"),
+            (Some(OWN), Ok("S-1-5-21-1-2-3-1002"), "other-user"),
+            (Some(OWN), Err(ErrorKind::PermissionDenied), "no-access"),
+            // 比べられないものは、だれのものとも言わない
+            (None, Ok(OWN), "unknown"),
+            (Some(OWN), Err(ErrorKind::Other), "unknown"),
+        ];
+        for (own, owner, expected) in cases {
+            assert_eq!(
+                name_holder_of(own, owner).as_str(),
+                expected,
+                "{own:?} {owner:?}"
+            );
+        }
     }
 
     /// TIP → エンジン（#409 の規則。前の `windows/tip/src/peer.rs` の表をそのまま移した）

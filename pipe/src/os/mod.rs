@@ -17,7 +17,8 @@ const DACL_PREFIX: &str = "D:P";
 /// `ME` = 中の整合性。
 const MANDATORY_LABEL: &str = "S:(ML;;NWNR;;;ME)";
 /// 読み書きを許す権利（SDDL）。パイプでは `GW`（`FILE_GENERIC_WRITE`）に `FILE_CREATE_PIPE_INSTANCE`
-/// （`FILE_APPEND_DATA` と同じ値）が入るので、自分のユーザーは同じ名前の次のインスタンスを作れる。
+/// （`FILE_APPEND_DATA` と同じ値）が入る（受け口が 2 つ目からのインスタンスを作るのに要る。
+/// `windows::NamedPipeListener`）。
 const READ_WRITE_RIGHTS: &str = "GRGW";
 /// SYSTEM（SDDL の別名）。
 const SYSTEM_ALIAS: &str = "SY";

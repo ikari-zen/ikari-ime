@@ -1,14 +1,14 @@
 ikari-ime 配布データ（辞書・モデル）のライセンス表示（NOTICE）
 
-このディレクトリ（data/）に同梱される辞書データおよび言語モデルには、
+このディレクトリ（data/）の辞書データおよび同梱の言語モデルには、
 ikari-ime 本体のソースコード・バイナリ（Apache License 2.0）とは別に、
 各ファイルに対応する以下のライセンス条件が適用されます。
 
-- CC BY-SA 4.0（system.dict および zenz-v3.2-small-Q5_K_M.gguf）は、
-  それぞれのデータファイル単体にのみ適用され、ikari-ime 本体のソフトウェア
+- CC BY-SA 4.0（system.dict および ikari-reranker の重み）は、それぞれの
+  データファイル単体にのみ適用され、ikari-ime 本体のソフトウェア
   （Apache License 2.0）には及びません。
-- 同梱場所や設定画面への組み込み経路などの配布パッケージ仕様は、
-  ADR 0080 の対応レーン（レーン 3〜6）の実装で確定するため一部未定です。
+- macOS 版が同梱する言語モデルは ikari-reranker（LM の子の束
+  IkariLMCage.xpc の Contents/Resources/models/ikari-reranker-*/）だけです（ほかの言語モデルの重みと推論エンジンは同梱しません）。
 - 各ファイルの詳細な出典・著作権表示・加工内容・依存パッケージの一覧は、
   アプリ本体に同梱する THIRD_PARTY_NOTICES.md も参照してください。
 
@@ -101,29 +101,32 @@ ikari-ime 本体のソースコード・バイナリ（Apache License 2.0）と�
 - 加工: emoji.json からショートコードと文字のみを抽出（画像は含みません）
 
 ----------------------------------------------------------------------
-6. models/zenz-v3.2-small-Q5_K_M.gguf（言語モデルファイル単体）
+6. models/ikari-reranker-*/（言語モデル ikari-reranker。候補の並べ替え専用）
 ----------------------------------------------------------------------
-この節のライセンス条件はモデルファイル単体にのみ適用され、ikari-ime 本体の
-ソフトウェア（Apache License 2.0）には適用されません。
+この節のライセンス条件は ikari-reranker のモデルファイルにのみ適用され、
+ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません。
 
-- 作者: Miwa-Keita（Hugging Face アカウント名。Keita Miwa の表記は同一作者の
-  zenz-v2.5-small のモデルカードに基づく）
-- ライセンス: クリエイティブ・コモンズ 表示-継承 4.0 国際（CC BY-SA 4.0）
+- 配布元（公式の置き場）: https://github.com/ikari-zen/ikari-reranker
+  （Release のアーカイブに、manifest.json、README.md（モデルカード）、
+  LICENSE.txt、NOTICE.txt が入っています。同じ物をこのアプリの
+  IkariLMCage.xpc/Contents/Resources/models/ikari-reranker-*/ の下にも
+  同梱する予定です）
+- 重みのライセンス: クリエイティブ・コモンズ 表示-継承 4.0 国際（CC BY-SA 4.0）
   - 概要: https://creativecommons.org/licenses/by-sa/4.0/
   - 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja
   - 条文: https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt
-- 出典: https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf
-  （確認日: 2026-11-22、commit ef3e66e3665fe6a19598e6578e9b88a994b647fd、
-  元ファイル名 ggml-model-Q5_K_M.gguf、
-  sha256: 29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673）
-- 変更の有無: 変更なし（配布元のファイルを無改変のまま同梱）
-- 無保証: 本モデルはライセンスに基づき「現状のまま（AS-IS）」で提供され、
-  作者および配布者による保証はありません（CC BY-SA 4.0 Section 5）。
-- 追加制限の禁止: 本モデルファイルに対して技術的保護手段その他の追加制限を
-  課しません（CC BY-SA 4.0 Section 2(a)(5)(C)）。
-- 注記: 配布元のモデルページには元になったモデルおよび学習データの記載が
-  ありません（参考として、同一作者の zenz-v2.5-small では元モデルに
-  ku-nlp/gpt2-small-japanese-char（CC BY-SA 4.0）が明記されています）。
+- 元のモデル（初期値）: sbintuitions/modernbert-ja-130m
+  - ライセンス: MIT License（全文: licenses/MIT-MODERNBERT-JA.txt）
+  - 著作権: Copyright (c) 2025 SB Intuitions
+- 教師のモデル: zenz-small（Miwa-Keita 作。zenz の出力で学習した）。重みの
+  出どころとしてここに記します。教師の出力で学んだ重みの扱い（zenz の
+  CC BY-SA 4.0 との関係）は確認中です。
+- 学習データの出典とそのライセンス条件: 確認中です（確認でき次第、この表示に
+  反映します）。
+- 加工: 学習済みの重みを Core ML の形式に変換したもの（学習の重みのファイルは
+  含みません）。
+- 推論に使う C++ の部品（SentencePiece、abseil-cpp、protobuf、flatbuffers
+  ほか）のライセンス表示は THIRD_PARTY_NOTICES.md を参照してください。
 
 ----------------------------------------------------------------------
 licenses/ に同梱するライセンス原文ファイル
@@ -131,3 +134,4 @@ licenses/ に同梱するライセンス原文ファイル
 - licenses/APACHE-2.0.txt       Apache License 2.0 全文
 - licenses/SUDACHIDICT-LEGAL.txt SudachiDict の LEGAL 原文（UniDic BSD-3-Clause / NEologd 出典を含む）
 - licenses/MIT-EMOJI-DATA.txt   iamcal/emoji-data の MIT License 全文
+- licenses/MIT-MODERNBERT-JA.txt modernbert-ja-130m の MIT License 全文

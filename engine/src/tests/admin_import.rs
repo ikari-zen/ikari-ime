@@ -258,6 +258,30 @@ fn an_import_backs_up_first_and_the_backup_can_be_imported_back() {
 }
 
 #[test]
+fn backups_hold_file_names_only_and_an_import_drops_the_location_map() {
+    let t = engine_with_both_layers();
+    dict_add(t.e(), "いかり", "ikari-ime", "名詞");
+    let user = ikari_core::user::UserDir::new(&t.dir);
+    std::fs::write(
+        user.ingest_sources_tsv(),
+        "#ikari-ingest-sources\tschema=1\nid\tpath\timported_at\tfnv64\tprompt_version\tsentences_ok\tsentences_dropped\n1\t/zz-marker/a.jsonl\t5\t00000000000000ff\tv\t1\t0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        user.ingest_paths_tsv(),
+        "#ikari-ingest-paths\tschema=1\nid\tpath\n1\t/zz-marker/a.jsonl\n",
+    )
+    .unwrap();
+    let other = Real::new();
+    dict_add(other.e(), "う", "宇", "名詞");
+    let applied = import(t.e(), &export(other.e()).content, false);
+    assert!(applied.applied, "{applied:?}");
+    let backup = std::fs::read_to_string(&applied.backup_file).unwrap();
+    assert!(backup.contains("a.jsonl") && !backup.contains("zz-marker"));
+    assert!(!user.ingest_paths_tsv().exists());
+}
+
+#[test]
 fn imports_above_the_normal_request_limit_are_accepted() {
     // 256 KiB を超える辞書（読みを変えた語を並べる）
     let t = Real::new();

@@ -51,6 +51,15 @@ pub const ARG_COMPUTE: &str = "--compute";
 pub const COMPUTE_NEURAL_ENGINE: &str = "neural-engine";
 pub const COMPUTE_GPU: &str = "gpu";
 pub const COMPUTE_CPU: &str = "cpu";
+/// 子の引数: モデルの形（[`cage::ModelFormKind::word`] の語。ADR 0091 §10.2）。`--preset`・`--compute` と組で必ず付ける
+pub const ARG_FORM: &str = "--form";
+/// 子の引数: Core AI の組の機種の語（`--form core-ai` のときだけ、必ず付ける。表と完全一致で引く。ADR 0091 §3）
+pub const ARG_ARCH: &str = "--arch";
+/// 子の引数: 機種の語を返すだけの起動（単独で使う。モデルを読まない。返事は [`proto::Reply::Arch`]。ADR 0091 §3）
+pub const ARG_PRINT_ARCH: &str = "--print-arch";
+/// 形の語（子の `--form`、檻役の [`cage::wire::KEY_FORM`]、ログ。ADR 0091 §3）
+pub const FORM_CORE_ML: &str = "core-ml";
+pub const FORM_CORE_AI: &str = "core-ai";
 
 /// LM の子の檻の段 2（AppContainer）のプロファイルの名前（利用者ごとに 1 つ。インストーラの helper も同じ名前で消す）
 pub const CAGE_PROFILE_NAME: &str = "io.github.ikari-zen.lm-host";

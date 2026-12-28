@@ -4,7 +4,7 @@
 //! 文言は案（実機で見てから直す）。読み・候補・文脈は出さない（NFR-19）。
 
 use crate::menu::EngineLmState;
-use crate::types::{LmDeviceInfo, LmReportInfo, LmVerdictInfo};
+use crate::types::{LmDeviceInfo, LmFormFallbackInfo, LmFormInfo, LmReportInfo, LmVerdictInfo};
 
 const MICROS_PER_MILLI: u32 = 1_000;
 
@@ -32,6 +32,40 @@ const REQUESTED_PREFIX: &str = "要求";
 
 /// 候補窓の下に出す 1 行。判定が不明（`Unspecified`）なら空（行を出さない）
 pub(super) fn lm_status_line(report: &LmReportInfo) -> String {
+    let line = lm_status_line_base(report);
+    let form = form_text(report);
+    if line.is_empty() || form.is_empty() {
+        line
+    } else {
+        format!("{line} {form}")
+    }
+}
+
+/// モデルの形（ADR 0091 §3）。`Unspecified`（古いエンジン）は空。`core-ml` に落ちたときは理由を足す
+fn form_text(report: &LmReportInfo) -> String {
+    match (report.form, report.form_fallback) {
+        (LmFormInfo::Unspecified, _) => String::new(),
+        (LmFormInfo::CoreAi, _) => "Core AI".to_owned(),
+        (LmFormInfo::CoreMl, LmFormFallbackInfo::Unspecified) => "Core ML".to_owned(),
+        (LmFormInfo::CoreMl, why) => {
+            format!("Core ML（Core AI から替わった: {}）", fallback_text(why))
+        }
+    }
+}
+
+fn fallback_text(why: LmFormFallbackInfo) -> &'static str {
+    match why {
+        LmFormFallbackInfo::Unspecified => "",
+        LmFormFallbackInfo::Unreadable => "読めない",
+        LmFormFallbackInfo::GoldenMismatch => "採点が合わない",
+        LmFormFallbackInfo::TooSlow => "遅い",
+        LmFormFallbackInfo::ChildExited => "読み込み中に終了",
+        LmFormFallbackInfo::ScoreTimeout => "採点の時間切れ",
+        LmFormFallbackInfo::ScoreFailed => "採点の失敗",
+    }
+}
+
+fn lm_status_line_base(report: &LmReportInfo) -> String {
     let device = device_with_request(report);
     let with_device = |text: String| {
         if device.is_empty() {
@@ -124,6 +158,20 @@ mod tests {
             device: LmDeviceInfo::Gpu,
             ..LmReportInfo::default()
         }
+    }
+
+    #[test]
+    fn appends_the_model_form_and_why_it_fell_back() {
+        let mut r = report(LmVerdictInfo::NotScored);
+        assert_eq!(lm_status_line(&r), "LM 採点なし GPU");
+        r.form = LmFormInfo::CoreAi;
+        assert_eq!(lm_status_line(&r), "LM 採点なし GPU Core AI");
+        r.form = LmFormInfo::CoreMl;
+        assert_eq!(lm_status_line(&r), "LM 採点なし GPU Core ML");
+        r.form_fallback = LmFormFallbackInfo::TooSlow;
+        assert!(lm_status_line(&r).ends_with("Core ML（Core AI から替わった: 遅い）"));
+        // 行を出さないとき（判定が不明）は形も足さない
+        assert_eq!(lm_status_line(&report(LmVerdictInfo::Unspecified)), "");
     }
 
     #[test]

@@ -3,12 +3,12 @@
 
 use super::*;
 
-use ikari_lm::host::cage::ComputeUnits;
+use ikari_lm::host::cage::{ComputeUnits, ModelFormKind};
 use ikari_lm::host::{
     HostCage, HostHealth, HostModel, HostSpec, LmIsolation, ModelHandle, host_loader,
 };
 use ikari_lm::{LmInput, LmLoader, LmRanker, LmRankerConfig};
-use ikari_resource::{ModelProfileKind, ModelSpec, RerankerProfile};
+use ikari_resource::{ModelProfileKind, ModelSpec, RerankerProfile, core_ai_package};
 
 /// 表の reranker の、装置の既定（設定が無いとき。ADR 0089 §8.6 の macOS の製品の既定）
 const PRESET_DEFAULT_COMPUTE: ComputeUnits = ComputeUnits::NeuralEngine;
@@ -75,6 +75,7 @@ pub fn build(
     let handle = Arc::new(LmWorkerHandle {
         ranker: Arc::clone(&ranker),
         host,
+        preset: None,
     });
     Ok((ranker, handle))
 }
@@ -93,6 +94,7 @@ pub fn parts_from_scorer(
     let handle = Arc::new(LmWorkerHandle {
         ranker: Arc::clone(&ranker),
         host: None,
+        preset: None,
     });
     (ranker, handle)
 }
@@ -135,6 +137,7 @@ fn build_preset(
     let handle = Arc::new(LmWorkerHandle {
         ranker: Arc::clone(&ranker),
         host: Some(health),
+        preset: Some(spec),
     });
     Ok((ranker, handle))
 }
@@ -164,6 +167,7 @@ fn build_reranker_in_process(
         let handle = Arc::new(LmWorkerHandle {
             ranker: Arc::clone(&ranker),
             host: None,
+            preset: None,
         });
         Ok((ranker, handle))
     }
@@ -238,6 +242,8 @@ struct LmWorkerHandle {
     ranker: Arc<LmRanker>,
     /// 別プロセスで動かしているときの、子の様子
     host: Option<Arc<HostHealth>>,
+    /// 子で動かす表のモデルの行
+    preset: Option<&'static ModelSpec>,
 }
 
 impl LmHandle for LmWorkerHandle {
@@ -307,9 +313,57 @@ impl LmHandle for LmWorkerHandle {
         }
     }
 
+    fn core_ai_replaced(&self) {
+        if let Some(host) = &self.host {
+            host.core_ai_replaced();
+        }
+    }
+
+    fn hold(&self, wait: Duration) -> bool {
+        self.ranker.hold(wait)
+    }
+
+    fn resume(&self) {
+        self.ranker.resume();
+    }
+
     fn full_load(&self) -> Option<crate::LmFullLoad> {
         self.host.as_ref().and_then(|h| h.full_load())
     }
+
+    fn form(&self) -> Option<ModelFormKind> {
+        self.host.as_ref().and_then(|h| h.form())
+    }
+
+    fn form_fallback(&self) -> Option<&'static str> {
+        self.host.as_ref().and_then(|h| h.form_fallback())
+    }
+
+    fn arch(&self) -> Option<String> {
+        self.host.as_ref().and_then(|h| h.arch())
+    }
+
+    fn core_ai(&self) -> Option<LmCoreAi> {
+        let present = self.host.as_ref()?.core_ai_present();
+        core_ai_of(self.preset?, self.arch().as_deref(), present)
+    }
+}
+
+/// 組の様子。機種の語が分からないうちは、表が空のとき（どの機種にも組が無い）だけ答える
+fn core_ai_of(spec: &ModelSpec, arch: Option<&str>, present: Option<bool>) -> Option<LmCoreAi> {
+    if spec.core_ai.is_empty() {
+        return Some(LmCoreAi::NoPackage);
+    }
+    if core_ai_package(spec, arch?).is_none() {
+        return Some(LmCoreAi::NoPackage);
+    }
+    present.map(|p| {
+        if p {
+            LmCoreAi::Fetched
+        } else {
+            LmCoreAi::NotFetched
+        }
+    })
 }
 
 #[cfg(test)]
@@ -354,6 +408,49 @@ mod preset_tests {
         assert!(!handle.is_loaded());
         assert!(!handle.model_unavailable());
         drop(ranker);
+    }
+
+    /// 子を起こす前は、形も理由も分からない。表に組が無いことだけは分かる
+    #[test]
+    fn the_form_is_unknown_before_the_child_starts() {
+        let host = Some(Path::new("/nonexistent/ikari-lm-host"));
+        let (_ranker, h) = build(Path::new(""), &kv(&[]), host, &isolation()).unwrap();
+        assert_eq!((h.form(), h.form_fallback(), h.arch()), (None, None, None));
+        assert_eq!(h.core_ai(), Some(LmCoreAi::NoPackage));
+    }
+
+    #[test]
+    fn the_core_ai_state_follows_the_table_the_arch_and_the_answer() {
+        use ikari_resource::{CoreAiPackage, EmbeddingTable, ManifestPin, ModelSource};
+        const PACKAGE: CoreAiPackage = CoreAiPackage {
+            arch: "h16g",
+            source: ModelSource::File { url: "", host: "" },
+            manifest: ManifestPin {
+                sha256: "",
+                size: 0,
+            },
+            table: EmbeddingTable {
+                path: "t",
+                rows: 1,
+                dim: 1,
+            },
+        };
+        let mut spec = *reranker();
+        spec.core_ai = &[PACKAGE];
+        for (arch, present, want) in [
+            (None, None, None),
+            (None, Some(true), None),
+            (Some("h17g"), None, Some(LmCoreAi::NoPackage)),
+            (Some("h16g"), None, None),
+            (Some("h16g"), Some(false), Some(LmCoreAi::NotFetched)),
+            (Some("h16g"), Some(true), Some(LmCoreAi::Fetched)),
+        ] {
+            assert_eq!(
+                core_ai_of(&spec, arch, present),
+                want,
+                "{arch:?} {present:?}"
+            );
+        }
     }
 
     #[test]

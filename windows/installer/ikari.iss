@@ -93,8 +93,20 @@ japanese.WorkDirFailed=作業用のフォルダ（%1）を作れませんでし�
 english.WorkDirFailed=Could not create the working folder (%1).
 japanese.Untrusted=インストール先（%1）に、管理者以外が書き込めるファイルかフォルダがあります。安全のため、登録せずに終わります。フォルダを消してから、もう一度実行してください。
 english.Untrusted=The install location (%1) contains files or folders that non-administrators can write to. For safety, setup stops without registering ikari. Delete the folder and run setup again.
-japanese.StepFailed=次の手順に失敗しました: %1
-english.StepFailed=This step failed: %1
+japanese.StepFailed=%1に失敗しました（%2）。原因を直してから、インストーラをもう一度実行してください。手順は docs\windows-user-guide.md の「5.3 インストールに失敗したとき」にあります。
+english.StepFailed=%1 failed (%2). Fix the cause, then run the installer again. See "5.3" in docs\windows-user-guide.md.
+japanese.StepBackends=古い LM の部品の削除
+english.StepBackends=Removing old LM components
+japanese.StepData=データ用の道具の削除
+english.StepData=Removing the data tool
+japanese.StepRegister=入力方式の登録
+english.StepRegister=Registering the input method
+japanese.StepFirewall=ファイアウォールの規則の作成
+english.StepFirewall=Creating the firewall rules
+japanese.StepAutostart=自動起動の設定
+english.StepAutostart=Setting up autostart
+japanese.StepErrorReporting=エラー報告の除外の設定
+english.StepErrorReporting=Excluding ikari from error reporting
 japanese.EnginesRemain=動いているエンジンを止めきれませんでした。ファイルを置き換えられないことがあります。
 english.EnginesRemain=Some running engines could not be stopped. Files may not be replaced.
 japanese.Downgrade=新しい版（%1）が入っています。古い版（%2）を入れますか。%n%n新しい版が書いた学習のファイルを、古い版は読めず、エンジンが止まることがあります。
@@ -103,6 +115,8 @@ japanese.OtherVersion=インストール済みの版: %1
 english.OtherVersion=Installed version: %1
 japanese.SmartAppControl=この PC では Smart App Control が有効です。ikari には署名がまだ無いので、署名が付くまで、この PC では ikari を使えません。
 english.SmartAppControl=Smart App Control is on for this PC. ikari is not signed yet, so it cannot be used on this PC until it is signed.
+japanese.UacOff=この PC ではユーザーアカウント制御（UAC）が切られています。管理者のアカウントではすべてのアプリが高い権限で動くため、ikari で日本語を変換できません。
+english.UacOff=User Account Control (UAC) is off on this PC. For administrator accounts every app runs with elevated rights, so ikari cannot convert Japanese.
 japanese.FinishedFresh=入力方式に ikari を足してください（設定 → 時刻と言語 → 言語と地域 → 日本語 → 言語のオプション → キーボードの追加）。インストーラは入力方式の一覧を変えません。
 english.FinishedFresh=Add ikari as an input method (Settings → Time & language → Language & region → Japanese → Language options → Add a keyboard). Setup does not change your input method list.
 japanese.FinishedUpdate=サインアウトすると全部のアプリで新しい版になります。
@@ -176,6 +190,10 @@ const
   SacPolicyKey = 'SYSTEM\CurrentControlSet\Control\CI\Policy';
   SacPolicyValue = 'VerifiedAndReputablePolicyState';
   SacEnforced = 1;
+  { UAC の状態（0 = 切られている。値が無ければ有効として扱う） }
+  UacPolicyKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System';
+  UacPolicyValue = 'EnableLUA';
+  UacOff = 0;
   AttrDirectory = $10;
 
 var
@@ -262,11 +280,12 @@ begin
   SuppressibleMsgBox(Text, mbError, MB_OK, IDOK);
 end;
 
-function StepOk(Ok: Boolean; Code: Integer; Step: String): Boolean;
+{ Key は手順の名前の CustomMessage のキー（利用者向け）。Step は技術的な名前（調べるときの手がかり） }
+function StepOk(Ok: Boolean; Code: Integer; Key: String; Step: String): Boolean;
 begin
   Result := Ok and (Code = 0);
   if not Result then
-    Fail(ExitStepFailed, FmtMessage(CustomMessage('StepFailed'), [Step]));
+    Fail(ExitStepFailed, FmtMessage(CustomMessage('StepFailed'), [CustomMessage(Key), Step]));
 end;
 
 { ---- 起動の前 ---- }
@@ -281,7 +300,7 @@ function InitializeSetup: Boolean;
 var
   Installed: String;
   InstalledPacked, ThisPacked: Int64;
-  Sac: Cardinal;
+  Sac, Uac: Cardinal;
 begin
   Result := True;
   if not IsAdmin then
@@ -293,6 +312,13 @@ begin
   { Smart App Control（ADR 0069 §3 の 5。切る手順は案内しない） }
   if RegQueryDWordValue(HKLM64, SacPolicyKey, SacPolicyValue, Sac) and (Sac = SacEnforced) then
     if SuppressibleMsgBox(CustomMessage('SmartAppControl'), mbInformation, MB_OKCANCEL, IDOK) = IDCANCEL then
+    begin
+      Result := False;
+      exit;
+    end;
+  { UAC が切られていると、管理者のアカウントでは変換が動かない（ADR 0067 §5）。入れる前に知らせる。止めはしない }
+  if RegQueryDWordValue(HKLM64, UacPolicyKey, UacPolicyValue, Uac) and (Uac = UacOff) then
+    if SuppressibleMsgBox(CustomMessage('UacOff'), mbInformation, MB_OKCANCEL, IDOK) = IDCANCEL then
     begin
       Result := False;
       exit;
@@ -381,7 +407,7 @@ begin
     Result := DelTree(Backends, True, True, True);
   Result := DeleteFilesMatching(ExpectedAppDir, 'llama*.dll') and Result;
   Result := DeleteFilesMatching(ExpectedAppDir, 'ggml*.dll') and Result;
-  Result := StepOk(Result, 0, 'backends');
+  Result := StepOk(Result, 0, 'StepBackends', 'backends');
 end;
 
 { オフライン版には通信の部品を置かない（ADR 0080 §7.3・§7.4）。Inno は新しいパッケージに無いファイルを消さないので、
@@ -395,7 +421,7 @@ begin
   Result := True;
   if FileExists(Path) then
     Result := DeleteFile(Path);
-  Result := StepOk(Result, 0, 'ikari-data.exe');
+  Result := StepOk(Result, 0, 'StepData', 'ikari-data.exe');
 end;
 
 function CheckAppDir(Helper: String): Boolean;
@@ -498,7 +524,7 @@ begin
   { Program Files に置いた DLL の DllRegisterServer。更新では解除しない（ADR 0063 §3 の 2） }
   { Code は RunTrusted の実行のあとで読む（StepOk の引数の中で RunTrusted を呼ぶと、Code が実行前の値で渡される） }
   Result := RunTrusted(SysTool('regsvr32.exe'), '/s "' + TipDll + '"', Code);
-  Result := StepOk(Result, Code, 'DllRegisterServer');
+  Result := StepOk(Result, Code, 'StepRegister', 'DllRegisterServer');
 end;
 
 function FirewallRuleName(I: Integer): String;
@@ -534,7 +560,7 @@ begin
     Started := RunTrusted(SysTool('netsh.exe'),
       'advfirewall firewall add rule name="' + FirewallRuleName(I) + '" dir=out action=block profile=any enable=yes program="' +
       ExpectedAppDir + '\' + BlockedExe(I) + '"', Code);
-    if not StepOk(Started, Code, FirewallRuleName(I)) then
+    if not StepOk(Started, Code, 'StepFirewall', FirewallRuleName(I)) then
     begin
       Result := False;
       exit;
@@ -545,7 +571,7 @@ end;
 
 function AddAutostart: Boolean;
 begin
-  Result := StepOk(RegWriteStringValue(HKLM64, RunKey, RunValue, '"' + ExpectedAppDir + '\' + EngineExe + '"'), 0, 'Run');
+  Result := StepOk(RegWriteStringValue(HKLM64, RunKey, RunValue, '"' + ExpectedAppDir + '\' + EngineExe + '"'), 0, 'StepAutostart', 'Run');
 end;
 
 procedure RemoveAutostart;
@@ -573,7 +599,7 @@ var
 begin
   { OS のエラー報告から外す（機械全体。ADR 0073 §4。WerAddExcludedApplication(名前, TRUE) を helper が呼ぶ） }
   Result := RunTrusted(WorkHelper, 'wer-exclude' + ErrorReportingNames, Code);
-  Result := StepOk(Result, Code, 'WerAddExcludedApplication');
+  Result := StepOk(Result, Code, 'StepErrorReporting', 'WerAddExcludedApplication');
 end;
 
 procedure IncludeInErrorReporting;

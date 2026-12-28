@@ -28,8 +28,6 @@ const POSTING_SIZE: usize = 4;
 /// 索引（fst）のキーの数の上限。実辞書のキー数に十分な余裕をもたせた仮置き。
 /// これに加えて、キー数がエントリ数を超える索引も開かない
 const MAX_INDEX_KEYS: usize = 16_000_000;
-/// `prefault` が読む間隔（バイト）。OS のページ（4 KiB または 16 KiB）より小さければ、全ページに触れる
-const PAGE_STRIDE: usize = 4096;
 
 /// ファイルを読み取り専用で mmap する。
 ///
@@ -247,17 +245,6 @@ impl SystemDictionary {
         self.reading_index();
     }
 
-    /// mmap 全体のページを 1 度ずつ読んで、OS のページ表に載せる（約 0.1 秒、100 MiB の辞書で）。
-    /// 実体は読み捨てる。最初の参照がページフォールトで 1〜数 ms 遅れるのを避ける
-    pub fn prefault(&self) {
-        let touched = self
-            .mmap
-            .iter()
-            .step_by(PAGE_STRIDE)
-            .fold(0u8, |acc, &b| acc ^ b);
-        std::hint::black_box(touched);
-    }
-
     fn reading_index(&self) -> &ReadingIndex {
         self.reading_index
             .get_or_init(|| ReadingIndex::build(&self.index))
@@ -421,8 +408,8 @@ impl Dictionary for SystemDictionary {
         SystemDictionary::warm_reading_index(self);
     }
 
-    fn prefault(&self) {
-        SystemDictionary::prefault(self);
+    fn prefault(&self, keep_going: &dyn Fn() -> bool) -> bool {
+        crate::mapped::prefault(&self.mmap, keep_going)
     }
 }
 

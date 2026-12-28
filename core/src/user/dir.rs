@@ -9,6 +9,7 @@ pub const LEARNING_FILE_NAME: &str = "learning.tsv";
 pub const PROFILE_FILE_NAME: &str = "profile.tsv";
 pub const USER_DICT_FILE_NAME: &str = "user_dict.tsv";
 pub const INGEST_SOURCES_FILE_NAME: &str = "ingest_sources.tsv";
+pub const INGEST_PATHS_FILE_NAME: &str = "ingest_paths.tsv";
 pub const INGEST_CANDIDATES_FILE_NAME: &str = "ingest_candidates.tsv";
 /// エンジン（`ikari-engine`）が保持するロックのファイル名。CLI がエンジンの稼働を調べるのにも使う。
 const ENGINE_LOCK_FILE_NAME: &str = "engine.lock";
@@ -205,6 +206,10 @@ impl UserDir {
 
     pub fn ingest_sources_tsv(&self) -> PathBuf {
         self.root.join(INGEST_SOURCES_FILE_NAME)
+    }
+
+    pub fn ingest_paths_tsv(&self) -> PathBuf {
+        self.root.join(INGEST_PATHS_FILE_NAME)
     }
 
     pub fn ingest_candidates_tsv(&self) -> PathBuf {
