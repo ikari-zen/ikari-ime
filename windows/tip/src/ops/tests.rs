@@ -14,7 +14,7 @@ fn panel() -> CandidatePanelModel {
             kind: CandidateKind::Dictionary,
             label: String::new(),
         }],
-        selected: 0,
+        selected: Some(0),
         annotation: String::new(),
         reserved_rows: 1,
     }

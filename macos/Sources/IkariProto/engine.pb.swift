@@ -1546,6 +1546,7 @@ public nonisolated struct Ikari_Engine_V1_ConvertReply: @unchecked Sendable {
 
   /// 読み全体の候補の 1 位と 2 位の最終スコアの差が、閾値以上（#69。LM の有無で閾値が違う）。Convert の返事だけで意味を持つ
   /// （Page の返事では false）。殻は、設定がオンのとき、true なら 1 位だけを出して一覧を出さない。古いエンジンは false
+  /// 廃止予定（ADR 0096 §5・§9 の Q4）。レーン 4 が、殻で使われなくなったのを確かめてから消し、番号と名前を reserved にする
   public var confident: Bool {
     get {_storage._confident}
     set {_uniqueStorage()._confident = newValue}

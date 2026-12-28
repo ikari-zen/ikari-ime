@@ -456,7 +456,7 @@ fn model(choosing: &PostalChoosing) -> CandidatePanelModel {
                 label: String::new(),
             })
             .collect(),
-        selected: u32::try_from(choosing.selected - start).unwrap_or(0),
+        selected: Some(u32::try_from(choosing.selected - start).unwrap_or(0)),
         annotation: String::new(),
         reserved_rows: u32::try_from(choosing.rows.len().min(PAGE_SIZE).max(rows.len()))
             .unwrap_or(u32::MAX),
@@ -805,7 +805,7 @@ mod tests {
         let ShellAction::ShowCandidates(panel) = &step.actions[1] else {
             panic!("ページが替わらない: {:?}", step.actions);
         };
-        assert_eq!(panel.selected, 0);
+        assert_eq!(panel.selected, Some(0));
         assert_eq!(panel.candidates.len(), 4);
         assert_eq!(panel.reserved_rows, 9);
     }

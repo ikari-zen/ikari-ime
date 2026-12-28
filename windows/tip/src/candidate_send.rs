@@ -304,7 +304,7 @@ mod tests {
                     label: String::new(),
                 })
                 .collect(),
-            selected: 0,
+            selected: Some(0),
             annotation: String::new(),
             reserved_rows,
             developer_note: String::new(),

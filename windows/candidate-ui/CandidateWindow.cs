@@ -74,7 +74,9 @@ internal sealed class CandidateWindow
             {
                 continue;
             }
-            _rows.Children.Add(CandidateRow(model.Candidates[(int)index], index, index == model.Selected, candidateRow));
+            // 値がなければ、どの行も強調しない（ADR 0096 §4。ないときの Selected は 0 なので、必ず HasSelected を見る）
+            bool selected = model.HasSelected && index == model.Selected;
+            _rows.Children.Add(CandidateRow(model.Candidates[(int)index], index, selected, candidateRow));
         }
         if (!above)
         {

@@ -734,9 +734,19 @@ public nonisolated struct Ikari_Shell_V1_CandidatePanelModel: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
+  /// 見せる行だけ。変換の一覧では、変換文字列に最初に出した表記（0 番）を載せない（ADR 0096 §3.2。レーン 4 から）
   public var candidates: [Ikari_Shell_V1_CandidateItem] = []
 
-  public var selected: UInt32 = 0
+  /// 選んでいる行（candidates の添字）。ないときは「選んでいる行なし」（0 番を選んでいる）で、どの行も強調しない（ADR 0096 §4）。
+  /// 読み手は必ず有無を見る（ないときの読み値は 0 で、先頭の行と区別できない）。送り手は 0 でも明示して入れる
+  public var selected: UInt32 {
+    get {_selected ?? 0}
+    set {_selected = newValue}
+  }
+  /// Returns true if `selected` has been explicitly set.
+  public var hasSelected: Bool {self._selected != nil}
+  /// Clears the value of `selected`. Subsequent reads from it will return its default value.
+  public mutating func clearSelected() {self._selected = nil}
 
   public var annotation: String = String()
 
@@ -748,6 +758,8 @@ public nonisolated struct Ikari_Shell_V1_CandidatePanelModel: Sendable {
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _selected: UInt32? = nil
 }
 
 public nonisolated struct Ikari_Shell_V1_SetProfileDomain: Sendable {
@@ -1685,6 +1697,7 @@ public nonisolated struct Ikari_Shell_V1_SettingsSnapshot: @unchecked Sendable {
     set {_uniqueStorage()._dateWeekdayDates = newValue}
   }
 
+  /// 廃止予定（ADR 0096 §5・§9 の Q4）。レーン 4 が使う所と一緒に消し、番号と名前を reserved にする
   public var candidateHideWhenConfident: Bool {
     get {_storage._candidateHideWhenConfident}
     set {_uniqueStorage()._candidateHideWhenConfident = newValue}
@@ -2249,7 +2262,7 @@ nonisolated extension Ikari_Shell_V1_CandidatePanelModel: SwiftProtobuf.Message,
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.candidates) }()
-      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.selected) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self._selected) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.annotation) }()
       case 4: try { try decoder.decodeSingularUInt32Field(value: &self.reservedRows) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self.developerNote) }()
@@ -2259,12 +2272,16 @@ nonisolated extension Ikari_Shell_V1_CandidatePanelModel: SwiftProtobuf.Message,
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.candidates.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.candidates, fieldNumber: 1)
     }
-    if self.selected != 0 {
-      try visitor.visitSingularUInt32Field(value: self.selected, fieldNumber: 2)
-    }
+    try { if let v = self._selected {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 2)
+    } }()
     if !self.annotation.isEmpty {
       try visitor.visitSingularStringField(value: self.annotation, fieldNumber: 3)
     }
@@ -2279,7 +2296,7 @@ nonisolated extension Ikari_Shell_V1_CandidatePanelModel: SwiftProtobuf.Message,
 
   public static func ==(lhs: Ikari_Shell_V1_CandidatePanelModel, rhs: Ikari_Shell_V1_CandidatePanelModel) -> Bool {
     if lhs.candidates != rhs.candidates {return false}
-    if lhs.selected != rhs.selected {return false}
+    if lhs._selected != rhs._selected {return false}
     if lhs.annotation != rhs.annotation {return false}
     if lhs.reservedRows != rhs.reservedRows {return false}
     if lhs.developerNote != rhs.developerNote {return false}

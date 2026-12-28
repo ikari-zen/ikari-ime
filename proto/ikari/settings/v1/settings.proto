@@ -109,6 +109,7 @@ message Intent {
     bool postal_japanese = 9;
     bool postal_english = 10;
     bool postal_te_prefix = 11;
+    // 廃止予定（ADR 0096 §5・§9 の Q4）。レーン 4 が使う所と一緒に消し、番号と名前を reserved にする
     bool candidate_hide_when_confident = 12;
     bool unicode_notation = 13;
     bool date_weekday_dates = 14;

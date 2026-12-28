@@ -223,7 +223,7 @@ mod windows_main {
         )?;
         let mode = args.get(5).map(String::as_str);
         let mut model = CandidatePanelModel {
-            selected: 0,
+            selected: Some(0),
             reserved_rows: 9,
             ..Default::default()
         };

@@ -129,6 +129,11 @@ final class CandidateView: NSView {
         CGFloat(max(rows, 1)) * rowHeight
     }
 
+    /// `row` 番目の行を強調するか。値がなければどの行も強調しない（ADR 0096 §4。ないときの `selected` は 0 なので、必ず有無を見る）
+    static func isSelected(row: Int, in model: CandidatePanelModel) -> Bool {
+        model.hasSelected && row == Int(model.selected)
+    }
+
     /// 新しく出すとき（変換の始まりやフォーカスの移動）に幅の記憶を捨てる
     func resetWidth() {
         widestSoFar = 0
@@ -180,7 +185,7 @@ final class CandidateView: NSView {
 
         for (index, candidate) in model.candidates.enumerated() {
             let row = rowRect(index)
-            let isSelected = index == Int(model.selected)
+            let isSelected = Self.isSelected(row: index, in: model)
             if isSelected {
                 let selection = row.insetBy(dx: Self.selectionInset, dy: Self.selectionInset)
                 NSColor.controlAccentColor.setFill()

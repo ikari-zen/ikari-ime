@@ -264,7 +264,9 @@ impl Clone for CandidateItem {
 pub struct CandidatePanelModel {
     /// 表示する候補（番号は 1 から振る）
     pub candidates: Vec<CandidateItem>,
-    pub selected: u32,
+    /// 選んでいる行（`candidates` の添字）。`None` は「選んでいる行なし」で、どの行も強調しない（ADR 0096 §3.2・§4）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<u32>,
     /// 注釈。空なら行を出さない
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub annotation: String,

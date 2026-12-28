@@ -267,7 +267,7 @@ mod tests {
                     ..Default::default()
                 })
                 .collect(),
-            selected,
+            selected: Some(selected),
             ..Default::default()
         }
     }
@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(r.revision, 1);
         assert_eq!(r.display_order, vec![0, 1, 2]);
         let r = s.received(A, &bytes(2, update(1, 2))).render.unwrap();
-        assert_eq!(r.model.unwrap().selected, 2);
+        assert_eq!(r.model.unwrap().selected, Some(2));
         assert_eq!(r.revision, 2);
         assert_eq!(visible(&s.received(A, &bytes(3, hide(1)))), Some(false));
     }

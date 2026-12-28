@@ -72,7 +72,7 @@ pub fn sanitize_text(text: &str) -> String {
         .collect()
 }
 
-/// モデルを描けるものにする。選択の位置が候補の外なら `Err`。
+/// モデルを描けるものにする。選択の位置が候補の外なら `Err`。選択なし（どの行も強調しない。ADR 0096 §4）はそのまま通す。
 pub fn sanitize_model(model: CandidatePanelModel) -> Result<CandidatePanelModel, Rejection> {
     let mut candidates = model.candidates;
     candidates.truncate(MAX_CANDIDATE_ROWS);
@@ -82,7 +82,9 @@ pub fn sanitize_model(model: CandidatePanelModel) -> Result<CandidatePanelModel,
         item.label = sanitize_text(&item.label);
     }
     let selected_ok = candidates.is_empty()
-        || usize::try_from(model.selected).is_ok_and(|selected| selected < candidates.len());
+        || model.selected.is_none_or(|selected| {
+            usize::try_from(selected).is_ok_and(|selected| selected < candidates.len())
+        });
     if !selected_ok {
         return Err(Rejection::SelectionOutOfRange);
     }
@@ -175,10 +177,10 @@ mod tests {
         }
     }
 
-    fn model(n: usize, selected: u32) -> CandidatePanelModel {
+    fn model(n: usize, selected: impl Into<Option<u32>>) -> CandidatePanelModel {
         CandidatePanelModel {
             candidates: (0..n).map(|i| item(&format!("候補{i}"))).collect(),
-            selected,
+            selected: selected.into(),
             ..Default::default()
         }
     }
@@ -242,6 +244,12 @@ mod tests {
         );
         // 候補が無いときは選択を問わない（かなの候補もない、空の窓）
         assert!(sanitize_model(model(0, 0)).is_ok());
+    }
+
+    #[test]
+    fn no_selection_is_accepted_and_stays_none() {
+        assert_eq!(sanitize_model(model(3, None)).unwrap().selected, None);
+        assert_eq!(sanitize_model(model(3, 0)).unwrap().selected, Some(0));
     }
 
     #[test]

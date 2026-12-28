@@ -724,6 +724,7 @@ public nonisolated struct Ikari_Settings_V1_Intent: Sendable {
     set {kind = .postalTePrefix(newValue)}
   }
 
+  /// 廃止予定（ADR 0096 §5・§9 の Q4）。レーン 4 が使う所と一緒に消し、番号と名前を reserved にする
   public var candidateHideWhenConfident: Bool {
     get {
       if case .candidateHideWhenConfident(let v)? = kind {return v}
@@ -836,6 +837,7 @@ public nonisolated struct Ikari_Settings_V1_Intent: Sendable {
     case postalJapanese(Bool)
     case postalEnglish(Bool)
     case postalTePrefix(Bool)
+    /// 廃止予定（ADR 0096 §5・§9 の Q4）。レーン 4 が使う所と一緒に消し、番号と名前を reserved にする
     case candidateHideWhenConfident(Bool)
     case unicodeNotation(Bool)
     case dateWeekdayDates(Bool)

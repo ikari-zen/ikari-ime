@@ -1063,6 +1063,7 @@ impl InputStateMachine {
         selection
     }
 
+    // TODO(0097 レーン 4): 下線が変わるとき（2 文節以上の読み全体の一覧）は、`ShowCandidates` の前に `SetMarkedText` も出す（§5）
     /// 一覧を隠している変換中なら、一覧を出す（選択は動かさない）。隠していなければ `None`
     fn reveal_candidates_if_hidden(&mut self) -> Option<Vec<ShellAction>> {
         let InputState::Converting(current) = &mut self.state else {
@@ -1078,6 +1079,8 @@ impl InputStateMachine {
         ))])
     }
 
+    // TODO(0096 レーン 4): 1 回目のあと、2 文節以上なら文節のモードに入って先頭の文節の 2 番目を選ぶ。1 回目の直後の
+    // Shift+Space は、2 文節以上なら何もせず、1 文節なら一覧を出すだけ（§3.1）
     /// Space の次候補。一覧を隠している（確信が高い）ときは、一覧を出すと同時に 2 位へ進める。
     /// 2 位がなければ、一覧だけを出す（1 位のまま）。↓ ↑ や数字キーは `reveal_candidates_if_hidden` のまま動かさない
     fn next_candidate_from_space(&mut self) -> Vec<ShellAction> {
@@ -1690,6 +1693,8 @@ impl InputStateMachine {
             ..ConvertingState::default()
         };
         converting.sync_focused();
+        // TODO(0096 レーン 4): 確信度と文節数によらず常に隠す（secure とかな候補は今のまま。§3.3）。`confident` と
+        // `candidate_hide_when_confident` を使わなくし、設定・proto・閾値を消す（§5 の表）
         // 確信が高い読み全体の変換は、1 位だけを出す（#69）
         if confident
             && self.settings.candidate_hide_when_confident
@@ -2232,6 +2237,7 @@ impl InputStateMachine {
 
 // MARK: - 自由関数
 
+// TODO(0097 レーン 4): `whole_layout` があり、`candidates_hidden` でないときは、区切りの印ではなく全体の強調を返す（§3.1・§5）
 /// 1 文節なら全体を太い下線。2 文節以上なら、文節ごとの UTF-16 の長さとフォーカス。
 /// 全体の候補を出している間は、表示が最初の区切りの表記のままなら、区切りだけを付ける（フォーカスなし。§16.6）
 fn marked_text(state: &ConvertingState) -> MarkedText {
@@ -2270,6 +2276,8 @@ fn marked_text(state: &ConvertingState) -> MarkedText {
     }
 }
 
+// TODO(0096 レーン 4): 0 番（最初に表示した表記）を除いた行だけを入れ、0 番を選んでいる間は `selected` を `None` にする（§3.2）。
+// 行と候補の番号の対応（数字キー。§3.4）も 1 か所にまとめる。載せる行がなければウィンドウを出さない
 /// 候補ウィンドウの中身。`self` を借りずに作れるので、状態を借りたまま呼べる（状態の複製をしない）
 fn panel_model(state: &ConvertingState, settings: &SettingsSnapshot) -> CandidatePanelModel {
     let page_size = to_usize(settings.page_size);
@@ -2283,7 +2291,7 @@ fn panel_model(state: &ConvertingState, settings: &SettingsSnapshot) -> Candidat
     };
     let model = panel(
         state.candidates.iter().take(visible).cloned().collect(),
-        state.selected,
+        Some(state.selected),
         state
             .candidates
             .get(state.selected)
@@ -2475,7 +2483,7 @@ fn shortcode_panel_model(choosing: &ShortcodeChoosing) -> CandidatePanelModel {
                 label: c.label.clone().unwrap_or_default(),
             })
             .collect(),
-        choosing.selected - start,
+        Some(choosing.selected - start),
         String::new(),
         choosing.candidates.len().min(CANDIDATE_PAGE_SIZE),
     )
@@ -2484,7 +2492,7 @@ fn shortcode_panel_model(choosing: &ShortcodeChoosing) -> CandidatePanelModel {
 /// Swift の `CandidatePanelModel.init`（見込む行は候補の数以上）
 fn panel(
     candidates: Vec<CandidateItem>,
-    selected: usize,
+    selected: Option<usize>,
     annotation: String,
     reserved_rows: usize,
 ) -> CandidatePanelModel {
@@ -2492,7 +2500,7 @@ fn panel(
     CandidatePanelModel {
         developer_note: String::new(),
         candidates,
-        selected: to_u32(selected),
+        selected: selected.map(to_u32),
         annotation,
         reserved_rows,
     }

@@ -878,7 +878,7 @@ mod tests {
                     label: String::new(),
                 },
             ],
-            selected: 1,
+            selected: Some(1),
             annotation: "注".into(),
             reserved_rows: 9,
         };
@@ -1005,7 +1005,7 @@ mod tests {
         let panel = CandidatePanelModel {
             developer_note: String::new(),
             candidates: vec![item; MAX_CANDIDATE_ROWS * 2],
-            selected: 0,
+            selected: Some(0),
             annotation: String::new(),
             reserved_rows: 9,
         };

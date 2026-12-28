@@ -127,6 +127,8 @@ pub fn rect_to_pb(rect: &Rect) -> pb::Rect {
 
 #[cfg(test)]
 mod tests {
+    use prost::Message;
+
     use super::*;
 
     #[test]
@@ -139,11 +141,20 @@ mod tests {
                 kind: CandidateKind::Rewriter,
                 label: "1".into(),
             }],
-            selected: 0,
+            selected: Some(0),
             annotation: "b".into(),
             reserved_rows: 3,
         };
-        assert_eq!(panel_from_pb(panel_to_pb(&panel)), Ok(panel));
+        // 先頭の行（`Some(0)`）と「選んでいる行なし」（`None`）が、バイト列にしても区別できる
+        for selected in [Some(0), None] {
+            let panel = CandidatePanelModel {
+                selected,
+                ..panel.clone()
+            };
+            let bytes = panel_to_pb(&panel).encode_to_vec();
+            let decoded = pb::CandidatePanelModel::decode(bytes.as_slice()).unwrap();
+            assert_eq!(panel_from_pb(decoded), Ok(panel));
+        }
     }
 
     #[test]
