@@ -671,6 +671,7 @@ dependencies = [
  "ikari-engine",
  "ikari-pipe",
  "ikari-proto",
+ "ikari-sandbox",
  "ikari-shell-core",
  "ikari-testtime",
  "prost",

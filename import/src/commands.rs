@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ikari_core::UserDataError;
 use ikari_core::user::{
-    IngestCandidates, IngestSource, IngestSources, LayerSel, LearningStore, Profile, UserDir,
+    IngestCandidates, IngestLedger, IngestSource, LayerSel, LearningStore, Profile, UserDir,
     today_unix_day,
 };
 
@@ -100,9 +100,9 @@ pub fn run_file(
     let file = read_ingest_file(path)?;
     let path_text = absolute_path_text(path);
 
-    let mut sources = IngestSources::open(&dir.ingest_sources_tsv())?;
-    if let Some(existing) = sources.list().iter().find(|s| s.path == path_text) {
-        return Err(ImportError::AlreadyIngested { id: existing.id });
+    let mut sources = IngestLedger::open(dir)?;
+    if let Some(id) = sources.find_duplicate(&path_text, file.fnv64) {
+        return Err(ImportError::AlreadyIngested { id });
     }
     let source_id = sources.next_id();
 
@@ -148,7 +148,7 @@ pub fn run_file(
     // 台帳にあるのに記録がない状態にはならない（`ingest reset` で消せる）
     store.save()?;
     candidates.save(&dir.ingest_candidates_tsv())?;
-    sources.save(&dir.ingest_sources_tsv())?;
+    sources.save(dir)?;
     Ok(RunReport {
         source_id: Some(source_id),
         outcome,
@@ -158,7 +158,7 @@ pub fn run_file(
 
 /// 取り込み元 1 件を消す: その `initial` 記録と登録候補も消す（NFR-26）。取り込みファイルは消さない。
 pub fn remove_source(dir: &UserDir, store: &LearningStore, id: u32) -> Result<(), ImportError> {
-    let mut sources = IngestSources::open(&dir.ingest_sources_tsv())?;
+    let mut sources = IngestLedger::open(dir)?;
     if !sources.remove(id) {
         return Err(ImportError::NoSuchSource(id));
     }
@@ -167,7 +167,7 @@ pub fn remove_source(dir: &UserDir, store: &LearningStore, id: u32) -> Result<()
     store.remove_source(id);
     store.save()?;
     candidates.save(&dir.ingest_candidates_tsv())?;
-    sources.save(&dir.ingest_sources_tsv())?;
+    sources.save(dir)?;
     Ok(())
 }
 
@@ -176,9 +176,9 @@ pub fn reset_all(dir: &UserDir, store: &LearningStore) -> Result<(), ImportError
     store.reset(LayerSel::Initial);
     store.save()?;
     IngestCandidates::default().save(&dir.ingest_candidates_tsv())?;
-    let mut sources = IngestSources::open(&dir.ingest_sources_tsv())?;
+    let mut sources = IngestLedger::open(dir)?;
     sources.clear();
-    sources.save(&dir.ingest_sources_tsv())?;
+    sources.save(dir)?;
     Ok(())
 }
 
@@ -195,7 +195,7 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
 
-    use ikari_core::user::LayerSel;
+    use ikari_core::user::{IngestSources, LayerSel};
 
     use super::*;
     use crate::holdout::load_holdout;
@@ -271,7 +271,12 @@ mod tests {
         assert_eq!(src.sentences_ok, 3);
         assert_eq!(src.sentences_dropped, 1);
         assert_eq!(src.imported_at, NOW);
-        assert!(std::path::Path::new(&src.path).is_absolute());
+        // 台帳にはファイル名だけ。場所は対応表にある
+        assert!(!src.path.contains(['/', '\\']));
+        let local = IngestLedger::open(&s.dir).unwrap();
+        assert!(std::path::Path::new(local.local_path(1).unwrap()).is_absolute());
+        let sources_text = fs::read_to_string(s.dir.ingest_sources_tsv()).unwrap();
+        assert!(!sources_text.contains(local.local_path(1).unwrap()));
         let cands = IngestCandidates::open(&s.dir.ingest_candidates_tsv()).unwrap();
         assert_eq!(cands.list().len(), 1);
         assert!(s.dir.learning_tsv().exists());
@@ -385,6 +390,56 @@ mod tests {
                 .is_empty()
         );
         let _ = LayerSel::All;
+    }
+
+    #[test]
+    fn ledger_without_location_map_skips_holdout_and_matches_by_name_and_hash() {
+        let s = setup(&sample());
+        run_file(&s.dir, &s.file, &env(&s.m), &s.store, opts(false, false)).unwrap();
+        // 対応表がない（別の機械から取り込んだ）状態
+        fs::remove_file(s.dir.ingest_paths_tsv()).unwrap();
+        let set = load_holdout(&s.dir, &env(&s.m)).unwrap();
+        assert!(set.sentences.is_empty() && set.missing.is_empty());
+        assert_eq!(set.unlocated.len(), 1);
+        assert!(!set.unlocated[0].contains(['/', '\\']));
+        let ledger = IngestLedger::open(&s.dir).unwrap();
+        assert_eq!(ledger.local_path(1), None);
+        // 同じ名前と内容なら重複
+        let err = run_file(&s.dir, &s.file, &env(&s.m), &s.store, opts(false, false)).unwrap_err();
+        assert!(matches!(err, ImportError::AlreadyIngested { id: 1 }));
+        // 同じ名前で内容が違えば別のファイル
+        fs::write(
+            &s.file,
+            format!("{}{{\"type\":\"doc_break\"}}\n", jsonl(&sample())),
+        )
+        .unwrap();
+        assert!(run_file(&s.dir, &s.file, &env(&s.m), &s.store, opts(false, false)).is_ok());
+    }
+
+    #[test]
+    fn legacy_ledger_moves_locations_to_the_map_on_save() {
+        let s = setup(&sample());
+        let full = "/home/someone/docs/a.jsonl";
+        fs::create_dir_all(s.dir.root()).unwrap();
+        fs::write(
+            s.dir.ingest_sources_tsv(),
+            format!(
+                "#ikari-ingest-sources\tschema=1\nid\tpath\timported_at\tfnv64\tprompt_version\tsentences_ok\tsentences_dropped\n1\t{full}\t5\t00000000000000ff\tv\t1\t0\n"
+            ),
+        )
+        .unwrap();
+        let ledger = IngestLedger::open(&s.dir).unwrap();
+        assert_eq!(ledger.list()[0].path, "a.jsonl");
+        assert_eq!(ledger.local_path(1), Some(full));
+        assert_eq!(ledger.find_duplicate(full, 0), Some(1));
+        ledger.save(&s.dir).unwrap();
+        let text = fs::read_to_string(s.dir.ingest_sources_tsv()).unwrap();
+        assert!(text.contains("schema=2") && !text.contains("someone"));
+        assert!(
+            fs::read_to_string(s.dir.ingest_paths_tsv())
+                .unwrap()
+                .contains(full)
+        );
     }
 
     #[test]

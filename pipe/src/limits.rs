@@ -63,6 +63,19 @@ pub const fn limits(port: Port) -> PortLimits {
     }
 }
 
+/// 上限を超えた接続を「受けてすぐ切る」ために、接続の上限より余分に持つインスタンスの数
+const SPARE_INSTANCES: usize = 1;
+/// 名前つきパイプの、数を限るときのインスタンスの最大（Win32 の `PIPE_UNLIMITED_INSTANCES` = 255 は「限らない」の意味）
+const MAX_LIMITED_INSTANCES: usize = 254;
+
+/// 口の受け口が持つインスタンスの数。受け口は、最初にこの数を全部作る
+/// （`os::windows::NamedPipeListener`）。
+pub const fn pipe_instances(port: Port) -> u32 {
+    let count = limits(port).max_connections + SPARE_INSTANCES;
+    assert!(count <= MAX_LIMITED_INSTANCES);
+    count as u32
+}
+
 /// 断った理由（固定の語。ログにはこれだけを書く）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -96,6 +109,15 @@ mod tests {
             assert!(l.max_frame_len > 0 && l.max_frame_len <= MAX_FRAME_LEN);
             assert!(l.frame_read_deadline > Duration::ZERO);
             assert_eq!(l.write_deadline, WRITE_DEADLINE);
+        }
+    }
+
+    #[test]
+    fn every_port_has_one_more_instance_than_connections_and_stays_limited() {
+        for port in [Port::Engine, Port::Settings, Port::Candidate] {
+            let count = pipe_instances(port) as usize;
+            assert_eq!(count, limits(port).max_connections + 1);
+            assert!(count <= MAX_LIMITED_INSTANCES);
         }
     }
 

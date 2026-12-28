@@ -227,22 +227,29 @@ pub fn verify_settings_client(own_exe: Option<&str>, peer_exe: &str) -> Result<(
     )
 }
 
+/// このプロセスのユーザーとセッションの、設定画面のパイプの名前
+#[cfg(windows)]
+pub fn current_settings_pipe_name() -> io::Result<String> {
+    use ikari_pipe::os::windows::{current_session_id, current_user_sid};
+    ikari_pipe::settings_pipe_name(&current_user_sid()?, current_session_id()?)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "unexpected user SID format"))
+}
+
 /// このプロセスのユーザーとセッションの、設定画面のパイプの受け口（`cfg(windows)`。Windows の CI か実機で確かめる）。
 /// DACL は自分のユーザーと SYSTEM だけ（`NamedPipeListener::bind`）。受け付けるたびに、最初の枠を読む前に、相手が
 /// インストール先の設定画面かを照らす（`verify_settings_client`）。
 #[cfg(windows)]
 pub fn bind_settings_listener() -> io::Result<ikari_pipe::os::windows::NamedPipeListener> {
-    use ikari_pipe::os::windows::{current_session_id, current_user_sid, long_path_name};
-    let name = ikari_pipe::settings_pipe_name(&current_user_sid()?, current_session_id()?)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "unexpected user SID format"))?;
+    use ikari_pipe::os::windows::long_path_name;
+    let name = current_settings_pipe_name()?;
     // 自分のパスは、起動のときに 1 回だけ取る（OS が記録したパス。環境変数などから決めない）
     let own_exe = std::env::current_exe()
         .ok()
         .and_then(|path| path.to_str().map(long_path_name));
     Ok(
-        ikari_pipe::os::windows::NamedPipeListener::bind(&name)?.require_client(Box::new(
-            move |peer| verify_settings_client(own_exe.as_deref(), peer),
-        )),
+        ikari_pipe::os::windows::NamedPipeListener::bind(&name, Port::Settings)?.require_client(
+            Box::new(move |peer| verify_settings_client(own_exe.as_deref(), peer)),
+        ),
     )
 }
 

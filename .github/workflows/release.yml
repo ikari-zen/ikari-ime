@@ -526,7 +526,7 @@ jobs:
           test "$listed" = "$present" || { printf 'files differ from data.sha256:\n%s\n---\n%s\n' "$listed" "$present" >&2; exit 1; }
           shasum -a 256 -c "$BUNDLE_DIR/data.sha256"
       # ad-hoc 署名のアプリを作る（署名の証明書は使わない）。build.sh が、エンジンと LM の子に Sandbox の権限があり、
-      # ネットワークの権限が無いこと（オフライン版は束のどこにも無いこと）、同梱のデータの封印とモデルの sha256 を検査する
+      # ネットワークの権限が無いこと（オフライン版は束のどこにも無いこと）、同梱のデータの封印を検査する（配る束に zenz の gguf は無い。ADR 0089 §7.1・§9）
       # （ADR 0069 §6 の 5、ADR 0080 §3.4・§7.3）。--distribution で、Smoke を束に入れず、エンジンの許可リストからも外す（#40）。
       # --dmg で dmg にする（圧縮は make-dmg.sh の既定）。出力は target/macos/release-adhoc-dist<-offline>/
       - name: ikari.app をビルドして dmg にする（ad-hoc、配布用）

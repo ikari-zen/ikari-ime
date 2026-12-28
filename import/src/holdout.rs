@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use ikari_core::user::{IngestSources, UserDir, fnv1a64};
+use ikari_core::user::{IngestLedger, UserDir, fnv1a64};
 use ikari_core::{CONTEXT_WINDOW_CHARS, UserDataError};
 
 use crate::align::{AlignedToken, TokenKind, align};
@@ -79,16 +79,24 @@ pub struct HoldoutSet {
     pub sentences: Vec<HoldoutSentence>,
     /// 参照先がなくなった取り込み元（NFR-27: 知らせるだけ）
     pub missing: Vec<String>,
+    /// 元ファイルの場所がない取り込み元のファイル名（別の機械から取り込んだものなど）。評価用の文は読めない
+    pub unlocated: Vec<String>,
+    /// 元ファイルの場所がない取り込み元のファイル名（別の機械から取り込んだものなど）。評価用の文は読めない
     /// 取り込み後に内容が変わったファイル（ハッシュが台帳と違う）
     pub changed: Vec<String>,
 }
 
 /// `<user_dir>` の台帳にある取り込み元すべてから、評価用の文を読み出す。
 pub fn load_holdout(dir: &UserDir, env: &Env<'_>) -> Result<HoldoutSet, UserDataError> {
-    let ledger = IngestSources::open(&dir.ingest_sources_tsv())?;
+    let ledger = IngestLedger::open(dir)?;
     let mut set = HoldoutSet::default();
     for src in ledger.list() {
-        match read_ingest_file(Path::new(&src.path)) {
+        // 元ファイルの場所がない取り込み元（別の機械から取り込んだものなど）は飛ばす
+        let Some(local) = ledger.local_path(src.id) else {
+            set.unlocated.push(src.path.clone());
+            continue;
+        };
+        match read_ingest_file(Path::new(local)) {
             Ok(file) => {
                 if file.fnv64 != src.fnv64 {
                     set.changed.push(src.path.clone());
