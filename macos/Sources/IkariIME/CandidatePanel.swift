@@ -63,18 +63,9 @@ final class CandidatePanel {
     private func apply(_ model: CandidatePanelModel) -> PanelSide {
         view.model = model
         let size = view.preferredSize
-        var request = Ikari_Shell_V1_PanelLayoutRequest()
-        request.anchor = .init(anchor)
-        request.width = Double(size.width)
-        request.height = Double(size.height)
-        request.reservedHeight = Double(CandidateView.height(rows: Int(model.reservedRows)))
-        request.visibleFrame = .init(visibleFrame)
-        // 配置は shell-core が決める。決められないとき（FFI なし）はアンカーの下に置く
-        let placement = ShellPanelGeometry.layout(request)
-        let side: PanelSide = placement?.side ?? .below
-        let frame =
-            placement.map { CGRect($0.frame) }
-            ?? CGRect(x: anchor.minX, y: anchor.minY - size.height, width: size.width, height: size.height)
+        let (frame, side) = CandidatePanelGeometry.place(
+            size: size, reservedHeight: view.reservedHeight, anchor: anchor, screens: PanelScreen.all,
+            fallbackFrame: visibleFrame)
         view.side = side
         panel.setFrame(frame, display: true)
         return side
@@ -161,6 +152,9 @@ final class CandidateView: NSView {
         widestSoFar = max(widestSoFar, contentWidth())
         return NSSize(width: widestSoFar, height: candidatesHeight + noteRowHeight)
     }
+
+    /// 上下を決めるときに見込む高さ（広がったあとの行数ぶん）。開発者向けの 1 行も数える。数えないと、広がったときに上下が入れ替わる
+    var reservedHeight: CGFloat { Self.height(rows: Int(model.reservedRows)) + noteRowHeight }
 
     /// 開発者向けの 1 行を、パネルのどちらの端に置くか。アンカーから遠い側（下に出るときは下、上に出るときは上）
     private var noteAtTop: Bool { side == .above }
