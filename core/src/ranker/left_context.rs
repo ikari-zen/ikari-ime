@@ -209,15 +209,20 @@ impl LeftContextRanker {
             return Vec::new();
         };
         // 条件 5 の L: 左の語と同じ表記の項目の読みのどれでもよい（解析器が選んだ読み 1つに絞ると 日本 + ご が直らない）
-        let left_readings = if is_compound_left(input.grammar, left.pos_id) {
-            readings_of_surface(input.dict, &left.surface)
-        } else if is_counter_left(input.grammar, left.pos_id)
-            && !has_function_word(input.grammar, cands)
-        {
-            counter_readings_of_noun(input, &left.surface)
-        } else {
-            return Vec::new();
-        };
+        // `counts` は、左の語に応じた条件 4（複合語として数える品詞）
+        let (left_readings, counts): (Vec<String>, CompoundPos) =
+            if is_compound_left(input.grammar, left.pos_id) {
+                (
+                    readings_of_surface(input.dict, &left.surface),
+                    is_compound_pos,
+                )
+            } else if is_counter_left(input.grammar, left.pos_id)
+                && !has_function_word(input.grammar, cands)
+            {
+                (counter_readings(input, &left.surface), is_counter_pos)
+            } else {
+                return Vec::new();
+            };
         if left_readings.is_empty() {
             return Vec::new();
         }
@@ -244,7 +249,7 @@ impl LeftContextRanker {
             joined.clear();
             joined.push_str(&left.surface);
             joined.push_str(surface);
-            let hit = cheapest_compound(input, &joined, &left_readings, reading).map(|c| {
+            let hit = cheapest_compound(input, &joined, &left_readings, reading, counts).map(|c| {
                 compounds.push(c);
                 compounds.len() - 1
             });
@@ -299,8 +304,8 @@ fn is_counter_left(grammar: &dyn Grammar, pos_id: u16) -> bool {
         && grammar.pos_attr(pos_id).tail.has(PosFlags::COUNTER_SUFFIX)
 }
 
-/// 1語の候補に助詞か助動詞があるか。数 + 助数詞のあとは助詞が続くことが多い（5年が、3円か）ので、助数詞との複合語
-/// （年賀、円価）の加点で助詞を負かさない
+/// 1語の候補に助詞か助動詞があるか。数 + 助数詞のあとは助詞が続くことが多い（3円か、5年くらい）ので、助数詞との複合語の
+/// 加点（家、位）で助詞を負かさない
 fn has_function_word(grammar: &dyn Grammar, cands: &[Candidate]) -> bool {
     cands.iter().filter_map(single_dictionary_word).any(|seg| {
         matches!(
@@ -310,26 +315,25 @@ fn has_function_word(grammar: &dyn Grammar, cands: &[Candidate]) -> bool {
     })
 }
 
-/// 助数詞 `surface` が普通名詞の項目も持つとき、助数詞としての読み（年 は ねん だけで、とし は含めない）。なければ空
-fn counter_readings_of_noun(input: &RankInput<'_>, surface: &str) -> Vec<String> {
+/// 助数詞 `surface` の、助数詞としての読み（年 は ねん だけで、とし は含めない）
+fn counter_readings(input: &RankInput<'_>, surface: &str) -> Vec<String> {
     let mut readings: Vec<String> = Vec::new();
-    let mut has_noun = false;
     input
         .dict
         .common_prefix_search_surface(surface, &mut |len, e| {
-            if len != surface.len() || e.penalty == IME_EXCLUDED {
+            if len != surface.len()
+                || e.penalty == IME_EXCLUDED
+                || !is_counter_pos(input.grammar, &e)
+            {
                 return;
             }
-            let side = input.grammar.pos_attr(e.pos_id).head;
-            has_noun |= side.is_common_noun();
-            if side.has(PosFlags::COUNTER_SUFFIX)
-                && let Some(r) = input.dict.reading(e.id)
+            if let Some(r) = input.dict.reading(e.id)
                 && !readings.iter().any(|x| x == r.as_ref())
             {
                 readings.push(r.into_owned());
             }
         });
-    if has_noun { readings } else { Vec::new() }
+    readings
 }
 
 /// か所・ヶ所・ケ所 などの助数詞か。地名（三ケ所）や一般名詞（数カ所）の表記との複合語に当てると、辞書の表記の方針
@@ -371,6 +375,18 @@ fn readings_of_surface(dict: &dyn Dictionary, surface: &str) -> Vec<String> {
     readings
 }
 
+/// 複合語として数える品詞の判定
+type CompoundPos = fn(&dyn Grammar, &WordEntry<'_>) -> bool;
+
+/// 左の語が助数詞のときの条件 4: つないだ全体も助数詞か（3 + 分間、3 + 年間）。数 + 助数詞 のあとに続けて読めるのは
+/// 助数詞だけで、名詞の行を数えると、助数詞を名詞の 1 字目に読み替えた語（分館、本線上、番宣）が当たる
+fn is_counter_pos(grammar: &dyn Grammar, e: &WordEntry<'_>) -> bool {
+    grammar
+        .pos_attr(e.pos_id)
+        .head
+        .has(PosFlags::COUNTER_SUFFIX)
+}
+
 /// 条件 4: 複合語として数える品詞か
 fn is_compound_pos(grammar: &dyn Grammar, e: &WordEntry<'_>) -> bool {
     let attr = grammar.pos_attr(e.pos_id);
@@ -403,6 +419,7 @@ fn cheapest_compound(
     joined: &str,
     left_readings: &[String],
     cand_reading: &str,
+    counts: CompoundPos,
 ) -> Option<Compound> {
     let mut best: Option<(i32, WordId)> = None;
     input
@@ -412,7 +429,7 @@ fn cheapest_compound(
                 return;
             }
             let cost = i32::from(e.cost) + i32::from(e.penalty);
-            if best.is_some_and(|(c, _)| c <= cost) || !is_compound_pos(input.grammar, &e) {
+            if best.is_some_and(|(c, _)| c <= cost) || !counts(input.grammar, &e) {
                 return;
             }
             let joined_reading: Option<Cow<'_, str>> = input.dict.reading(e.id);
@@ -1368,42 +1385,98 @@ mod compound_tests {
         );
     }
 
-    /// 年（助数詞の接尾辞と解析される）+ かん・が。`noun_entry` は 年 の普通名詞の項目を足すか
-    fn ipadic_year(noun_entry: bool) -> Env {
+    /// 助数詞の接尾辞と解析される左の語（年、分、本）と、それで始まる語
+    fn ipadic_counters() -> Env {
         let mut env = ipadic_env_with_words();
         env.add("ねん", "年", IPA_COUNTER, 935);
-        if noun_entry {
-            env.add("とし", "年", IPA_NOUN, 296);
-        }
-        env.add("ねんかん", "年間", IPA_NOUN, 4083);
-        env.add("ねんが", "年賀", IPA_NOUN, 4000);
-        env.add("としうえ", "年上", IPA_NOUN, 4000);
+        env.add("とし", "年", IPA_NOUN, 296);
+        env.add("ねんかん", "年間", IPA_COUNTER, 2325);
+        env.add("ねんが", "年が", IPA_COUNTER, 2000);
+        env.add("としうえ", "年上", IPA_COUNTER, 4000);
+        env.add("ぶん", "分", IPA_COUNTER, 900);
+        env.add("ふん", "分", IPA_COUNTER, 900);
+        env.add("ふんかん", "分間", IPA_COUNTER, 3774);
+        env.add("ぶんかん", "分館", IPA_NOUN, 1000);
+        env.add("ほん", "本", IPA_COUNTER, 2447);
+        env.add("ほんせんじょう", "本線上", IPA_NOUN, 5000);
         env
     }
 
     #[test]
-    fn ipadic_counters_that_are_also_nouns_count_as_the_left_word() {
-        let run = |noun_entry: bool, reading: &str, surface: &str| {
-            let env = ipadic_year(noun_entry);
-            let mut cands = vec![env.cand(reading, surface, IPA_NOUN, NOUN_LEFT)];
-            env.run("年", IPA_COUNTER, &mut cands)
+    fn ipadic_counters_make_a_compound_only_with_counters() {
+        let run = |left: &str, reading: &str, surfaces: &[&str]| {
+            let env = ipadic_counters();
+            let mut cands: Vec<Candidate> = surfaces
+                .iter()
+                .map(|s| env.cand(reading, s, IPA_NOUN, NOUN_LEFT))
+                .collect();
+            env.run(left, IPA_COUNTER, &mut cands)
         };
-        assert_eq!(run(true, "かん", "間"), vec![-CAP - BONUS]);
-        // 普通名詞の項目がない助数詞は、左の語にしない
-        assert_eq!(run(false, "かん", "間"), vec![0]);
-        // 助数詞としての読み（ねん）だけ。とし + うえ は当てない
-        assert_eq!(run(true, "うえ", "上"), vec![0]);
+        assert_eq!(run("年", "かん", &["感", "間"]), vec![0, -CAP - BONUS]);
+        // 10分 + かん: 分館（名詞）の方が安くても、分間（助数詞）の 間 だけ
+        assert_eq!(
+            run("分", "かん", &["感", "館", "間"]),
+            vec![0, 0, -CAP - BONUS]
+        );
+        // 7本 + せんじょう: 名詞の 本線上 では当てない
+        assert_eq!(run("本", "せんじょう", &["洗浄", "線上"]), vec![0, 0]);
+        // 左の語は助数詞としての読み（ねん）だけ。とし + うえ は当てない
+        assert_eq!(run("年", "うえ", &["上"]), vec![0]);
     }
 
     #[test]
     fn ipadic_counters_make_no_compound_when_a_particle_is_a_candidate() {
-        // 5年 + が: 年賀 で 賀 を加点すると、助詞の が が負ける
-        let env = ipadic_year(true);
+        // 5年 + が: 加点した名詞に、助詞の が が負けないようにする
+        let env = ipadic_counters();
         let mut cands = vec![
-            env.cand("が", "賀", IPA_NOUN, NOUN_LEFT),
+            env.cand("が", "が", IPA_NOUN, NOUN_LEFT),
             env.cand("が", "が", IPA_PARTICLE, NOUN_LEFT),
         ];
         assert_eq!(env.run("年", IPA_COUNTER, &mut cands), vec![0, 0]);
+    }
+
+    #[test]
+    fn excluded_counter_entries_are_not_used() {
+        // 左の語の行、複合語の行のどちらが除外されていても当てない
+        for excluded in ["年", "年間"] {
+            let mut env = ipadic_env_with_words();
+            let left = env.add("ねん", "年", IPA_COUNTER, 935);
+            let compound = env.add("ねんかん", "年間", IPA_COUNTER, 2325);
+            let id = if excluded == "年" { left } else { compound };
+            env.system.set_penalty(id, IME_EXCLUDED);
+            let mut cands = vec![env.cand("かん", "間", IPA_NOUN, NOUN_LEFT)];
+            assert_eq!(
+                env.run("年", IPA_COUNTER, &mut cands),
+                vec![0],
+                "{excluded}"
+            );
+        }
+    }
+
+    #[test]
+    fn unidic_counter_suffixes_are_not_the_left_word_of_a_compound() {
+        let mut env = Env::new();
+        env.add("ねん", "年", COUNTER_SUFFIX, 935);
+        env.add("ねんかん", "年間", COUNTER_SUFFIX, 2325);
+        let mut cands = vec![env.cand("かん", "間", COMMON_NOUN, NOUN_LEFT)];
+        assert_eq!(env.run("年", COUNTER_SUFFIX, &mut cands), vec![0]);
+    }
+
+    #[test]
+    fn ipadic_connection_base_ignores_candidates_of_several_words() {
+        let mut env = ipadic_env_with_words();
+        env.grammar.set(LEFT_RIGHT_ID, NOUN_LEFT, 100);
+        env.grammar.set(LEFT_RIGHT_ID, SUFFIX_LEFT, 2000);
+        env.grammar.set(LEFT_RIGHT_ID, WEAK_LEFT, 3000);
+        let mut two = env.cand("つく", "津区", IPA_NOUN, NOUN_LEFT);
+        two.segments.push(two.segments[0].clone());
+        let mut cands = vec![
+            two,
+            env.cand("つく", "付く", IPA_VERB, SUFFIX_LEFT),
+            env.cand("つく", "就く", IPA_VERB, WEAK_LEFT),
+        ];
+        // 基準は 2000（2 語の候補の 100 ではない）。3000 - 2000 - 500 = 500
+        assert_eq!(env.run("に", IPA_PARTICLE, &mut cands), vec![0, 0, 500]);
     }
 
     #[test]
