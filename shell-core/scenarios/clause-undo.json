@@ -1032,23 +1032,13 @@
           "press": "space",
           "expect": [
             {
+              "type": "set_marked_text",
               "segments": [
                 3,
                 2,
                 2
               ],
-              "text": "今日は雨が降る",
-              "type": "set_marked_text"
-            },
-            {
-              "candidates": [
-                {
-                  "surface": "今日は雨が降る"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "text": "今日は雨が降る"
             }
           ]
         },
@@ -1056,24 +1046,14 @@
           "press": "left",
           "expect": [
             {
+              "type": "set_marked_text",
               "focused": 2,
               "segments": [
                 3,
                 2,
                 2
               ],
-              "text": "今日は雨が降る",
-              "type": "set_marked_text"
-            },
-            {
-              "candidates": [
-                {
-                  "surface": "降る"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "text": "今日は雨が降る"
             }
           ]
         },
@@ -1081,24 +1061,17 @@
           "press": "left",
           "expect": [
             {
+              "type": "set_marked_text",
               "focused": 1,
               "segments": [
                 3,
                 2,
                 2
               ],
-              "text": "今日は雨が降る",
-              "type": "set_marked_text"
+              "text": "今日は雨が降る"
             },
             {
-              "candidates": [
-                {
-                  "surface": "雨が"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "type": "hide_candidates"
             }
           ]
         },
@@ -1106,23 +1079,16 @@
           "press": "option+backspace",
           "expect": [
             {
+              "type": "set_marked_text",
               "focused": 0,
               "segments": [
                 3,
                 2
               ],
-              "text": "今日は降る",
-              "type": "set_marked_text"
+              "text": "今日は降る"
             },
             {
-              "candidates": [
-                {
-                  "surface": "今日は"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "type": "hide_candidates"
             }
           ]
         },
@@ -1130,19 +1096,12 @@
           "press": "option+backspace",
           "expect": [
             {
+              "type": "set_marked_text",
               "highlighted_length": 2,
-              "text": "降る",
-              "type": "set_marked_text"
+              "text": "降る"
             },
             {
-              "candidates": [
-                {
-                  "surface": "降る"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "type": "hide_candidates"
             }
           ]
         },
@@ -1276,6 +1235,7 @@
           },
           "expect": [
             {
+              "type": "set_marked_text",
               "focused": 0,
               "replacement_range": {
                 "length": 7,
@@ -1286,18 +1246,7 @@
                 2,
                 2
               ],
-              "text": "今日は雨が降る",
-              "type": "set_marked_text"
-            },
-            {
-              "candidates": [
-                {
-                  "surface": "今日は"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "text": "今日は雨が降る"
             }
           ]
         },
@@ -1305,24 +1254,14 @@
           "press": "left",
           "expect": [
             {
+              "type": "set_marked_text",
               "focused": 2,
               "segments": [
                 3,
                 2,
                 2
               ],
-              "text": "今日は雨が降る",
-              "type": "set_marked_text"
-            },
-            {
-              "candidates": [
-                {
-                  "surface": "降る"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "text": "今日は雨が降る"
             }
           ]
         },
@@ -1330,24 +1269,17 @@
           "press": "left",
           "expect": [
             {
+              "type": "set_marked_text",
               "focused": 1,
               "segments": [
                 3,
                 2,
                 2
               ],
-              "text": "今日は雨が降る",
-              "type": "set_marked_text"
+              "text": "今日は雨が降る"
             },
             {
-              "candidates": [
-                {
-                  "surface": "雨が"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "type": "hide_candidates"
             }
           ]
         },
@@ -1355,23 +1287,16 @@
           "press": "option+backspace",
           "expect": [
             {
+              "type": "set_marked_text",
               "focused": 0,
               "segments": [
                 3,
                 2
               ],
-              "text": "今日は降る",
-              "type": "set_marked_text"
+              "text": "今日は降る"
             },
             {
-              "candidates": [
-                {
-                  "surface": "今日は"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "type": "hide_candidates"
             }
           ]
         },

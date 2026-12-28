@@ -1,11 +1,10 @@
 {
-  "description": "ウィンドウに載せない 0 番（最初に出した表記）の見せ方と戻り方（ADR 0097 §3、§7）。契約コミットで先書きしたもの。pending の印は、レーン 4 が期待を確定して外す",
-  "defaults": {"surrounding": {"left": "これは"}, "engine": {"pages": [{"conversion_id": 7, "page_index": 0, "has_next": false, "confident": false, "candidates": [{"surface": "品詞"}, {"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}]}]}},
+  "description": "ウィンドウに載せない 0 番（最初に出した表記）の見せ方と戻り方（ADR 0097 §3、§7）",
+  "defaults": {"surrounding": {"left": "これは"}, "engine": {"pages": [{"conversion_id": 7, "page_index": 0, "has_next": false, "candidates": [{"surface": "品詞"}, {"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}]}]}},
   "scenarios": [
     {
       "name": "up returns to the first candidate when the panel is below",
       "from": "ADR 0097 §3.3",
-      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
       "steps": [
         {"type_text": "hinsi"},
         {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
@@ -18,7 +17,6 @@
     {
       "name": "down returns to the first candidate when the panel is above",
       "from": "ADR 0097 §3.3",
-      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
       "steps": [
         {"type_text": "hinsi"},
         {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
@@ -32,7 +30,6 @@
     {
       "name": "arrows right after opening above follow the side",
       "from": "ADR 0097 §3.3",
-      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
       "steps": [
         {"type_text": "hinsi"},
         {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
@@ -45,7 +42,6 @@
     {
       "name": "shift space returns to the first candidate below",
       "from": "ADR 0097 §3.3",
-      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
       "steps": [
         {"type_text": "hinsi"},
         {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
@@ -58,7 +54,6 @@
     {
       "name": "shift space returns to the first candidate above",
       "from": "ADR 0097 §3.3",
-      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
       "steps": [
         {"type_text": "hinsi"},
         {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
@@ -71,7 +66,6 @@
     {
       "name": "wrapping past the last candidate selects no row",
       "from": "ADR 0097 §3.3",
-      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
       "steps": [
         {"type_text": "hinsi"},
         {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
@@ -83,7 +77,6 @@
     {
       "name": "without wrap the last candidate stays",
       "from": "ADR 0097 §3.3",
-      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
       "setup": {"settings": ["paging.wrap\tfalse"]},
       "steps": [
         {"type_text": "hinsi"},
@@ -96,7 +89,6 @@
     {
       "name": "enter on the first candidate commits it",
       "from": "ADR 0097 §3.3",
-      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
       "steps": [
         {"type_text": "hinsi"},
         {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
@@ -108,7 +100,6 @@
     {
       "name": "rebound candidate next is not reversed above",
       "from": "ADR 0097 §3.2",
-      "pending": "レーン 4 が実装する（ADR 0097 §3.2）。期待は ADR から書いた先書きで、まだ流していない",
       "setup": {"settings": ["keymap.candidate.next\tctrl+n"]},
       "steps": [
         {"type_text": "hinsi"},
@@ -121,7 +112,6 @@
     {
       "name": "the segment mode keeps only the focused segment thick on the first candidate",
       "from": "ADR 0097 §3.1",
-      "pending": "レーン 4 が実装する（ADR 0097 §3.1）。期待は ADR から書いた先書きで、まだ流していない",
       "setup": {"surrounding": {"left": "ユーザー辞書に単語を登録するときは"}, "engine": {"pages": [{"conversion_id": 11, "page_index": 0, "has_next": false, "candidates": [{"surface": "初めて知った"}, {"surface": "始めてしった"}, {"surface": "はじめて仕った"}, {"surface": "初めてシッタ"}], "layout": {"conversion_id": 11, "layout_rev": 0, "segments": [{"reading": "はじめて", "surface": "初めて"}, {"reading": "しった", "surface": "知った"}], "focused": 0, "focused_page": {"page_index": 0, "candidates": [{"surface": "初めて"}, {"surface": "始めて"}, {"surface": "はじめて", "kind": "hiragana"}], "has_next": true}}}], "segment_pages": [{"segment": 0, "page_index": 0, "candidates": [{"surface": "初めて"}, {"surface": "始めて"}, {"surface": "はじめて", "kind": "hiragana"}], "has_next": true}, {"segment": 0, "page_index": 1, "candidates": [{"surface": "ハジメテ", "kind": "katakana"}, {"surface": "肇て"}]}, {"segment": 1, "page_index": 0, "candidates": [{"surface": "知った"}, {"surface": "しった", "kind": "hiragana"}, {"surface": "絞った"}], "has_next": true}, {"segment": 1, "page_index": 1, "candidates": [{"surface": "シッタ", "kind": "katakana"}, {"surface": "汁た"}]}], "resizes": [{"segment": 0, "delta": -1, "layout": {"conversion_id": 11, "layout_rev": 1, "segments": [{"reading": "はじめ", "surface": "始め"}, {"reading": "てしった", "surface": "手しった"}], "focused": 0, "focused_page": {"candidates": [{"surface": "始め"}, {"surface": "初め"}]}}}]}},
       "steps": [
         {"type_text": "hajimetesitta"},
@@ -133,7 +123,6 @@
     {
       "name": "the whole list is thick on the first candidate and right enters the segment mode",
       "from": "ADR 0097 §3.1",
-      "pending": "レーン 4 が実装する（ADR 0097 §3.1）。期待は ADR から書いた先書きで、まだ流していない",
       "setup": {"surrounding": {"left": "ユーザー辞書に単語を登録するときは"}, "engine": {"pages": [{"conversion_id": 11, "page_index": 0, "has_next": false, "candidates": [{"surface": "初めて知った"}, {"surface": "始めてしった"}, {"surface": "はじめて仕った"}, {"surface": "初めてシッタ"}], "layout": {"conversion_id": 11, "layout_rev": 0, "segments": [{"reading": "はじめて", "surface": "初めて"}, {"reading": "しった", "surface": "知った"}], "focused": 0, "focused_page": {"page_index": 0, "candidates": [{"surface": "初めて"}, {"surface": "始めて"}, {"surface": "はじめて", "kind": "hiragana"}], "has_next": true}}}], "segment_pages": [{"segment": 0, "page_index": 0, "candidates": [{"surface": "初めて"}, {"surface": "始めて"}, {"surface": "はじめて", "kind": "hiragana"}], "has_next": true}, {"segment": 0, "page_index": 1, "candidates": [{"surface": "ハジメテ", "kind": "katakana"}, {"surface": "肇て"}]}, {"segment": 1, "page_index": 0, "candidates": [{"surface": "知った"}, {"surface": "しった", "kind": "hiragana"}, {"surface": "絞った"}], "has_next": true}, {"segment": 1, "page_index": 1, "candidates": [{"surface": "シッタ", "kind": "katakana"}, {"surface": "汁た"}]}], "resizes": [{"segment": 0, "delta": -1, "layout": {"conversion_id": 11, "layout_rev": 1, "segments": [{"reading": "はじめ", "surface": "始め"}, {"reading": "てしった", "surface": "手しった"}], "focused": 0, "focused_page": {"candidates": [{"surface": "始め"}, {"surface": "初め"}]}}}]}},
       "steps": [
         {"type_text": "hajimetesitta"},

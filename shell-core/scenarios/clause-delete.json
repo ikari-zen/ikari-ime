@@ -704,23 +704,13 @@
           "press": "space",
           "expect": [
             {
+              "type": "set_marked_text",
               "segments": [
                 3,
                 2,
                 2
               ],
-              "text": "今日は雨が降る",
-              "type": "set_marked_text"
-            },
-            {
-              "candidates": [
-                {
-                  "surface": "今日は雨が降る"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "text": "今日は雨が降る"
             }
           ]
         },
@@ -737,19 +727,9 @@
           "note": "末尾の単位（あめが降る相当）を RemoveSegments。期待の動作はレーン A が確定",
           "expect": [
             {
+              "type": "set_marked_text",
               "highlighted_length": 3,
-              "text": "今日は",
-              "type": "set_marked_text"
-            },
-            {
-              "candidates": [
-                {
-                  "surface": "今日は"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "text": "今日は"
             }
           ]
         }
@@ -852,23 +832,13 @@
           "press": "space",
           "expect": [
             {
+              "type": "set_marked_text",
               "segments": [
                 3,
                 2,
                 2
               ],
-              "text": "今日は雨が降る",
-              "type": "set_marked_text"
-            },
-            {
-              "candidates": [
-                {
-                  "surface": "今日は雨が降る"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "text": "今日は雨が降る"
             }
           ]
         },
@@ -876,24 +846,14 @@
           "press": "left",
           "expect": [
             {
+              "type": "set_marked_text",
               "focused": 2,
               "segments": [
                 3,
                 2,
                 2
               ],
-              "text": "今日は雨が降る",
-              "type": "set_marked_text"
-            },
-            {
-              "candidates": [
-                {
-                  "surface": "降る"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "text": "今日は雨が降る"
             }
           ]
         },
@@ -901,24 +861,17 @@
           "press": "left",
           "expect": [
             {
+              "type": "set_marked_text",
               "focused": 1,
               "segments": [
                 3,
                 2,
                 2
               ],
-              "text": "今日は雨が降る",
-              "type": "set_marked_text"
+              "text": "今日は雨が降る"
             },
             {
-              "candidates": [
-                {
-                  "surface": "雨が"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "type": "hide_candidates"
             }
           ]
         },
@@ -935,23 +888,16 @@
           "note": "雨が(2 文字)を最小文字数で広げずに消す。残りの選択は保つ",
           "expect": [
             {
+              "type": "set_marked_text",
               "focused": 0,
               "segments": [
                 3,
                 2
               ],
-              "text": "今日は降る",
-              "type": "set_marked_text"
+              "text": "今日は降る"
             },
             {
-              "candidates": [
-                {
-                  "surface": "今日は"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "type": "hide_candidates"
             }
           ]
         }
@@ -1346,23 +1292,13 @@
           "press": "space",
           "expect": [
             {
+              "type": "set_marked_text",
               "segments": [
                 3,
                 2,
                 2
               ],
-              "text": "今日は雨が降る",
-              "type": "set_marked_text"
-            },
-            {
-              "candidates": [
-                {
-                  "surface": "今日は雨が降る"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "text": "今日は雨が降る"
             }
           ]
         },
@@ -1390,23 +1326,16 @@
           "press": "backspace",
           "expect": [
             {
+              "type": "set_marked_text",
               "focused": 1,
               "segments": [
                 3,
                 2
               ],
-              "text": "今日は雨が",
-              "type": "set_marked_text"
+              "text": "今日は雨が"
             },
             {
-              "candidates": [
-                {
-                  "surface": "雨が"
-                }
-              ],
-              "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "type": "hide_candidates"
             }
           ]
         }

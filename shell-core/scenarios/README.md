@@ -43,7 +43,7 @@
 | `surrounding` | 最初の周辺テキスト（下） | 取れない |
 
 ### 替え玉のエンジン（`engine`）
-- `pages`: `convert` は `pages[0]`、`page`（`index` = i）は `pages[i]` を返す。ないときは `{"engine": "bad_request"}`。各ページは `conversion_id`、`page_index`、`candidates`、`has_next`（`lm_applied`、`confident` は省けば false）。
+- `pages`: `convert` は `pages[0]`、`page`（`index` = i）は `pages[i]` を返す。ないときは `{"engine": "bad_request"}`。各ページは `conversion_id`、`page_index`、`candidates`、`has_next`（`lm_applied` は省けば false）。
 - `pages` の各ページに `layout`（`ConvertReply.layout`。下の区切りの形）を付けられる。`convert` の返事だけに付ける。
 - `segment_pages`: `[{"segment": 1, "page_index": 0, "candidates": [...], "has_next": false}]`。`segment_page` の要求の `segment` と `index` が合うものを返す。
 - `resizes`: `[{"segment": 0, "delta": -1, "layout_rev": 0, "layout": {...}}]`。`resize_segment` の要求の `segment`、`delta`（と、書けば `layout_rev`）が合うものを返す。
@@ -110,13 +110,12 @@ Swift の替え玉が本物と違うもの（かな入力の合成器が文字�
 | `keymap-presets.json` | キー割り当てのプリセット | 2 |
 | `segments.json` | 文節の移動、区切り直し、文節ごとの選択と確定（ADR 0006 §8.2、§16） | 32 |
 | `reconversion.json` | 再変換と、Esc で元に戻す（ADR 0006 §9、§16.3）。1 件は `rust_only` | 27 |
-| `candidate-window.json` | ↑↓、3 件から 9 件への展開、番号キー、上に出たときの向き（ADR 0014） | 15 |
-| `confident.json` | 確信が高い変換の 1 位だけの表示（#69） | 11 |
+| `candidate-window.json` | ↑↓、3 行から 8 行への展開、番号キー、上に出たときの向き（ADR 0014） | 15 |
 | `trailing-n.json` | 末尾の n を「ん」にする（FR-07） | 6 |
 | `shortcode.json` | 日本語のモードの絵文字のショートコード（ADR 0027）。1 件は `rust_only` | 10 |
 | `shell.json` | 殻の判断（セッション、英語のモード、モードの切り替え、メニュー）。全部 `rust_only` | 18 |
 | `clause-delete.json` | 文節ごとの削除（ADR 0050 §9）。先書き。`pending` の印を、レーン A が外す | 24 |
 | `clause-undo.json` | 文節削除の元に戻す（ADR 0053 §9.2）、英語のモードでの文節削除（4 件は `rust_only`）、直前が英字のときの素通し | 25 |
-| `first-clause.json` | 2 回目以降の Space は先頭の文節だけを変換する（2 文節以上。ADR 0096）。先書き。`pending` の印を、レーン 4 が外す | 13 |
-| `first-space.json` | 最初の Space はウィンドウを出さず、一覧に 1 番目を載せない（1 文節、再変換、番号。ADR 0096）。先書き。`pending` でない 2 件（かな候補、secure）は今の動きを守る | 13 |
-| `zero-row.json` | 0 番の見せ方と戻り方（ADR 0097）。先書き。`pending` の印を、レーン 4 が外す | 11 |
+| `first-clause.json` | 2 回目以降の Space は先頭の文節だけを変換する（2 文節以上。ADR 0096） | 16 |
+| `first-space.json` | 最初の Space はウィンドウを出さず、一覧に 0 番（最初に出した表記）を載せない（1 文節、再変換、かな候補、番号。ADR 0096） | 17 |
+| `zero-row.json` | 0 番の見せ方と戻り方（ADR 0097） | 11 |
