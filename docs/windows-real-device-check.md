@@ -912,3 +912,28 @@ ikari のコミット（git rev-parse --short HEAD）:
 - issue: #331（この手順書）、#81（Windows 対応）、#128（開発環境）
 - PR（確認待ちの出どころ）: #315（W1-b）、#318（W2-b）、#326（W4-s2）、#329（再接続）、#330（W5-a）
 - スクリプト: [../windows/dev/common.ps1](../windows/dev/common.ps1)、[build.ps1](../windows/dev/build.ps1)、[install-data.ps1](../windows/dev/install-data.ps1)、[register.ps1](../windows/dev/register.ps1)、[unregister.ps1](../windows/dev/unregister.ps1)、[clean-tip.ps1](../windows/dev/clean-tip.ps1)、[start-engine.ps1](../windows/dev/start-engine.ps1)、[status.ps1](../windows/dev/status.ps1)、[latency.ps1](../windows/dev/latency.ps1)
+
+## 9. パイプの同時接続の上限の測定（#771）
+
+エンジンの口（上限 64）と設定の口（上限 4）で、上限での挙動を実機（VM）で測った記録です。測定用のコードは製品に入れず、`pipe/src/os/windows.rs` の `#[ignore]` の試験（`measure_concurrency_*`）に置いています。値（`limits.rs`）は、この測定では変えていません。
+
+手順（Mac でクロスビルドし、VM の一時フォルダで流す。VM に Rust は要らない）:
+
+1. `cargo xwin test -p ikari-pipe --target x86_64-pc-windows-msvc --lib --no-run` で試験の exe を作り、VM の `%TEMP%` の下の一時フォルダに `scp` で送る。
+2. VM で `.\pipe-test.exe --ignored --nocapture --test-threads=1 measure_concurrency` を流す（パイプの名前は試験ごとの一時の名前で、動いているエンジンとぶつからない）。
+3. 一時フォルダを消す。既存のエンジン・候補窓のプロセスと、導入物には触れない。
+
+条件: Windows 11（10.0.26300）の VM、デバッグビルド、エコーのサーバー（変換なし）、クライアントは同じプロセスのスレッド。応答時間はパイプの往復だけで、1 回の測定（再現の回数は 1）。
+
+| 項目 | エンジン（上限 64、インスタンス 65） | 設定（上限 4、インスタンス 5） |
+| --- | --- | --- |
+| 上限までの接続 | 64 本すべて成功 | 4 本すべて成功 |
+| 接続にかかる時間（p50 / p99） | 0.46 ms / 0.71 ms | 0.58 ms / 0.62 ms（4 本） |
+| 順に要求（全接続に 100 回ずつ）の応答 p50 / p99 | 1 本 43 µs / 77 µs、16 本 40 µs / 53 µs、32 本 34 µs / 54 µs、64 本 27 µs / 60 µs | 4 本 26 µs / 59 µs |
+| 全接続から同時に要求（50 回ずつ）の応答 p50 / p99 / 最大 | 30 µs / 67 µs / 251 µs（3200 回） | 29 µs / 169 µs / 429 µs（200 回） |
+| 上限 + 1 本目 | 拒否（接続が `PermissionDenied`、201 µs で失敗）。サーバーの拒否の数 1 | 同じ（133 µs）。拒否の数 1 |
+| 拒否のあとの既存の接続 | 64/64 が使える | 4/4 が使える |
+| 1 本閉じたあとの新しい接続 | 通る（3.0 ms 後、2 回目の試み） | 通る（0.75 ms 後、1 回目） |
+| 全部閉じたあとに上限まで再接続 | 64 本が 39 ms で成功 | 4 本が 2.5 ms で成功 |
+
+実アプリでの TIP の接続数は測っていない（疑似のクライアントによる測定）。残りの確認は #771 に書く。

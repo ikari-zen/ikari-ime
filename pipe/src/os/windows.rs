@@ -1844,6 +1844,184 @@ mod tests {
         assert!(name.ends_with(&format!("{sid}-s{session}")), "{name}");
     }
 
+    /// 1 口の同時接続の上限を実機で測る（#771。製品の値は決めない。`--ignored --nocapture` で表を出す）。
+    /// 段階（1 本、半分、上限）でつないだまま、全接続に 1 本ずつ順に要求して応答時間を測り、
+    /// 上限 + 1 本目の拒否、拒否後の既存接続、閉じたあとの再接続、全接続の同時の要求も測る。
+    fn measure_port(port: Port) {
+        let max = crate::limits::limits(port).max_connections;
+        let name = unique_name();
+        let listener = NamedPipeListener::bind(&name, port).unwrap();
+        let closer = listener.closer();
+        let refused = Arc::new(AtomicU32::new(0));
+        let refused_in_server = Arc::clone(&refused);
+        let server = thread::spawn(move || {
+            Server::for_port(listener, port)
+                .on_refuse(move |_| {
+                    refused_in_server.fetch_add(1, Ordering::Relaxed);
+                })
+                .serve(|| |body: &[u8]| Some(body.to_vec()))
+        });
+        let stats = |mut v: Vec<Duration>| {
+            v.sort();
+            let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+            format!(
+                "n={} p50={:?} p99={:?} max={:?}",
+                v.len(),
+                at(0.5),
+                at(0.99),
+                v[v.len() - 1]
+            )
+        };
+        let round = |clients: &[Client], times: usize| {
+            let mut v = Vec::new();
+            for _ in 0..times {
+                for c in clients {
+                    let t = std::time::Instant::now();
+                    assert_eq!(c.request(b"x", long()).unwrap(), b"x");
+                    v.push(t.elapsed());
+                }
+            }
+            v
+        };
+        println!(
+            "[{port:?}] max_connections={max} instances={}",
+            pipe_instances(port)
+        );
+        let mut clients: Vec<Client> = Vec::new();
+        let mut steps = vec![1, 4, max / 4, max / 2, max];
+        steps.retain(|&n| n >= 1 && n <= max);
+        steps.dedup();
+        let mut connect_times = Vec::new();
+        for &n in &steps {
+            while clients.len() < n {
+                let t = std::time::Instant::now();
+                clients.push(connect_patiently(&name));
+                connect_times.push(t.elapsed());
+            }
+            println!(
+                "[{port:?}] open={n} sequential request: {}",
+                stats(round(&clients, 100))
+            );
+        }
+        println!(
+            "[{port:?}] connect time (all {max}): {}",
+            stats(connect_times)
+        );
+        // 全接続から同時に要求する
+        let shared: Vec<Arc<Client>> = clients.drain(..).map(Arc::new).collect();
+        let workers: Vec<_> = shared
+            .iter()
+            .map(|c| {
+                let c = Arc::clone(c);
+                thread::spawn(move || {
+                    (0..50)
+                        .map(|_| {
+                            let t = std::time::Instant::now();
+                            assert_eq!(c.request(b"x", long()).unwrap(), b"x");
+                            t.elapsed()
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let all: Vec<Duration> = workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect();
+        println!("[{port:?}] concurrent on {max} connections: {}", stats(all));
+        // 上限 + 1 本目
+        let t = std::time::Instant::now();
+        let over = connect(&name);
+        let over_connect = t.elapsed();
+        let over_result = match over {
+            Ok(c) => format!(
+                "connected, request -> {:?}",
+                c.request(b"over", long()).map(|_| ())
+            ),
+            Err(e) => format!("connect failed: {e:?}"),
+        };
+        println!("[{port:?}] max+1: {over_result} (connect {over_connect:?})");
+        let started = std::time::Instant::now();
+        while refused.load(Ordering::Relaxed) == 0 && started.elapsed() < long() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        println!(
+            "[{port:?}] refusals counted by server: {}",
+            refused.load(Ordering::Relaxed)
+        );
+        let alive = shared
+            .iter()
+            .filter(|c| c.request(b"still", long()).is_ok())
+            .count();
+        println!("[{port:?}] existing connections still working after refusal: {alive}/{max}");
+        // 1 本閉じて、新しい接続が通るまで
+        let mut shared = shared;
+        drop(shared.pop());
+        let t = std::time::Instant::now();
+        let mut tries = 0;
+        let reconnected = loop {
+            tries += 1;
+            if let Ok(c) = connect(&name)
+                && c.request(b"again", long()).is_ok()
+            {
+                break Some(c);
+            }
+            if t.elapsed() > long() {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(2));
+        };
+        println!(
+            "[{port:?}] reconnect after closing one: {} after {:?} ({tries} tries)",
+            if reconnected.is_some() {
+                "ok"
+            } else {
+                "FAILED"
+            },
+            t.elapsed()
+        );
+        // 全部閉じてから、もう一度上限までつなげる
+        drop(reconnected);
+        drop(shared);
+        let t = std::time::Instant::now();
+        let mut again = Vec::new();
+        for _ in 0..max {
+            let started = std::time::Instant::now();
+            loop {
+                match connect(&name) {
+                    Ok(c) if c.request(b"r", long()).is_ok() => {
+                        again.push(c);
+                        break;
+                    }
+                    _ => {
+                        assert!(started.elapsed() < long(), "could not refill");
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                }
+            }
+        }
+        println!(
+            "[{port:?}] refill to max after closing all: {} ok in {:?}",
+            again.len(),
+            t.elapsed()
+        );
+        closer.shutdown();
+        drop(again);
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    #[ignore = "実機の測定（#771）。--ignored --nocapture で流す"]
+    fn measure_concurrency_engine_port() {
+        measure_port(Port::Engine);
+    }
+
+    #[test]
+    #[ignore = "実機の測定（#771）。--ignored --nocapture で流す"]
+    fn measure_concurrency_settings_port() {
+        measure_port(Port::Settings);
+    }
+
     #[test]
     fn names_with_nul_are_rejected() {
         assert_eq!(
