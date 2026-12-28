@@ -39,6 +39,8 @@ pub mod vk {
     pub const RCONTROL: u16 = 0xA3;
     pub const LMENU: u16 = 0xA4;
     pub const RMENU: u16 = 0xA5;
+    /// `VK_PACKET`。ソフトが `SendInput(KEYEVENTF_UNICODE)` で送った文字（漢直のソフトなど。#891）。VK に意味はない
+    pub const PACKET: u16 = 0xE7;
     /// JIS の英数キー（`VK_OEM_ATTN`）
     pub const OEM_ATTN: u16 = 0xF0;
     /// JIS のひらがなキー（`VK_OEM_COPY`）
@@ -69,6 +71,67 @@ pub struct RawKey<'a> {
     pub text: &'a str,
     pub is_repeat: bool,
     pub secure: bool,
+}
+
+/// `VK_PACKET` の 1 回ぶん（UTF-16 の単位の列）を、文字に組み立てた結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PacketText {
+    /// 1 回で文字になった
+    Whole(String),
+    /// 先に来た高位サロゲートと合わせて 1 字になった
+    Joined(String),
+    /// 高位サロゲートだけが来た（次の 1 回を待つ）
+    AwaitLow,
+    /// 文字にならない（空、相手のいない低位サロゲートなど）
+    Invalid,
+}
+
+impl PacketText {
+    /// 診断のログに出す種類の名前（文字は出さない）
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Whole(_) => "whole",
+            Self::Joined(_) => "joined",
+            Self::AwaitLow => "await-low",
+            Self::Invalid => "invalid",
+        }
+    }
+}
+
+/// `VK_PACKET` の文字の組み立て。BMP の外の字は、サロゲートの高位と低位が別々の押下で届く。
+#[derive(Debug, Clone, Default)]
+pub struct PacketAssembler {
+    high: Option<u16>,
+}
+
+impl PacketAssembler {
+    /// 1 回の押下で届いた UTF-16 の単位を受ける。
+    pub fn feed(&mut self, units: &[u16]) -> PacketText {
+        let pending = self.high.take();
+        if let (Some(high), [low]) = (pending, units)
+            && let Ok(text) = String::from_utf16(&[high, *low])
+        {
+            return PacketText::Joined(text);
+        }
+        // 相手が来なかった高位は、文字にならないので捨てる
+        match units {
+            [] => PacketText::Invalid,
+            [unit] if is_high_surrogate(*unit) => {
+                self.high = Some(*unit);
+                PacketText::AwaitLow
+            }
+            _ => String::from_utf16(units).map_or(PacketText::Invalid, PacketText::Whole),
+        }
+    }
+
+    /// 待っている高位サロゲートを捨てる（ほかのキー、入力先の移動）
+    pub fn clear(&mut self) {
+        self.high = None;
+    }
+}
+
+fn is_high_surrogate(unit: u16) -> bool {
+    matches!(unit, 0xD800..=0xDBFF)
 }
 
 /// 修飾キーそのもの（単独の押下は IME に送らない）
@@ -239,6 +302,53 @@ mod tests {
         assert_eq!(key_of(&raw(0xDF, "\u{1F600}")), character("\u{1F600}"));
         // ToUnicode が結合文字を 2 つ返すことがある
         assert_eq!(key_of(&raw(0xDF, "e\u{301}")), character("e\u{301}"));
+    }
+
+    /// 𠮷（U+20BB7）の UTF-16
+    const HIGH: u16 = 0xD842;
+    const LOW: u16 = 0xDFB7;
+
+    #[test]
+    fn packet_text_becomes_a_character_key() {
+        let mut packets = PacketAssembler::default();
+        let units: Vec<u16> = "漢".encode_utf16().collect();
+        assert_eq!(packets.feed(&units), PacketText::Whole("漢".to_owned()));
+        assert_eq!(key_of(&raw(vk::PACKET, "漢")), character("漢"));
+        // 制御文字は、ふつうのキーと同じく文字にしない
+        assert_eq!(key_of(&raw(vk::PACKET, "\r")), KeyKind::Other);
+    }
+
+    #[test]
+    fn packet_surrogates_join_into_one_character() {
+        let mut packets = PacketAssembler::default();
+        for _ in 0..2 {
+            assert_eq!(packets.feed(&[HIGH]), PacketText::AwaitLow);
+            assert_eq!(packets.feed(&[LOW]), PacketText::Joined("𠮷".to_owned()));
+        }
+        // 1 回で両方が届いてもよい
+        assert_eq!(
+            packets.feed(&[HIGH, LOW]),
+            PacketText::Whole("𠮷".to_owned())
+        );
+    }
+
+    #[test]
+    fn packet_broken_surrogates_do_not_leak_into_the_next_character() {
+        let mut packets = PacketAssembler::default();
+        assert_eq!(packets.feed(&[LOW]), PacketText::Invalid);
+        assert_eq!(packets.feed(&[]), PacketText::Invalid);
+        // 高位のあとにふつうの文字: 高位だけを捨てる
+        assert_eq!(packets.feed(&[HIGH]), PacketText::AwaitLow);
+        assert_eq!(packets.feed(&[0x6F22]), PacketText::Whole("漢".to_owned()));
+        assert_eq!(packets.feed(&[LOW]), PacketText::Invalid);
+        // 高位が続いたら、後の方を使う
+        assert_eq!(packets.feed(&[0xD840]), PacketText::AwaitLow);
+        assert_eq!(packets.feed(&[HIGH]), PacketText::AwaitLow);
+        assert_eq!(packets.feed(&[LOW]), PacketText::Joined("𠮷".to_owned()));
+        // 間にほかのキー
+        assert_eq!(packets.feed(&[HIGH]), PacketText::AwaitLow);
+        packets.clear();
+        assert_eq!(packets.feed(&[LOW]), PacketText::Invalid);
     }
 
     #[test]

@@ -9,6 +9,9 @@
 //!   同期の編集セッションを取り、`dispatch` と `TsfOp` の実行をまとめて行う。食べたときは、そのキー（VK）を覚え、続く `OnKeyDown` は実行せずに「食べた」を返す。食べなかったキーは覚えない（`OnKeyDown` は来ない）。
 //!   覚えたキーは、ほかのキー、キーを離したとき、フォーカスの移動で忘れる。
 //! - 同期の編集セッションが取れないとき（読み取り専用の欄など）は、`dispatch` を呼ばずにキーをアプリに渡す。
+//! - `VK_PACKET`（ソフトが送った文字。#891）も、ふつうの文字のキーとして `shell-core` に渡す。BMP の外の字は
+//!   サロゲートの高位と低位が別々のキーで届く。高位は食べて覚え、低位が来たら 1 字にして渡す。`shell-core` が
+//!   その字を素通しと決めたら、高位はもう食べたのでアプリに渡せない。代わりに TIP がその字を文書に入れる。
 //!
 //! # 入力先（`ShellEvent::Activate` / `Deactivate`）
 //! - 文書のフォーカス（`ITfThreadMgrEventSink::OnSetFocus`）が移ったら、`Deactivate` と `Activate` を送る。
@@ -54,10 +57,11 @@ use super::guard::guard;
 use super::indicator::{Indicator, Scope};
 use super::{field, host, keyboard, log, timer};
 use crate::candidate_view::CandidateView;
-use crate::keys;
+use crate::keys::{self, PacketAssembler, PacketText};
 use crate::latency::Kind;
 use crate::mode::{self, ModeTracker};
 use crate::ops::OpsTranslator;
+use crate::tsf_op::TsfOp;
 
 /// `ActivateEx` の旗（使わない）
 const NO_ACTIVATE_FLAGS: u32 = 0;
@@ -91,6 +95,8 @@ struct State {
     composition: Option<ITfComposition>,
     /// 食べたと答えたキー
     eaten_key: Option<KeyId>,
+    /// `VK_PACKET` で分かれて届く字の、先に来た方
+    packets: PacketAssembler,
     /// `Activate` を送ってある（`Deactivate` を送るまで）
     active: bool,
     /// 入力先のアプリの名前（実行ファイルの名前）
@@ -112,6 +118,7 @@ impl Default for State {
             modes: ModeTracker::default(),
             composition: None,
             eaten_key: None,
+            packets: PacketAssembler::default(),
             active: false,
             client_name: String::new(),
             candidates: CandidateView::new(CandidatePipeConnector),
@@ -388,6 +395,7 @@ fn poison(this: &ComObject<TextService>) {
             state.modes.reset();
             state.active = false;
             state.eaten_key = None;
+            state.packets.clear();
             state.shell.take()
         }
         Err(_) => None,
@@ -457,6 +465,7 @@ fn leave_client(this: &ComObject<TextService>) {
     let (composition, active) = match this.state.try_borrow_mut() {
         Ok(mut state) => {
             state.eaten_key = None;
+            state.packets.clear();
             state.translator.reset();
             let active = std::mem::take(&mut state.active);
             (state.composition.take(), active)
@@ -470,6 +479,56 @@ fn leave_client(this: &ComObject<TextService>) {
         dispatch_and_run(this, None, ShellEvent::Deactivate);
     }
     hide_candidates(this);
+}
+
+/// 同期の編集セッションが取れるか（キーを食べる前に確かめる。中では何もしない）
+fn can_edit(this: &ComObject<TextService>, context: &ITfContext) -> bool {
+    let Ok(client_id) = this.state.try_borrow().map(|state| state.client_id) else {
+        return false;
+    };
+    edit::request(context, client_id, TF_ES_SYNC | TF_ES_READWRITE, |_| ()).is_ok()
+}
+
+/// `text` を文書に入れる（合成がないときに、確定と同じ形で）。入れられたら true
+fn insert_text(this: &ComObject<TextService>, context: &ITfContext, text: String) -> bool {
+    let Ok(client_id) = this.state.try_borrow().map(|state| state.client_id) else {
+        return false;
+    };
+    let done = Rc::new(Cell::new(false));
+    let body = {
+        let this = this.clone();
+        let context = context.clone();
+        let done = Rc::clone(&done);
+        move |ec: u32| {
+            let Ok(mut state) = this.state.try_borrow_mut() else {
+                log::event("re-entered while inserting");
+                return;
+            };
+            let State {
+                composition,
+                candidates,
+                ..
+            } = &mut *state;
+            let sink: ITfCompositionSink = this.to_interface();
+            let mut exec = Exec {
+                doc: Some(Doc {
+                    ec,
+                    context: &context,
+                    sink: &sink,
+                }),
+                composition,
+                timers: &ServiceTimers(&this),
+                modes: &ServiceModes(&this),
+                candidates,
+                panel_report: None,
+            };
+            done.set(exec.run(&[TsfOp::CommitComposition { text }]));
+        }
+    };
+    if let Err(e) = edit::request(context, client_id, TF_ES_SYNC | TF_ES_READWRITE, body) {
+        log::error("RequestEditSession (insert) failed", &e);
+    }
+    done.get()
 }
 
 /// 合成を、いまの文字列のまま終える（文書の編集セッションで。取れるときに TSF が呼ぶ）
@@ -651,6 +710,27 @@ impl TextService_Impl {
         }
     }
 
+    /// `VK_PACKET` の高位サロゲートだけが来た。食べて、低位を待つ。文書に書けないとき（低位が来ても入れられない）は、
+    /// 覚えずにアプリに渡す（低位も `PacketText::Invalid` になって、そのままアプリに渡る）
+    fn eat_high_surrogate(
+        &self,
+        this: &ComObject<TextService>,
+        context: &ITfContext,
+        id: KeyId,
+        test: bool,
+    ) -> bool {
+        let editable = can_edit(this, context);
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return false;
+        };
+        if !editable {
+            state.packets.clear();
+        } else if test {
+            state.eaten_key = Some(id);
+        }
+        editable
+    }
+
     /// キーの押下。`test` は `OnTestKeyDown`。戻り値はキーを食べたか
     fn key_down(
         &self,
@@ -685,9 +765,34 @@ impl TextService_Impl {
         // 往復時間の測定（S1）。キーを受けてから、返った操作を実行し終わるまで。オフなら分岐 1 つ
         let meter = host::meter();
         let stamp = meter.start();
-        let Some(press) = keyboard::read(wparam, lparam) else {
+        let Some(mut press) = keyboard::read(wparam, lparam) else {
             return false;
         };
+        // 分かれて届いた字（高位はもう食べてある）。素通しになったら、TIP が文書に入れる
+        let mut joined = None;
+        {
+            let Ok(mut state) = self.state.try_borrow_mut() else {
+                return false;
+            };
+            if press.vk != keys::vk::PACKET {
+                state.packets.clear();
+            } else {
+                let packet = state.packets.feed(&press.packet_units);
+                log::packet(test, press.packet_units.len(), packet.kind());
+                match packet {
+                    PacketText::Whole(text) => press.text = text,
+                    PacketText::Joined(text) => {
+                        press.text.clone_from(&text);
+                        joined = Some(text);
+                    }
+                    PacketText::AwaitLow => {
+                        drop(state);
+                        return self.eat_high_surrogate(&this, context, id, test);
+                    }
+                    PacketText::Invalid => return false,
+                }
+            }
+        }
         // 修飾キーだけの押下は送らない（アプリへ）
         let Some(event) = keys::key_event(&press.raw()) else {
             return false;
@@ -723,7 +828,10 @@ impl TextService_Impl {
         }
         let outcome = run_event(&this, Some(context), event, Mode::Sync);
         meter.finish(Kind::Key, stamp, outcome.is_some());
-        let eaten = outcome.unwrap_or(false);
+        let mut eaten = outcome.unwrap_or(false);
+        if !eaten && let Some(text) = joined {
+            eaten = insert_text(&this, context, text);
+        }
         if eaten
             && test
             && let Ok(mut state) = self.state.try_borrow_mut()
