@@ -121,6 +121,8 @@ pub struct CapResult {
     pub save_ms_max: f64,
     pub save_ms_mean: f64,
     pub bytes_written: usize,
+    /// 読みごとの行数の分布（#782。`lookup` が複製する k）
+    pub reading_rows: crate::reading_rows::ReadingRows,
 }
 
 #[derive(Default)]
@@ -359,6 +361,7 @@ impl Retention<'_> {
                 });
             }
         }
+        let reading_rows = crate::reading_rows::ReadingRows::measure(self.store);
         let mut bytes = self.store.row_bytes_for_eval();
         let row_bytes_total = bytes.iter().sum();
         self.store.set_skip_bag_on_top_for_eval(false);
@@ -379,6 +382,7 @@ impl Retention<'_> {
             save_ms_max: saves.max.as_secs_f64() * 1e3,
             save_ms_mean: saves.total.as_secs_f64() * 1e3 / saves.n.max(1) as f64,
             bytes_written: saves.bytes,
+            reading_rows,
         }
     }
 }
@@ -690,6 +694,7 @@ mod tests {
             save_ms_max: 12.0,
             save_ms_mean: 6.0,
             bytes_written: 1024 * 1024,
+            reading_rows: Default::default(),
         };
         let text = render_cost(&[("c@95%".to_owned(), vec![r])], &cfg);
         assert!(text.contains("| c@95% | 100 | 7 | 3 |"), "{text}");
