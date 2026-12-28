@@ -112,13 +112,7 @@ final class PanelUI: ShellUI {
             source = resolved.source
             anchor = rect
         }
-        // 画面が 1 つも取れないときは、候補窓を出さずに抜ける
-        guard let visibleFrame = Self.screen(containing: rect)?.visibleFrame else {
-            panel.hide()
-            return (.below, source)
-        }
-        let side = panel.show(model: model, anchor: rect, visibleFrame: visibleFrame, level: access.windowLevel)
-        return (side, source)
+        return (panel.show(model: model, anchor: rect, level: access.windowLevel), source)
     }
 
     func moveSelection(_ model: CandidatePanelModel) -> PanelSide? {
@@ -155,11 +149,6 @@ final class PanelUI: ShellUI {
             return (CGRect(x: frame.midX, y: frame.midY, width: 0, height: 0), .mouseScreen)
         }
         return (CGRect(anchor.rect), anchor.source)
-    }
-
-    private static func screen(containing rect: CGRect) -> NSScreen? {
-        let point = CGPoint(x: rect.minX, y: rect.midY)
-        return NSScreen.screens.first { $0.frame.contains(point) } ?? mouseScreen()
     }
 
     /// 画面が 1 つも無いとき（着脱やスリープの直後など）は nil

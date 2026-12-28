@@ -16,7 +16,6 @@ final class CandidatePanel {
     private let panel: NSPanel
     private let view = CandidateView()
     private var anchor: CGRect = .zero
-    private var visibleFrame: CGRect = .zero
 
     init() {
         panel = NSPanel(
@@ -37,14 +36,14 @@ final class CandidatePanel {
 
     var isVisible: Bool { panel.isVisible }
 
-    /// 新しく出す。アンカーは変換文字列の先頭で、`hide()` までは動かさない
+    /// 新しく出す。アンカーは変換文字列の先頭で、`hide()` までは動かさない。
+    /// 画面が 1 つも取れないとき（着脱やスリープの直後など）は、出さずに `.below` を返す
     @discardableResult
-    func show(model: CandidatePanelModel, anchor: CGRect, visibleFrame: CGRect, level: NSWindow.Level) -> PanelSide {
+    func show(model: CandidatePanelModel, anchor: CGRect, level: NSWindow.Level) -> PanelSide {
         self.anchor = anchor
-        self.visibleFrame = visibleFrame
         panel.level = level
         view.resetWidth()
-        let side = apply(model)
+        guard let side = apply(model) else { return .below }
         panel.orderFrontRegardless()
         return side
     }
@@ -60,21 +59,16 @@ final class CandidatePanel {
         panel.orderOut(nil)
     }
 
-    private func apply(_ model: CandidatePanelModel) -> PanelSide {
+    /// 描いて置く。画面が 1 つも取れなければ隠して nil
+    private func apply(_ model: CandidatePanelModel) -> PanelSide? {
         view.model = model
         let size = view.preferredSize
-        var request = Ikari_Shell_V1_PanelLayoutRequest()
-        request.anchor = .init(anchor)
-        request.width = Double(size.width)
-        request.height = Double(size.height)
-        request.reservedHeight = Double(CandidateView.height(rows: Int(model.reservedRows)))
-        request.visibleFrame = .init(visibleFrame)
-        // 配置は shell-core が決める。決められないとき（FFI なし）はアンカーの下に置く
-        let placement = ShellPanelGeometry.layout(request)
-        let side: PanelSide = placement?.side ?? .below
-        let frame =
-            placement.map { CGRect($0.frame) }
-            ?? CGRect(x: anchor.minX, y: anchor.minY - size.height, width: size.width, height: size.height)
+        guard let (frame, side) = CandidatePanelGeometry.place(
+            size: size, reservedHeight: view.reservedHeight, anchor: anchor, screens: PanelScreen.all)
+        else {
+            hide()
+            return nil
+        }
         view.side = side
         panel.setFrame(frame, display: true)
         return side
@@ -161,6 +155,9 @@ final class CandidateView: NSView {
         widestSoFar = max(widestSoFar, contentWidth())
         return NSSize(width: widestSoFar, height: candidatesHeight + noteRowHeight)
     }
+
+    /// 上下を決めるときに見込む高さ（広がったあとの行数ぶん）。開発者向けの 1 行も数える。数えないと、広がったときに上下が入れ替わる
+    var reservedHeight: CGFloat { Self.height(rows: Int(model.reservedRows)) + noteRowHeight }
 
     /// 開発者向けの 1 行を、パネルのどちらの端に置くか。アンカーから遠い側（下に出るときは下、上に出るときは上）
     private var noteAtTop: Bool { side == .above }
