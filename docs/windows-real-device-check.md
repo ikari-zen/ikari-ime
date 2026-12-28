@@ -485,7 +485,30 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 
 - 分かったこと: 上の通常の欄は、いずれも通常として扱われた。`present-unreadable`（値はあるのに読めない）は、測った欄では 1 つも出なかった。読めない結果は `failed(...)` と `not-set` だけで、どちらも通常として扱う分類。
 - 測っていない: Windows Hello の PIN 欄、UWP の `PasswordBox`、UAC、Chrome / Firefox。
-- 実装後（#470）の版での再測定は、していない。
+- 実装後（#470）の版での再測定は、下の 2026-12-28 の表。
+
+**再測定（2026-12-28。#452）**: #470 より後の版（VM に入っていた dev-knobs ビルド。コミット f0c70a44。`windows/tip/src/com/field.rs`、`secure.rs`、`log.rs` は main の 4b46752e と差がない）、Windows 11 の VM（日本語）。`ikari` ユーザーのデスクトップのセッションで測った（一時ユーザーは使わず、TIP の登録は替えていない）。TIP の診断ログ（`input scope` の行）を `dbgcap.ps1` で取り、キーは `virsh send-key`（`ka` と Space）。欄に入った文字は、自作のアプリは値のファイル、ブラウザはページの `title`、設定アプリは UI Automation の値で読んだ。
+
+| 欄 | 読み取りの結果（ログ） | 打鍵の結果 |
+| --- | --- | --- |
+| Notepad | app=failed(GetValue 0x80004005) tip=failed(GetProperty 0x80004005) | 変換できた |
+| Win32 の Edit（WinForms の TextBox） | app=not-set(vt=0) tip=failed(GetProperty 0x80004005) | 変換できた |
+| Win32 の Edit（WinForms の TextBox。`UseSystemPasswordChar`） | 行が出ない | 打鍵がそのまま入った（`ka `） |
+| WPF の TextBox | app=scopes[0] tip=skipped | 変換できた |
+| WPF の PasswordBox | 行が出ない | 打鍵がそのまま入った（`ka `） |
+| 資格情報の入力（Win32 の CredUI。ユーザー名） | app=not-set(vt=0) tip=failed(GetProperty 0x80004005) | 変換の動作（ログは通常の欄と同じ） |
+| 同じ窓の password 欄 | 行が出ない（Tab の 1 行は、移る前のユーザー名の欄の読み取り） | 欄の中身は読めず、ログのみ |
+| Edge: text / password | scopes[0] / scopes[61] disabled=1 empty=1 | 変換できた / そのまま入った |
+| Chrome 159: text / password | scopes[0] / scopes[61] disabled=1 empty=1 | 変換できた / そのまま入った |
+| Firefox 162: text / password | scopes[0] / scopes[31] disabled=1 empty=0 | 変換できた / そのまま入った |
+| 設定アプリの検索欄（XAML） | scopes[52] | 変換できた |
+| 設定アプリ「VPN を追加」のユーザー名欄（XAML の TextBox） | scopes[57] | 変換できた |
+| 同じ窓のパスワード欄（XAML の PasswordBox） | 行が出ない | 打鍵がそのまま入った（欄の値は 3 文字のマスク） |
+
+- 分かったこと: `present-unreadable` は、どの欄でも出なかった（読めない結果は `failed(...)` と `not-set` だけ。いずれも通常の欄）。通常の欄で、secure と判定されたものはなかった。ブラウザ 3 種（Edge、Chrome、Firefox）の password 欄は、入力スコープ（61 または 31）と `disabled=1` の両方が出て、打鍵がそのまま入った。Win32、WPF、XAML の PasswordBox は、TIP の読み取りまで来ない（読み取りの行が出ない）ままだった。
+- 資格情報の入力は、`Get-Credential` の窓が、この起動の仕方（スケジュールタスクで起動したプロセス）では「アクセスが拒否されました」で開かなかったので、Win32 の `CredUIPromptForCredentialsW` の窓で測った（11-19 の窓とは別）。
+- Firefox の最初の 1 回は、初回起動の案内の画面（Continue を押すまで続く）のため、欄に打鍵が届かなかった。案内を閉じた 2 回目の結果を載せている。
+- 測っていない: Windows Hello の PIN 欄（`ikari` ユーザーのアカウントのパスワードがなく、一時ユーザーでのログオンも画面なしでは確かめられない）、UAC。UWP の `PasswordBox` は、UWP のアプリそのものではなく、設定アプリの XAML の PasswordBox で代えた。
 
 ### 5.6 スパイク（捨てるコード。main に入れない）
 
