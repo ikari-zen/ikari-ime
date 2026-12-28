@@ -175,6 +175,9 @@ ikari は「**漢字が文字として届く**」ことだけを知り、漢直�
 - **macOS**（ローマ字入力、検証用のログで種別と個数だけを見た）: 打鍵（k、a、Esc、Shift、Ctrl）は 1 文字・ASCII として届く。文字ビューアから入れた「本」と「𠮷」は、キーイベントとして届かなかった（漢字の行が 0）。`insertText` 経由で入った可能性が高い（推測。ログでは区別できない）。**漢直ソフトの出力が打鍵の `characters` で来るか、`insertText` で来るかは未確認**。JIS かな入力も未確認。代用の打鍵（`osascript` の keystroke）は、アクセシビリティの許可がなく試せていない。実物の漢直ソフトが手に入ってから、検証用のブランチ（`spike/891-s1`、`spike/891-s1-mozc`）で 1 度確かめる。
 - **Windows**（VM。`SendInput` の Unicode＝`VK_PACKET` で送る小さな道具で再現）: 標準の Win32 テキスト欄では、漢字（BMP の漢字、U+20BB7 などサロゲートペア 2 イベント）が欠けずに届く。今の TIP は `VK_PACKET` を扱わず、アプリへ素通しにしていた。**Windows 11 のメモ帳と Edge では、`VK_PACKET` のキー通知が TIP に届かない**（文字はアプリに直接入る）。TIP のキー処理では直せない。別の方式（TSF の別の口）は未調査。
 - 入口の直しの範囲: Windows は TIP で `VK_PACKET` の文字を取り出して `shell-core` に渡す（PR #900。漢字だけを合成に入れ、ほかの packet は素通しにする）。macOS は今の入口のまま（`characters` を渡す）。メモ帳・Edge への対応は、別の方式を調べてから決める。
+- **メモ帳と Edge の扱い（2026-12-29 ユーザー決定、推奨どおり）: 既知の制限として文書にし、これ以上は追わない。** PR #900 の TIP のログ（先頭 d704e6c7 の時点）で、メモ帳と Edge では packet が TIP に来ないことを確かめた。調べた根拠: [KEYBDINPUT（Microsoft）](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-keybdinput)、[Mozc の tip_keyevent_handler.cc](https://github.com/google/mozc/blob/master/src/win32/tip/tip_keyevent_handler.cc)、[Chromium の input_method_win_tsf.cc](https://github.com/chromium/chromium/blob/main/ui/base/ime/win/input_method_win_tsf.cc)。
+  - 採らない案: (1) 低レベルキーボードフック（全アプリに効く。セキュリティの疑いと保守の負担がある）。(2) アプリが入れた文字を変更通知であとから取り込む案（順序と取り消しが崩れる）。
+  - 将来は、§4 の連携口（ikari と疎結合な漢直ソフトとの受け渡し）で packet に頼らない形にする。実物ができてから決める。
 
 ## 10. 試験
 
@@ -204,6 +207,7 @@ ikari は「**漢字が文字として届く**」ことだけを知り、漢直�
 - 漢直の文字が ikari に届くかは推測（S1）。届かない場合、変換の側だけ作っても使えない。
 - 漢字だけを打ったときも、Enter か次の確定の操作が要る（決定 1 の結果）。漢直の人には、確定の回数が増えたと感じられるかもしれない。
 - 固定した漢字は、合成中の Esc で消える。
+- Windows のメモ帳と Edge では、漢直の文字（packet）が TIP に届かず、漢字まじりの読みが使えない（既知の制限。§9.2）。
 - L2 だけでは、狙った精度に届かないかもしれない（S2）。
 
 ## 14. 基本原則との整合
