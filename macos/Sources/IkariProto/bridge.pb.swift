@@ -466,7 +466,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .hello(let m) = current {v = m}
+          if case .hello(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -479,7 +479,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .helloReply(let m) = current {v = m}
+          if case .helloReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -492,7 +492,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .getSettings(let m) = current {v = m}
+          if case .getSettings(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -505,7 +505,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .settings(let m) = current {v = m}
+          if case .settings(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -518,7 +518,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .updateSettings(let m) = current {v = m}
+          if case .updateSettings(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -531,7 +531,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .exportToFile(let m) = current {v = m}
+          if case .exportToFile(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -544,7 +544,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .importFromFile(let m) = current {v = m}
+          if case .importFromFile(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -557,7 +557,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .importModelFile(let m) = current {v = m}
+          if case .importModelFile(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -570,7 +570,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .importModelReply(let m) = current {v = m}
+          if case .importModelReply(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -583,7 +583,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .engine(let m) = current {v = m}
+          if case .engine(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -596,7 +596,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .event(let m) = current {v = m}
+          if case .event(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -609,7 +609,7 @@ nonisolated extension Ikari_Bridge_V1_Frame: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.body {
           hadOneofValue = true
-          if case .error(let m) = current {v = m}
+          if case .error(let m) = current {v = m; self.body = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -1046,7 +1046,7 @@ nonisolated extension Ikari_Bridge_V1_Event: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .settingsChanged(let m) = current {v = m}
+          if case .settingsChanged(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -1059,7 +1059,7 @@ nonisolated extension Ikari_Bridge_V1_Event: SwiftProtobuf.Message, SwiftProtobu
         var hadOneofValue = false
         if let current = self.kind {
           hadOneofValue = true
-          if case .openTab(let m) = current {v = m}
+          if case .openTab(let m) = current {v = m; self.kind = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {

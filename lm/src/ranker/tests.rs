@@ -765,6 +765,29 @@ fn warm_up_after_idle_unload_reloads_the_model() {
     assert_eq!(r.stats().warm_ups, 2);
 }
 
+/// `hold` はモデルを降ろし終えてから戻り、`resume` まで読み込まない（ADR 0091 §5.2）
+#[test]
+fn hold_unloads_and_blocks_loading_until_resumed() {
+    let state = mock(&[("a", 1.0)]);
+    let r = LmRanker::new(loader(&state), LmRankerConfig::default());
+    let wait = ikari_testtime::ms(5_000);
+    // 読み込む前でも、降ろす物がないだけ
+    assert!(r.hold(wait));
+    r.warm_up();
+    assert_eq!(state.loads.load(Ordering::SeqCst), 0);
+    r.resume();
+    r.warm_up();
+    assert!(r.stats().loaded);
+    assert!(r.hold(wait));
+    assert_eq!(state.drops.load(Ordering::SeqCst), 1);
+    assert!(!r.stats().loaded);
+    r.warm_up();
+    assert_eq!(state.loads.load(Ordering::SeqCst), 1);
+    r.resume();
+    r.warm_up();
+    assert_eq!(state.loads.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn warm_up_returns_when_loading_fails_or_the_worker_is_gone() {
     let state = mock(&[]);

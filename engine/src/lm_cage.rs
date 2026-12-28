@@ -111,8 +111,10 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::io;
 
+    use ikari_resource::{CoreAiPackage, ModelSpec};
     use ikari_stack::lm_cage::{
         CAGE_PROTOCOL_VERSION, CageChild, CageLaunch, CageReply, HelloAnswer, PeerCheck,
     };
@@ -135,6 +137,15 @@ mod tests {
         fn launch(&self, _launch: CageLaunch) -> io::Result<Box<dyn CageChild>> {
             Err(io::Error::from(io::ErrorKind::Unsupported))
         }
+
+        fn install(
+            &self,
+            _model: &'static ModelSpec,
+            _package: &'static CoreAiPackage,
+            _tar: File,
+        ) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
     }
 
     #[derive(Debug)]
@@ -151,6 +162,15 @@ mod tests {
 
         fn launch(&self, _launch: CageLaunch) -> io::Result<Box<dyn CageChild>> {
             unreachable!("a rejected cage must never get a launch")
+        }
+
+        fn install(
+            &self,
+            _model: &'static ModelSpec,
+            _package: &'static CoreAiPackage,
+            _tar: File,
+        ) -> io::Result<()> {
+            unreachable!("a rejected cage must never get a tar")
         }
     }
 

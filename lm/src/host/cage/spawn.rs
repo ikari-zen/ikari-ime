@@ -40,8 +40,29 @@ pub(super) type OnReaped = Box<dyn FnOnce() + Send>;
 #[derive(Debug)]
 pub(super) struct CagedChild {
     pid: libc::pid_t,
-    reaped: Mutex<bool>,
+    end: Mutex<End>,
     done: Condvar,
+}
+
+/// 子の終わり方
+#[derive(Debug, Default)]
+struct End {
+    reaped: bool,
+    /// `waitpid` の値（回収済みのときだけ意味がある）
+    status: libc::c_int,
+    /// こちらが SIGKILL を送った
+    killed: bool,
+}
+
+impl End {
+    /// 異常な終わりか: `exit 0` でも、こちらの SIGKILL でもない
+    fn crashed(&self) -> bool {
+        let clean = libc::WIFEXITED(self.status) && libc::WEXITSTATUS(self.status) == 0;
+        let stopped = self.killed
+            && libc::WIFSIGNALED(self.status)
+            && libc::WTERMSIG(self.status) == libc::SIGKILL;
+        self.reaped && !clean && !stopped
+    }
 }
 
 impl CagedChild {
@@ -49,25 +70,27 @@ impl CagedChild {
         self.pid.unsigned_abs()
     }
 
-    fn guard(&self) -> MutexGuard<'_, bool> {
-        self.reaped.lock().unwrap_or_else(|e| e.into_inner())
+    fn guard(&self) -> MutexGuard<'_, End> {
+        self.end.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 回収済みか（子が自分で終わったあとも真）
     pub(super) fn is_reaped(&self) -> bool {
-        *self.guard()
+        self.guard().reaped
     }
 
-    /// SIGKILL を送り、見張りが回収するまで待つ（すでに回収済みなら何もしない）
-    pub(super) fn kill_and_reap(&self) {
-        let mut reaped = self.guard();
-        if !*reaped {
+    /// SIGKILL を送り、見張りが回収するまで待つ（すでに回収済みなら何もしない）。止める前に異常に終わっていたら真
+    pub(super) fn kill_and_reap(&self) -> bool {
+        let mut end = self.guard();
+        if !end.reaped {
             // SAFETY: 錠の下で、まだ回収していない自分の子（終わっていてもゾンビで残り、pid は使い回されない）
             unsafe { libc::kill(self.pid, libc::SIGKILL) };
+            end.killed = true;
         }
-        while !*reaped {
-            reaped = self.done.wait(reaped).unwrap_or_else(|e| e.into_inner());
+        while !end.reaped {
+            end = self.done.wait(end).unwrap_or_else(|e| e.into_inner());
         }
+        end.crashed()
     }
 
     /// 見張りのスレッド: 終わるまで待ち（回収はしない）、錠の下で回収して印を立てる
@@ -86,21 +109,22 @@ impl CagedChild {
             if rc == -1 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            let mut reaped = self.guard();
+            let mut end = self.guard();
             let mut status = 0;
             // SAFETY: 自分の子の pid。終わっていれば回収し、まだなら 0（WNOHANG）
             let got = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
             if got == 0 {
                 // まだ終わっていない（待ちが早く戻った、または待てなかった）。錠を放して待ち直す
-                drop(reaped);
+                drop(end);
                 if rc == -1 {
                     thread::sleep(WAIT_RETRY_INTERVAL);
                 }
                 continue;
             }
             on_reaped();
-            *reaped = true;
-            drop(reaped);
+            end.status = status;
+            end.reaped = true;
+            drop(end);
             self.done.notify_all();
             return;
         }
@@ -163,7 +187,7 @@ pub(super) fn spawn(
     drop(staged);
     let child = Arc::new(CagedChild {
         pid,
-        reaped: Mutex::new(false),
+        end: Mutex::default(),
         done: Condvar::new(),
     });
     let watcher = Arc::clone(&child);

@@ -252,6 +252,7 @@ struct ConversionTab: View {
                     Label(notice, systemImage: "info.circle")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                coreAiSection
                 Picker(
                     "計算の装置",
                     selection: .asyncSetter(get: { model.values.lmCompute }, set: model.setLMCompute)
@@ -321,6 +322,34 @@ struct ConversionTab: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// Core AI の欄（ADR 0091 §5）。文言とボタンの出る・有効の条件は shell-core が決める。ここは描くだけ
+    @ViewBuilder private var coreAiSection: some View {
+        let coreAi = model.coreAi
+        if let panel = coreAi.panel(lmEnabled: model.values.lmEnabled) {
+            Text(panel.status).font(.caption).foregroundStyle(.secondary)
+            if coreAi.operation == .fetching, !coreAi.progressText.isEmpty {
+                Text(coreAi.progressText).font(.caption).foregroundStyle(.secondary)
+            }
+            if !panel.detail.isEmpty {
+                Label(panel.detail, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if panel.hasFetch {
+                Button(panel.fetch.label) {
+                    Task { await coreAi.fetchCoreAi(lmEnabled: model.values.lmEnabled) }
+                }
+                .disabled(!panel.fetch.enabled)
+                Text(panel.notice).font(.caption).foregroundStyle(.secondary)
+            }
+            if panel.hasRemove {
+                Button(panel.remove.label) {
+                    Task { await coreAi.removeCoreAi(lmEnabled: model.values.lmEnabled) }
+                }
+                .disabled(!panel.remove.enabled)
+            }
+        }
     }
 
     private var idleOptions: [Int] {

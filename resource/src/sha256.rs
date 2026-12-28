@@ -8,13 +8,15 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-const READ_BUFFER_BYTES: usize = 8 * 1024;
+/// 読み取りバッファ。数百 MB の weight.bin を子の起動のたびに照らすので、システムコールの回数を減らす（#756 の 7）。
+/// スタックに置かない大きさなのでヒープに取る。
+const READ_BUFFER_BYTES: usize = 1024 * 1024;
 pub(crate) const SHA256_HEX_LEN: usize = 64;
 
 /// 小文字 16 進 64 文字。
 pub fn sha256_reader(mut reader: impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; READ_BUFFER_BYTES];
+    let mut buf = vec![0u8; READ_BUFFER_BYTES];
     loop {
         match reader.read(&mut buf) {
             Ok(0) => break,
@@ -23,12 +25,16 @@ pub fn sha256_reader(mut reader: impl Read) -> io::Result<String> {
             Err(e) => return Err(e),
         }
     }
-    let digest = hasher.finalize();
+    Ok(to_hex(&hasher.finalize()))
+}
+
+/// 小文字 16 進
+pub(crate) fn to_hex(digest: &[u8]) -> String {
     let mut hex = String::with_capacity(SHA256_HEX_LEN);
     for byte in digest {
         let _ = write!(hex, "{byte:02x}");
     }
-    Ok(hex)
+    hex
 }
 
 /// リンクを辿らず、通常のファイルだけを読み取りで開く。
@@ -97,7 +103,7 @@ mod tests {
 
     #[test]
     fn spans_buffer_boundaries() {
-        // 8KB のバッファをまたぐ長さでも、一括と同じ値になる
+        // 読み込みバッファ（1 MiB）をまたぐ長さでも、一括と同じ値になる
         let data = vec![0x5au8; READ_BUFFER_BYTES * 3 + 17];
         let streamed = sha256_reader(&data[..]).unwrap();
         // sha2 0.11 のダイジェストは `LowerHex` を持たないので、1 バイトずつ十六進にする

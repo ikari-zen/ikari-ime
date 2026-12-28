@@ -475,7 +475,7 @@ fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
         lm_host: args.lm_host.clone(),
         ranker_config: ranker_config.clone(),
         lm_deadline: args.lm_deadline_ms.map(Duration::from_millis),
-        engine_log: args.replay_segment_ops_ms.is_some(),
+        engine_log: args.replay_segment_ops_ms.is_some() || args.replay_engine_log.is_some(),
     };
     let segment_ops = args
         .replay_segment_ops_ms
@@ -509,8 +509,13 @@ fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
         elapsed: started.elapsed(),
     };
     print!("{}", render_replay(&meta, &summarize_replay(&outcomes)));
+    let log = setup.engine_log.then(|| engine.finish()).flatten();
+    if let Some(path) = &args.replay_engine_log {
+        let log = log.as_deref().ok_or("the engine wrote no engine.log")?;
+        std::fs::write(path, log).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
     if segment_ops.is_some() {
-        let log = engine.finish().unwrap_or_default();
+        let log = log.unwrap_or_default();
         let times = parse_log_times(&log);
         print!(
             "{}",

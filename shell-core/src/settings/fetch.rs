@@ -32,6 +32,13 @@ pub enum FetchRequest {
         sha256: Option<String>,
         name: Option<String>,
     },
+    /// 機種ごとの Core AI の組（ADR 0091 §5、§10.2）。URL は渡さない（`ikari-data` が自分の表から引く）
+    CoreAi {
+        /// 表のモデルの ID
+        id: String,
+        /// 機種の語（エンジンの `HelloReply.lm_arch`）
+        arch: String,
+    },
     /// 版の確認（`ikari-data version-check`。ADR 0076 §6。結果は `Snapshot::latest`）
     VersionCheck,
 }
@@ -62,6 +69,10 @@ pub fn model_fetch_args(request: &FetchRequest) -> Vec<String> {
             if let Some(name) = name.as_deref().filter(|s| !s.is_empty()) {
                 push("name", name);
             }
+        }
+        FetchRequest::CoreAi { id, arch } => {
+            push("core-ai", id);
+            push("arch", arch);
         }
         FetchRequest::VersionCheck => {}
     }
@@ -312,6 +323,13 @@ mod tests {
         assert_eq!(
             model_fetch_args(&preset()),
             ["model", "fetch", "--preset", "zenz-small"]
+        );
+        assert_eq!(
+            model_fetch_args(&FetchRequest::CoreAi {
+                id: "m".into(),
+                arch: "h16g".into(),
+            }),
+            ["model", "fetch", "--core-ai", "m", "--arch", "h16g"]
         );
         let url = FetchRequest::Url {
             url: "https://e.com/m".into(),

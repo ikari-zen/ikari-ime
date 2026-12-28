@@ -20,8 +20,9 @@ use ikari_shell_core::scenario::{
 };
 use ikari_shell_core::{
     CandidateItem, CandidateKind, Clock, EngineError, EngineErrorCode, EngineTransport,
-    LmDeviceInfo, LmReportInfo, LmVerdictInfo, SelectedText, SettingsSource, Shell, ShellConfig,
-    ShellEvent, SurroundingText, TextAccess, TransportError, TransportHandle,
+    LmDeviceInfo, LmFormFallbackInfo, LmFormInfo, LmReportInfo, LmVerdictInfo, SelectedText,
+    SettingsSource, Shell, ShellConfig, ShellEvent, SurroundingText, TextAccess, TransportError,
+    TransportHandle,
 };
 use prost::Message;
 use serde_json::{Map, Value, json};
@@ -475,6 +476,20 @@ fn lm_report_reply(report: &LmReportInfo) -> v1::LmReport {
             LmDeviceInfo::NeuralEngine => v1::LmDevice::NeuralEngine,
         } as i32,
         requested_device: v1::LmDevice::Unspecified as i32,
+        lm_form: match report.form {
+            LmFormInfo::Unspecified => v1::LmForm::Unspecified,
+            LmFormInfo::CoreMl => v1::LmForm::CoreMl,
+            LmFormInfo::CoreAi => v1::LmForm::CoreAi,
+        } as i32,
+        lm_form_fallback: match report.form_fallback {
+            LmFormFallbackInfo::Unspecified => v1::LmFormFallback::Unspecified,
+            LmFormFallbackInfo::Unreadable => v1::LmFormFallback::Unreadable,
+            LmFormFallbackInfo::GoldenMismatch => v1::LmFormFallback::GoldenMismatch,
+            LmFormFallbackInfo::TooSlow => v1::LmFormFallback::TooSlow,
+            LmFormFallbackInfo::ChildExited => v1::LmFormFallback::ChildExited,
+            LmFormFallbackInfo::ScoreTimeout => v1::LmFormFallback::ScoreTimeout,
+            LmFormFallbackInfo::ScoreFailed => v1::LmFormFallback::ScoreFailed,
+        } as i32,
         calls: report.calls,
         timeouts: report.timeouts,
         late_hits: report.late_hits,

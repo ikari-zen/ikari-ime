@@ -20,6 +20,9 @@ coreml = [
     "dep:objc2-foundation",
     "dep:objc2-core-ml",
 ]
+# Core AI の読み手（ADR 0091 §4）。`coreml` とは別。macOS だけで効く。今は何も足さない（中身の Swift の層とビルドは
+# レーン L1。macOS 27 以降の SDK が要る。無いビルドの `coreai` モジュールは「使えない」を返す）
+coreai = []
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ikari-reranker-spm = { path = "../reranker-spm", optional = true }

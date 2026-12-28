@@ -33,6 +33,7 @@ ikari-ime（日本語入力メソッド）の文書の索引です。文書は�
 | [../CLAUDE.md](../CLAUDE.md) | AI エージェント向けの指示。作者の開発の運用も含みます |
 | [../eval/reports/README.md](../eval/reports/README.md) | 評価の結果の索引 |
 | [../macos/README.md](../macos/README.md) | macOS 版（Swift の殻、設定アプリ）の注意 |
+| [coreai-cage-check.md](coreai-cage-check.md) | 取得した Core AI のモデルの置き場を実機で確かめる手順（ADR 0091） |
 | [webwords-update.md](webwords-update.md) | 外来語の一覧の更新手順（保守者向け） |
 | [publish-checklist.md](publish-checklist.md) | リポジトリを公開するときの手順書（保守者向け） |
 

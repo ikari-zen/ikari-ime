@@ -132,6 +132,50 @@ pub enum ModelProfileKind {
     Reranker(RerankerProfile),
 }
 
+/// Core AI の形が使う、モデルの外に置いた埋め込みの表（ADR 0091 §6.2）。型は fp16、little endian、ヘッダなし、行は ID の順。
+/// 大きさは `rows * dim * 2` バイト（[`check_spec`] が見る）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmbeddingTable {
+    /// 展開したあとのパス（[`crate::core_ai::TABLE_FILE`]）
+    pub path: &'static str,
+    pub rows: usize,
+    pub dim: usize,
+}
+
+impl EmbeddingTable {
+    /// 1 要素のバイト数（fp16）
+    pub const ELEMENT_BYTES: u64 = 2;
+
+    /// 表のファイルの大きさ（バイト。桁あふれなら None）
+    pub fn byte_len(&self) -> Option<u64> {
+        u64::try_from(self.rows)
+            .ok()?
+            .checked_mul(u64::try_from(self.dim).ok()?)?
+            .checked_mul(Self::ELEMENT_BYTES)
+    }
+}
+
+/// tar の中の manifest の値（ADR 0091 §6.3）。これと一致するまで、manifest の中身は解釈しない
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManifestPin {
+    pub sha256: &'static str,
+    /// 大きさ（バイト）
+    pub size: u64,
+}
+
+/// 機種 1 つ分の Core AI の組（ADR 0091 §6.3、§10.2。契約）。束には入れず、利用者が取得した物を檻役のコンテナに置く
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoreAiPackage {
+    /// 機種の語（`AIModel.deviceArchitectureName` と完全一致で引く。近い機種への読み替えはしない）
+    pub arch: &'static str,
+    /// 取得元（[`ModelSource::Tar`] だけ）
+    pub source: ModelSource,
+    /// tar の最初の項目の `manifest.json`。展開先のパスとファイルごとの sha256 は、これに合った manifest が決める
+    /// （[`crate::core_ai::parse_manifest`]。檻役が検査する）
+    pub manifest: ManifestPin,
+    pub table: EmbeddingTable,
+}
+
 /// 表の 1 行（ADR 0089 §6）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelSpec {
@@ -146,6 +190,8 @@ pub struct ModelSpec {
     /// xtask の取得元（無ければ取らない）
     pub source: Option<ModelSource>,
     pub profile: ModelProfileKind,
+    /// 機種ごとの Core AI の組（ADR 0091 §6.3）。**空なら Core ML だけ**（取得のボタンも形の切り替えも出ない）
+    pub core_ai: &'static [CoreAiPackage],
 }
 
 /// 束の中のモデルの置き場（檻役の束の `Contents/Resources/<ここ>/<ID>/`。ADR 0089 §7）と、データの
@@ -269,6 +315,44 @@ const RERANKER_130M_R1_FILES: &[ModelFile] = &[
     },
 ];
 
+/// reranker の ID（= モデル名 = 版の名前）の形の検査（ADR 0091 §0 の 6。ADR 0089 §0 の 8 の `<大きさ>-r<N>` を改めた）。
+/// `ikari-reranker-<大きさ>-r<N>`（r1、r2。変えない）か、12-31 の書き出しからの
+/// `ikari-reranker-<大きさ>-YYYYMMDD-HHMM`（JST。書き出しを始めた時刻）。大きさは小文字と数字（今は `130m`）。
+/// 日付と時刻は桁数と範囲（月 1〜12、日 1〜31、時 0〜23、分 0〜59）まで見る
+pub fn check_reranker_id(id: &str) -> Result<(), &'static str> {
+    const BAD: &str =
+        "reranker id must be ikari-reranker-<size>-r<N> or ikari-reranker-<size>-YYYYMMDD-HHMM";
+    let rest = id.strip_prefix("ikari-reranker-").ok_or(BAD)?;
+    let (size, version) = rest.split_once('-').ok_or(BAD)?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if size.is_empty()
+        || !size
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        return Err(BAD);
+    }
+    if let Some(n) = version.strip_prefix('r') {
+        return if digits(n) { Ok(()) } else { Err(BAD) };
+    }
+    let (date, time) = version.split_once('-').ok_or(BAD)?;
+    if date.len() != 8 || time.len() != 4 || !digits(date) || !digits(time) {
+        return Err(BAD);
+    }
+    let num = |s: &str| s.parse::<u32>().unwrap_or(u32::MAX);
+    let (month, day, hour, minute) = (
+        num(&date[4..6]),
+        num(&date[6..8]),
+        num(&time[..2]),
+        num(&time[2..]),
+    );
+    if (1..=12).contains(&month) && (1..=31).contains(&day) && hour < 24 && minute < 60 {
+        Ok(())
+    } else {
+        Err(BAD)
+    }
+}
+
 /// ikari-reranker 130m の Release の tar（ADR 0089 §4）。**暫定**（同上）
 const RERANKER_130M_R1_URL: &str = "https://github.com/ikari-zen/ikari-reranker/releases/download/130m-r1/ikari-reranker-130m-r1-int8.tar";
 
@@ -286,6 +370,7 @@ pub const MODELS: &[ModelSpec] = &[
             host: "huggingface.co",
         }),
         profile: ModelProfileKind::Zenz(ZENZ_V3_2_SMALL_PROFILE),
+        core_ai: &[],
     },
     ModelSpec {
         id: RERANKER_130M_R1_ID,
@@ -306,6 +391,7 @@ pub const MODELS: &[ModelSpec] = &[
             ready_deadline_ms: 60_000,
             full_load_deadline_ms: 300_000,
         }),
+        core_ai: &[],
     },
 ];
 
@@ -314,30 +400,110 @@ pub fn model_by_id(id: &str) -> Option<&'static ModelSpec> {
     MODELS.iter().find(|m| m.id == id)
 }
 
+/// 機種の語から Core AI の組を引く（完全一致だけ。無ければ None で、形は Core ML。ADR 0091 §3）
+pub fn core_ai_package(spec: &ModelSpec, arch: &str) -> Option<&'static CoreAiPackage> {
+    spec.core_ai.iter().find(|p| p.arch == arch)
+}
+
+/// 表のどれかの行が Core AI の組を持つか（空なら取得のボタンを出さない。ADR 0091 §10.2 の `core_ai_fetch`）
+pub const CORE_AI_OFFERED: bool = {
+    let mut offered = false;
+    let mut i = 0;
+    while i < MODELS.len() {
+        if !MODELS[i].core_ai.is_empty() {
+            offered = true;
+        }
+        i += 1;
+    }
+    offered
+};
+
+/// ファイルの列の形（sha256、パス、並び。パスは ASCII で、大文字と小文字を区別しない置き場でも重ならない）
+fn check_files(files: &[ModelFile]) -> Result<(), &'static str> {
+    if files.is_empty() {
+        return Err("no files");
+    }
+    let mut folded = std::collections::BTreeSet::new();
+    for (i, f) in files.iter().enumerate() {
+        if !crate::sha256::is_sha256_hex(f.sha256) {
+            return Err("malformed sha256");
+        }
+        let p = f.path;
+        if p.is_empty()
+            || !p.is_ascii()
+            || p.starts_with('/')
+            || p.contains('\\')
+            || p.split('/').any(|c| c.is_empty() || c == "." || c == "..")
+        {
+            return Err("bad path");
+        }
+        if i > 0 && files[i - 1].path >= p {
+            return Err("paths not sorted or duplicated");
+        }
+        if !folded.insert(p.to_ascii_lowercase()) {
+            return Err("paths differ only in case");
+        }
+    }
+    Ok(())
+}
+
+/// 取得元の URL の形（https で、ホストが表の値と同じ）
+fn check_source_url(src: &ModelSource) -> Result<(), &'static str> {
+    let Some(rest) = src.url().strip_prefix("https://") else {
+        return Err("source is not https");
+    };
+    if rest.split('/').next() != Some(src.host()) {
+        return Err("source host differs from url");
+    }
+    Ok(())
+}
+
+/// reranker の tar の取得元の形
+fn check_tar_source(src: &ModelSource) -> Result<(), &'static str> {
+    match src {
+        ModelSource::Tar { host, sha256, .. } => {
+            if *host != RERANKER_SOURCE_HOST || !crate::sha256::is_sha256_hex(sha256) {
+                return Err("bad tar source");
+            }
+            Ok(())
+        }
+        ModelSource::File { .. } => Err("reranker source must be a tar"),
+    }
+}
+
+/// Core AI の組 1 つの形（ADR 0091 §6）。ファイルの並びは manifest を読むときに見る（[`crate::core_ai`]）
+fn check_core_ai(package: &CoreAiPackage) -> Result<(), &'static str> {
+    // 置き場のディレクトリと inbox のファイルの名前の一部になる
+    if !crate::core_ai::is_arch_word(package.arch) {
+        return Err("bad core ai arch");
+    }
+    check_tar_source(&package.source)?;
+    check_source_url(&package.source)?;
+    if !matches!(package.source, ModelSource::Tar { size, .. } if size > 0) {
+        return Err("core ai tar is empty");
+    }
+    let manifest = &package.manifest;
+    if !crate::sha256::is_sha256_hex(manifest.sha256)
+        || !(1..=crate::core_ai::MAX_MANIFEST_BYTES).contains(&manifest.size)
+    {
+        return Err("bad core ai manifest");
+    }
+    if package.table.path != crate::core_ai::TABLE_FILE
+        || package.table.byte_len().is_none_or(|n| n == 0)
+    {
+        return Err("bad core ai table");
+    }
+    Ok(())
+}
+
 /// 表の 1 行の形を確かめる（試験と xtask が使う。ADR 0089 §6 の試験）。誤りは固定の語と ID
 pub fn check_spec(spec: &ModelSpec) -> Result<(), String> {
     let fail = |what: &str| Err(format!("{}: {what}", spec.id));
     if spec.id.is_empty() || spec.display_name.is_empty() {
         return fail("empty id or display name");
     }
-    if spec.files.is_empty() {
-        return fail("no files");
-    }
-    for (i, f) in spec.files.iter().enumerate() {
-        if !crate::sha256::is_sha256_hex(f.sha256) {
-            return fail("malformed sha256");
-        }
-        let p = f.path;
-        if p.is_empty()
-            || p.starts_with('/')
-            || p.contains('\\')
-            || p.split('/').any(|c| c.is_empty() || c == "." || c == "..")
-        {
-            return fail("bad path");
-        }
-        if i > 0 && spec.files[i - 1].path >= p {
-            return fail("paths not sorted or duplicated");
-        }
+    if let Err(what) = check_files(spec.files) {
+        return fail(what);
     }
     match (spec.format, &spec.profile) {
         (ModelFormat::Gguf, ModelProfileKind::Zenz(_)) => {
@@ -347,8 +513,14 @@ pub fn check_spec(spec: &ModelSpec) -> Result<(), String> {
             if matches!(spec.source, Some(ModelSource::Tar { .. })) {
                 return fail("gguf source must be a file");
             }
+            if !spec.core_ai.is_empty() {
+                return fail("gguf has no core ai packages");
+            }
         }
         (ModelFormat::CoreMlReranker, ModelProfileKind::Reranker(r)) => {
+            if let Err(what) = check_reranker_id(spec.id) {
+                return fail(what);
+            }
             let paths: Vec<&str> = spec.files.iter().map(|f| f.path).collect();
             if paths != RERANKER_FILES {
                 return fail("reranker files differ from RERANKER_FILES");
@@ -365,26 +537,26 @@ pub fn check_spec(spec: &ModelSpec) -> Result<(), String> {
             if r.ready_deadline_ms == 0 || r.full_load_deadline_ms < r.ready_deadline_ms {
                 return fail("bad deadlines");
             }
-            match spec.source {
-                None => {}
-                Some(ModelSource::Tar { host, sha256, .. }) => {
-                    if host != RERANKER_SOURCE_HOST || !crate::sha256::is_sha256_hex(sha256) {
-                        return fail("bad tar source");
-                    }
+            if let Some(Err(what)) = spec.source.as_ref().map(check_tar_source) {
+                return fail(what);
+            }
+            for (i, package) in spec.core_ai.iter().enumerate() {
+                if let Err(what) = check_core_ai(package) {
+                    return fail(what);
                 }
-                Some(ModelSource::File { .. }) => return fail("reranker source must be a tar"),
+                // 大文字と小文字だけの違いも、置き場の名前が重なる
+                if spec.core_ai[..i]
+                    .iter()
+                    .any(|p| p.arch.eq_ignore_ascii_case(package.arch))
+                {
+                    return fail("duplicated core ai arch");
+                }
             }
         }
         _ => return fail("format and profile disagree"),
     }
-    if let Some(src) = spec.source {
-        let url = src.url();
-        let Some(rest) = url.strip_prefix("https://") else {
-            return fail("source is not https");
-        };
-        if rest.split('/').next() != Some(src.host()) {
-            return fail("source host differs from url");
-        }
+    if let Some(Err(what)) = spec.source.as_ref().map(check_source_url) {
+        return fail(what);
     }
     Ok(())
 }
@@ -599,6 +771,35 @@ mod tests {
     }
 
     #[test]
+    fn reranker_id_shape() {
+        for ok in [
+            "ikari-reranker-130m-r1",
+            "ikari-reranker-130m-r12",
+            "ikari-reranker-130m-20261231-0930",
+            "ikari-reranker-test-r1",
+        ] {
+            assert_eq!(check_reranker_id(ok), Ok(()), "{ok}");
+        }
+        for bad in [
+            "",
+            "ikari-reranker-",
+            "ikari-reranker-130m",
+            "ikari-reranker-130m-r",
+            "ikari-reranker-130m-rx",
+            "ikari-reranker-130m-2026123-0930",
+            "ikari-reranker-130m-20261231-930",
+            "ikari-reranker-130m-20261331-0930",
+            "ikari-reranker-130m-20261231-2460",
+            "ikari-reranker-130m-20261231",
+            "ikari-reranker-130m-20261231-0930-x",
+            "ikari-reranker-130M-r1",
+            "reranker-130m-r1",
+        ] {
+            assert!(check_reranker_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn reranker_file_lists_are_sorted_and_partition_the_whole() {
         assert!(RERANKER_FILES.windows(2).all(|w| w[0] < w[1]));
         let mut both: Vec<&str> = RERANKER_MODEL_FILES
@@ -614,7 +815,7 @@ mod tests {
 
     fn sample_reranker(files: &'static [ModelFile], profile: RerankerProfile) -> ModelSpec {
         ModelSpec {
-            id: "sample-reranker",
+            id: "ikari-reranker-sample-r1",
             display_name: "sample",
             format: ModelFormat::CoreMlReranker,
             files,
@@ -625,6 +826,7 @@ mod tests {
                 size: 1,
             }),
             profile: ModelProfileKind::Reranker(profile),
+            core_ai: &[],
         }
     }
 
@@ -689,7 +891,7 @@ mod tests {
 
     #[test]
     fn the_shape_check_rejects_parent_and_absolute_paths() {
-        for bad in ["../x", "/x", "a/../b", "a//b", "a\\b", "./a"] {
+        for bad in ["../x", "/x", "a/../b", "a//b", "a\\b", "./a", "あ"] {
             let files: &'static [ModelFile] = Box::leak(Box::new([ModelFile {
                 path: bad,
                 sha256: SHA,
@@ -698,5 +900,130 @@ mod tests {
             let spec = ModelSpec { files, ..MODELS[0] };
             assert!(check_spec(&spec).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn paths_that_differ_only_in_case_are_rejected() {
+        let file = |path| ModelFile {
+            path,
+            sha256: SHA,
+            size: 1,
+        };
+        assert!(check_files(&[file("A/x"), file("a/x")]).is_err());
+        assert_eq!(check_files(&[file("A/x"), file("a/y")]), Ok(()));
+    }
+
+    /// Core AI の組を持つ行は 1 つまで。機種の語だけから組を引く所（L4 の `core_ai_target`）が曖昧にならない
+    #[test]
+    fn at_most_one_row_offers_core_ai() {
+        assert!(MODELS.iter().filter(|m| !m.core_ai.is_empty()).count() <= 1);
+    }
+
+    /// 今の表は Core ML だけ（ADR 0091 §10.1 の (a)・(b)）: どの行も、どの機種の語でも Core AI の組を返さない
+    #[test]
+    fn the_table_has_no_core_ai_packages_yet() {
+        const { assert!(!CORE_AI_OFFERED) };
+        for m in MODELS {
+            assert!(m.core_ai.is_empty(), "{}", m.id);
+            for arch in ["h16g", "H16G", "h16", ""] {
+                assert_eq!(core_ai_package(m, arch), None, "{} {arch}", m.id);
+            }
+        }
+    }
+
+    const SAMPLE_CORE_AI: CoreAiPackage = CoreAiPackage {
+        arch: "h16g",
+        source: ModelSource::Tar {
+            url: "https://github.com/example/example/releases/download/x/x-h16g.tar",
+            host: RERANKER_SOURCE_HOST,
+            sha256: SHA,
+            size: 1,
+        },
+        manifest: ManifestPin {
+            sha256: SHA,
+            size: 1,
+        },
+        table: EmbeddingTable {
+            path: "embedding.fp16.bin",
+            rows: 3,
+            dim: 2,
+        },
+    };
+
+    fn with_core_ai(packages: Vec<CoreAiPackage>) -> ModelSpec {
+        let mut spec = sample_reranker(SAMPLE_FILES, SAMPLE_PROFILE);
+        spec.core_ai = Vec::leak(packages);
+        spec
+    }
+
+    #[test]
+    fn core_ai_packages_are_looked_up_by_the_exact_arch() {
+        let spec = with_core_ai(vec![SAMPLE_CORE_AI]);
+        assert_eq!(check_spec(&spec), Ok(()));
+        assert_eq!(core_ai_package(&spec, "h16g"), Some(&SAMPLE_CORE_AI));
+        for other in ["h16", "h16gx", "H16G", ""] {
+            assert_eq!(core_ai_package(&spec, other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_shape_check_rejects_bad_core_ai_packages() {
+        let base = SAMPLE_CORE_AI;
+        let table = |path, rows| EmbeddingTable { path, rows, dim: 2 };
+        for bad in [
+            CoreAiPackage { arch: "", ..base },
+            CoreAiPackage {
+                arch: "../x",
+                ..base
+            },
+            CoreAiPackage {
+                arch: "h16g h17g",
+                ..base
+            },
+            CoreAiPackage {
+                manifest: ManifestPin {
+                    sha256: "x",
+                    size: 1,
+                },
+                ..base
+            },
+            CoreAiPackage {
+                manifest: ManifestPin {
+                    sha256: SHA,
+                    size: 0,
+                },
+                ..base
+            },
+            CoreAiPackage {
+                manifest: ManifestPin {
+                    sha256: SHA,
+                    size: crate::core_ai::MAX_MANIFEST_BYTES + 1,
+                },
+                ..base
+            },
+            CoreAiPackage {
+                table: table("../table.bin", 3),
+                ..base
+            },
+            CoreAiPackage {
+                table: table("embedding.fp16.bin", 0),
+                ..base
+            },
+            CoreAiPackage {
+                source: ModelSource::File {
+                    url: "https://github.com/x.tar",
+                    host: RERANKER_SOURCE_HOST,
+                },
+                ..base
+            },
+        ] {
+            assert!(check_spec(&with_core_ai(vec![bad])).is_err(), "{bad:?}");
+        }
+        assert!(check_spec(&with_core_ai(vec![base, base])).is_err());
+        let gguf = ModelSpec {
+            core_ai: Vec::leak(vec![base]),
+            ..MODELS[0]
+        };
+        assert!(check_spec(&gguf).is_err());
     }
 }

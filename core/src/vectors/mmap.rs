@@ -114,4 +114,8 @@ impl WordVectors for MmapVectors {
     fn rank(&self, lemma_id: u32) -> Option<u32> {
         self.row_of(lemma_id).filter(|&r| r < self.layout.row_count)
     }
+
+    fn prefault(&self, keep_going: &dyn Fn() -> bool) -> bool {
+        crate::mapped::prefault(&self.mmap, keep_going)
+    }
 }
