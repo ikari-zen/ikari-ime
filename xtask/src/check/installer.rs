@@ -128,12 +128,13 @@ const UAC_CONSTS: &[&str] = &[
     "UacPolicyValue = 'EnableLUA';",
     "UacOff = 0;",
 ];
-/// インストールの手順の順（ADR 0067 §3.2 の 3〜7）
+/// インストールの手順の順（ADR 0067 §3.2 の 3〜7）。前の版の自動起動は、登録のあと、規則を作り直す前に消す（#814）
 const INSTALL_ORDER: (&str, &[&str]) = (
     "FinishInstall",
     &[
         "VerifyAppDir",
         "RegisterTip",
+        "RemoveAutostart",
         "AddFirewallRules",
         "AddAutostart",
         "ExcludeFromErrorReporting",
@@ -488,6 +489,10 @@ fn problems(iss: &str, helper_lib: &str, helper_stop: &str, scan_macos: &str) ->
     if let Some(body) = procedure_body(&code, INSTALL_ORDER.0) {
         let (_, steps) = INSTALL_ORDER;
         for step in &steps[..steps.len() - 1] {
+            // 前の版の自動起動を消す手順は、失敗を返さない（消せなくても進める。#814）
+            if *step == "RemoveAutostart" {
+                continue;
+            }
             if !body.contains(&format!("if not {step} then")) {
                 found.push(format!(
                     "{} は {step} が失敗したら後を打ち切る（`if not {step} then`）",
@@ -1191,8 +1196,8 @@ mod tests {
     fn orders_are_enforced() {
         assert!(has(
             &with(
-                "  if not RegisterTip then\n    exit;\n  if not AddFirewallRules then\n    exit;\n",
-                "  if not AddFirewallRules then\n    exit;\n  if not RegisterTip then\n    exit;\n"
+                "  if not RegisterTip then\n    exit;\n  RemoveAutostart;\n  if not AddFirewallRules then\n    exit;\n",
+                "  RemoveAutostart;\n  if not AddFirewallRules then\n    exit;\n  if not RegisterTip then\n    exit;\n"
             ),
             "FinishInstall の順"
         ));
@@ -1210,6 +1215,31 @@ mod tests {
             ),
             "VerifyAppDir がありません"
         ));
+    }
+
+    #[test]
+    fn old_autostart_is_removed_between_registration_and_the_rules() {
+        const REGISTER: &str = "  if not RegisterTip then\n    exit;\n";
+        const REMOVE: &str = "  RemoveAutostart;\n";
+        const RULES: &str = "  if not AddFirewallRules then\n    exit;\n";
+        let current = format!("{REGISTER}{REMOVE}{RULES}");
+        for (wrong, why) in [
+            (
+                format!("{REGISTER}{RULES}"),
+                "規則の失敗で前の版の Run が残る",
+            ),
+            (
+                format!("{REMOVE}{REGISTER}{RULES}"),
+                "登録だけの失敗で前の版の Run が消える",
+            ),
+            (
+                format!("{REGISTER}{RULES}{REMOVE}"),
+                "規則の失敗で前の版の Run が残る",
+            ),
+        ] {
+            let problems = with(&current, &wrong);
+            assert!(has(&problems, "FinishInstall の順"), "{why}: {problems:#?}");
+        }
     }
 
     #[test]
