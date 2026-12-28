@@ -1334,6 +1334,7 @@ mod compound_tests {
     const IPA_VERB: &str = "動詞,自立,*,*,一段,基本形,*";
     const IPA_PARTICLE: &str = "助詞,格助詞,一般,*,*,*,が";
     const IPA_ADJECTIVAL_TO_NOUN: &str = "名詞,形容動詞語幹,*,*,*,*,*>名詞,サ変接続,*,*,*,*,*";
+    const IPA_AUX_VERB: &str = "助動詞,*,*,*,特殊・ダ,基本形,だ";
     const IPA_ADJECTIVAL: &str = "名詞,形容動詞語幹,*,*,*,*,*";
 
     fn ipadic_env_with_words() -> Env {
@@ -1385,6 +1386,40 @@ mod compound_tests {
         );
     }
 
+    #[test]
+    fn ipadic_adjectival_compounds_are_judged_by_both_sides() {
+        // (複合語の品詞, 当たるか)
+        let cases = [
+            // 安全性（形容動詞語幹で始まり、名詞的な接尾辞で終わる）
+            ("名詞,形容動詞語幹,*,*,*,*,*>名詞,接尾,一般,*,*,*,*", true),
+            // 助数詞で終わる
+            (
+                "名詞,形容動詞語幹,*,*,*,*,*>名詞,接尾,助数詞,*,*,*,*",
+                false,
+            ),
+            // 助動詞の語幹（よう）で始まる
+            (
+                "名詞,非自立,助動詞語幹,*,*,*,よう>名詞,一般,*,*,*,*,*",
+                false,
+            ),
+            // 全体が形容動詞語幹
+            (IPA_ADJECTIVAL, false),
+        ];
+        for (pos, hit) in cases {
+            let mut env = ipadic_env_with_words();
+            env.grammar.add_pos(pos);
+            env.add("あんぜん", "安全", IPA_ADJECTIVAL, 2495);
+            env.add("あんぜんせい", "安全性", pos, 4000);
+            let mut cands = vec![env.cand("せい", "性", IPA_NOUN, NOUN_LEFT)];
+            let expected = if hit { -CAP - BONUS } else { 0 };
+            assert_eq!(
+                env.run("安全", IPA_ADJECTIVAL, &mut cands),
+                vec![expected],
+                "{pos}"
+            );
+        }
+    }
+
     /// 助数詞の接尾辞と解析される左の語（年、分、本）と、それで始まる語
     fn ipadic_counters() -> Env {
         let mut env = ipadic_env_with_words();
@@ -1425,14 +1460,21 @@ mod compound_tests {
     }
 
     #[test]
-    fn ipadic_counters_make_no_compound_when_a_particle_is_a_candidate() {
-        // 5年 + が: 加点した名詞に、助詞の が が負けないようにする
-        let env = ipadic_counters();
-        let mut cands = vec![
-            env.cand("が", "が", IPA_NOUN, NOUN_LEFT),
-            env.cand("が", "が", IPA_PARTICLE, NOUN_LEFT),
-        ];
-        assert_eq!(env.run("年", IPA_COUNTER, &mut cands), vec![0, 0]);
+    fn ipadic_counters_make_no_compound_when_a_function_word_is_a_candidate() {
+        // 5年 + が、3円 + だ: 加点した名詞に、助詞・助動詞が負けないようにする
+        for function_word in [IPA_PARTICLE, IPA_AUX_VERB] {
+            let mut env = ipadic_counters();
+            env.grammar.add_pos(IPA_AUX_VERB);
+            let mut cands = vec![
+                env.cand("が", "が", IPA_NOUN, NOUN_LEFT),
+                env.cand("が", "が", function_word, NOUN_LEFT),
+            ];
+            assert_eq!(
+                env.run("年", IPA_COUNTER, &mut cands),
+                vec![0, 0],
+                "{function_word}"
+            );
+        }
     }
 
     #[test]
