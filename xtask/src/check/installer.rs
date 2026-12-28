@@ -150,7 +150,7 @@ const PREPARE_ORDER: (&str, &[&str]) = (
 const REMOVE_DATA_FUNCTION: &str = "RemoveDataChild";
 /// `[Code]` で取得の子の名前を書いてよい 2 行（どちらも `RemoveDataChild` の中）
 const REMOVE_DATA_PATH_LINE: &str = r"Path := ExpectedAppDir + '\ikari-data.exe';";
-const REMOVE_DATA_STEP_LINE: &str = "Result := StepOk(Result, 0, 'ikari-data.exe');";
+const REMOVE_DATA_STEP_LINE: &str = "Result := StepOk(Result, 0, 'StepData', 'ikari-data.exe');";
 /// `RemoveDataChild` の本文で、この順に続けて要る行（あれば消し、消せなければ失敗にする）
 const REMOVE_DATA_BODY: &[&str] = &[
     REMOVE_DATA_PATH_LINE,
@@ -1153,8 +1153,8 @@ mod tests {
     fn a_launch_inside_step_ok_is_refused() {
         // 落ちる側: 第 1 引数の中で RunTrusted を呼ぶ形（Code が実行前の値になる）
         let bad = with(
-            "  Result := RunTrusted(SysTool('regsvr32.exe'), '/s \"' + TipDll + '\"', Code);\n  Result := StepOk(Result, Code, 'DllRegisterServer');",
-            "  Result := StepOk(RunTrusted(SysTool('regsvr32.exe'), '/s \"' + TipDll + '\"', Code), Code, 'DllRegisterServer');",
+            "  Result := RunTrusted(SysTool('regsvr32.exe'), '/s \"' + TipDll + '\"', Code);\n  Result := StepOk(Result, Code, 'StepRegister', 'DllRegisterServer');",
+            "  Result := StepOk(RunTrusted(SysTool('regsvr32.exe'), '/s \"' + TipDll + '\"', Code), Code, 'StepRegister', 'DllRegisterServer');",
         );
         assert!(has(&bad, "StepOk の第 1 引数"), "{bad:#?}");
         // 通る側: 今の ikari.iss（代入してから StepOk）と、文字列の中のカンマや括弧
@@ -1426,7 +1426,10 @@ mod tests {
             "消せなければ失敗にする"
         ));
         assert!(has(
-            &with("  Result := StepOk(Result, 0, 'ikari-data.exe');\n", ""),
+            &with(
+                "  Result := StepOk(Result, 0, 'StepData', 'ikari-data.exe');\n",
+                ""
+            ),
             "消せなければ失敗にする"
         ));
         assert!(has(
