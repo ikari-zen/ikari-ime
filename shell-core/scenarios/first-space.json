@@ -1,0 +1,160 @@
+{
+  "description": "最初の Space はウィンドウを出さず、一覧に 1 番目を載せない（1 文節、再変換、番号。ADR 0096 §3.1〜§3.4）。契約コミットで先書きしたもの。pending の印は、レーン 4 が期待を確定して外す。印のない 2 件（かな候補、secure）は今の動きを守るもので、変えない",
+  "defaults": {"surrounding": {"left": "これは"}, "engine": {"pages": [{"conversion_id": 7, "page_index": 0, "has_next": false, "confident": false, "candidates": [{"surface": "品詞"}, {"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}]}]}},
+  "scenarios": [
+    {
+      "name": "space opens the list without the first candidate",
+      "from": "ADR 0096 §3.1・§3.2",
+      "pending": "レーン 4 が実装する（ADR 0096 §3.1・§3.2）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "ひんし", "highlighted_length": 3}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 1, "reserved_rows": 2}], "engine": []}
+      ]
+    },
+    {
+      "name": "space behaves the same when confident",
+      "from": "ADR 0096 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0096 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "setup": {"engine": {"pages": [{"conversion_id": 7, "page_index": 0, "has_next": false, "confident": true, "candidates": [{"surface": "品詞"}, {"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}]}]}},
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "ひんし", "highlighted_length": 3}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 1, "reserved_rows": 2}], "engine": []}
+      ]
+    },
+    {
+      "name": "shift space right after the first space only opens the list",
+      "from": "ADR 0096 §3.1",
+      "pending": "レーン 4 が実装する（ADR 0096 §3.1）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "shift+space", "expect": [{"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "reserved_rows": 2}], "engine": []},
+        {"press": "shift+space", "expect": [{"type": "consume"}], "engine": []}
+      ]
+    },
+    {
+      "name": "down opens the list without moving the selection",
+      "from": "ADR 0096 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0096 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "down", "expect": [{"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "reserved_rows": 2}], "engine": []},
+        {"press": "down", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []}
+      ]
+    },
+    {
+      "name": "up opens the list without moving the selection",
+      "from": "ADR 0096 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0096 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "up", "expect": [{"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "reserved_rows": 2}], "engine": []}
+      ]
+    },
+    {
+      "name": "a digit opens the list and the next digit commits the row",
+      "from": "ADR 0096 §3.3・§3.4",
+      "pending": "レーン 4 が実装する（ADR 0096 §3.3・§3.4）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "1", "expect": [{"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "reserved_rows": 2}], "engine": []},
+        {"press": "1", "expect": [{"type": "commit", "text": "瀕死"}, {"type": "hide_candidates"}], "engine": [{"type": "commit", "conversion_id": 7, "candidate_index": 1}]}
+      ]
+    },
+    {
+      "name": "a single candidate never opens the window",
+      "from": "ADR 0096 §3.2",
+      "pending": "レーン 4 が実装する（ADR 0096 §3.2）。期待は ADR から書いた先書きで、まだ流していない",
+      "setup": {"engine": {"pages": [{"conversion_id": 7, "page_index": 0, "has_next": false, "candidates": [{"surface": "品詞"}]}]}},
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "space", "expect": [{"type": "consume"}], "engine": []}
+      ]
+    },
+    {
+      "name": "digits match the three visible rows",
+      "from": "ADR 0096 §3.2・§3.4",
+      "pending": "レーン 4 が実装する（ADR 0096 §3.2・§3.4）。期待は ADR から書いた先書きで、まだ流していない",
+      "setup": {"engine": {"pages": [{"conversion_id": 7, "page_index": 0, "has_next": true, "candidates": [{"surface": "a1"}, {"surface": "a2"}, {"surface": "a3"}, {"surface": "a4"}, {"surface": "a5"}, {"surface": "a6"}, {"surface": "a7"}, {"surface": "a8"}, {"surface": "a9"}]}, {"conversion_id": 7, "page_index": 1, "has_next": false, "candidates": [{"surface": "b1"}, {"surface": "b2"}, {"surface": "b3"}, {"surface": "b4"}, {"surface": "b5"}, {"surface": "b6"}, {"surface": "b7"}, {"surface": "b8"}, {"surface": "b9"}]}]}},
+      "steps": [
+        {"type_text": "hi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "a1", "highlighted_length": 2}]},
+        {"press": "down", "expect": [{"type": "show_candidates", "candidates": [{"surface": "a2"}, {"surface": "a3"}, {"surface": "a4"}], "reserved_rows": 9}], "engine": []},
+        {"press": "4", "expect": [{"type": "consume"}], "engine": []},
+        {"press": "3", "expect": [{"type": "commit", "text": "a4"}, {"type": "hide_candidates"}], "engine": [{"type": "commit", "conversion_id": 7, "candidate_index": 3}]}
+      ]
+    },
+    {
+      "name": "digits match the eight rows after expanding",
+      "from": "ADR 0096 §3.2・§3.4",
+      "pending": "レーン 4 が実装する（ADR 0096 §3.2・§3.4）。期待は ADR から書いた先書きで、まだ流していない",
+      "setup": {"engine": {"pages": [{"conversion_id": 7, "page_index": 0, "has_next": true, "candidates": [{"surface": "a1"}, {"surface": "a2"}, {"surface": "a3"}, {"surface": "a4"}, {"surface": "a5"}, {"surface": "a6"}, {"surface": "a7"}, {"surface": "a8"}, {"surface": "a9"}]}, {"conversion_id": 7, "page_index": 1, "has_next": false, "candidates": [{"surface": "b1"}, {"surface": "b2"}, {"surface": "b3"}, {"surface": "b4"}, {"surface": "b5"}, {"surface": "b6"}, {"surface": "b7"}, {"surface": "b8"}, {"surface": "b9"}]}]}},
+      "steps": [
+        {"type_text": "hi"},
+        {"press": "space"},
+        {"press": "space"},
+        {"press": "space"},
+        {"press": "space"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "a5", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "a2"}, {"surface": "a3"}, {"surface": "a4"}, {"surface": "a5"}, {"surface": "a6"}, {"surface": "a7"}, {"surface": "a8"}, {"surface": "a9"}], "selected": 3, "reserved_rows": 9}], "engine": []},
+        {"press": "9", "expect": [{"type": "consume"}], "engine": []},
+        {"press": "8", "expect": [{"type": "commit", "text": "a9"}, {"type": "hide_candidates"}], "engine": [{"type": "commit", "conversion_id": 7, "candidate_index": 8}]}
+      ]
+    },
+    {
+      "name": "digits match the nine rows of the second page",
+      "from": "ADR 0096 §3.2・§3.4",
+      "pending": "レーン 4 が実装する（ADR 0096 §3.2・§3.4）。期待は ADR から書いた先書きで、まだ流していない",
+      "setup": {"engine": {"pages": [{"conversion_id": 7, "page_index": 0, "has_next": true, "candidates": [{"surface": "a1"}, {"surface": "a2"}, {"surface": "a3"}, {"surface": "a4"}, {"surface": "a5"}, {"surface": "a6"}, {"surface": "a7"}, {"surface": "a8"}, {"surface": "a9"}]}, {"conversion_id": 7, "page_index": 1, "has_next": false, "candidates": [{"surface": "b1"}, {"surface": "b2"}, {"surface": "b3"}, {"surface": "b4"}, {"surface": "b5"}, {"surface": "b6"}, {"surface": "b7"}, {"surface": "b8"}, {"surface": "b9"}]}]}},
+      "steps": [
+        {"type_text": "hi"},
+        {"press": "space"},
+        {"press": "space"},
+        {"press": "space"},
+        {"press": "space"},
+        {"press": "space"},
+        {"press": "space"},
+        {"press": "space"},
+        {"press": "space"},
+        {"press": "space"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "b1", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "b1"}, {"surface": "b2"}, {"surface": "b3"}, {"surface": "b4"}, {"surface": "b5"}, {"surface": "b6"}, {"surface": "b7"}, {"surface": "b8"}, {"surface": "b9"}], "selected": 0, "reserved_rows": 9}], "engine": [{"type": "page", "conversion_id": 7, "index": 1}]},
+        {"press": "2", "expect": [{"type": "commit", "text": "b2"}, {"type": "hide_candidates"}], "engine": [{"type": "commit", "conversion_id": 7, "candidate_index": 10}]}
+      ]
+    },
+    {
+      "name": "a reconversion starts without the window",
+      "from": "ADR 0096 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0096 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "setup": {"engine": {"reconvert": {"conversion_id": 21, "layout_rev": 0, "segments": [{"reading": "ひんし", "surface": "品詞"}], "focused": 0, "focused_page": {"candidates": [{"surface": "品詞"}, {"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "has_next": true}}, "segment_pages": [{"segment": 0, "page_index": 1, "candidates": [{"surface": "ヒンシ", "kind": "katakana"}, {"surface": "貧士"}]}], "resizes": [{"segment": 0, "delta": -1, "layout": {"conversion_id": 21, "layout_rev": 1, "segments": [{"reading": "ひん", "surface": "品"}, {"reading": "し", "surface": "詞"}], "focused": 0, "focused_page": {"candidates": [{"surface": "品"}]}}}]}},
+      "steps": [
+        {"press": "ctrl+shift+r", "selection": {"range": {"location": 10, "length": 2}, "text": "品詞"}, "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2, "replacement_range": {"location": 10, "length": 2}}], "engine": [{"type": "reconvert", "surface": "品詞"}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2, "replacement_range": {"location": 10, "length": 2}}, {"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 9}], "engine": []}
+      ]
+    },
+    {
+      "name": "the kana fallback still shows the list on the first space",
+      "from": "ADR 0096 §3.3",
+      "setup": {"engine": {}},
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "ひんし", "highlighted_length": 3}, {"type": "show_candidates", "candidates": [{"surface": "ひんし", "kind": "hiragana"}, {"surface": "ヒンシ", "kind": "katakana"}, {"surface": "ﾋﾝｼ", "kind": "katakana"}], "selected": 0, "reserved_rows": 3}]}
+      ]
+    },
+    {
+      "name": "a secure field passes the first space through",
+      "from": "ADR 0096 §3.3",
+      "setup": {"client": {"secure": true}, "engine": {"pages": [{"conversion_id": 7, "page_index": 0, "has_next": false, "confident": true, "candidates": [{"surface": "品詞"}, {"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}]}]}},
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "pass_through"}], "engine": []}
+      ]
+    }
+  ]
+}

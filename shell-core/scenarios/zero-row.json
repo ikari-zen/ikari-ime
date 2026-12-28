@@ -1,0 +1,148 @@
+{
+  "description": "ウィンドウに載せない 0 番（最初に出した表記）の見せ方と戻り方（ADR 0097 §3、§7）。契約コミットで先書きしたもの。pending の印は、レーン 4 が期待を確定して外す",
+  "defaults": {"surrounding": {"left": "これは"}, "engine": {"pages": [{"conversion_id": 7, "page_index": 0, "has_next": false, "confident": false, "candidates": [{"surface": "品詞"}, {"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}]}]}},
+  "scenarios": [
+    {
+      "name": "up returns to the first candidate when the panel is below",
+      "from": "ADR 0097 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []},
+        {"host": {"type": "panel_shown", "side": "below"}, "expect": [], "engine": []},
+        {"press": "up", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "reserved_rows": 2}], "engine": []},
+        {"press": "up", "expect": [{"type": "consume"}], "engine": []}
+      ]
+    },
+    {
+      "name": "down returns to the first candidate when the panel is above",
+      "from": "ADR 0097 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []},
+        {"host": {"type": "panel_shown", "side": "above"}, "expect": [], "engine": []},
+        {"press": "down", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "reserved_rows": 2}], "engine": []},
+        {"press": "down", "expect": [{"type": "consume"}], "engine": []},
+        {"press": "up", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []}
+      ]
+    },
+    {
+      "name": "arrows right after opening above follow the side",
+      "from": "ADR 0097 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "down", "expect": [{"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "reserved_rows": 2}], "engine": []},
+        {"host": {"type": "panel_shown", "side": "above"}, "expect": [], "engine": []},
+        {"press": "down", "expect": [{"type": "consume"}], "engine": []},
+        {"press": "up", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []}
+      ]
+    },
+    {
+      "name": "shift space returns to the first candidate below",
+      "from": "ADR 0097 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []},
+        {"host": {"type": "panel_shown", "side": "below"}, "expect": [], "engine": []},
+        {"press": "shift+space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "reserved_rows": 2}], "engine": []},
+        {"press": "shift+space", "expect": [{"type": "consume"}], "engine": []}
+      ]
+    },
+    {
+      "name": "shift space returns to the first candidate above",
+      "from": "ADR 0097 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []},
+        {"host": {"type": "panel_shown", "side": "above"}, "expect": [], "engine": []},
+        {"press": "shift+space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "reserved_rows": 2}], "engine": []},
+        {"press": "shift+space", "expect": [{"type": "consume"}], "engine": []}
+      ]
+    },
+    {
+      "name": "wrapping past the last candidate selects no row",
+      "from": "ADR 0097 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "ひんし", "highlighted_length": 3}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 1, "reserved_rows": 2}], "engine": []},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "reserved_rows": 2}], "engine": []}
+      ]
+    },
+    {
+      "name": "without wrap the last candidate stays",
+      "from": "ADR 0097 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "setup": {"settings": ["paging.wrap\tfalse"]},
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "ひんし", "highlighted_length": 3}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 1, "reserved_rows": 2}], "engine": []},
+        {"press": "space", "expect": [{"type": "consume"}], "engine": []}
+      ]
+    },
+    {
+      "name": "enter on the first candidate commits it",
+      "from": "ADR 0097 §3.3",
+      "pending": "レーン 4 が実装する（ADR 0097 §3.3）。期待は ADR から書いた先書きで、まだ流していない",
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []},
+        {"press": "shift+space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "reserved_rows": 2}], "engine": []},
+        {"press": "enter", "expect": [{"type": "commit", "text": "品詞"}, {"type": "hide_candidates"}], "engine": [{"type": "commit", "conversion_id": 7, "candidate_index": 0}]}
+      ]
+    },
+    {
+      "name": "rebound candidate next is not reversed above",
+      "from": "ADR 0097 §3.2",
+      "pending": "レーン 4 が実装する（ADR 0097 §3.2）。期待は ADR から書いた先書きで、まだ流していない",
+      "setup": {"settings": ["keymap.candidate.next\tctrl+n"]},
+      "steps": [
+        {"type_text": "hinsi"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "reserved_rows": 2}], "engine": []},
+        {"host": {"type": "panel_shown", "side": "above"}, "expect": [], "engine": []},
+        {"press": "ctrl+n", "expect": [{"type": "set_marked_text", "text": "ひんし", "highlighted_length": 3}, {"type": "move_selection", "candidates": [{"surface": "瀕死"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 1, "reserved_rows": 2}], "engine": []}
+      ]
+    },
+    {
+      "name": "the segment mode keeps only the focused segment thick on the first candidate",
+      "from": "ADR 0097 §3.1",
+      "pending": "レーン 4 が実装する（ADR 0097 §3.1）。期待は ADR から書いた先書きで、まだ流していない",
+      "setup": {"surrounding": {"left": "ユーザー辞書に単語を登録するときは"}, "engine": {"pages": [{"conversion_id": 11, "page_index": 0, "has_next": false, "candidates": [{"surface": "初めて知った"}, {"surface": "始めてしった"}, {"surface": "はじめて仕った"}, {"surface": "初めてシッタ"}], "layout": {"conversion_id": 11, "layout_rev": 0, "segments": [{"reading": "はじめて", "surface": "初めて"}, {"reading": "しった", "surface": "知った"}], "focused": 0, "focused_page": {"page_index": 0, "candidates": [{"surface": "初めて"}, {"surface": "始めて"}, {"surface": "はじめて", "kind": "hiragana"}], "has_next": true}}}], "segment_pages": [{"segment": 0, "page_index": 0, "candidates": [{"surface": "初めて"}, {"surface": "始めて"}, {"surface": "はじめて", "kind": "hiragana"}], "has_next": true}, {"segment": 0, "page_index": 1, "candidates": [{"surface": "ハジメテ", "kind": "katakana"}, {"surface": "肇て"}]}, {"segment": 1, "page_index": 0, "candidates": [{"surface": "知った"}, {"surface": "しった", "kind": "hiragana"}, {"surface": "絞った"}], "has_next": true}, {"segment": 1, "page_index": 1, "candidates": [{"surface": "シッタ", "kind": "katakana"}, {"surface": "汁た"}]}], "resizes": [{"segment": 0, "delta": -1, "layout": {"conversion_id": 11, "layout_rev": 1, "segments": [{"reading": "はじめ", "surface": "始め"}, {"reading": "てしった", "surface": "手しった"}], "focused": 0, "focused_page": {"candidates": [{"surface": "始め"}, {"surface": "初め"}]}}}]}},
+      "steps": [
+        {"type_text": "hajimetesitta"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "初めて知った", "segments": [3, 3]}]},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "始めて知った", "segments": [3, 3], "focused": 0}, {"type": "show_candidates", "candidates": [{"surface": "始めて"}, {"surface": "はじめて", "kind": "hiragana"}], "selected": 0, "reserved_rows": 9}], "engine": []},
+        {"press": "shift+space", "expect": [{"type": "set_marked_text", "text": "初めて知った", "segments": [3, 3], "focused": 0}, {"type": "move_selection", "candidates": [{"surface": "始めて"}, {"surface": "はじめて", "kind": "hiragana"}], "reserved_rows": 9}], "engine": []}
+      ]
+    },
+    {
+      "name": "the whole list is thick on the first candidate and right enters the segment mode",
+      "from": "ADR 0097 §3.1",
+      "pending": "レーン 4 が実装する（ADR 0097 §3.1）。期待は ADR から書いた先書きで、まだ流していない",
+      "setup": {"surrounding": {"left": "ユーザー辞書に単語を登録するときは"}, "engine": {"pages": [{"conversion_id": 11, "page_index": 0, "has_next": false, "candidates": [{"surface": "初めて知った"}, {"surface": "始めてしった"}, {"surface": "はじめて仕った"}, {"surface": "初めてシッタ"}], "layout": {"conversion_id": 11, "layout_rev": 0, "segments": [{"reading": "はじめて", "surface": "初めて"}, {"reading": "しった", "surface": "知った"}], "focused": 0, "focused_page": {"page_index": 0, "candidates": [{"surface": "初めて"}, {"surface": "始めて"}, {"surface": "はじめて", "kind": "hiragana"}], "has_next": true}}}], "segment_pages": [{"segment": 0, "page_index": 0, "candidates": [{"surface": "初めて"}, {"surface": "始めて"}, {"surface": "はじめて", "kind": "hiragana"}], "has_next": true}, {"segment": 0, "page_index": 1, "candidates": [{"surface": "ハジメテ", "kind": "katakana"}, {"surface": "肇て"}]}, {"segment": 1, "page_index": 0, "candidates": [{"surface": "知った"}, {"surface": "しった", "kind": "hiragana"}, {"surface": "絞った"}], "has_next": true}, {"segment": 1, "page_index": 1, "candidates": [{"surface": "シッタ", "kind": "katakana"}, {"surface": "汁た"}]}], "resizes": [{"segment": 0, "delta": -1, "layout": {"conversion_id": 11, "layout_rev": 1, "segments": [{"reading": "はじめ", "surface": "始め"}, {"reading": "てしった", "surface": "手しった"}], "focused": 0, "focused_page": {"candidates": [{"surface": "始め"}, {"surface": "初め"}]}}}]}},
+      "steps": [
+        {"type_text": "hajimetesitta"},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "初めて知った", "segments": [3, 3]}]},
+        {"press": "down", "expect": [{"type": "set_marked_text", "text": "初めて知った", "highlighted_length": 6}, {"type": "show_candidates", "candidates": [{"surface": "始めてしった"}, {"surface": "はじめて仕った"}, {"surface": "初めてシッタ"}], "reserved_rows": 3}], "engine": []},
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "始めてしった", "highlighted_length": 6}, {"type": "move_selection", "candidates": [{"surface": "始めてしった"}, {"surface": "はじめて仕った"}, {"surface": "初めてシッタ"}], "selected": 0, "reserved_rows": 3}], "engine": []},
+        {"press": "shift+space", "expect": [{"type": "set_marked_text", "text": "初めて知った", "highlighted_length": 6}, {"type": "move_selection", "candidates": [{"surface": "始めてしった"}, {"surface": "はじめて仕った"}, {"surface": "初めてシッタ"}], "reserved_rows": 3}], "engine": []},
+        {"press": "right", "expect": [{"type": "set_marked_text", "text": "初めて知った", "segments": [3, 3], "focused": 1}, {"type": "show_candidates", "candidates": [{"surface": "しった", "kind": "hiragana"}, {"surface": "絞った"}], "reserved_rows": 9}], "engine": [{"type": "segment_page", "conversion_id": 11, "layout_rev": 0, "segment": 1, "index": 0}]}
+      ]
+    }
+  ]
+}
