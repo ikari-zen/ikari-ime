@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ikari_core::user::{UserDir, create_private_dir_all};
 use ikari_engine::{Engine, EngineConfig, EngineError, EngineLock, LockError, SETTINGS_FILE_NAME};
+use ikari_pipe::peer::NameHolder;
 use ikari_pipe::{Listener, Shutdown};
 use ikari_shell_core::settings::SettingsStore;
 
@@ -400,10 +401,26 @@ fn join(thread: JoinHandle<io::Result<()>>) -> io::Result<()> {
         .unwrap_or_else(|_| Err(io::Error::other("an accept thread panicked")))
 }
 
+/// 受け口を作れなかった理由。2 つの名前をいまだれが持っているか（固定の語）を添える（ADR 0068 §7）。
+/// `retrying` は、このあと作り直すとき。
+pub fn bind_failure(
+    retrying: bool,
+    engine: NameHolder,
+    settings: NameHolder,
+    error: &io::Error,
+) -> StartError {
+    let retry = if retrying { " (retrying)" } else { "" };
+    StartError::Failed(format!(
+        "cannot create the pipes{retry} [name holders: engine={}, settings={}]: {error}",
+        engine.as_str(),
+        settings.as_str()
+    ))
+}
+
 /// 受け口を作れなかったときの、作り直しの回数の上限（最初の 1 回を含む）。名前をほかのプロセスが先に使っていても、
-/// すぐには終わらず、空くのを待つ。値は仮（リードが決める）
+/// すぐには終わらず、空くのを待つ。暫定（計測なしの仮置き）
 pub const BIND_ATTEMPTS: u32 = 30;
-/// 作り直しの間隔
+/// 作り直しの間隔（暫定。計測なしの仮置き）
 pub const BIND_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 /// `attempt` を最大 `attempts` 回、`wait` をはさんで試す。成功したらその値を、全部失敗したら最後の失敗を返す。
@@ -433,6 +450,20 @@ pub fn retry_bind<T>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bind_failure_names_the_holders_in_fixed_words() {
+        let e = io::Error::from(io::ErrorKind::PermissionDenied);
+        let text = bind_failure(true, NameHolder::OtherUser, NameHolder::Free, &e).to_string();
+        assert!(text.contains("(retrying)"), "{text}");
+        assert!(text.contains("engine=other-user, settings=free"), "{text}");
+        let text = bind_failure(false, NameHolder::Unknown, NameHolder::SameUser, &e).to_string();
+        assert!(!text.contains("retrying"), "{text}");
+        assert!(
+            text.contains("engine=unknown, settings=same-user"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn retry_bind_succeeds_after_failures() {
         let mut calls = 0;

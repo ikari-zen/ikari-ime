@@ -175,5 +175,6 @@ impl Inner {
         if due {
             self.save_now();
         }
+        self.maybe_rewarm(Instant::now());
     }
 }

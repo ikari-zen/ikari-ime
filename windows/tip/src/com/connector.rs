@@ -158,7 +158,8 @@ mod tests {
             std::thread::sleep(lifetime);
             std::process::exit(1);
         });
-        let mut listener = NamedPipeListener::bind(&name).expect("bind the fake engine pipe");
+        let mut listener = NamedPipeListener::bind(&name, ikari_pipe::limits::Port::Engine)
+            .expect("bind the fake engine pipe");
         // `--test-threads=1` の libtest は「test 名前 ... 」を改行なしで先に出すので、行の頭から書く
         println!("\n{READY_LINE}");
         if let Ok(Some(duplex)) = listener.accept() {
@@ -228,7 +229,8 @@ mod tests {
     fn rejects_a_listener_that_is_not_the_engine() {
         // この試験の exe 自身が受け口を作る（`ikari-engine-host.exe` ではない）
         let name = unique_name();
-        let mut listener = NamedPipeListener::bind(&name).expect("bind");
+        let mut listener =
+            NamedPipeListener::bind(&name, ikari_pipe::limits::Port::Engine).expect("bind");
         let closer = listener.closer();
         let accept = std::thread::spawn(move || {
             let _ = listener.accept();

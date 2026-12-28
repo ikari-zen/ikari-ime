@@ -453,7 +453,7 @@ ranker の設定のキー（`--ranker-config` と stack の kv。`git grep '"zen
 | 子の起動と照合（`engine/src/lm_cage.rs`・`model_check.rs`・`model_select.rs`、`lm/src/host/cage.rs`、`ikari-lm-host` の `--model <GGUF>`・`--gpu`） | §8.1。照合は表の ID とファイルごとの値で | A・B |
 | ranker の型と名前（`lm`、`core`、`stack`） | §10 | N |
 | `engine/src/lib.rs` の `MODEL_FILE_NAME`、`engine/src/tests.rs` の `IKARI_ZENZ_MODEL` | 定数は `lm-zenz` の中へ。試験の環境変数は開発用のまま | B |
-| `scripts/setup.sh`・`install-data.sh`・`fetch-data.sh`・`lib.sh`、`macos/scripts/lib-data.sh`・`test-package.sh` | reranker を `raw/models/<ID>/` から置く。zenz は `--lm-zenz` のときだけ | C |
+| `scripts/setup.sh`・`install-data.sh`・`fetch-data.sh`・`lib.sh`、`macos/scripts/lib-data.sh`・`test-package.sh` | reranker を `raw/models/<ID>/` から置く。zenz の gguf は束に入れない（`--lm-zenz` のときも。§7.1。2026-12-28 に、build.sh の変更の項の「`--lm-zenz` のビルドは zenz を束に入れない」に合わせて整理。決定の変更ではない。#864） | C |
 | `xtask/src/data/`、`xtask/src/check.rs`・`check/installer.rs`・`cov`、`xtask/src/scan/` | 表から読む。feature の名前を `lm-zenz` に | C |
 | `eval`・`cli` の `--lm` | §8.7。snapshot の基準に reranker の構成を足す（§0 の 8 の「全セットで 1 位が悪化しない」に要る） | A・B |
 | `.github/workflows/ci.yml`・`release.yml` | macOS の製品は `reranker` だけ。`lm-zenz` のビルドと試験は CI に残す。Windows の job は名前の置き換えだけ | D |

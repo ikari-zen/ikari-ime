@@ -5,7 +5,7 @@ use std::path::Path;
 
 use ikari_core::LearningStore;
 use ikari_core::user::{
-    IngestCandidates, IngestSources, UserDictEntry, UserDictionary, UserDir, format_utc,
+    IngestCandidates, IngestLedger, UserDictEntry, UserDictionary, UserDir, format_utc,
 };
 use ikari_import::{
     CLOUD_LLM_WARNING, Env, INGEST_PROMPT, IngestOutcome, RunOptions, remove_source, reset_all,
@@ -141,12 +141,12 @@ fn print_outcome(o: &IngestOutcome) {
 }
 
 fn list(dir: &UserDir) -> Result<(), Box<dyn Error>> {
-    let ledger = IngestSources::open(&dir.ingest_sources_tsv())?;
+    let ledger = IngestLedger::open(dir)?;
     for s in ledger.list() {
-        let missing = if Path::new(&s.path).exists() {
-            ""
-        } else {
-            "\t(ファイルが見つかりません)"
+        let missing = match ledger.local_path(s.id) {
+            Some(p) if Path::new(p).exists() => "",
+            Some(_) => "\t(ファイルが見つかりません)",
+            None => "\t(元ファイルなし)",
         };
         println!(
             "{}\t{}\t{}\t{:016x}\t{}\t{}\t{}{missing}",

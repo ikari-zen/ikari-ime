@@ -127,7 +127,7 @@ impl Dictionary for OverridingDictionary {
         self.inner.warm_reading_index();
     }
 
-    fn prefault(&self) {
-        self.inner.prefault();
+    fn prefault(&self, keep_going: &dyn Fn() -> bool) -> bool {
+        self.inner.prefault(keep_going)
     }
 }

@@ -37,6 +37,7 @@ mod mock_seam;
 mod model_check;
 mod model_import;
 mod model_select;
+mod rewarm;
 mod rss;
 mod segments;
 mod session;
@@ -525,6 +526,7 @@ impl Engine {
             lm_budget,
             convert_wait,
             warming: Arc::new(AtomicBool::new(false)),
+            rewarm: rewarm::Rewarm::new(),
             log: Arc::new(log),
             diag: diag::DiagState::new(),
             data_dir: admin_dir,
@@ -786,6 +788,8 @@ struct Inner {
     /// Space で計算中の先行計算の結果だけを待つ時間
     convert_wait: Duration,
     warming: Arc<AtomicBool>,
+    /// 辞書の温め直し（#808）
+    rewarm: rewarm::Rewarm,
     log: Arc<EngineLog>,
     diag: diag::DiagState,
     /// ユーザーデータの置き場所（管理の要求に要る。なければ管理は `ENGINE_NOT_READY`）

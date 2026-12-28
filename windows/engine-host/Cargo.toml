@@ -12,6 +12,8 @@ publish = false
 ikari-pipe.workspace = true
 ikari-engine.workspace = true
 ikari-shell-core.workspace = true
+# 子に渡す環境の選び方（`environment`。OS に依存しない）
+ikari-sandbox.workspace = true
 prost.workspace = true
 ikari-core.workspace = true
 ikari-proto.workspace = true

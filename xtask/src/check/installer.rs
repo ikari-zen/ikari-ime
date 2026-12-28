@@ -21,6 +21,7 @@
 //!   - 削除の情報の登録（`CreateUninstallRegKey`）が、置いたあとの検査に通ったときだけであること
 //!   - ファイアウォールとエラー報告の対象の exe が、helper の止める相手と同じ並びで、規則の名前に版が入らないこと
 //!   - 自動起動が HKLM の Run であること
+//!   - UAC が切られているとき、入れる前に知らせること（ADR 0067 §5。止めはしない）
 //!   - helper の終了コードが、helper の定義と同じ値であること
 
 use std::path::Path;
@@ -116,12 +117,24 @@ const ALLOWED_DEST: &[&str] = &["{app}", "{code:SetupWorkDir}"];
 const APP_CHECKS: &[&str] = &["AppDirReady", "TipNeedsCopy"];
 /// `RunTrusted` の最初の引数として許すもの
 const TRUSTED_EXES: &[&str] = &["SysTool(", "WorkHelper", "AppHelper", "Helper"];
-/// インストールの手順の順（ADR 0067 §3.2 の 3〜7）
+/// 入れる前の知らせ（`InitializeSetup`）に続けて要る 2 行。UAC が切られた環境では変換が動かない（ADR 0067 §5）
+const UAC_NOTICE: &[&str] = &[
+    "if RegQueryDWordValue(HKLM64, UacPolicyKey, UacPolicyValue, Uac) and (Uac = UacOff) then",
+    "if SuppressibleMsgBox(CustomMessage('UacOff'), mbInformation, MB_OKCANCEL, IDOK) = IDCANCEL then",
+];
+/// 上の 2 行が使う定数の値（`[Code]` の `const`）
+const UAC_CONSTS: &[&str] = &[
+    r"UacPolicyKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System';",
+    "UacPolicyValue = 'EnableLUA';",
+    "UacOff = 0;",
+];
+/// インストールの手順の順（ADR 0067 §3.2 の 3〜7）。前の版の自動起動は、登録のあと、規則を作り直す前に消す（#814）
 const INSTALL_ORDER: (&str, &[&str]) = (
     "FinishInstall",
     &[
         "VerifyAppDir",
         "RegisterTip",
+        "RemoveAutostart",
         "AddFirewallRules",
         "AddAutostart",
         "ExcludeFromErrorReporting",
@@ -138,7 +151,7 @@ const PREPARE_ORDER: (&str, &[&str]) = (
 const REMOVE_DATA_FUNCTION: &str = "RemoveDataChild";
 /// `[Code]` で取得の子の名前を書いてよい 2 行（どちらも `RemoveDataChild` の中）
 const REMOVE_DATA_PATH_LINE: &str = r"Path := ExpectedAppDir + '\ikari-data.exe';";
-const REMOVE_DATA_STEP_LINE: &str = "Result := StepOk(Result, 0, 'ikari-data.exe');";
+const REMOVE_DATA_STEP_LINE: &str = "Result := StepOk(Result, 0, 'StepData', 'ikari-data.exe');";
 /// `RemoveDataChild` の本文で、この順に続けて要る行（あれば消し、消せなければ失敗にする）
 const REMOVE_DATA_BODY: &[&str] = &[
     REMOVE_DATA_PATH_LINE,
@@ -392,6 +405,19 @@ fn problems(iss: &str, helper_lib: &str, helper_stop: &str, scan_macos: &str) ->
     // [Files]
     check_files(&lines, scan_macos, &mut found);
     check_data_removal(&code, &mut found);
+    if !procedure_body(&code, "InitializeSetup")
+        .is_some_and(|body| has_run(&trimmed_lines(&body), UAC_NOTICE))
+    {
+        found.push("InitializeSetup に、UAC が切られているときの知らせがありません".into());
+    }
+    let code_lines = trimmed_lines(&code);
+    for want in UAC_CONSTS {
+        if !code_lines.contains(want) {
+            found.push(format!(
+                "[Code] に、UAC の知らせの定数 `{want}` がありません"
+            ));
+        }
+    }
     for text in lines
         .iter()
         .filter(|l| l.section != "files")
@@ -463,6 +489,10 @@ fn problems(iss: &str, helper_lib: &str, helper_stop: &str, scan_macos: &str) ->
     if let Some(body) = procedure_body(&code, INSTALL_ORDER.0) {
         let (_, steps) = INSTALL_ORDER;
         for step in &steps[..steps.len() - 1] {
+            // 前の版の自動起動を消す手順は、失敗を返さない（消せなくても進める。#814）
+            if *step == "RemoveAutostart" {
+                continue;
+            }
             if !body.contains(&format!("if not {step} then")) {
                 found.push(format!(
                     "{} は {step} が失敗したら後を打ち切る（`if not {step} then`）",
@@ -1128,8 +1158,8 @@ mod tests {
     fn a_launch_inside_step_ok_is_refused() {
         // 落ちる側: 第 1 引数の中で RunTrusted を呼ぶ形（Code が実行前の値になる）
         let bad = with(
-            "  Result := RunTrusted(SysTool('regsvr32.exe'), '/s \"' + TipDll + '\"', Code);\n  Result := StepOk(Result, Code, 'DllRegisterServer');",
-            "  Result := StepOk(RunTrusted(SysTool('regsvr32.exe'), '/s \"' + TipDll + '\"', Code), Code, 'DllRegisterServer');",
+            "  Result := RunTrusted(SysTool('regsvr32.exe'), '/s \"' + TipDll + '\"', Code);\n  Result := StepOk(Result, Code, 'StepRegister', 'DllRegisterServer');",
+            "  Result := StepOk(RunTrusted(SysTool('regsvr32.exe'), '/s \"' + TipDll + '\"', Code), Code, 'StepRegister', 'DllRegisterServer');",
         );
         assert!(has(&bad, "StepOk の第 1 引数"), "{bad:#?}");
         // 通る側: 今の ikari.iss（代入してから StepOk）と、文字列の中のカンマや括弧
@@ -1144,11 +1174,30 @@ mod tests {
     }
 
     #[test]
+    fn the_uac_notice_is_required() {
+        for (from, to) in [
+            ("(Uac = UacOff)", "(Uac <> UacOff)"),
+            (
+                "CurrentVersion\\Policies\\System'",
+                "CurrentVersion\\Policies'",
+            ),
+            ("'EnableLUA'", "'EnableLUA2'"),
+            ("UacOff = 0;", "UacOff = 1;"),
+            (
+                "CustomMessage('UacOff'), mbInformation, MB_OKCANCEL, IDOK)",
+                "CustomMessage('UacOff'), mbInformation, MB_OKCANCEL, IDCANCEL)",
+            ),
+        ] {
+            assert!(has(&with(from, to), "UAC"), "{from}");
+        }
+    }
+
+    #[test]
     fn orders_are_enforced() {
         assert!(has(
             &with(
-                "  if not RegisterTip then\n    exit;\n  if not AddFirewallRules then\n    exit;\n",
-                "  if not AddFirewallRules then\n    exit;\n  if not RegisterTip then\n    exit;\n"
+                "  if not RegisterTip then\n    exit;\n  RemoveAutostart;\n  if not AddFirewallRules then\n    exit;\n",
+                "  RemoveAutostart;\n  if not AddFirewallRules then\n    exit;\n  if not RegisterTip then\n    exit;\n"
             ),
             "FinishInstall の順"
         ));
@@ -1166,6 +1215,31 @@ mod tests {
             ),
             "VerifyAppDir がありません"
         ));
+    }
+
+    #[test]
+    fn old_autostart_is_removed_between_registration_and_the_rules() {
+        const REGISTER: &str = "  if not RegisterTip then\n    exit;\n";
+        const REMOVE: &str = "  RemoveAutostart;\n";
+        const RULES: &str = "  if not AddFirewallRules then\n    exit;\n";
+        let current = format!("{REGISTER}{REMOVE}{RULES}");
+        for (wrong, why) in [
+            (
+                format!("{REGISTER}{RULES}"),
+                "規則の失敗で前の版の Run が残る",
+            ),
+            (
+                format!("{REMOVE}{REGISTER}{RULES}"),
+                "登録だけの失敗で前の版の Run が消える",
+            ),
+            (
+                format!("{REGISTER}{RULES}{REMOVE}"),
+                "規則の失敗で前の版の Run が残る",
+            ),
+        ] {
+            let problems = with(&current, &wrong);
+            assert!(has(&problems, "FinishInstall の順"), "{why}: {problems:#?}");
+        }
     }
 
     #[test]
@@ -1382,7 +1456,10 @@ mod tests {
             "消せなければ失敗にする"
         ));
         assert!(has(
-            &with("  Result := StepOk(Result, 0, 'ikari-data.exe');\n", ""),
+            &with(
+                "  Result := StepOk(Result, 0, 'StepData', 'ikari-data.exe');\n",
+                ""
+            ),
             "消せなければ失敗にする"
         ));
         assert!(has(

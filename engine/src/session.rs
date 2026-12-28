@@ -177,6 +177,13 @@ impl Inner {
             .is_some_and(|s| s.secure)
     }
 
+    /// 休止していない secure のセッションがあるか（あれば、要求と関係のない行も書かないため。NFR-18）
+    pub(crate) fn has_active_secure_session(&self) -> bool {
+        lock_mutex(&self.sessions)
+            .values()
+            .any(|s| s.secure && s.paused_at.is_none())
+    }
+
     /// (secure, 確定履歴)。セッションがなければ `UNKNOWN_SESSION`。
     pub(crate) fn session_info(
         &self,

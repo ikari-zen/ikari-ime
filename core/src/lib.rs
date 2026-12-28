@@ -15,6 +15,7 @@ pub mod user;
 pub mod vectors;
 
 mod lattice;
+mod mapped;
 mod nbest;
 mod regular_file;
 
