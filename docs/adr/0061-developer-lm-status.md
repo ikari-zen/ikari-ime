@@ -261,3 +261,11 @@ LmReport lm_report = 9;   // 新しいエンジンは Convert の返事に常に
 - 先行計算を返したら、100ms を過ぎていても `cache=wait_hit` で、`lm_applied` と `verdict` は先行計算のもの。辞書だけの変換を返したら `cache=wait_miss`、`lm_applied=0`、`LM_PREFETCH_LATE`。`confident` の閾値は、どちらも返した結果の `lm_applied` で選ぶ。
 - `LM_PREFETCH_LATE` の表示「先行計算が Space から 100ms に間に合わず」は、そのまま正しい。逆に、100ms を過ぎて届いた LM が使われたときは「間に合った」と出る。
 - 返したあとに LM の結果が届いても、候補は置き換えない（今回は入れない）。
+
+## 追記（2026-12-29。ADR 0096）確信度の廃止と、行が見える時機
+
+本文は書き換えない。`candidate.hide_when_confident`、`ConvertReply.confident`、閾値は廃止した（ADR 0096 §9 の Q4）。§1.4・§6.2・§7 の「確信が高いときは窓を出さないので、行も出ない」は、次のように読む。
+
+- 確信度によらず、最初の Space では候補ウィンドウを出さない。**ウィンドウを開くまで（2 回目の Space、↓、↑、数字キー）、開発者向けの 1 行は見えない。** 例外は、最初から一覧を出すかな候補（LM の様子を持たないので、行はない）。
+- `convert` の行の `confident=` は書かない。`gap=` は残す。
+- シナリオは、ウィンドウを開いてから行を確かめる形に直した（`developer-lm-status.json`。`confident.json` は消した）。
