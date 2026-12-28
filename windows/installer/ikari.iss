@@ -79,6 +79,8 @@ Uninstallable=yes
 CreateUninstallRegKey=UninstallEntryAllowed
 UninstallDisplayName=ikari-ime
 LicenseFile={#StageDir}\LICENSE
+; アプリ全体のアイコン（windows/assets/ikari.ico。作り方は windows/assets/README.md）。インストーラの exe に付く
+SetupIconFile=..\assets\ikari.ico
 
 [Languages]
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
