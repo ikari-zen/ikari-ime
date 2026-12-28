@@ -724,14 +724,6 @@ public nonisolated struct Ikari_Settings_V1_Intent: Sendable {
     set {kind = .postalTePrefix(newValue)}
   }
 
-  public var candidateHideWhenConfident: Bool {
-    get {
-      if case .candidateHideWhenConfident(let v)? = kind {return v}
-      return false
-    }
-    set {kind = .candidateHideWhenConfident(newValue)}
-  }
-
   public var unicodeNotation: Bool {
     get {
       if case .unicodeNotation(let v)? = kind {return v}
@@ -836,7 +828,6 @@ public nonisolated struct Ikari_Settings_V1_Intent: Sendable {
     case postalJapanese(Bool)
     case postalEnglish(Bool)
     case postalTePrefix(Bool)
-    case candidateHideWhenConfident(Bool)
     case unicodeNotation(Bool)
     case dateWeekdayDates(Bool)
     case emojiSmallLetters(Bool)
@@ -2244,7 +2235,7 @@ nonisolated extension Ikari_Settings_V1_KeymapIntent: SwiftProtobuf.Message, Swi
 
 nonisolated extension Ikari_Settings_V1_Intent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Intent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_method\0\u{3}keymap_preset\0\u{3}paging_wrap\0\u{3}page_size\0\u{3}lm_enabled\0\u{3}idle_unload_secs\0\u{3}lm_deadline_ms\0\u{3}convert_wait_ms\0\u{3}postal_japanese\0\u{3}postal_english\0\u{3}postal_te_prefix\0\u{3}candidate_hide_when_confident\0\u{3}unicode_notation\0\u{3}date_weekday_dates\0\u{3}emoji_small_letters\0\u{3}emoji_shortcode\0\u{4}\u{4}add_emoji_shortcode_exclude\0\u{3}remove_emoji_shortcode_exclude\0\u{3}reset_emoji_shortcode_exclude\0\u{1}keymap\0\u{3}clause_min_chars\0\u{3}developer_lm_status\0\u{3}lm_compute\0\u{b}add_shared_exclude\0\u{b}remove_shared_exclude\0\u{b}reset_shared_exclude\0\u{c}\u{11}\u{1}\u{c}\u{12}\u{1}\u{c}\u{13}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_method\0\u{3}keymap_preset\0\u{3}paging_wrap\0\u{3}page_size\0\u{3}lm_enabled\0\u{3}idle_unload_secs\0\u{3}lm_deadline_ms\0\u{3}convert_wait_ms\0\u{3}postal_japanese\0\u{3}postal_english\0\u{3}postal_te_prefix\0\u{4}\u{2}unicode_notation\0\u{3}date_weekday_dates\0\u{3}emoji_small_letters\0\u{3}emoji_shortcode\0\u{4}\u{4}add_emoji_shortcode_exclude\0\u{3}remove_emoji_shortcode_exclude\0\u{3}reset_emoji_shortcode_exclude\0\u{1}keymap\0\u{3}clause_min_chars\0\u{3}developer_lm_status\0\u{3}lm_compute\0\u{b}candidate_hide_when_confident\0\u{b}add_shared_exclude\0\u{b}remove_shared_exclude\0\u{b}reset_shared_exclude\0\u{c}\u{c}\u{1}\u{c}\u{11}\u{1}\u{c}\u{12}\u{1}\u{c}\u{13}\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2338,14 +2329,6 @@ nonisolated extension Ikari_Settings_V1_Intent: SwiftProtobuf.Message, SwiftProt
         if let v = v {
           if self.kind != nil {try decoder.handleConflictingOneOf()}
           self.kind = .postalTePrefix(v)
-        }
-      }()
-      case 12: try {
-        var v: Bool?
-        try decoder.decodeSingularBoolField(value: &v)
-        if let v = v {
-          if self.kind != nil {try decoder.handleConflictingOneOf()}
-          self.kind = .candidateHideWhenConfident(v)
         }
       }()
       case 13: try {
@@ -2500,10 +2483,6 @@ nonisolated extension Ikari_Settings_V1_Intent: SwiftProtobuf.Message, SwiftProt
     case .postalTePrefix?: try {
       guard case .postalTePrefix(let v)? = self.kind else { preconditionFailure() }
       try visitor.visitSingularBoolField(value: v, fieldNumber: 11)
-    }()
-    case .candidateHideWhenConfident?: try {
-      guard case .candidateHideWhenConfident(let v)? = self.kind else { preconditionFailure() }
-      try visitor.visitSingularBoolField(value: v, fieldNumber: 12)
     }()
     case .unicodeNotation?: try {
       guard case .unicodeNotation(let v)? = self.kind else { preconditionFailure() }

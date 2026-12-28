@@ -7,7 +7,7 @@
       "from": "InputStateMachineTests.swift ConversionTests.spaceConvertsTheKanaOnlyWithContextAndTheLmBudgetTimeout",
       "steps": [
         {"type_text": "hinsi"},
-        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "品詞", "annotation": "ひんし(品詞)"}, {"surface": "瀕死", "annotation": "ひんし(瀕死)"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "annotation": "ひんし(品詞)", "reserved_rows": 9}], "engine": [{"type": "convert", "reading": "ひんし", "page_size": 9, "timeout_ms": 500, "context": {"left": "ユーザー辞書に単語を登録するときは", "right": "", "available": true}}]}
+        {"press": "space", "expect": [{"type": "set_marked_text", "highlighted_length": 2, "text": "品詞"}], "engine": [{"type": "convert", "reading": "ひんし", "page_size": 9, "timeout_ms": 500, "context": {"left": "ユーザー辞書に単語を登録するときは", "right": "", "available": true}}]}
       ]
     },
     {
@@ -59,7 +59,8 @@
       "setup": {"settings": ["paging.size\t2"]},
       "steps": [
         {"type_text": "hi"},
-        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "品詞", "annotation": "ひんし(品詞)"}, {"surface": "瀕死", "annotation": "ひんし(瀕死)"}], "selected": 0, "annotation": "ひんし(品詞)", "reserved_rows": 9}], "engine": [{"type": "convert", "reading": "ひ", "page_size": 9}]}
+        {"press": "space", "expect": [{"type": "set_marked_text", "highlighted_length": 2, "text": "品詞"}], "engine": [{"type": "convert", "reading": "ひ", "page_size": 9}]},
+        {"press": "down", "expect": [{"type": "show_candidates", "annotation": "ひんし(品詞)", "candidates": [{"annotation": "ひんし(瀕死)", "surface": "瀕死"}, {"kind": "hiragana", "surface": "ひんし"}], "reserved_rows": 9}], "engine": []}
       ]
     },
     {
@@ -68,7 +69,7 @@
       "steps": [
         {"type_text": "hinsi"},
         {"press": "space"},
-        {"press": "space", "expect": [{"type": "set_marked_text", "text": "瀕死", "highlighted_length": 2}, {"type": "move_selection", "candidates": [{"surface": "品詞", "annotation": "ひんし(品詞)"}, {"surface": "瀕死", "annotation": "ひんし(瀕死)"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 1, "annotation": "ひんし(瀕死)", "reserved_rows": 9}], "engine": []}
+        {"press": "space", "expect": [{"type": "set_marked_text", "highlighted_length": 2, "text": "瀕死"}, {"type": "show_candidates", "annotation": "ひんし(瀕死)", "candidates": [{"annotation": "ひんし(瀕死)", "surface": "瀕死"}, {"kind": "hiragana", "surface": "ひんし"}], "reserved_rows": 9, "selected": 0}], "engine": []}
       ]
     },
     {
@@ -95,7 +96,7 @@
         {"press": "space"},
         {"press": "space"},
         {"press": "space", "expect": [{"type": "set_marked_text", "text": "ﾋﾝｼ", "highlighted_length": 3}, {"type": "move_selection", "candidates": [{"surface": "牝糸"}, {"surface": "ﾋﾝｼ", "kind": "katakana"}], "selected": 1, "reserved_rows": 9}]},
-        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "品詞", "annotation": "ひんし(品詞)"}, {"surface": "瀕死", "annotation": "ひんし(瀕死)"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "annotation": "ひんし(品詞)", "reserved_rows": 9}], "engine": []}
+        {"press": "space", "expect": [{"type": "set_marked_text", "highlighted_length": 2, "text": "品詞"}, {"type": "show_candidates", "annotation": "ひんし(品詞)", "candidates": [{"annotation": "ひんし(瀕死)", "surface": "瀕死"}, {"kind": "hiragana", "surface": "ひんし"}], "reserved_rows": 9}], "engine": []}
       ]
     },
     {
@@ -137,6 +138,7 @@
       "steps": [
         {"type_text": "hi"},
         {"press": "space"},
+        {"press": "down", "expect": [{"type": "show_candidates", "annotation": "ひんし(品詞)", "candidates": [{"annotation": "ひんし(瀕死)", "surface": "瀕死"}, {"kind": "hiragana", "surface": "ひんし"}], "reserved_rows": 9}], "engine": []},
         {"press": "shift+space", "expect": [{"type": "consume"}]}
       ]
     },
@@ -168,7 +170,8 @@
       "steps": [
         {"type_text": "hinsi"},
         {"press": "space"},
-        {"press": "2", "expect": [{"type": "commit", "text": "瀕死"}, {"type": "hide_candidates"}], "engine": [{"type": "commit", "conversion_id": 7, "candidate_index": 1}]}
+        {"press": "down", "expect": [{"type": "show_candidates", "annotation": "ひんし(品詞)", "candidates": [{"annotation": "ひんし(瀕死)", "surface": "瀕死"}, {"kind": "hiragana", "surface": "ひんし"}], "reserved_rows": 9}], "engine": []},
+        {"press": "1", "expect": [{"type": "commit", "text": "瀕死"}, {"type": "hide_candidates"}], "engine": [{"type": "commit", "conversion_id": 7, "candidate_index": 1}]}
       ]
     },
     {
@@ -189,6 +192,7 @@
       "steps": [
         {"type_text": "hi"},
         {"press": "space"},
+        {"press": "down", "expect": [{"type": "show_candidates", "annotation": "ひんし(品詞)", "candidates": [{"annotation": "ひんし(瀕死)", "surface": "瀕死"}, {"kind": "hiragana", "surface": "ひんし"}], "reserved_rows": 9}], "engine": []},
         {"press": "9", "expect": [{"type": "consume"}], "engine": []}
       ]
     },
@@ -199,7 +203,8 @@
       "steps": [
         {"press": "jis:22"},
         {"press": "space"},
-        {"press": "jis:1", "expect": [{"type": "commit", "text": "瀕死"}, {"type": "hide_candidates"}]}
+        {"press": "down", "expect": [{"type": "show_candidates", "annotation": "ひんし(品詞)", "candidates": [{"annotation": "ひんし(瀕死)", "surface": "瀕死"}, {"kind": "hiragana", "surface": "ひんし"}], "reserved_rows": 9}], "engine": []},
+        {"press": "jis:0", "expect": [{"type": "commit", "text": "瀕死"}, {"type": "hide_candidates"}]}
       ]
     },
     {
@@ -219,7 +224,7 @@
         {"type_text": "hinsi"},
         {"press": "space"},
         {"press": "escape", "expect": [{"type": "hide_candidates"}, {"type": "set_marked_text", "text": "ひんし", "highlighted_length": 3}], "engine": [{"type": "cancel", "conversion_id": 7}]},
-        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "品詞", "annotation": "ひんし(品詞)"}, {"surface": "瀕死", "annotation": "ひんし(瀕死)"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "annotation": "ひんし(品詞)", "reserved_rows": 9}], "engine": [{"type": "convert", "reading": "ひんし"}]}
+        {"press": "space", "expect": [{"type": "set_marked_text", "highlighted_length": 2, "text": "品詞"}], "engine": [{"type": "convert", "reading": "ひんし"}]}
       ]
     },
     {

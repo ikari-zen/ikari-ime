@@ -446,7 +446,6 @@ fn convert_reply(page: &ScriptPage) -> v1::ConvertReply {
         candidates: candidates(&page.candidates),
         has_next: page.has_next,
         lm_applied: page.lm_applied,
-        confident: page.confident,
         layout: page.layout.as_ref().map(layout_reply),
         lm_report: page.lm_report.as_ref().map(lm_report_reply),
         ..Default::default()

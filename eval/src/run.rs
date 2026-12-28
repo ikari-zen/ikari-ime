@@ -63,18 +63,23 @@ impl MarkStats {
     }
 }
 
-/// 1位と2位の score の差の求まり方（エンジンの診断ログの `gap=` と同じ区別）
+/// 確信ありとする差のしきい値の既定（LM なし）。評価の集計（#787）にだけ使う。製品の確信度は ADR 0096 §9 の Q4 で廃止した
+pub const CONFIDENT_GAP_WITHOUT_LM: i32 = 5000;
+/// 確信ありとする差のしきい値の既定（LM あり）。LM で差の目盛りが大きくなるため別にする
+pub const CONFIDENT_GAP_WITH_LM: i32 = 10000;
+
+/// 1位と2位の score の差の求まり方
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopGap {
     Known(i32),
-    /// 候補が 1 件だけ（エンジンは確信ありとして扱う）
+    /// 候補が 1 件だけ（確信ありとして扱う）
     Single,
     /// 候補がない（確信なしとして扱う）
     Unknown,
 }
 
 impl TopGap {
-    /// 確信ありか。`threshold` 以上の差、または候補が 1 件だけ（エンジンの `is_confident` と同じ扱い）
+    /// 確信ありか。`threshold` 以上の差、または候補が 1 件だけ
     pub fn is_confident(self, threshold: i32) -> bool {
         match self {
             Self::Known(g) => g >= threshold,

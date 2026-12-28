@@ -969,7 +969,7 @@ impl InputStateMachine {
                     episode.cand_moves += 1;
                 }
                 if input.modifiers.shift {
-                    self.previous_candidate()
+                    self.previous_candidate_from_space()
                 } else {
                     self.next_candidate_from_space()
                 }
@@ -1044,17 +1044,17 @@ impl InputStateMachine {
         let Some(current) = self.converting() else {
             return vec![ShellAction::Consume];
         };
-        if number > current.visible_count(page_size) {
+        let Some(index) = current.candidate_at_number(number, page_size) else {
             return vec![ShellAction::Consume];
-        }
+        };
         let (segment_count, focused) = (current.segments.len(), current.focused);
         if let Some(episode) = self.episode_mut() {
             episode.digit_picks += 1;
         }
         if segment_count <= 1 {
-            return self.commit_converting(Some(number - 1));
+            return self.commit_converting(Some(index));
         }
-        let selection = self.select(number - 1);
+        let selection = self.select(index);
         if focused + 1 < segment_count
             && let Some(moved) = self.move_focus(1)
         {
@@ -1063,7 +1063,9 @@ impl InputStateMachine {
         selection
     }
 
-    /// 一覧を隠している変換中なら、一覧を出す（選択は動かさない）。隠していなければ `None`
+    /// 一覧を隠している変換中なら、一覧を出す（選択は動かさない）。隠していなければ `None`。
+    /// 2 文節以上の読み全体の一覧では下線が変わるので、変換文字列も出し直す（ADR 0097 §3.1）。
+    /// 載せる候補がなければ、隠したまま何もしない（ADR 0096 §3.2）
     fn reveal_candidates_if_hidden(&mut self) -> Option<Vec<ShellAction>> {
         let InputState::Converting(current) = &mut self.state else {
             return None;
@@ -1071,39 +1073,73 @@ impl InputStateMachine {
         if !current.candidates_hidden {
             return None;
         }
+        let marked_before = marked_text(current);
         current.candidates_hidden = false;
-        Some(vec![ShellAction::ShowCandidates(panel_model(
-            current,
-            &self.settings,
-        ))])
+        let model = panel_model(current, &self.settings);
+        if model.candidates.is_empty() {
+            current.candidates_hidden = true;
+            return Some(vec![ShellAction::Consume]);
+        }
+        let marked = marked_text(current);
+        let mut actions = Vec::new();
+        if marked != marked_before {
+            actions.push(ShellAction::SetMarkedText(marked));
+        }
+        actions.push(ShellAction::ShowCandidates(model));
+        Some(actions)
     }
 
-    /// Space の次候補。一覧を隠している（確信が高い）ときは、一覧を出すと同時に 2 位へ進める。
-    /// 2 位がなければ、一覧だけを出す（1 位のまま）。↓ ↑ や数字キーは `reveal_candidates_if_hidden` のまま動かさない
+    /// Space の次候補。最初の Space の直後（一覧を隠している間）は、一覧を出すと同時に 2 番目の候補へ進める。
+    /// 2 文節以上なら、文節のモードに入って先頭の文節だけを進める（ADR 0096 §3.1）。
+    /// ↓ ↑ や数字キーは `reveal_candidates_if_hidden` で、選択を動かさない
     fn next_candidate_from_space(&mut self) -> Vec<ShellAction> {
-        let hidden = self
+        let Some(hidden) = self
             .converting()
-            .is_some_and(|current| current.candidates_hidden);
-        if !hidden {
+            .filter(|current| current.candidates_hidden)
+            .cloned()
+        else {
             return self.next_candidate();
+        };
+        let previous_mode = self.mode;
+        let mut next = hidden.clone();
+        if let Some(layout) = &hidden.whole_layout {
+            self.mode.use_segment_api = true;
+            let Some(entered) = self.first_segment_state(&hidden, layout) else {
+                return self.restore_segment_mode(previous_mode, hidden);
+            };
+            next = entered;
         }
-        let has_second = self
-            .converting()
-            .is_some_and(|current| current.visible_count(self.page_size()) > 1);
-        if !has_second {
-            return self.reveal_candidates_if_hidden().unwrap_or_default();
-        }
-        if let InputState::Converting(current) = &mut self.state {
-            current.candidates_hidden = false;
-        }
-        let mut actions = self.select(1);
-        // 窓が閉じていたので、移動ではなく表示として出す
-        for action in &mut actions {
-            if let ShellAction::MoveSelection(model) = action {
-                *action = ShellAction::ShowCandidates(model.clone());
+        next.candidates_hidden = false;
+        let focus_only = marked_text(&next);
+        self.state = InputState::Converting(next);
+        let actions = self.next_candidate();
+        if actions == [ShellAction::Consume] {
+            // 2 番目がない。先頭の文節に入ったのなら、フォーカスを置くだけにする。1 文節なら何も変えない
+            if hidden.whole_layout.is_some() {
+                return vec![ShellAction::SetMarkedText(focus_only)];
             }
+            return self.restore_segment_mode(previous_mode, hidden);
         }
+        // 窓が閉じていたので、移動ではなく表示として出す
         actions
+            .into_iter()
+            .map(|action| match action {
+                ShellAction::MoveSelection(model) => ShellAction::ShowCandidates(model),
+                other => other,
+            })
+            .collect()
+    }
+
+    /// Shift+Space の前候補。最初の Space の直後は、2 文節以上なら何もせず、1 文節なら一覧を出すだけ（ADR 0096 §3.1）
+    fn previous_candidate_from_space(&mut self) -> Vec<ShellAction> {
+        let splits = self.converting().is_some_and(|current| {
+            current.candidates_hidden
+                && (current.whole_layout.is_some() || current.segments.len() > 1)
+        });
+        if splits {
+            return vec![ShellAction::Consume];
+        }
+        self.previous_candidate()
     }
 
     fn next_candidate(&mut self) -> Vec<ShellAction> {
@@ -1117,13 +1153,16 @@ impl InputStateMachine {
         let Some(segment) = current.segments.get(current.focused) else {
             return vec![ShellAction::Consume];
         };
-        let visible = current.visible_count(self.page_size());
+        let visible = current.visible_end(self.page_size());
         let selected = current.selected;
         let candidate_count = current.candidates.len();
         let focused = current.focused;
         let next_index = current.page_index + 1;
         let cached_pages = segment.pages.len();
         let can_fetch = current.has_next && !current.is_fallback;
+        // 0 番しかない（一周しても表示が変わらない）。字種変換の表記を出しているときは、一周で 0 番に戻る
+        let only_zero =
+            current.page_index == 0 && candidate_count <= 1 && segment.literal.is_none();
         if selected + 1 < visible {
             return self.select(selected + 1);
         }
@@ -1158,7 +1197,7 @@ impl InputStateMachine {
             self.count_page();
             return self.show_page(position, 0);
         }
-        if self.settings.paging_wrap {
+        if self.settings.paging_wrap && !only_zero {
             self.count_page();
             return self.show_page(0, 0);
         }
@@ -1261,23 +1300,23 @@ impl InputStateMachine {
         };
         let page_index = current.page_index;
         let mut same_page = false;
+        let mut had_literal = false;
         if let Some(segment) = current.focused_segment_mut() {
-            same_page = position == page_index && segment.literal.is_none();
+            had_literal = segment.literal.is_some();
+            same_page = position == page_index && !had_literal;
             segment.page_index = position;
             segment.selected = selected;
             segment.literal = None;
         }
         current.sync_focused();
-        let model = panel_model(current, &self.settings);
-        let marked = marked_text(current);
-        vec![
-            ShellAction::SetMarkedText(marked),
-            if same_page {
-                ShellAction::MoveSelection(model)
-            } else {
-                ShellAction::ShowCandidates(model)
-            },
-        ]
+        if same_page {
+            return vec![
+                ShellAction::SetMarkedText(marked_text(current)),
+                ShellAction::MoveSelection(panel_model(current, &self.settings)),
+            ];
+        }
+        // 字種変換の表記を出している間は、候補ウィンドウを閉じている
+        display_actions(current, &self.settings, had_literal)
     }
 
     fn return_to_reading(&mut self, current: &ConvertingState) -> Vec<ShellAction> {
@@ -1347,21 +1386,17 @@ impl InputStateMachine {
 
     fn segment_action(&mut self, action: KeymapAction) -> Vec<ShellAction> {
         let actions = self.perform_segment_action(action);
-        if actions != [ShellAction::Consume] {
-            // 文節の操作は候補ウィンドウを出す。隠していた印は下ろす
-            if let InputState::Converting(current) = &mut self.state {
-                current.candidates_hidden = false;
-            }
-            if let Some(episode) = self.episode_mut() {
-                match action {
-                    KeymapAction::SegmentFocusLeft | KeymapAction::SegmentFocusRight => {
-                        episode.seg_focus += 1;
-                    }
-                    KeymapAction::SegmentShrink | KeymapAction::SegmentExpand => {
-                        episode.seg_resize += 1;
-                    }
-                    _ => {}
+        if actions != [ShellAction::Consume]
+            && let Some(episode) = self.episode_mut()
+        {
+            match action {
+                KeymapAction::SegmentFocusLeft | KeymapAction::SegmentFocusRight => {
+                    episode.seg_focus += 1;
                 }
+                KeymapAction::SegmentShrink | KeymapAction::SegmentExpand => {
+                    episode.seg_resize += 1;
+                }
+                _ => {}
             }
         }
         actions
@@ -1414,10 +1449,13 @@ impl InputStateMachine {
                 if next.segments.len() > 1 {
                     self.move_focus(-1)
                 } else {
-                    Some(vec![
-                        ShellAction::SetMarkedText(marked_text(&next)),
-                        ShellAction::ShowCandidates(self.panel_model(&next)),
-                    ])
+                    let shown = ConvertingState {
+                        candidates_hidden: false,
+                        ..next
+                    };
+                    let actions = self.display_actions(&shown, current.candidates_hidden);
+                    self.state = InputState::Converting(shown);
+                    Some(actions)
                 }
             }
             KeymapAction::SegmentFocusRight => self.move_focus(1),
@@ -1445,14 +1483,32 @@ impl InputStateMachine {
         vec![ShellAction::Consume]
     }
 
-    /// 全体の候補の状態から、文節のモードの状態を作る。`carrying` が真なら、いま表示している表記を保つ
+    /// 全体の候補の状態から、先頭の文節にフォーカスした文節のモードの状態を作る（ADR 0096 §3.1）。
+    /// 先頭の文節の候補が変換の返事に入っていなければ取りに行く。取れなければ `None`
+    fn first_segment_state(
+        &self,
+        current: &ConvertingState,
+        layout: &SegmentLayoutInfo,
+    ) -> Option<ConvertingState> {
+        let mut next = self.segment_mode_state(current, layout, false)?;
+        next.focused = 0;
+        if next.segments.first()?.pages.is_empty() {
+            let page = self.fetch_page(&next, 0, 0)?;
+            next.segments[0].pages = vec![page];
+        }
+        next.sync_focused();
+        Some(next)
+    }
+
+    /// 全体の候補の状態から、文節のモードの状態を作る。`carrying` が真なら、いま表示している表記を保つ。
+    /// フォーカスの文節の候補は返事になくてもよい（使う側が取りに行く）
     fn segment_mode_state(
         &self,
         current: &ConvertingState,
         layout: &SegmentLayoutInfo,
         carrying: bool,
     ) -> Option<ConvertingState> {
-        let (segments, focused) = converting_segments(layout, Some(&current.reading), true)?;
+        let (segments, focused) = converting_segments(layout, Some(&current.reading), false)?;
         let mut next = current.clone();
         next.segments = segments;
         next.focused = focused;
@@ -1519,12 +1575,11 @@ impl InputStateMachine {
             current.segments[target].pages = vec![page];
         }
         current.focused = target;
+        let was_hidden = std::mem::take(&mut current.candidates_hidden);
         current.sync_focused();
-        self.state = InputState::Converting(current.clone());
-        Some(vec![
-            ShellAction::SetMarkedText(marked_text(&current)),
-            ShellAction::ShowCandidates(self.panel_model(&current)),
-        ])
+        let actions = self.display_actions(&current, was_hidden);
+        self.state = InputState::Converting(current);
+        Some(actions)
     }
 
     /// Shift+←/→。フォーカスしている文節を 1 文字縮める／伸ばす。失敗は、区切りを変えずにいまの表示のまま
@@ -1579,14 +1634,13 @@ impl InputStateMachine {
         next.focused = built_focused;
         next.layout_rev = layout.layout_rev;
         next.conversion_id = layout.conversion_id;
+        next.candidates_hidden = false;
         next.sync_focused();
         self.mode.use_segment_api = true;
         self.mode.layout_changed = true;
-        self.state = InputState::Converting(next.clone());
-        vec![
-            ShellAction::SetMarkedText(marked_text(&next)),
-            ShellAction::ShowCandidates(self.panel_model(&next)),
-        ]
+        let actions = self.display_actions(&next, current.candidates_hidden);
+        self.state = InputState::Converting(next);
+        actions
     }
 
     // MARK: 変換の開始
@@ -1646,7 +1700,8 @@ impl InputStateMachine {
         }
     }
 
-    /// 変換中に入る。いつも読み全体の候補から始める（ADR 0006 §16.6）
+    /// 変換中に入る。いつも読み全体の 0 番から始め、候補ウィンドウは出さない（ADR 0006 §16.6、ADR 0096 §3.3）。
+    /// かな候補（と secure）だけは、最初から一覧を出す
     fn enter_converting(
         &mut self,
         reading: String,
@@ -1663,17 +1718,15 @@ impl InputStateMachine {
         self.mode = SegmentMode::default();
         if !is_fallback
             && let Some(layout) = &page.layout
-            && let Some((built, _)) =
-                converting_segments(layout, Some(&reading), layout.segments.len() > 1)
+            && let Some((built, _)) = converting_segments(layout, Some(&reading), false)
         {
             self.mode.can_segment = true;
             layout_rev = layout.layout_rev;
-            // 2 文節以上でも、最初は読み全体の候補を出す。区切りは表示にだけ使う
+            // 2 文節以上でも、最初は読み全体の 0 番を出す。区切りは、一覧を開くまでの表示と文節のモードに入るときに使う
             if built.len() > 1 {
                 whole_layout = Some(layout.clone());
             }
         }
-        let confident = page.confident;
         let mut converting = ConvertingState {
             reading: reading.clone(),
             conversion_id: page.conversion_id,
@@ -1690,23 +1743,8 @@ impl InputStateMachine {
             ..ConvertingState::default()
         };
         converting.sync_focused();
-        // 確信が高い読み全体の変換は、1 位だけを出す（#69）
-        if confident
-            && self.settings.candidate_hide_when_confident
-            && !self.session.secure
-            && !is_fallback
-            && converting.whole_layout.is_none()
-            && !converting.candidates.is_empty()
-        {
-            converting.candidates_hidden = true;
-            let marked = marked_text(&converting);
-            self.state = InputState::Converting(converting);
-            return vec![ShellAction::SetMarkedText(marked)];
-        }
-        let actions = vec![
-            ShellAction::SetMarkedText(marked_text(&converting)),
-            ShellAction::ShowCandidates(self.panel_model(&converting)),
-        ];
+        converting.candidates_hidden = !is_fallback && !self.session.secure;
+        let actions = self.display_actions(&converting, true);
         self.state = InputState::Converting(converting);
         actions
     }
@@ -1734,6 +1772,8 @@ impl InputStateMachine {
                     if let Some(segment) = current.focused_segment_mut() {
                         segment.literal = Some(convert_to_script(&segment.reading, action));
                     }
+                    // ここから先の Space ↑↓ は、字種変換の表記から候補に戻る操作（一覧を開くだけの操作ではない）
+                    current.candidates_hidden = false;
                     let current = current.clone();
                     return vec![
                         ShellAction::HideCandidates,
@@ -1830,17 +1870,15 @@ impl InputStateMachine {
                 original: selected.text.clone(),
                 replacing: selected.range,
             },
+            // 通常の変換と同じく、始めた時点では候補ウィンドウを出さない（ADR 0096 §3.3）
+            candidates_hidden: true,
             ..ConvertingState::default()
         };
         converting.sync_focused();
         let mut marked = marked_text(&converting);
         marked.replacement_range = Some(selected.range);
-        let model = self.panel_model(&converting);
         self.state = InputState::Converting(converting);
-        vec![
-            ShellAction::SetMarkedText(marked),
-            ShellAction::ShowCandidates(model),
-        ]
+        vec![ShellAction::SetMarkedText(marked)]
     }
 
     // MARK: - 確定
@@ -2225,15 +2263,36 @@ impl InputStateMachine {
         self.keymap.action(&chord)
     }
 
-    fn panel_model(&self, state: &ConvertingState) -> CandidatePanelModel {
-        panel_model(state, &self.settings)
+    fn display_actions(&self, state: &ConvertingState, window_closed: bool) -> Vec<ShellAction> {
+        display_actions(state, &self.settings, window_closed)
     }
 }
 
 // MARK: - 自由関数
 
+/// 変換文字列と候補ウィンドウを出し直す動作。載せる行がなければウィンドウを閉じる（`window_closed` なら、もう閉じている）。
+/// 一覧を隠している間は、変換文字列だけ
+fn display_actions(
+    state: &ConvertingState,
+    settings: &SettingsSnapshot,
+    window_closed: bool,
+) -> Vec<ShellAction> {
+    let mut actions = vec![ShellAction::SetMarkedText(marked_text(state))];
+    if state.candidates_hidden {
+        return actions;
+    }
+    let model = panel_model(state, settings);
+    if !model.candidates.is_empty() {
+        actions.push(ShellAction::ShowCandidates(model));
+    } else if !window_closed {
+        actions.push(ShellAction::HideCandidates);
+    }
+    actions
+}
+
 /// 1 文節なら全体を太い下線。2 文節以上なら、文節ごとの UTF-16 の長さとフォーカス。
-/// 全体の候補を出している間は、表示が最初の区切りの表記のままなら、区切りだけを付ける（フォーカスなし。§16.6）
+/// 2 文節以上の読み全体の候補は、一覧を開くまでは区切りだけを付け（フォーカスなし。ADR 0006 §16.6）、
+/// 開いている間は全体を太い下線にする（ADR 0097 §3.1）
 fn marked_text(state: &ConvertingState) -> MarkedText {
     let surfaces: Vec<&str> = state
         .segments
@@ -2242,7 +2301,7 @@ fn marked_text(state: &ConvertingState) -> MarkedText {
         .collect();
     if let Some(layout) = &state.whole_layout {
         let surface = surfaces.first().copied().unwrap_or_default();
-        if layout.joined_surface() == surface {
+        if state.candidates_hidden && layout.joined_surface() == surface {
             return MarkedText {
                 segments: layout
                     .segments
@@ -2270,20 +2329,28 @@ fn marked_text(state: &ConvertingState) -> MarkedText {
     }
 }
 
-/// 候補ウィンドウの中身。`self` を借りずに作れるので、状態を借りたまま呼べる（状態の複製をしない）
+/// 候補ウィンドウの中身。0 番（最初に表示した表記）は載せず、0 番を選んでいる間は `selected` が `None`（ADR 0096 §3.2）。
+/// 載せる行がないこともある（呼び出し側はウィンドウを出さない）。`self` を借りずに作れるので、状態を借りたまま呼べる（状態の複製をしない）
 fn panel_model(state: &ConvertingState, settings: &SettingsSnapshot) -> CandidatePanelModel {
     let page_size = to_usize(settings.page_size);
     // このあと広がる、またはページが進み得るときは、位置を決める高さをページの上限で見込む（ADR 0014 §2.2）
-    let visible = state.visible_count(page_size);
+    let first_row = state.first_row();
+    let visible_end = state.visible_end(page_size);
     let may_grow = state.has_next || state.page_index > 0;
     let reserved = if may_grow {
         to_usize(ENGINE_PAGE_SIZE)
     } else {
-        state.candidates.len()
+        state.candidates.len().saturating_sub(first_row)
     };
     let model = panel(
-        state.candidates.iter().take(visible).cloned().collect(),
-        state.selected,
+        state
+            .candidates
+            .iter()
+            .take(visible_end)
+            .skip(first_row)
+            .cloned()
+            .collect(),
+        state.selected.checked_sub(first_row),
         state
             .candidates
             .get(state.selected)
@@ -2475,7 +2542,7 @@ fn shortcode_panel_model(choosing: &ShortcodeChoosing) -> CandidatePanelModel {
                 label: c.label.clone().unwrap_or_default(),
             })
             .collect(),
-        choosing.selected - start,
+        Some(choosing.selected - start),
         String::new(),
         choosing.candidates.len().min(CANDIDATE_PAGE_SIZE),
     )
@@ -2484,7 +2551,7 @@ fn shortcode_panel_model(choosing: &ShortcodeChoosing) -> CandidatePanelModel {
 /// Swift の `CandidatePanelModel.init`（見込む行は候補の数以上）
 fn panel(
     candidates: Vec<CandidateItem>,
-    selected: usize,
+    selected: Option<usize>,
     annotation: String,
     reserved_rows: usize,
 ) -> CandidatePanelModel {
@@ -2492,7 +2559,7 @@ fn panel(
     CandidatePanelModel {
         developer_note: String::new(),
         candidates,
-        selected: to_u32(selected),
+        selected: selected.map(to_u32),
         annotation,
         reserved_rows,
     }

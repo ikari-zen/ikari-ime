@@ -34,8 +34,6 @@ pub struct ConversionPage {
     pub candidates: Vec<CandidateItem>,
     pub has_next: bool,
     pub lm_applied: bool,
-    /// 1 位と 2 位の差が閾値以上（#69）。`convert` の返事だけで意味を持つ
-    pub confident: bool,
     pub engine_micros: u32,
     /// 区切り（`ConvertReply.layout`）。古いエンジンは `None` で、1 文節として扱う
     pub layout: Option<SegmentLayoutInfo>,
@@ -109,7 +107,6 @@ impl ConversionPage {
             candidates: reply.candidates.iter().map(candidate_item).collect(),
             has_next: reply.has_next,
             lm_applied: reply.lm_applied,
-            confident: reply.confident,
             engine_micros: reply.engine_micros,
             layout: reply.layout.as_ref().map(SegmentLayoutInfo::from_reply),
             lm_report: reply.lm_report.as_ref().map(LmReportInfo::from_reply),
@@ -123,7 +120,6 @@ impl ConversionPage {
             candidates: page.candidates.clone(),
             has_next: page.has_next,
             lm_applied: page.lm_applied,
-            confident: false,
             engine_micros: page.engine_micros,
             layout: None,
             lm_report: None,
@@ -300,20 +296,32 @@ pub struct ConvertingState {
     pub origin: ConversionOrigin,
     /// 全体の候補を出している間の、エンジンが返した 2 文節以上の区切り（ADR 0006 §16.6）。表示にだけ使う
     pub whole_layout: Option<SegmentLayoutInfo>,
-    /// 確信が高い変換で、1 位だけを出して候補ウィンドウを出していない間（#69）
+    /// 最初の Space の直後で、0 番だけを出して候補ウィンドウを開いていない間（ADR 0096 §3.3）
     pub candidates_hidden: bool,
     /// 最初の変換（Space の最初の返事）の LM の様子。ページ送りや文節の移動のあいだ同じものを持つ（ADR 0061 D7）。表示にだけ使う
     pub lm_report: Option<LmReportInfo>,
 }
 
 impl ConvertingState {
-    /// 候補ウィンドウに見せる件数（ADR 0014 §2.3 (c)）。
-    pub fn visible_count(&self, initial: usize) -> usize {
+    /// いまのページで、候補ウィンドウの 1 行目になる候補の位置。0 番（最初に表示した表記）は変換文字列に出ているので、
+    /// 1 ページ目では載せない（ADR 0096 §3.2）。行と候補の位置の対応は、ここだけで決める
+    pub fn first_row(&self) -> usize {
+        usize::from(self.page_index == 0)
+    }
+
+    /// 候補ウィンドウに見せる最後の候補の次の位置（ADR 0014 §2.3 (c)）。`initial` は最初に見せる**行**の数
+    pub fn visible_end(&self, initial: usize) -> usize {
         let expanded = self.segments.get(self.focused).is_none_or(|s| s.expanded);
         if expanded || self.page_index > 0 {
             return self.candidates.len();
         }
-        initial.max(1).min(self.candidates.len())
+        (self.first_row() + initial.max(1)).min(self.candidates.len())
+    }
+
+    /// 番号キー（1 から）が指す、いまのページの候補の位置。見えていない番号は `None`（ADR 0096 §3.4）
+    pub fn candidate_at_number(&self, number: usize, initial: usize) -> Option<usize> {
+        let index = self.first_row() + number.checked_sub(1)?;
+        (index < self.visible_end(initial)).then_some(index)
     }
 
     /// 平らなフィールドを、フォーカスしている文節の現在のページに合わせる。

@@ -178,39 +178,13 @@ pub(crate) fn page_candidates(
     Ok((candidates, generated.len() > end))
 }
 
-/// 確信度の閾値: LM なしの変換で、1 位と 2 位の `Candidate.score` の差がこれ以上なら confident（#69）。
-/// 暫定。評価セットの測定（保守的の案）で決めた値で、診断ログの `gap=` を見て見直す。
-pub const CONFIDENT_GAP_WITHOUT_LM: i32 = 5000;
-/// 確信度の閾値: LM ありの変換（返事の `lm_applied`）。LM で差の目盛りが大きくなるため別にする（#69）。暫定
-pub const CONFIDENT_GAP_WITH_LM: i32 = 10000;
-
-/// 1 位と 2 位のスコアの差が閾値以上か（#69）
-pub fn is_confident(gap: i32, lm_applied: bool) -> bool {
-    let threshold = if lm_applied {
-        CONFIDENT_GAP_WITH_LM
-    } else {
-        CONFIDENT_GAP_WITHOUT_LM
-    };
-    gap >= threshold
-}
-
 /// 読み全体の候補の、1 位と 2 位のスコアの差（`page_candidates` のあとに、同じロックの中で呼ぶ）。
-/// 候補が 1 件だけ（次もない）なら None（一覧を出す意味がないので confident）
-fn top_gap(entry: &SegEntry, has_next: bool) -> Gap {
+/// 候補が 2 件そろっていなければ None。診断ログの `gap=` にだけ使う
+fn top_gap(entry: &SegEntry) -> Option<i32> {
     match entry.whole().generated() {
-        [first, second, ..] => Gap::Known(second.score.saturating_sub(first.score)),
-        [_] if !has_next => Gap::Single,
-        _ => Gap::Unknown,
+        [first, second, ..] => Some(second.score.saturating_sub(first.score)),
+        _ => None,
     }
-}
-
-/// 1 位と 2 位の差の求まり方
-enum Gap {
-    Known(i32),
-    /// 候補が 1 件だけ
-    Single,
-    /// 候補がない（または締め切りで 2 件目まで届かなかった）
-    Unknown,
 }
 
 /// 補った先行計算に対する Convert の文脈の一致を、ログの注記にする（固定の語と数だけ。ADR 0038 §5）。
@@ -437,12 +411,7 @@ impl Inner {
         let (mut entry, _) = self.lock_conversion(session, &conv, None);
         let (candidates, has_next) =
             page_candidates(&mut entry, 0, page_size, Some(Instant::now()))?;
-        let gap = top_gap(&entry, has_next);
-        let (confident, gap_note) = match gap {
-            Gap::Known(g) => (is_confident(g, lm_applied), g.to_string()),
-            Gap::Single => (true, "na".to_string()),
-            Gap::Unknown => (false, "na".to_string()),
-        };
+        let gap_note = top_gap(&entry).map_or_else(|| "na".to_string(), |gap| gap.to_string());
         let conversion_id = self.next_conversion.fetch_add(1, Ordering::Relaxed);
         let layout = {
             let layout = entry.layout().clone();
@@ -519,7 +488,6 @@ impl Inner {
             candidates,
             has_next,
             lm_applied,
-            confident,
             engine_micros: micros_u32(started),
             layout: Some(layout),
             lm_report: Some(lm_report),
@@ -527,10 +495,7 @@ impl Inner {
         let mut note = outcome.log_note(lm_applied);
         // 読みの中身から決まる数なので、secure では書かない（`rlen` と同じ守り）
         if !secure {
-            note.push_str(&format!(
-                " gap={gap_note} confident={}",
-                u8::from(confident)
-            ));
+            note.push_str(&format!(" gap={gap_note}"));
         }
         // 中身で当たったときだけ印を付ける（番号で当たったときは今どおり）
         if by_content && matches!(outcome, CacheOutcome::Hit | CacheOutcome::WaitHit) {
@@ -605,7 +570,6 @@ impl Inner {
             candidates,
             has_next,
             lm_applied,
-            confident: false,
             engine_micros: micros_u32(started),
             lm_report: None, // Page の返事には入れない（ADR 0061 D7）
             // 区切りだけを添える（文節ごとのページは SegmentPage で引く）

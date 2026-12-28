@@ -538,11 +538,9 @@ impl InputStateMachine {
         );
         self.mode.use_segment_api = true;
         self.mode.layout_changed = true;
-        self.state = InputState::Converting(next.clone());
-        vec![
-            ShellAction::SetMarkedText(marked_text(&next)),
-            ShellAction::ShowCandidates(self.panel_model(&next)),
-        ]
+        let actions = self.display_actions(&next, current.candidates_hidden);
+        self.state = InputState::Converting(next);
+        actions
     }
 
     fn converting_delete(&mut self) -> Vec<ShellAction> {
@@ -768,10 +766,8 @@ impl InputStateMachine {
             DeletePreview::Committed(target) => vec![target.restore()],
             DeletePreview::Composing { .. } => self.refresh_composing(),
             DeletePreview::Converting => match self.converting().cloned() {
-                Some(current) => vec![
-                    ShellAction::SetMarkedText(marked_text(&current)),
-                    ShellAction::ShowCandidates(self.panel_model(&current)),
-                ],
+                // プレビューに入るときに候補ウィンドウを閉じている
+                Some(current) => self.display_actions(&current, true),
                 None => vec![ShellAction::Consume],
             },
         }

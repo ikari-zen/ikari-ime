@@ -26,7 +26,6 @@ pub const KEY_POSTAL_ENGLISH: &str = "postal.english";
 pub const KEY_POSTAL_TE_PREFIX: &str = "postal.te_prefix";
 pub const KEY_UNICODE_NOTATION: &str = "unicode.notation";
 pub const KEY_DATE_WEEKDAY_DATES: &str = "date.weekday_dates";
-pub const KEY_CANDIDATE_HIDE_WHEN_CONFIDENT: &str = "candidate.hide_when_confident";
 pub const KEY_CLAUSE_MIN_CHARS: &str = "clause.min_chars";
 pub const KEY_DEVELOPER_LM_STATUS: &str = "developer.lm_status";
 
@@ -110,8 +109,6 @@ pub const DEFAULT_POSTAL_ENGLISH: bool = false;
 pub const DEFAULT_POSTAL_TE_PREFIX: bool = false;
 pub const DEFAULT_UNICODE_NOTATION: bool = false;
 pub const DEFAULT_DATE_WEEKDAY_DATES: bool = false;
-/// 2026-10-28 ユーザー決定（#69）
-pub const DEFAULT_CANDIDATE_HIDE_WHEN_CONFIDENT: bool = true;
 /// 開発者向けの表示は既定でオフ（ADR 0061 §6.1）
 pub const DEFAULT_DEVELOPER_LM_STATUS: bool = false;
 
@@ -187,7 +184,6 @@ pub fn default_snapshot() -> SettingsSnapshot {
         postal_te_prefix: DEFAULT_POSTAL_TE_PREFIX,
         unicode_notation: DEFAULT_UNICODE_NOTATION,
         date_weekday_dates: DEFAULT_DATE_WEEKDAY_DATES,
-        candidate_hide_when_confident: DEFAULT_CANDIDATE_HIDE_WHEN_CONFIDENT,
         clause_min_chars: DEFAULT_CLAUSE_MIN_CHARS,
         developer_lm_status: DEFAULT_DEVELOPER_LM_STATUS,
     }

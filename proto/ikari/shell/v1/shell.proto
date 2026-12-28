@@ -81,8 +81,11 @@ message CandidateItem { string surface = 1; string annotation = 2; CandidateKind
 
 // プロセス間で使う（Windows の TIP と候補窓。candidate.proto が取り込む。ADR 0062 §7.2）。追加だけ: 番号を再利用しない、意味を変えない
 message CandidatePanelModel {
+  // 見せる行だけ。変換の一覧では、変換文字列に最初に出した表記（0 番）を載せない（ADR 0096 §3.2。レーン 4 から）
   repeated CandidateItem candidates = 1;
-  uint32 selected = 2;
+  // 選んでいる行（candidates の添字）。ないときは「選んでいる行なし」（0 番を選んでいる）で、どの行も強調しない（ADR 0096 §4）。
+  // 読み手は必ず有無を見る（ないときの読み値は 0 で、先頭の行と区別できない）。送り手は 0 でも明示して入れる
+  optional uint32 selected = 2;
   string annotation = 3;
   uint32 reserved_rows = 4;
   // 開発者向けの 1 行（ADR 0061）。空なら行を出さない。殻は中身を解釈せず、注釈の下に小さく描くだけ
@@ -275,9 +278,10 @@ message PanelPlacement { Rect frame = 1; PanelSide side = 2; }
 // ---------------------------------------------------------------- 設定（ikari_settings_validate / rewrite。ADR 0041 §2.3）
 
 message SettingsSnapshot {
-  // 10 は context_shared_exclude（ADR 0046 で廃止）。番号と名前は再利用しない
-  reserved 10;
-  reserved "context_shared_exclude";
+  // 10 は context_shared_exclude（ADR 0046 で廃止）、19 は candidate_hide_when_confident（ADR 0096 §9 の Q4 で廃止）。
+  // 番号と名前は再利用しない
+  reserved 10, 19;
+  reserved "context_shared_exclude", "candidate_hide_when_confident";
   InputMethodKind input_method = 1;
   KeymapPreset keymap_preset = 2;
   map<string, string> keymap_overrides = 3;
@@ -295,7 +299,6 @@ message SettingsSnapshot {
   bool postal_te_prefix = 16;
   bool unicode_notation = 17;
   bool date_weekday_dates = 18;
-  bool candidate_hide_when_confident = 19;
   uint32 clause_min_chars = 20;
   bool developer_lm_status = 21;
   // `engine.lm_compute` の語（`neural-engine`・`gpu`・`cpu`。ADR 0089 §8.6。追加だけ。空は未指定で、読む側は既定）

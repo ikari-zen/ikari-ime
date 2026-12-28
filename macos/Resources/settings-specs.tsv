@@ -20,7 +20,6 @@ keymap.clause.delete_preview	key_chord	keymap_actions	input		immediate
 keymap.clause.undo	key_chord	keymap_actions	input		immediate
 paging.wrap	bool	candidate	conversion	true	immediate
 paging.size	int:1..9	candidate	conversion	3	immediate
-candidate.hide_when_confident	bool	candidate	conversion	on	immediate
 clause.min_chars	int:1..10	clause_delete	conversion	3	immediate
 engine.lm	bool	language_model	conversion	on	engine_restart
 engine.idle_unload_secs	int:0..86400	language_model	conversion	300	engine_restart

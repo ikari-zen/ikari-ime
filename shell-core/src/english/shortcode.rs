@@ -313,7 +313,7 @@ pub fn panel_model(choosing: &ShortcodeChoosing) -> CandidatePanelModel {
                 label: candidate.label.clone().unwrap_or_default(),
             })
             .collect(),
-        selected: u32::try_from(choosing.selected - start).unwrap_or(0),
+        selected: Some(u32::try_from(choosing.selected - start).unwrap_or(0)),
         annotation: String::new(),
         reserved_rows: u32::try_from(
             choosing
@@ -1041,7 +1041,7 @@ mod tests {
         let ShellAction::MoveSelection(model) = &outcome.actions[1] else {
             panic!("{:?}", outcome.actions);
         };
-        assert_eq!(model.selected, 1);
+        assert_eq!(model.selected, Some(1));
         assert_eq!(model.candidates[0].kind, CandidateKind::Literal);
         assert_eq!(model.candidates[0].label, "");
         assert_eq!(model.candidates[1].kind, CandidateKind::Unspecified);

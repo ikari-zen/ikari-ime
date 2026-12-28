@@ -712,7 +712,6 @@ fn snapshot_to_pb(snapshot: &SettingsSnapshot) -> pb::SettingsSnapshot {
         postal_te_prefix: snapshot.postal_te_prefix,
         unicode_notation: snapshot.unicode_notation,
         date_weekday_dates: snapshot.date_weekday_dates,
-        candidate_hide_when_confident: snapshot.candidate_hide_when_confident,
         clause_min_chars: snapshot.clause_min_chars,
     }
 }
@@ -747,7 +746,6 @@ pub fn snapshot_from_pb(snapshot: pb::SettingsSnapshot) -> Result<SettingsSnapsh
         postal_te_prefix: snapshot.postal_te_prefix,
         unicode_notation: snapshot.unicode_notation,
         date_weekday_dates: snapshot.date_weekday_dates,
-        candidate_hide_when_confident: snapshot.candidate_hide_when_confident,
         clause_min_chars: snapshot.clause_min_chars,
     })
 }
@@ -878,7 +876,7 @@ mod tests {
                     label: String::new(),
                 },
             ],
-            selected: 1,
+            selected: Some(1),
             annotation: "注".into(),
             reserved_rows: 9,
         };
@@ -1005,7 +1003,7 @@ mod tests {
         let panel = CandidatePanelModel {
             developer_note: String::new(),
             candidates: vec![item; MAX_CANDIDATE_ROWS * 2],
-            selected: 0,
+            selected: Some(0),
             annotation: String::new(),
             reserved_rows: 9,
         };

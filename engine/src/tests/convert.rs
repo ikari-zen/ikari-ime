@@ -381,17 +381,15 @@ fn convert_log_tells_why_the_cache_missed() {
 }
 
 #[test]
-fn convert_log_has_gap_and_confident_without_text() {
+fn convert_log_has_gap_without_text() {
     let (e, dir) = logged_engine(0, test_budget(), "log-gap");
     begin(&e, 1, false);
-    let r = convert(&e, 1, READING, 0);
+    convert(&e, 1, READING, 0);
     let line = last_convert_line(&e, &dir);
     let gap = line
         .split_whitespace()
         .find_map(|t| t.strip_prefix("gap="))
         .expect("gap");
-    let conf = u8::from(r.confident);
-    assert!(line.contains(&format!("confident={conf}")), "{line}");
     assert!(gap == "na" || gap.parse::<i32>().is_ok(), "{line}");
     assert!(!line.contains(READING), "{line}");
     let _ = std::fs::remove_dir_all(dir);
@@ -437,17 +435,6 @@ fn convert_log_has_rlen_and_qlen_as_numbers_only() {
 }
 
 #[test]
-fn confident_threshold_boundaries() {
-    use crate::convert::{CONFIDENT_GAP_WITH_LM, CONFIDENT_GAP_WITHOUT_LM, is_confident};
-    assert!(is_confident(CONFIDENT_GAP_WITHOUT_LM, false));
-    assert!(!is_confident(CONFIDENT_GAP_WITHOUT_LM - 1, false));
-    assert!(is_confident(CONFIDENT_GAP_WITH_LM, true));
-    assert!(!is_confident(CONFIDENT_GAP_WITH_LM - 1, true));
-    // LM ありの閾値は LM なしの値では足りない
-    assert!(!is_confident(CONFIDENT_GAP_WITHOUT_LM, true));
-}
-
-#[test]
 fn engine_log_never_contains_the_text() {
     let (e, dir) = logged_engine(0, test_budget(), "log-privacy");
     begin(&e, 1, false);
@@ -459,7 +446,7 @@ fn engine_log_never_contains_the_text() {
         assert!(!text.contains(secret), "{secret} leaked: {text}");
     }
     // 注記は固定の語（key=value）だけ
-    const KEYS: [&str; 46] = [
+    const KEYS: [&str; 45] = [
         "session",
         "conv",
         "app",
@@ -483,7 +470,6 @@ fn engine_log_never_contains_the_text() {
         "lext",
         "tail",
         "gap",
-        "confident",
         "rlen",
         "qlen",
         "lm_us",
@@ -1301,10 +1287,7 @@ fn the_early_fallback_gives_the_same_candidates() {
     begin(&plain, 1, false);
     let expected = convert(&plain, 1, READING, 0);
     assert_eq!(raced.candidates, expected.candidates);
-    assert_eq!(
-        (raced.has_next, raced.confident),
-        (expected.has_next, expected.confident)
-    );
+    assert_eq!(raced.has_next, expected.has_next);
     let pages = |e: &Engine, id| match page(e, id, 1) {
         envelope::Body::PageReply(p) => p.candidates,
         other => panic!("{other:?}"),
@@ -1423,20 +1406,6 @@ fn a_panicking_fallback_thread_is_retried_on_the_request_thread() {
 /// 製品の既定の待ち（倍率なし。`racing_engine` が倍率を掛ける）
 const DEFAULT_WAIT_MS: u64 = settings::DEFAULT_CONVERT_WAIT_MS as u64;
 
-/// 確信度の閾値が、返事の `lm_applied` で選ばれているか
-fn assert_confident_follows(r: &pb::ConvertReply, line: &str) {
-    let gap: i32 = line
-        .split_whitespace()
-        .find_map(|t| t.strip_prefix("gap="))
-        .and_then(|g| g.parse().ok())
-        .expect("two candidates or more");
-    assert_eq!(
-        r.confident,
-        crate::convert::is_confident(gap, r.lm_applied),
-        "{line}"
-    );
-}
-
 /// 既定の待ち（100ms）より前: 辞書だけの変換が先にできていても待ち、届いた LM つきを返す
 #[test]
 fn within_the_wait_the_lm_result_is_used_even_if_the_dictionary_is_first() {
@@ -1446,7 +1415,6 @@ fn within_the_wait_the_lm_result_is_used_even_if_the_dictionary_is_first() {
     assert!(line.contains("cache=wait_hit lm_applied=1"), "{line}");
     assert!(r.lm_applied);
     assert_eq!(surfaces(&r)[0], BOOSTED);
-    assert_confident_follows(&r, &line);
     let lower = ikari_testtime::ms(40);
     assert!(
         took >= lower,
@@ -1469,7 +1437,6 @@ fn after_the_wait_the_dictionary_is_used_when_it_is_first() {
         r.lm_report.as_ref().unwrap().verdict,
         pb::LmVerdict::LmPrefetchLate as i32
     );
-    assert_confident_follows(&r, &line);
     let (lower, upper) = (ikari_testtime::ms(250), ikari_testtime::ms(600));
     assert!(
         took >= lower && took < upper,
@@ -1493,7 +1460,6 @@ fn after_the_wait_the_lm_result_is_used_when_it_is_first() {
     assert!(line.contains("cache=wait_hit lm_applied=1"), "{line}");
     assert!(r.lm_applied);
     assert_eq!(surfaces(&r)[0], BOOSTED);
-    assert_confident_follows(&r, &line);
     let (lower, upper) = (ikari_testtime::ms(250), ikari_testtime::ms(600));
     assert!(
         took >= lower && took < upper,
