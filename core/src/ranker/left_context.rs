@@ -378,8 +378,8 @@ fn readings_of_surface(dict: &dyn Dictionary, surface: &str) -> Vec<String> {
 /// 複合語として数える品詞の判定
 type CompoundPos = fn(&dyn Grammar, &WordEntry<'_>) -> bool;
 
-/// 左の語が助数詞のときの条件 4: つないだ全体も助数詞か（3 + 分間、3 + 年間）。数 + 助数詞 のあとに続けて読めるのは
-/// 助数詞だけで、名詞の行を数えると、助数詞を名詞の 1 字目に読み替えた語（分館、本線上、番宣）が当たる
+/// 左の語が助数詞のときの条件 4: 行の左側の品詞が助数詞か（分間、年間）。右側は見ないので、一般の接尾辞で終わる行（回目、
+/// 年制）も数える。名詞で始まる行を数えると、助数詞を名詞の 1 字目に読み替えた語（分館、本線上、番宣）が当たる
 fn is_counter_pos(grammar: &dyn Grammar, e: &WordEntry<'_>) -> bool {
     grammar
         .pos_attr(e.pos_id)
