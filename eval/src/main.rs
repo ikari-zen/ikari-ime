@@ -43,8 +43,8 @@ use ikari_stack::RankerSet;
 mod args;
 
 use args::{
-    AlignArgs, Cli, Command, EngineArgs, OpsArgs, ReachArgs, ReadingArgs, ReplayArgs,
-    ResolveKeysArgs, RetentionArgs, RunArgs, SegmentsArgs, SetFormat, SplitArg,
+    AlignArgs, ClauseOpsArgs, Cli, Command, EngineArgs, OpsArgs, ReachArgs, ReadingArgs,
+    ReplayArgs, ResolveKeysArgs, RetentionArgs, RunArgs, SegmentsArgs, SetFormat, SplitArg,
 };
 
 const DICT_DIR_ENV: &str = "IKARI_DICT_DIR";
@@ -111,6 +111,7 @@ fn run_main() -> Result<ExitCode, Box<dyn Error>> {
         Some(Command::Reach(args)) => run_reach(args),
         Some(Command::Segments(args)) => run_segments(args),
         Some(Command::Ops(args)) => run_ops(args),
+        Some(Command::ClauseOps(args)) => run_clause_ops(args),
         Some(Command::Reading(args)) => run_reading(args),
         Some(Command::Align(args)) => run_align(args),
         Some(Command::ResolveKeys(args)) => run_resolve_keys(args),
@@ -767,6 +768,35 @@ fn run_segments(args: SegmentsArgs) -> Result<ExitCode, Box<dyn Error>> {
     );
     let results = evaluate_boundaries(&engine, &cases);
     print!("{}", render_boundaries(&results, &cases));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_clause_ops(args: ClauseOpsArgs) -> Result<ExitCode, Box<dyn Error>> {
+    let tsv = read_file(&args.set)?;
+    let setup = open_engine_setup(&args.engine)?;
+    let rows = ikari_eval::clause_ops::measure(&setup.converter, &tsv)
+        .map_err(|e| format!("{}: {e}", args.set.display()))?;
+    let baseline = match &args.baseline {
+        Some(path) => Some(
+            ikari_eval::clause_report::rows_from_tsv(&read_file(path)?)
+                .map_err(|e| format!("{}: {e}", path.display()))?,
+        ),
+        None => None,
+    };
+    if let Some(path) = &args.rows_out {
+        std::fs::write(path, ikari_eval::clause_report::rows_to_tsv(&rows))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    let ends = ikari_eval::clause_ops::unit_ends(&tsv)?;
+    println!(
+        "# 区切りと Space の測定: {}（ranker={}）\n",
+        args.set.display(),
+        setup.ranker_name
+    );
+    print!(
+        "{}",
+        ikari_eval::clause_report::render(&rows, &ends, baseline.as_deref())
+    );
     Ok(ExitCode::SUCCESS)
 }
 
