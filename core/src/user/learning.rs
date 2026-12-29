@@ -2494,8 +2494,13 @@ mod tests {
     #[test]
     fn synthetic_commit_skips_bag_only_for_top_when_enabled() {
         let (_dir, store) = open_tmp();
+        // 1 位の確定も学習する設定（`top_weight=1`。#931 で既定は 0 になった）で、案 D の有無を比べる
+        store.set_record_policy(RecordPolicy {
+            top_weight: 1,
+            ..store.record_policy()
+        });
         store.record_synthetic_for_eval(&synthetic(false), 100);
-        // 既定: phrase 4 行 + word 4 行
+        // phrase 4 行 + word 4 行
         assert_eq!(store.len(), 8);
         store.reset(LayerSel::All);
         store.set_skip_bag_on_top_for_eval(true);
