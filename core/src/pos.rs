@@ -485,7 +485,6 @@ mod tests {
 
     const TE: (&str, &str) = ("助詞,接続助詞,*,*,*,*", "て");
     const DE: (&str, &str) = ("助詞,接続助詞,*,*,*,*", "で");
-    const ADJ: &str = "形容詞,一般,*,*,形容詞,終止形-一般";
 
     #[test]
     fn auxiliary_predicate_after_te_starts_a_clause() {
