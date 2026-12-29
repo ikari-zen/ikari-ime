@@ -21,7 +21,7 @@ use ikari_dict_format::reading::normalize_key;
 use super::features::{FeatureKind, extract_named};
 use super::util::{
     MAX_USER_FILE_BYTES, check_schema, fnv1a64, fnv1a64_continue, has_cell_breaker, parse_error,
-    parse_header, read_optional, write_atomic,
+    parse_header, read_optional, write_atomic_with,
 };
 use super::{ContextFeatures, RecentChoices, RecentClock, UserDataError};
 use crate::candidate::{CandidateOrigin, Segment};
@@ -607,17 +607,15 @@ impl LearningStore {
             if self.len() > limits.rows {
                 pruned += self.prune(limits);
             }
-            // 直列化の間にも行は増えるので、書く直前の量で確かめる
-            let (text, rows) = self.serialize_in_chunks();
-            if limits.allows(rows, text.len()) {
-                write_atomic(&self.path, &text)?;
+            // 書いている間にも行は増えるので、書いた量で確かめる（超えたら置き換えずに刈り直す）
+            let written = write_atomic_with(&self.path, |f| self.write_in_chunks(f, limits))?;
+            if let Some((rows, bytes)) = written {
                 return Ok(SaveStats {
                     rows,
-                    bytes: text.len(),
+                    bytes,
                     pruned,
                 });
             }
-            drop(text);
             pruned += self.prune(limits);
         }
         Err(UserDataError::Invalid(
@@ -788,42 +786,58 @@ impl LearningStore {
         *self.prune_order.write().unwrap_or_else(|e| e.into_inner()) = order;
     }
 
-    /// 全行を、キーの順に `f` へ渡す。読み取りロックは `SAVE_CHUNK_ROWS` 行ごとに放す。20 万行を 1 回の
-    /// ロックで読むと、書き込み待ちが入って lookup まで約 0.1 秒止まる。行どうしは独立なので、
-    /// 途中の更新を拾う・拾わないは問題にならない（次の save で揃う）。
+    /// 全行を、キーの順に `f` へ渡す（読み取りロックは [`Self::visit_chunk`] ごとに放す）。
     fn for_each_in_chunks(&self, mut f: impl FnMut(&Key, &Stat)) {
-        let mut after: Option<Key> = None;
-        loop {
-            let rows = self.read();
-            let range = match &after {
-                Some(k) => rows.range((Bound::Excluded(k.clone()), Bound::Unbounded)),
-                None => rows.range::<Key, _>(..),
-            };
-            let mut last = None;
-            for (k, v) in range.take(SAVE_CHUNK_ROWS) {
-                f(k, v);
-                last = Some(k);
-            }
-            let last = last.cloned();
-            drop(rows);
-            if last.is_none() {
-                return;
-            }
-            after = last;
+        let mut after = None;
+        while self.visit_chunk(&mut after, &mut f) {
             // 放した直後に取り直すと、待っているスレッドが入れないことがある
             std::thread::yield_now();
         }
     }
 
-    /// ファイルの中身と行数。
-    fn serialize_in_chunks(&self) -> (String, usize) {
-        let mut out = serialize_header(self.salt);
-        let mut count = 0;
-        self.for_each_in_chunks(|k, v| {
-            serialize_row(&mut out, k, v);
-            count += 1;
-        });
-        (out, count)
+    /// `after` の次から `SAVE_CHUNK_ROWS` 行までを、キーの順に `f` へ渡し、`after` を進める。行がなければ false。
+    /// 読み取りロックはこの中だけで持つ。20 万行を 1 回のロックで読むと、書き込み待ちが入って lookup まで
+    /// 約 0.1 秒止まる。行どうしは独立なので、途中の更新を拾う・拾わないは問題にならない（次の save で揃う）。
+    fn visit_chunk(&self, after: &mut Option<Key>, mut f: impl FnMut(&Key, &Stat)) -> bool {
+        let rows = self.read();
+        let range = match after.take() {
+            Some(k) => rows.range((Bound::Excluded(k), Bound::Unbounded)),
+            None => rows.range::<Key, _>(..),
+        };
+        let mut last = None;
+        for (k, v) in range.take(SAVE_CHUNK_ROWS) {
+            f(k, v);
+            last = Some(k);
+        }
+        *after = last.cloned();
+        after.is_some()
+    }
+
+    /// ファイルの中身（ヘッダ付き）を `out` に書き、行数とバイト数を返す。上限を超えたら、そこでやめて None。
+    /// ファイルへの書き込みは、読み取りロックを放してから行う（ディスクの遅さで順位付けと確定を待たせない）。
+    fn write_in_chunks(
+        &self,
+        out: &mut impl std::io::Write,
+        limits: SaveLimits,
+    ) -> std::io::Result<Option<(usize, usize)>> {
+        let mut buf = serialize_header(self.salt);
+        let (mut rows, mut bytes) = (0, 0);
+        let mut after = None;
+        loop {
+            let more = self.visit_chunk(&mut after, |k, v| {
+                serialize_row(&mut buf, k, v);
+                rows += 1;
+            });
+            bytes += buf.len();
+            if !limits.allows(rows, bytes) {
+                return Ok(None);
+            }
+            out.write_all(buf.as_bytes())?;
+            buf.clear();
+            if !more {
+                return Ok(Some((rows, bytes)));
+            }
+        }
     }
 
     pub fn salt(&self) -> u64 {
@@ -1016,9 +1030,9 @@ fn serialize_header(salt: u64) -> String {
 
 fn serialize_row(out: &mut String, k: &Key, v: &Stat) {
     use std::fmt::Write;
-    let source = match k.layer {
-        Layer::Usage => NO_SOURCE.to_string(),
-        Layer::Initial => k.source.to_string(),
+    let source: &dyn std::fmt::Display = match k.layer {
+        Layer::Usage => &NO_SOURCE,
+        Layer::Initial => &k.source,
     };
     let _ = writeln!(
         out,
@@ -2140,6 +2154,20 @@ mod tests {
         assert_eq!(days(&store)[0] as usize, stats.pruned);
         let again = LearningStore::open(store.path()).unwrap();
         assert_eq!(again.records(), store.records());
+    }
+
+    /// 上限に収められないときは、エラーにして元のファイルを残す
+    #[test]
+    fn a_save_that_cannot_fit_keeps_the_old_file() {
+        let (dir, store) = open_tmp();
+        store.write().insert(test_key(1), test_stat(1));
+        store.save().unwrap();
+        let old = std::fs::read(store.path()).unwrap();
+        // ヘッダだけでも収まらない
+        store.max_bytes.store(1, Ordering::Relaxed);
+        assert!(store.save().is_err());
+        assert_eq!(std::fs::read(store.path()).unwrap(), old);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
