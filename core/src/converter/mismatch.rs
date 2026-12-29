@@ -1,0 +1,78 @@
+//! 「読みに合わない部品つなぎ」の判定（#917）。
+//!
+//! 隣り合う部品の表記をつなぐと辞書の 1 語 W と同じ字面になるのに、つないだ読みが W の読みに無いもの
+//! （さい|こう → 最|後 = 最後。辞書の読みは さいご だけ）。評価の書き出しに使う事実だけを返し、
+//! 候補の集合・点・順には使わない（呼ばれたときに計算するので、変換の時間も変わらない）。
+
+use std::ops::Range;
+
+use super::conversion::Conversion;
+use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin, Segment};
+
+/// 「部品つなぎ」とみなす最小の部品の数
+const MIN_PARTS: usize = 2;
+/// 「御」＋名詞の「御」（御酒 = おさけ。読みが辞書に無くても正しいものが多い）
+const HONORIFIC_PREFIX: &str = "御";
+/// 名詞の品詞1（UniDic と IPAdic で共通）
+const POS1_NOUN: &str = "名詞";
+/// 数を表す品詞の細分類（UniDic の 数詞、IPAdic の 数、何・数 などの接頭詞の 数接続）
+const NUMERAL_FIELDS: [&str; 3] = ["数詞", "数", "数接続"];
+/// 助数詞を表す品詞の細分類（UniDic の 助数詞・助数詞可能、IPAdic の 助数詞）
+const COUNTER_FIELDS: [&str; 2] = ["助数詞", "助数詞可能"];
+
+impl Conversion {
+    /// 候補の中で、読みに合わない部品つなぎになっている最初の範囲（`segments` の添字）。なければ None。
+    ///
+    /// 部品の区切りと一致する範囲だけを見る（日|時計 の「日時」は見ない）。同じ位置から複数あれば短い方。
+    /// 部品は語の予約枠の「合成」と同じ（辞書の語で、助詞・助動詞でない。きょう|は → 今日は を数えない）。
+    /// 数詞＋助数詞、「御」＋名詞、ユーザー辞書の語を含む範囲と、学習で加点された候補には付けない。
+    pub fn reading_mismatch(&self, cand: &Candidate) -> Option<Range<usize>> {
+        if cand.origin != CandidateOrigin::Dictionary
+            || cand.marks.intersects(CandidateMarks::LEARNED)
+        {
+            return None;
+        }
+        let segs = &cand.segments;
+        (0..segs.len()).find_map(|start| {
+            (start + MIN_PARTS..=segs.len())
+                .take_while(|&end| self.is_composable_segment(&segs[end - 1]))
+                .find(|&end| self.is_mismatched_span(&segs[start..end]))
+                .map(|end| start..end)
+        })
+    }
+
+    fn is_mismatched_span(&self, parts: &[Segment]) -> bool {
+        if !parts.iter().all(|s| self.is_composable_segment(s)) || self.is_exempt_span(parts) {
+            return false;
+        }
+        let surface: String = parts.iter().map(|s| s.surface.as_str()).collect();
+        let mut is_word = false;
+        self.dict
+            .common_prefix_search_surface(&surface, &mut |len, _| is_word |= len == surface.len());
+        if !is_word {
+            return false;
+        }
+        let reading: String = parts.iter().map(|s| s.reading.as_str()).collect();
+        let mut has_reading = false;
+        self.dict
+            .lookup_exact(&reading, &mut |e| has_reading |= e.surface == surface);
+        !has_reading
+    }
+
+    /// 辞書に読みが無くても正しいことが多いので、印を付けない範囲か
+    fn is_exempt_span(&self, parts: &[Segment]) -> bool {
+        let any_field = |fields: &[&str]| parts.iter().any(|s| self.has_pos_field(s, fields));
+        (any_field(&NUMERAL_FIELDS) && any_field(&COUNTER_FIELDS))
+            || (parts[0].surface == HONORIFIC_PREFIX && self.has_pos_field(&parts[1], &[POS1_NOUN]))
+            || parts
+                .iter()
+                .any(|s| s.word.is_some_and(|w| self.dict.is_user_authored(w)))
+    }
+
+    /// 品詞名（`,` 区切り）の欄のどれかが `fields` のどれかと一致するか
+    fn has_pos_field(&self, seg: &Segment, fields: &[&str]) -> bool {
+        self.grammar
+            .pos_name(seg.pos_id)
+            .is_some_and(|name| name.split(',').any(|f| fields.contains(&f)))
+    }
+}

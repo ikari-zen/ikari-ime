@@ -25,6 +25,9 @@ mod katakana_like;
 mod keys;
 #[cfg(all(test, feature = "dev-knobs"))]
 mod keys_tests;
+mod mismatch;
+#[cfg(test)]
+mod mismatch_tests;
 mod options;
 #[cfg(feature = "dev-knobs")]
 mod overrides;
