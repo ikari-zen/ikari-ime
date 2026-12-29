@@ -425,7 +425,7 @@ pub enum ExclusionRule {
     /// カタカナの外来語や英字の綴りの区切り（`セブン‐イレブン`、`Wi-Fi`、`e-文書法`）は名前の一部なので対象にしない
     HyphenInsideNativeWord,
     /// ハイフンかダッシュ（− U+2212 など）が、かなの直後で長音の代わりに使われている（`コンピュ−タ−`/コンピューター、`アンサ−`）。
-    /// 読みに「ー」があり、その数がダッシュの数以上のもの。見た目が長音に似た別の文字を入力させてしまうので変換に使わない。
+    /// ダッシュを長音記号に置き換えると読みと一致するもの。見た目が長音に似た別の文字を入力させてしまうので変換に使わない。
     /// 正しい長音の表記（コンピューター）は辞書に別にある（#788）
     DashAsProlongedMark,
 }
@@ -478,31 +478,46 @@ impl ExclusionRule {
         {
             return Some(Self::HyphenInsideNativeWord);
         }
-        if dash_after_kana_count(row.surface) > 0
-            && dash_after_kana_count(row.surface)
-                <= row
-                    .reading
-                    .chars()
-                    .filter(|&c| c == PROLONGED_SOUND_MARK)
-                    .count()
-        {
+        if dash_as_prolonged_mark_matches_reading(row.surface, row.reading) {
             return Some(Self::DashAsProlongedMark);
         }
         None
     }
 }
 
-/// ハイフンかダッシュ（`HYPHEN_MARKS`）のうち、直前がかな（ひらがな・カタカナ）で、直後がかなか表記の終わりのものの数
-fn dash_after_kana_count(surface: &str) -> usize {
+/// かなの直後にあり、直後がかなか表記の終わりのハイフン・ダッシュ（`HYPHEN_MARKS`）を長音記号に置き換え、読みと（ひらがなにそろえて）一致するか。
+/// 一致しなければ、`ゲイ‐リュサック`/ゲーリュサック、`ドン‐キホーテ` のような名前の区切りのダッシュなので対象にしない。
+fn dash_as_prolonged_mark_matches_reading(surface: &str, reading: &str) -> bool {
     let is_kana = |c: char| is_hiragana(c) || is_katakana(c);
     let chars: Vec<char> = surface.chars().collect();
-    (1..chars.len())
-        .filter(|&i| {
-            HYPHEN_MARKS.contains(&chars[i])
+    let mut replaced = false;
+    let normalized: String = chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let is_prolonged_dash = i > 0
+                && HYPHEN_MARKS.contains(&c)
                 && is_kana(chars[i - 1])
-                && chars.get(i + 1).is_none_or(|&c| is_kana(c))
+                && chars.get(i + 1).is_none_or(|&n| is_kana(n));
+            replaced |= is_prolonged_dash;
+            if is_prolonged_dash {
+                PROLONGED_SOUND_MARK
+            } else {
+                c
+            }
         })
-        .count()
+        .collect();
+    replaced && to_hiragana(&normalized) == to_hiragana(reading)
+}
+
+/// カタカナをひらがなにする（それ以外はそのまま）
+fn to_hiragana(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
 }
 
 /// ハイフンかダッシュ（`HYPHEN_MARKS`）のうち、両隣がひらがなか漢字のものがあるか
@@ -1793,6 +1808,8 @@ mod tests {
         for (surface, reading) in [
             ("コンピューター", "こんぴゅーたー"),
             ("セブン−イレブン", "せぶんいれぶん"),
+            ("ゲイ‐リュサック", "ゲーリュサック"),
+            ("ドン‐キホーテ", "どんきほーて"),
             ("Wi-Fi", "わいふぁい"),
             ("5−3", "ごーさん"),
         ] {
