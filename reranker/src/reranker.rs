@@ -12,6 +12,10 @@
 //! 1 回の採点（[`Reranker::score`]）: 裏で読めた段を待たずに取り込み → トークン化 → `build`（段は入出力の記述の順）→
 //! `MLMultiArray` に直接書く → predict 1 回 → `scores` の FP16 の先頭 n 個を f32 に。入力が要る段がまだ無ければ
 //! [`ScoreError::NotReady`]。入力は全部の段で作るので、読んだ段の点は段の分け方で変わらない。
+//!
+//! 2 つの記述の `layout` が `packed` のモデル（詰めた並び。[`crate::packed`]）は、段の関数の代わりに `T` の枠の関数を
+//! 読む。1 回の採点は、枠に入る組ごとに predict を呼び、トークンごとの点をここで候補ごとに平均する。`layout` が
+//! 無ければ上の動きのまま。
 
 use std::marker::PhantomData;
 use std::path::Path;
@@ -25,13 +29,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::api::{
-    BackgroundDone, LoadError, LoadOptions, LoadReport, ScoreError, Scored, StageState, Units,
+    BackgroundDone, LoadError, LoadOptions, LoadReport, NotReady, ScoreError, Scored, StageState,
+    Units,
 };
 use crate::build::{Built, EncodeError, Encoder, build};
 use crate::call::{Pending, all_finite, build_call, check_cands, finish};
 use crate::coreml::{self, Function, PrepareError};
-use crate::feeds::{self, DType, Form, InputDesc, ModelDims, Tables};
-use crate::spec::{self, Stage};
+use crate::feeds::{self, DType, Dst, FeedError, Form, InputDesc, ModelDims, Tables};
+use crate::packed::{self, Packed};
+use crate::spec::{self, Frame, Layout, Shape, Stage};
 
 impl Encoder for ikari_reranker_spm::Processor {
     fn encode(&self, text: &str) -> Result<Vec<u32>, EncodeError> {
@@ -54,9 +60,9 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
         .collect()
 }
 
-/// 1 つの段（関数）
+/// 1 つの段か枠（関数）
 struct Loaded {
-    stage: Stage,
+    shape: Shape,
     inputs: Vec<InputDesc>,
     func: Function,
 }
@@ -75,19 +81,20 @@ unsafe impl Send for Handoff {}
 /// 1 つの段を読む（温めは別）。
 fn load_stage(
     compiled: &Path,
-    stage: Stage,
+    shape: Shape,
     inputs: Vec<InputDesc>,
     units: Units,
 ) -> Result<(Loaded, Duration), LoadError> {
     let t = Instant::now();
-    let func = coreml::load(compiled, stage.name, units).map_err(|message| LoadError::CoreMl {
-        function: stage.name.to_string(),
-        message,
-    })?;
+    let func =
+        coreml::load(compiled, shape.name(), units).map_err(|message| LoadError::CoreMl {
+            function: shape.name().to_string(),
+            message,
+        })?;
     let d = t.elapsed();
     Ok((
         Loaded {
-            stage,
+            shape,
             inputs,
             func,
         },
@@ -98,12 +105,19 @@ fn load_stage(
 /// 決まった短い入力を 1 回流す。点が有限でなければ誤り。
 fn warm_up_stage(f: &Loaded, tables: &Tables, b: &Built) -> Result<Duration, LoadError> {
     let wu = |message: String| LoadError::WarmUp {
-        function: f.stage.name.to_string(),
+        function: f.shape.name().to_string(),
         message,
     };
     let t = Instant::now();
-    let (s, _) =
-        autoreleasepool(|_| run(f, tables, b, b.cands.len())).map_err(|e| wu(e.to_string()))?;
+    let (s, _) = autoreleasepool(|_| match f.shape {
+        Shape::Stage(st) => run(f, &st, tables, b, b.cands.len()),
+        Shape::Frame(fr) => {
+            let g = packed::split(b, &[fr])
+                .ok_or_else(|| ScoreError::Input("warm-up input does not fit".into()))?;
+            run_packed(&[f], tables, b, &g)
+        }
+    })
+    .map_err(|e| wu(e.to_string()))?;
     if !all_finite(&s) {
         return Err(wu("non-finite score".into()));
     }
@@ -114,6 +128,7 @@ fn warm_up_stage(f: &Loaded, tables: &Tables, b: &Built) -> Result<Duration, Loa
 pub struct Reranker {
     spm: ikari_reranker_spm::Processor,
     stages: &'static [Stage],
+    layout: Layout,
     tables: Arc<Tables>,
     funcs: Vec<Loaded>,
     pending: Pending<Handoff>,
@@ -134,8 +149,9 @@ struct StageJson {
 pub(crate) struct Checked {
     pub inputs_spec: &'static str,
     pub stages: &'static [Stage],
+    pub layout: Layout,
     pub dims: ModelDims,
-    /// 段の順の `io[段]`
+    /// 関数の順（[`Layout::shapes`]）の `io[関数]`
     pub io: Vec<Value>,
     /// 入出力の記述の `packages.int8.weight_bin` の大きさ（バイト）
     pub weight_bin_bytes: u64,
@@ -167,6 +183,30 @@ fn stages_equal(v: &Value, want: &[Stage]) -> bool {
                     .all(|(g, w)| g.name == w.name && g.p == w.p && g.c == w.c)
         }
         Err(_) => false,
+    }
+}
+
+/// 記述の `layout` と `T`。`layout` が無ければ従来の並び。`T` は枠の長さ（1 つの数か、短い順の配列。仮の形）
+pub(crate) fn layout_of(v: &Value, file: &str) -> Result<Layout, LoadError> {
+    match v.get("layout") {
+        None => return Ok(Layout::Stages),
+        Some(l) if l.as_str() == Some(spec::LAYOUT_PACKED) => {}
+        Some(_) => return Err(spec_err(format!("{file}: unknown layout"))),
+    }
+    let t = field(v, "T", file)?;
+    let one = std::slice::from_ref(t);
+    let frames: Option<Vec<Frame>> = t
+        .as_array()
+        .map_or(one, Vec::as_slice)
+        .iter()
+        .map(|t| {
+            let t = t.as_u64()?;
+            spec::FRAMES.iter().find(|f| f.t as u64 == t).copied()
+        })
+        .collect();
+    match frames {
+        Some(f) if !f.is_empty() && f.is_sorted_by(|a, b| a.t < b.t) => Ok(Layout::Packed(f)),
+        _ => Err(spec_err(format!("{file}: unknown T"))),
     }
 }
 
@@ -285,7 +325,12 @@ pub(crate) fn check_manifest(
     {
         return Err(spec_err(format!("{mf}: model_inputs_spec differs")));
     }
-    let names: Vec<&str> = stages.iter().map(|s| s.name).collect();
+    let layout = layout_of(&man, mf)?;
+    if layout_of(&model, mo)? != layout {
+        return Err(spec_err(format!("{mf}: layout or T differs from {mo}")));
+    }
+    let shapes = layout.shapes(stages);
+    let names: Vec<&str> = shapes.iter().map(Shape::name).collect();
     if !stages_equal(field(&man, "stages", mf)?, stages) {
         return Err(spec_err(format!("{mf}: stages differ")));
     }
@@ -293,7 +338,7 @@ pub(crate) fn check_manifest(
         .as_array()
         .and_then(|a| a.iter().map(|x| x.as_str()).collect());
     if functions.as_deref() != Some(&names[..]) {
-        return Err(spec_err(format!("{mf}: functions differ from stages")));
+        return Err(spec_err(format!("{mf}: functions differ from the layout")));
     }
     for (key, want) in &common_fields() {
         if field(&man, key, mf)? != want {
@@ -329,17 +374,18 @@ pub(crate) fn check_manifest(
     }
 
     let io = field(&man, "io", mf)?;
-    let io = stages
+    let io = names
         .iter()
-        .map(|s| {
-            io.get(s.name)
+        .map(|name| {
+            io.get(*name)
                 .cloned()
-                .ok_or_else(|| spec_err(format!("{mf}: no io.{}", s.name)))
+                .ok_or_else(|| spec_err(format!("{mf}: no io.{name}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Checked {
         inputs_spec,
         stages,
+        layout,
         dims,
         io,
         weight_bin_bytes,
@@ -360,19 +406,24 @@ fn dtype_str(d: DType) -> &'static str {
     }
 }
 
-/// 入出力の記述の `io[段]` が、式から出る形（`descs`）、形（`form`）、出力 `scores`（[K] の FP16）と同じか。
-pub(crate) fn check_io(
-    io: &Value,
-    stage: &Stage,
-    form: Form,
-    descs: &[InputDesc],
-) -> Result<(), LoadError> {
-    let name = stage.name;
-    if io.get("form").and_then(Value::as_str) != Some(form_str(form)) {
-        return Err(spec_err(format!(
-            "io.{name}.form が {} でない",
-            form_str(form)
-        )));
+/// 関数の入力の一覧
+fn descs_of(shape: &Shape, dims: &ModelDims) -> Vec<InputDesc> {
+    match shape {
+        Shape::Stage(st) => feeds::input_descs(st, dims),
+        Shape::Frame(f) => packed::input_descs(f, dims),
+    }
+}
+
+/// 入出力の記述の `io[関数]` が、式から出る形（`descs`）、形（`form`）、出力 `scores`（FP16。段は候補ごとの [K]、
+/// 枠はトークンごとの [T]）と同じか。
+pub(crate) fn check_io(io: &Value, shape: &Shape, descs: &[InputDesc]) -> Result<(), LoadError> {
+    let name = shape.name();
+    let (form, outputs) = match shape {
+        Shape::Stage(st) => (form_str(feeds::form_of(st)), spec::K),
+        Shape::Frame(f) => (spec::LAYOUT_PACKED, f.t),
+    };
+    if io.get("form").and_then(Value::as_str) != Some(form) {
+        return Err(spec_err(format!("io.{name}.form が {form} でない")));
     }
     let got = io
         .get("inputs")
@@ -394,7 +445,7 @@ pub(crate) fn check_io(
             )));
         }
     }
-    let want_out = json!({coreml::OUTPUT: [[spec::K], "float16"]});
+    let want_out = json!({coreml::OUTPUT: [[outputs], "float16"]});
     if io.get("outputs") != Some(&want_out) {
         return Err(spec_err(format!("io.{name}.outputs が {want_out} でない")));
     }
@@ -416,27 +467,60 @@ pub(crate) fn check_weight_bin(compiled: &Path, want: u64) -> Result<(), LoadErr
     Ok(())
 }
 
-/// 1 回の predict（入力の用意、predict、取り出し）。返す時間は [feeds, predict, 取り出し]。
+/// 段の関数を 1 回呼ぶ。返すのは先頭の `n` 個の点。
 fn run(
     f: &Loaded,
+    stage: &Stage,
     tables: &Tables,
     b: &Built,
     n: usize,
 ) -> Result<(Vec<f32>, [Duration; 3]), ScoreError> {
+    call(f, n, |inp, dst| tables.write(b, stage, inp, dst))
+}
+
+/// 組ごとに枠の関数を呼び、候補の順に点を並べる。`funcs[i]` は `groups[i]` の枠の関数。時間は全部の呼び出しの合計。
+fn run_packed(
+    funcs: &[&Loaded],
+    tables: &Tables,
+    b: &Built,
+    groups: &[packed::Group],
+) -> Result<(Vec<f32>, [Duration; 3]), ScoreError> {
+    let feed = |e: FeedError| ScoreError::Input(format!("packed: {e}"));
+    let mut scores = Vec::with_capacity(b.cands.len());
+    let mut times = [Duration::ZERO; 3];
+    for (f, g) in funcs.iter().zip(groups) {
+        let t = Instant::now();
+        let row = Packed::new(b, g).map_err(feed)?;
+        times[0] += t.elapsed();
+        let (tokens, spent) = call(f, row.used(), |inp, dst| row.write(tables, inp, dst))?;
+        for (total, d) in times.iter_mut().zip(spent) {
+            *total += d;
+        }
+        scores.extend(row.means(&tokens).map_err(feed)?);
+    }
+    Ok((scores, times))
+}
+
+/// 1 回の predict（入力の用意、predict、取り出し）。返す時間は [feeds, predict, 取り出し]。
+fn call(
+    f: &Loaded,
+    n: usize,
+    write: impl Fn(&InputDesc, Dst<'_>) -> Result<(), FeedError>,
+) -> Result<(Vec<f32>, [Duration; 3]), ScoreError> {
     let core = |message: String| ScoreError::CoreMl {
-        function: f.stage.name.to_string(),
+        function: f.shape.name().to_string(),
         message,
     };
     let t0 = Instant::now();
     let prepared = f
         .func
         .prepare(&f.inputs, |inp, dst| {
-            tables
-                .write(b, &f.stage, inp, dst)
-                .map_err(|e| e.to_string())
+            write(inp, dst).map_err(|e| e.to_string())
         })
         .map_err(|e| match e {
-            PrepareError::Write(m) => ScoreError::Input(format!("feeds（{}）: {m}", f.stage.name)),
+            PrepareError::Write(m) => {
+                ScoreError::Input(format!("feeds（{}）: {m}", f.shape.name()))
+            }
             PrepareError::CoreMl(m) => core(m),
         })?;
     let t1 = Instant::now();
@@ -476,10 +560,11 @@ impl Reranker {
             o.inputs_version,
         )?;
         check_weight_bin(&compiled, c.weight_bin_bytes)?;
-        let mut descs = Vec::with_capacity(c.stages.len());
-        for (st, io) in c.stages.iter().zip(&c.io) {
-            let d = feeds::input_descs(st, &c.dims);
-            check_io(io, st, feeds::form_of(st), &d)?;
+        let shapes = c.layout.shapes(c.stages);
+        let mut descs = Vec::with_capacity(shapes.len());
+        for (shape, io) in shapes.iter().zip(&c.io) {
+            let d = descs_of(shape, &c.dims);
+            check_io(io, shape, &d)?;
             descs.push(d);
         }
         let spm = ikari_reranker_spm::Processor::open(&tok_path)
@@ -489,23 +574,25 @@ impl Reranker {
         // その場で読む段（最初の 1 つ）と、裏で読む段に分ける
         let mut now = Vec::with_capacity(1);
         let mut later = Vec::new();
-        for (i, (st, inputs)) in c.stages.iter().zip(descs).enumerate() {
+        let count = shapes.len();
+        for (i, (shape, inputs)) in shapes.into_iter().zip(descs).enumerate() {
             if i == 0 {
-                now.push((*st, inputs));
-            } else if *st != spec::XL || o.load_xl {
-                later.push((*st, inputs));
+                now.push((shape, inputs));
+            } else if shape != Shape::Stage(spec::XL) || o.load_xl {
+                later.push((shape, inputs));
             }
         }
-        let mut funcs = Vec::with_capacity(c.stages.len());
+        let mut funcs = Vec::with_capacity(count);
         let mut load_t = Vec::with_capacity(now.len());
-        for (st, inputs) in now {
-            let (f, d) = load_stage(&compiled, st, inputs, o.units)?;
-            load_t.push((st.name, d));
+        for (shape, inputs) in now {
+            let (f, d) = load_stage(&compiled, shape, inputs, o.units)?;
+            load_t.push((shape.name(), d));
             funcs.push(f);
         }
         let mut me = Self {
             spm,
             stages: c.stages,
+            layout: c.layout,
             tables,
             funcs,
             pending: Pending::none(),
@@ -515,7 +602,7 @@ impl Reranker {
         if o.warm_up {
             let b = me.warm_up_input()?;
             for f in &me.funcs {
-                warm.push((f.stage.name, warm_up_stage(f, &me.tables, &b)?));
+                warm.push((f.shape.name(), warm_up_stage(f, &me.tables, &b)?));
             }
         }
         if later.is_empty() {
@@ -554,11 +641,11 @@ impl Reranker {
     fn spawn_loader(
         &self,
         compiled: std::path::PathBuf,
-        later: Vec<(Stage, Vec<InputDesc>)>,
+        later: Vec<(Shape, Vec<InputDesc>)>,
         o: &LoadOptions,
         done: BackgroundDone,
     ) -> Result<Pending<Handoff>, LoadError> {
-        let names: Vec<&'static str> = later.iter().map(|(st, _)| st.name).collect();
+        let names: Vec<&'static str> = later.iter().map(|(shape, _)| shape.name()).collect();
         let warm = if o.warm_up {
             Some(self.warm_up_input()?)
         } else {
@@ -571,9 +658,9 @@ impl Reranker {
             .name(LOAD_THREAD_NAME.into())
             .spawn(move || {
                 let mut first_failure = None;
-                for (st, inputs) in later {
+                for (shape, inputs) in later {
                     let r = autoreleasepool(|_| {
-                        let (func, _) = load_stage(&compiled, st, inputs, units)?;
+                        let (func, _) = load_stage(&compiled, shape, inputs, units)?;
                         if let Some(b) = &warm {
                             warm_up_stage(&func, &tables, b)?;
                         }
@@ -585,7 +672,7 @@ impl Reranker {
                         m
                     });
                     // 受け手（Reranker）が捨てられていたら、残りは読まない
-                    if tx.send((st.name, r)).is_err() {
+                    if tx.send((shape.name(), r)).is_err() {
                         return;
                     }
                 }
@@ -607,8 +694,9 @@ impl Reranker {
     /// 段の今の状態（待たない）。manifest に無い名前は `None`。
     pub fn stage_state(&mut self, name: &str) -> Option<StageState> {
         self.receive(false);
-        let st = self.stages.iter().find(|s| s.name == name)?;
-        Some(if self.funcs.iter().any(|f| f.stage == *st) {
+        let shapes = self.layout.shapes(self.stages);
+        let shape = shapes.iter().find(|s| s.name() == name)?;
+        Some(if self.funcs.iter().any(|f| f.shape == *shape) {
             StageState::Ready
         } else {
             StageState::NotReady(self.pending.not_ready(name))
@@ -645,19 +733,223 @@ impl Reranker {
         let n = cands.len();
         let t0 = Instant::now();
         let (b, st) = build_call(left, reading, cands, &self.spm, self.stages)?;
-        let f = self
-            .funcs
-            .iter()
-            .find(|f| f.stage == st)
-            .ok_or_else(|| ScoreError::NotReady {
-                stage: st.name,
-                reason: self.pending.not_ready(st.name),
-            })?;
         if b.cands.len() != n {
             return Err(ScoreError::Input("candidate count differs".into()));
         }
-        let t_build = t0.elapsed();
-        let (scores, [t_feeds, t_pred, t_read]) = run(f, &self.tables, &b, n)?;
-        finish(&b, &st, scores, [t_build, t_feeds, t_pred, t_read])
+        let (name, t_build, (scores, [t_feeds, t_pred, t_read])) = match &self.layout {
+            Layout::Stages => {
+                let f = self.func(Shape::Stage(st))?;
+                let t_build = t0.elapsed();
+                (st.name, t_build, run(f, &st, &self.tables, &b, n)?)
+            }
+            Layout::Packed(frames) => {
+                let name = spec::LAYOUT_PACKED;
+                // どの枠にも入らない候補がある入力は、読まない段（XL）と同じく採点しない
+                let groups = packed::split(&b, frames).ok_or(ScoreError::NotReady {
+                    stage: name,
+                    reason: NotReady::NotRequested,
+                })?;
+                // 使う枠が全部読めているときだけ呼び始める
+                let funcs = groups
+                    .iter()
+                    .map(|g| self.func(Shape::Frame(g.frame)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let t_build = t0.elapsed();
+                (
+                    name,
+                    t_build,
+                    run_packed(&funcs, &self.tables, &b, &groups)?,
+                )
+            }
+        };
+        finish(&b, name, scores, [t_build, t_feeds, t_pred, t_read])
+    }
+
+    /// 読めている関数。まだなら、使えない理由を返す
+    fn func(&self, shape: Shape) -> Result<&Loaded, ScoreError> {
+        self.funcs
+            .iter()
+            .find(|f| f.shape == shape)
+            .ok_or_else(|| ScoreError::NotReady {
+                stage: shape.name(),
+                reason: self.pending.not_ready(shape.name()),
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::{T160, T256};
+
+    const SPEC: &str = "ikari-reranker-inputs/2";
+
+    fn dims() -> ModelDims {
+        ModelDims {
+            hidden_size: 512,
+            num_attention_heads: 8,
+            global_rope_theta: 160000.0,
+            local_rope_theta: 10000.0,
+        }
+    }
+
+    /// `layout` と `T` を足す（`None` なら足さない）
+    fn with_layout(mut v: Value, layout: Option<(&str, Value)>) -> Value {
+        if let Some((layout, t)) = layout {
+            v["layout"] = json!(layout);
+            v["T"] = t;
+        }
+        v
+    }
+
+    fn stages_json() -> Value {
+        json!([
+            {"name": "M", "P": 64, "C": 16},
+            {"name": "L", "P": 128, "C": 32},
+            {"name": "XL", "P": 128, "C": 96},
+        ])
+    }
+
+    fn model(layout: Option<(&str, Value)>) -> Value {
+        let v = json!({
+            "format": spec::MODEL_FORMAT,
+            "inputs_spec": SPEC,
+            "stages": stages_json(),
+            "k": spec::K,
+            "window": spec::WINDOW,
+            "score_order": spec::SCORE_ORDER,
+            "special": {"unk": 0, "bos": 1, "eos": 2, "pad": 3, "sep": 4},
+            "tokenizer": {"file": spec::TOKENIZER_FILE, "sha256": spec::TOKENIZER_SHA256},
+            "config": {
+                "hidden_size": 512,
+                "num_attention_heads": 8,
+                "global_rope_theta": 160000.0,
+                "local_rope_theta": 10000.0,
+                "vocab_size": spec::VOCAB_SIZE,
+                "local_attention": spec::WINDOW * 2,
+            },
+            "weights": {"sha256": "w"},
+        });
+        with_layout(v, layout)
+    }
+
+    fn io_of(shape: &Shape) -> Value {
+        let inputs: serde_json::Map<String, Value> = descs_of(shape, &dims())
+            .into_iter()
+            .map(|d| (d.name.to_owned(), json!([d.shape, dtype_str(d.dtype)])))
+            .collect();
+        let (form, n) = match shape {
+            Shape::Stage(st) => (form_str(feeds::form_of(st)), spec::K),
+            Shape::Frame(f) => ("packed", f.t),
+        };
+        json!({"form": form, "inputs": inputs, "outputs": {"scores": [[n], "float16"]}})
+    }
+
+    fn manifest(model: &Value, shapes: &[Shape], layout: Option<(&str, Value)>) -> Value {
+        let io: serde_json::Map<String, Value> = shapes
+            .iter()
+            .map(|s| (s.name().to_owned(), io_of(s)))
+            .collect();
+        let v = json!({
+            "format": spec::MANIFEST_FORMAT,
+            "inputs_spec": SPEC,
+            "stages": stages_json(),
+            "functions": shapes.iter().map(Shape::name).collect::<Vec<_>>(),
+            "k": spec::K,
+            "window": spec::WINDOW,
+            "score_order": spec::SCORE_ORDER,
+            "model_json_sha256": sha256_hex(model.to_string().as_bytes()),
+            "packages": {"int8": {"weight_bin": {"weight.bin": 10}}},
+            "weights_sha256": "w",
+            "io": io,
+        });
+        with_layout(v, layout)
+    }
+
+    fn check(man: &Value, model: &Value) -> Result<Checked, LoadError> {
+        let bytes = |v: &Value| v.to_string().into_bytes();
+        check_manifest(&bytes(man), &bytes(model), spec::TOKENIZER_SHA256, 2)
+    }
+
+    fn check_all_io(c: &Checked) -> Result<(), LoadError> {
+        let shapes = c.layout.shapes(c.stages);
+        assert_eq!(shapes.len(), c.io.len());
+        shapes
+            .iter()
+            .zip(&c.io)
+            .try_for_each(|(s, io)| check_io(io, s, &descs_of(s, &c.dims)))
+    }
+
+    #[test]
+    fn records_without_a_layout_are_read_as_before() {
+        let shapes = [spec::M, spec::L, spec::XL].map(Shape::Stage);
+        let mo = model(None);
+        let c = check(&manifest(&mo, &shapes, None), &mo).unwrap();
+        assert_eq!(c.layout, Layout::Stages);
+        assert_eq!(c.layout.shapes(c.stages), shapes);
+        check_all_io(&c).unwrap();
+    }
+
+    #[test]
+    fn a_packed_record_reads_the_frames_of_t() {
+        for (t, frames) in [
+            (json!(160), vec![T160]),
+            (json!(256), vec![T256]),
+            (json!([160, 256]), vec![T160, T256]),
+        ] {
+            let layout = Some(("packed", t));
+            let shapes: Vec<Shape> = frames.iter().copied().map(Shape::Frame).collect();
+            let mo = model(layout.clone());
+            let c = check(&manifest(&mo, &shapes, layout), &mo).unwrap();
+            assert_eq!(c.layout, Layout::Packed(frames));
+            check_all_io(&c).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_wrong_layout_or_t_is_refused() {
+        for v in [
+            json!({"layout": "other", "T": 160}),
+            json!({"layout": null, "T": 160}),
+            json!({"layout": "packed"}),
+            json!({"layout": "packed", "T": 128}),
+            json!({"layout": "packed", "T": "160"}),
+            json!({"layout": "packed", "T": []}),
+            json!({"layout": "packed", "T": [256, 160]}),
+            json!({"layout": "packed", "T": [160, 160]}),
+        ] {
+            assert!(layout_of(&v, "f").is_err(), "{v}");
+        }
+    }
+
+    #[test]
+    fn the_two_records_must_agree_on_the_layout() {
+        let packed = |t: usize| Some(("packed", json!(t)));
+        let frame = [Shape::Frame(T160)];
+        for (of_manifest, of_model) in [
+            (packed(160), None),
+            (None, packed(160)),
+            (packed(160), packed(256)),
+        ] {
+            let mo = model(of_model);
+            let got = check(&manifest(&mo, &frame, of_manifest), &mo);
+            assert!(matches!(got, Err(LoadError::Spec(_))), "{got:?}");
+        }
+        // 詰めた並びの記述に、段の関数が書いてある
+        let mo = model(packed(160));
+        let stages = [spec::M, spec::L, spec::XL].map(Shape::Stage);
+        assert!(check(&manifest(&mo, &stages, packed(160)), &mo).is_err());
+    }
+
+    /// 枠の出力は `[T]`。候補ごとの `[K]` や、別の枠の形は読まない
+    #[test]
+    fn the_output_of_a_frame_is_one_score_per_token() {
+        let shape = Shape::Frame(T160);
+        let descs = descs_of(&shape, &dims());
+        let mut io = io_of(&shape);
+        check_io(&io, &shape, &descs).unwrap();
+        io["outputs"] = json!({"scores": [[spec::K], "float16"]});
+        assert!(check_io(&io, &shape, &descs).is_err());
+        assert!(check_io(&io_of(&Shape::Frame(T256)), &shape, &descs).is_err());
     }
 }
