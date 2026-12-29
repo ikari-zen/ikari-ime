@@ -1273,7 +1273,9 @@ fn new_salt() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::super::features::extract;
-    use super::super::features::test_support::{analysis, token};
+    use super::super::features::test_support::{
+        FakeVectors, X_AXIS, Y_AXIS, analysis, token, x_topic,
+    };
     use super::*;
     use crate::analysis::AnalyzedContext;
     use crate::candidate::Candidate;
@@ -1317,6 +1319,83 @@ mod tests {
             token("仕様", true, 1, None),
             token("を", false, 2, None),
         ])
+    }
+
+    /// `vectors` で引いたときに当たる、保存済みの特徴量の種類（Bag は 1 つにまとめる）
+    fn matching_kinds(store: &LearningStore, vectors: &FakeVectors) -> Vec<FeatureKind> {
+        let saved: Vec<u64> = store.lookup("ひんし").iter().map(|r| r.feature).collect();
+        let mut kinds: Vec<FeatureKind> = extract(&x_topic(), Some(vectors), store.salt())
+            .features
+            .iter()
+            .filter(|f| saved.contains(&f.hash))
+            .map(|f| f.kind)
+            .collect();
+        kinds.dedup();
+        kinds
+    }
+
+    const ALL_BUT_TOPIC: [FeatureKind; 4] = [
+        FeatureKind::Unconditional,
+        FeatureKind::Prev,
+        FeatureKind::PrevContent,
+        FeatureKind::Bag,
+    ];
+
+    /// 辞書を作り直したあとの学習ファイル（#721）。Topic は中心が同じときだけ当たり、ほかはいつも当たる
+    #[test]
+    fn saved_topic_rows_follow_the_centroid_not_the_number() {
+        let (_dir, store) = open_tmp();
+        let ev = commit("ひんし", vec![seg("品詞", "ひんし", true)], x_topic());
+        store.record(&ev, Some(&FakeVectors::default()), 100);
+        store.save().unwrap();
+        let store = LearningStore::open(store.path()).unwrap();
+
+        let renumbered = FakeVectors {
+            centroids: [Y_AXIS, X_AXIS],
+        };
+        let mut all = ALL_BUT_TOPIC.to_vec();
+        all.push(FeatureKind::Topic);
+        assert_eq!(matching_kinds(&store, &renumbered), all);
+
+        let moved = FakeVectors {
+            centroids: [[126, 13], Y_AXIS],
+        };
+        assert_eq!(matching_kinds(&store, &moved), ALL_BUT_TOPIC);
+    }
+
+    /// 番号をハッシュしていた頃の Topic の行は、当たらないが消さない（ADR 0098 §4.3）
+    #[test]
+    fn topic_rows_hashed_from_the_number_are_kept_but_never_match() {
+        let (_dir, store) = open_tmp();
+        let old = |cluster: u16| {
+            let h = fnv1a64(&store.salt().to_le_bytes());
+            fnv1a64_continue(h, format!("t:{cluster}").as_bytes())
+        };
+        let ev = commit("ひんし", vec![seg("品詞", "ひんし", true)], x_topic());
+        store.record(&ev, None, 100);
+        let text = store.to_text();
+        let zero = store.lookup("ひんし").len();
+        let row = text
+            .lines()
+            .find(|l| l.contains("品詞") && l.contains("0000000000000000"))
+            .unwrap();
+        let mut old_text = text.clone();
+        for cluster in [0, 1] {
+            let hash = format!("{:016x}", old(cluster));
+            old_text.push_str(&row.replace("0000000000000000", &hash));
+            old_text.push('\n');
+        }
+        std::fs::write(store.path(), old_text).unwrap();
+
+        let store = LearningStore::open(store.path()).unwrap();
+        assert_eq!(store.lookup("ひんし").len(), zero + 2);
+        assert_eq!(
+            matching_kinds(&store, &FakeVectors::default()),
+            ALL_BUT_TOPIC
+        );
+        store.save().unwrap();
+        let reopened = LearningStore::open(store.path()).unwrap();
+        assert_eq!(reopened.lookup("ひんし").len(), zero + 2);
     }
 
     #[test]
