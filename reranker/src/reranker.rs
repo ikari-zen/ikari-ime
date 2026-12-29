@@ -186,7 +186,7 @@ fn stages_equal(v: &Value, want: &[Stage]) -> bool {
     }
 }
 
-/// 記述の `layout` と `T`。`layout` が無ければ従来の並び。`T` は枠の長さ（1 つの数か、短い順の配列。仮の形）
+/// 記述の `layout` と `T`。`layout` が無ければ従来の並び。`T` は枠の長さ（短い順の配列。1 つの数も読む）
 pub(crate) fn layout_of(v: &Value, file: &str) -> Result<Layout, LoadError> {
     match v.get("layout") {
         None => return Ok(Layout::Stages),
