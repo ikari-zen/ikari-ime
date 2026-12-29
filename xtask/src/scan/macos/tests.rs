@@ -650,6 +650,27 @@ fn an_engine_linking_core_ml_fails() {
     assert!(found[0].contains("IkariEngine"));
 }
 
+/// エンジンが Core AI をリンクしていたら落ちる（子は持ってよい）
+#[test]
+fn an_engine_linking_core_ai_fails() {
+    let fake = Fake::new(Edition::Offline);
+    let load = b"/System/Library/Frameworks/CoreAI.framework/Versions/A/CoreAI";
+    write(
+        &fake.app(),
+        LM_HOST_EXE,
+        &exe(&[RERANKER_HOST_BODY, &load[..]].concat()),
+    );
+    assert_eq!(fake.problems(Edition::Offline), Vec::<String>::new());
+    write(
+        &fake.app(),
+        ENGINE_EXE,
+        &exe(&[b"engine ", &load[..]].concat()),
+    );
+    let found = fake.problems(Edition::Offline);
+    assert_one(&found, "CoreAI.framework");
+    assert!(found[0].contains("IkariEngine"));
+}
+
 /// エンジンに形式を読むコードの印があったら落ち、子に無ければ（印が古い）落ちる
 #[test]
 fn the_reranker_reader_mark_is_absent_in_the_engine_and_present_in_the_host() {
@@ -668,4 +689,5 @@ fn build_sh_uses_the_same_reader_mark_and_checks_otool() {
     let script = std::fs::read_to_string(path).unwrap();
     assert!(script.contains(&format!("RERANKER_READER_MARK=\"{RERANKER_READER_MARK}\"")));
     assert!(script.contains("otool -L"));
+    assert!(script.contains("CoreAI.framework"));
 }
