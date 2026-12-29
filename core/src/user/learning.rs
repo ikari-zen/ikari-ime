@@ -498,7 +498,7 @@ impl LearningStore {
         }
 
         let is_rewriter = matches!(cand.origin, CandidateOrigin::Rewriter { .. });
-        if !is_rewriter && cand.segments.len() > 1 {
+        if !is_rewriter && !ev.phrase_only && cand.segments.len() > 1 {
             for seg in &cand.segments {
                 if !self.is_recordable_word(seg) {
                     continue;
@@ -1303,6 +1303,7 @@ mod tests {
             },
             analysis: Arc::new(ctx),
             explicit: true,
+            phrase_only: false,
         }
     }
 
@@ -1445,6 +1446,24 @@ mod tests {
                 .iter()
                 .all(|h| h.count == w + 1 && h.last_day == 90)
         );
+    }
+
+    #[test]
+    fn phrase_only_event_makes_no_word_rows() {
+        let (_d, store) = open_tmp();
+        let mut ev = commit(
+            "はじめてしった",
+            vec![
+                seg("初めて", "はじめて", true),
+                seg("知った", "しった", true),
+            ],
+            tech(),
+        );
+        ev.phrase_only = true;
+        store.record(&ev, None, 1);
+        assert!(!store.lookup("はじめてしった").is_empty());
+        assert!(store.lookup("はじめて").is_empty());
+        assert!(store.lookup("しった").is_empty());
     }
 
     #[test]

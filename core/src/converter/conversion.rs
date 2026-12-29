@@ -169,6 +169,7 @@ impl Conversion {
             candidate,
             analysis: Arc::clone(&self.analysis),
             explicit: index != 0,
+            phrase_only: false,
         })
     }
 
@@ -556,6 +557,9 @@ pub struct CommitEvent {
     /// 人間が 1 位（0 番）以外を選んだ確定か（ADR 0057）。1 位のまま確定したものは意図が弱い
     /// （慌てて確定したかもしれない）ので、学習の重みを弱める。選んだ候補が 1 位だったときは false
     pub explicit: bool,
+    /// 読み全体の `phrase` の行だけを作り、語（`word`）の行は作らない（ADR 0098 §3.2 AC-11）。
+    /// 文節のモードの「読み全体」の事象。語は、選び直した文節の事象だけが覚える
+    pub phrase_only: bool,
 }
 
 pub struct Page<'a> {

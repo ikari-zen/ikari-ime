@@ -712,6 +712,7 @@ mod tests {
             candidate: c.clone(),
             analysis: Arc::new(ctx),
             explicit: true,
+            phrase_only: false,
         }
     }
 
@@ -1614,6 +1615,7 @@ mod tests {
             candidate: learned.clone(),
             analysis: Arc::new(work_context(&f)),
             explicit: true,
+            phrase_only: false,
         };
         store.record(&event, None, TODAY);
         let ranker = LearningRanker::new(Arc::clone(&store), None, cfg());
