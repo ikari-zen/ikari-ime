@@ -1306,6 +1306,41 @@ fn user_dictionary_words_with_small_kana_are_not_excluded() {
 }
 
 #[test]
+fn prolonged_mark_is_shown_only_when_reading_has_it() {
+    // 目的: 読みに無い長音「ー」を足す候補（下さーい・だーい好き）は出さない。読みに「ー」を打てば出る（#932）
+    let g = grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    d.add("ください", "下さい", ID_NOUN, ID_NOUN, 1000, 0);
+    d.add("ください", "下さーい", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("だいすき", "大好き", ID_NOUN, ID_NOUN, 1000, 0);
+    d.add("だいすき", "だーい好き", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("すごーい", "すごーい", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("らーめん", "ラーメン", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("こーひー", "コーヒー", ID_NOUN, ID_NOUN, 500, 0);
+    let c = builder_for(g, d).build().unwrap();
+    let has = |reading: &str, surface: &str| {
+        small_kana_surfaces(&c, reading).contains(&surface.to_owned())
+    };
+    assert!(has("ください", "下さい"));
+    assert!(!has("ください", "下さーい"));
+    assert!(!has("だいすき", "だーい好き"));
+    assert!(has("すごーい", "すごーい"));
+    assert!(has("らーめん", "ラーメン"));
+    assert!(has("こーひー", "コーヒー"));
+}
+
+#[test]
+fn adds_uninput_prolonged_mark_predicate() {
+    use super::conversion::adds_uninput_prolonged_mark as f;
+    assert!(f("下さーい", "ください"));
+    assert!(f("そーッと", "そっと"));
+    assert!(f("コーヒー", "こーひ"));
+    assert!(!f("ラーメン", "らーめん"));
+    assert!(!f("コーヒー", "こーひー"));
+    assert!(!f("寝る", "ねる"));
+}
+
+#[test]
 fn adds_uninput_small_kana_predicate() {
     use super::conversion::adds_uninput_small_kana as f;
     // 追加する（かなだけ。読みに小書きも大きい母音もない）
