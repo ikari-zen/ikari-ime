@@ -542,6 +542,13 @@ impl Shell {
                 };
                 consumed(actions)
             }
+            // ソフトが送った文字では、ショートコードを始めない・進めない（表示があれば確定してから渡す）
+            EnglishKeyClass::Text if input.sent_text => {
+                let mut actions = self.flush_english_shortcode(DiagEnd::CommitComposition);
+                self.flush_english_pool();
+                actions.push(ShellAction::PassThrough);
+                actions
+            }
             EnglishKeyClass::Text => {
                 if let Some(actions) = self.english_clause_key(&input, text) {
                     return actions;

@@ -46,3 +46,4 @@
 | `eval/src/replay.rs`、`eval/data/replay-quantiles.tsv` | 再生の静まり待ち、分位数の端の扱い | 仮置き。結果に書く（評価の道具で、製品には入らない） |
 | `xtask/src/check.rs` | `swift test` の時間切れ | 暫定。開発の道具で、製品には入らない |
 | `engine/src/lib.rs`、`engine/src/data.rs` | 読み直しの失敗が続くときの再試行の間隔（初め 1 秒、失敗のたびに 2 倍、上限 10 秒） | 暫定・未計測（#801）。ファイルの新しい変化（ユーザー辞書、郵便番号の表）は待たせず、失敗の再試行だけを延ばす。上限を延ばすと、復帰前に失われる学習が増える（待つ間は stale で確定分が保存されない）。組み立ての所要を測って決める |
+| `lm/src/host/scorer.rs`（`GAVE_UP_RETRY_INTERVAL`） | 諦めてから LM を試し直すまでの間隔（10 分） | 暫定（#743。ADR 0089 §8.3・§11）。susanoo と測って決める |

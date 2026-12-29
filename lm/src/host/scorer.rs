@@ -32,9 +32,9 @@ mod form;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -71,6 +71,9 @@ const DEFAULT_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 /// 仮置き（同上）: 連続でこの回数失敗したら、子の起動を諦める。gguf の子で GPU を使う設定では、GPU の子でこの回数、
 /// そのあと CPU の子でこの回数（合わせて 2 倍）
 const DEFAULT_MAX_FAILURES: u32 = 3;
+/// 諦めてから、失敗の数えを作り直して LM を試し直すまでの間隔（#743。ADR 0089 §8.3）。
+/// 暫定。測って決める（`docs/unmeasured-values.md`）
+const GAVE_UP_RETRY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// 暫定（ADR 0089 §8.3 の (2)、§11。S2 の実測で改める）: 全部の形（L・XL）の読み込みの上限。reranker だけが使う
 /// （zenz の子は `Ready` の時点で読み込みが済んでいる）。S1 の参考値は全部で 80〜100 秒
 const DEFAULT_FULL_LOAD_DEADLINE: Duration = Duration::from_secs(300);
@@ -214,6 +217,10 @@ pub struct HostHealth {
     last_full_load_micros: AtomicU64,
     /// モデルの形（ADR 0091 §3。表のモデルの子だけが使う）
     form: FormHealth,
+    /// 失敗の数が上限に達して諦めた時刻（#743。復帰の間隔の起点。戻したら None）
+    gave_up_at: Mutex<Option<Instant>>,
+    /// 時間がたって数えを作り直した回数（[`Self::recover_if_due`]）
+    recoveries: AtomicU32,
 }
 
 /// `core-ai` の子の失敗の種類（ADR 0091 §3 の規則の 1〜3）
@@ -281,7 +288,57 @@ impl HostHealth {
             last_full_load: AtomicU8::new(0),
             last_full_load_micros: AtomicU64::new(0),
             form: FormHealth::new(current_macos()),
+            gave_up_at: Mutex::new(None),
+            recoveries: AtomicU32::new(0),
         }
+    }
+
+    /// 失敗の数で諦めた（モデルを用意できないのは含めない）
+    fn gave_up_by_failures(&self) -> bool {
+        self.consecutive_failures() >= self.max_failures
+            || self.load_failures.load(Ordering::Acquire) >= self.max_failures
+    }
+
+    /// 諦めた時刻を覚える（最初の 1 回だけ）
+    fn stamp_give_up(&self, now: Instant) {
+        if self.gave_up_by_failures() {
+            let mut at = self.gave_up_at.lock().unwrap_or_else(|e| e.into_inner());
+            at.get_or_insert(now);
+        }
+    }
+
+    /// 失敗の数で諦めてから [`GAVE_UP_RETRY_INTERVAL`] がたっていたら、数えを作り直して `true`（#743）。
+    /// 作り直しは [`Self::reset`] と同じ。モデルを用意できないと断られた諦めは、時間では戻さない。
+    /// 時刻は呼び出し側が渡す（試験で時計を進めるため）。作り直したあとに再び失敗が重なれば、また諦める
+    fn recover_if_due(&self, now: Instant) -> bool {
+        if self.model_unavailable.load(Ordering::Acquire) || !self.gave_up_by_failures() {
+            return false;
+        }
+        let due = {
+            let mut at = self.gave_up_at.lock().unwrap_or_else(|e| e.into_inner());
+            match *at {
+                Some(t) if now.saturating_duration_since(t) >= GAVE_UP_RETRY_INTERVAL => {
+                    *at = None;
+                    true
+                }
+                Some(_) => false,
+                None => {
+                    // 数えを直接動かして諦めた（起点が無い）ときは、今を起点にする
+                    *at = Some(now);
+                    false
+                }
+            }
+        };
+        if due {
+            self.reset();
+            self.recoveries.fetch_add(1, Ordering::AcqRel);
+        }
+        due
+    }
+
+    /// 時間がたって数えを作り直した回数
+    pub fn recoveries(&self) -> u32 {
+        self.recoveries.load(Ordering::Acquire)
     }
 
     /// 今の子が読んだモデルの形（子がいない・gguf は None。ADR 0091 §10.2）
@@ -412,6 +469,7 @@ impl HostHealth {
         self.consecutive_failures.store(0, Ordering::Release);
         self.load_failures.store(0, Ordering::Release);
         self.model_unavailable.store(false, Ordering::Release);
+        *self.gave_up_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.form.reset();
     }
 
@@ -447,6 +505,10 @@ impl HostHealth {
             self.load_failures(),
             u8::from(self.model_unavailable()),
         );
+        let note = match self.recoveries() {
+            0 => note,
+            n => format!("{note} host_recoveries={n} host_recovery_reason=interval"),
+        };
         let note = match self.form.log_note() {
             Some(form) => format!("{note} {form}"),
             None => note,
@@ -487,6 +549,8 @@ impl HostHealth {
             self.gpu_failed.store(true, Ordering::Release);
             self.consecutive_failures.store(0, Ordering::Release);
             self.load_failures.store(0, Ordering::Release);
+        } else {
+            self.stamp_give_up(Instant::now());
         }
     }
 
@@ -814,7 +878,7 @@ struct HostScorer {
 impl HostScorer {
     /// 子を起動して `Ready` を待つ。諦めたあとは、起動せずに失敗を返す
     fn start(spec: &HostSpec, health: &Arc<HostHealth>) -> Result<HostScorer, LmError> {
-        if health.gave_up() {
+        if health.gave_up() && !health.recover_if_due(Instant::now()) {
             return Err(LmError::Load("lm host gave up".to_owned()));
         }
         // 檻役の口が無いときは、段 1 に落とさず、起動しない（ADR 0077 §6）。口が来るのを待つ状態で、
@@ -1320,6 +1384,48 @@ mod tests {
         assert_eq!(l.ready_deadline, Duration::from_secs(60));
         assert_eq!(l.request_deadline, Duration::from_secs(30));
         assert_eq!(l.max_failures, 3);
+    }
+
+    #[test]
+    fn gives_up_then_recovers_after_the_interval_and_gives_up_again() {
+        let h = HostHealth::new(2, false);
+        let t0 = Instant::now();
+        h.record_failure();
+        h.record_failure();
+        assert!(h.gave_up());
+        // 間隔の前は戻らない
+        assert!(!h.recover_if_due(t0 + GAVE_UP_RETRY_INTERVAL - Duration::from_secs(1)));
+        assert!(h.gave_up());
+        // 間隔がたったら戻る（理由と回数だけがログに出る）
+        let t1 = t0 + GAVE_UP_RETRY_INTERVAL + Duration::from_secs(1);
+        assert!(h.recover_if_due(t1));
+        assert!(!h.gave_up());
+        assert_eq!(h.recoveries(), 1);
+        assert!(
+            h.log_note()
+                .contains("host_recoveries=1 host_recovery_reason=interval")
+        );
+        // 再び失敗が重なれば、また諦める。起点は新しく取り直す
+        h.record_failure();
+        h.record_failure();
+        assert!(h.gave_up());
+        // 起点は失敗を数えた実時刻なので、そのあとの時刻から間隔を測る
+        let t2 = Instant::now();
+        assert!(!h.recover_if_due(t2));
+        assert!(h.recover_if_due(t2 + GAVE_UP_RETRY_INTERVAL + Duration::from_secs(1)));
+        assert_eq!(h.recoveries(), 2);
+    }
+
+    #[test]
+    fn load_failures_also_recover_but_model_unavailable_does_not() {
+        let h = HostHealth::new(1, false);
+        let t0 = Instant::now();
+        h.record_load_failure();
+        assert!(h.gave_up());
+        assert!(h.recover_if_due(t0 + GAVE_UP_RETRY_INTERVAL * 2));
+        h.record_model_unavailable();
+        assert!(!h.recover_if_due(t0 + GAVE_UP_RETRY_INTERVAL * 5));
+        assert!(h.gave_up());
     }
 
     #[test]

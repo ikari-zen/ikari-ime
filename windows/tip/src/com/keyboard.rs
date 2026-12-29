@@ -10,6 +10,8 @@
 //! - `ToUnicodeEx` には「キーボードの状態を変えない」旗（`TOUNICODE_NO_STATE_CHANGE`。Windows 10 1607 以降）を付ける。
 //!   付けないと、デッドキーのたまりを TIP が先に消費し、アプリが受け取る文字が変わる。
 //!   デッドキー（戻り値が負）は文字なしにする（アプリに渡り、アプリ側でデッドキーとして合成される）。
+//! - `VK_PACKET`（ソフトが `SendInput` で送った文字。#891）: `ToUnicodeEx` が、届いた UTF-16 の単位をそのまま返す。
+//!   BMP の外の字は 2 回に分かれて届くので、文字にせず `packet_units` で返す（組み立ては `keys::PacketAssembler`）。
 //!
 //! `secure`（パスワード欄）は、ここでは false にする（編集セッションの `ec` が要るので、`field` が `service` で足す）。
 
@@ -39,6 +41,8 @@ pub struct KeyPress {
     pub vk: u16,
     pub modifiers: WinModifiers,
     pub text: String,
+    /// `VK_PACKET` で届いた UTF-16 の単位（サロゲートの片方だけのことがある）。ほかのキーは空
+    pub packet_units: Vec<u16>,
     pub is_repeat: bool,
 }
 
@@ -69,8 +73,8 @@ fn modifiers_now() -> WinModifiers {
     }
 }
 
-/// `state` のとおりに押したときの文字。出なければ空（デッドキーも空）。
-fn to_unicode(code: u16, scan: u32, state: &[u8; 256]) -> String {
+/// `state` のとおりに押したときの文字（UTF-16）。出なければ空（デッドキーも空）。
+fn to_units(code: u16, scan: u32, state: &[u8; 256]) -> Vec<u16> {
     let mut buffer = [0u16; UNICODE_BUFFER_LEN];
     // SAFETY: `state` は 256 バイトのキーボードの状態、`buffer` は書ける領域。配列は今のスレッドのもの
     let written = unsafe {
@@ -84,10 +88,15 @@ fn to_unicode(code: u16, scan: u32, state: &[u8; 256]) -> String {
         )
     };
     match usize::try_from(written) {
-        Ok(len) if len > 0 => String::from_utf16_lossy(&buffer[..len.min(UNICODE_BUFFER_LEN)]),
+        Ok(len) if len > 0 => buffer[..len.min(UNICODE_BUFFER_LEN)].to_vec(),
         // 0 は文字なし、負はデッドキー
-        _ => String::new(),
+        _ => Vec::new(),
     }
+}
+
+/// `to_units` を文字列にしたもの
+fn to_unicode(code: u16, scan: u32, state: &[u8; 256]) -> String {
+    String::from_utf16_lossy(&to_units(code, scan, state))
 }
 
 fn clear(state: &mut [u8; 256], codes: &[u16]) {
@@ -110,6 +119,22 @@ pub fn read(wparam: WPARAM, lparam: LPARAM) -> Option<KeyPress> {
             vk: code,
             modifiers,
             text: String::new(),
+            packet_units: Vec::new(),
+            is_repeat,
+        });
+    }
+    if code == vk::PACKET {
+        let packet_units = to_units(code, scan, &state);
+        // Ctrl と Alt が両方押されていて文字が出るときは、AltGr と同じに読む（下のふつうのキーと同じ規則）
+        if modifiers.ctrl && modifiers.alt && !packet_units.is_empty() {
+            modifiers.ctrl = false;
+            modifiers.alt = false;
+        }
+        return Some(KeyPress {
+            vk: code,
+            modifiers,
+            text: String::new(),
+            packet_units,
             is_repeat,
         });
     }
@@ -145,6 +170,7 @@ pub fn read(wparam: WPARAM, lparam: LPARAM) -> Option<KeyPress> {
         vk: code,
         modifiers,
         text,
+        packet_units: Vec::new(),
         is_repeat,
     })
 }

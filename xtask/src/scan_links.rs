@@ -169,6 +169,27 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), XtaskError> {
     Ok(())
 }
 
+/// 束（またはファイル）の Core AI の弱いリンクの数（Mach-O を 1 つも読めなければ Err）。`scan-product --dmg` が使う
+pub(crate) fn core_ai_weak_links(path: &Path) -> Result<usize, XtaskError> {
+    let mut files = Vec::new();
+    collect(path, &mut files)?;
+    let (mut checked, mut weak_total) = (0, 0);
+    for file in files {
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let Some(slices) = parse(&bytes) else {
+            continue;
+        };
+        checked += 1;
+        weak_total += problems(&slices).1;
+    }
+    if checked == 0 {
+        return Err(XtaskError("Mach-O が 1 つも見つかりません".into()));
+    }
+    Ok(weak_total)
+}
+
 pub fn run(args: Args) -> Result<(), XtaskError> {
     let mut files = Vec::new();
     for p in &args.paths {
