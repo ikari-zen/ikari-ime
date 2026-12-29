@@ -1,0 +1,14 @@
+# learning-top-931（ADR 0057 §1 の 2。#931。2026-12-29 ユーザー決定「1 位の時は学習しなくてよい」）:
+# 1 位のままの確定は学習しない。左文脈「確認しました。」で いこう の 1 位は 以降。これを何回確定しても、
+# 文脈なしの いこう は 行こう のまま。
+# 対照: 1 位でない 移行 を同じ文脈で選べば学習する（人間の明確な選択）。
+# 実行: ikari-eval --ranker full --scenario eval/scenarios/learning-top-931.tsv
+step	context	reading	surface	expect
+probe	確認しました。	いこう	以降	top1
+probe		いこう	行こう	top1
+commit	確認しました。	いこう	以降	
+commit	確認しました。	いこう	以降	
+probe		いこう	行こう	top1
+probe		いこう	以降	not-top1
+commit	確認しました。	いこう	移行	
+probe	確認しました。	いこう	移行	top1
