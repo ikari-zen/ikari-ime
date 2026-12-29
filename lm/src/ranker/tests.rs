@@ -1620,3 +1620,112 @@ mod raw_input {
         assert_eq!(lock(&state.events).first(), Some(&"normalize_raw"));
     }
 }
+
+/// `lm.mismatch_baseline`（読みに合わない部品つなぎを、加算の基準から外す。#917）
+mod mismatch_baseline {
+    use ikari_core::Segment;
+
+    use super::*;
+
+    const READING: &str = "さいこう";
+    const NOUN: &str = "名詞,普通名詞,一般,*,*,*";
+
+    /// 最後 は「さいご」だけ、最高 と 再考 は「さいこう」で辞書にある
+    fn fixture() -> Fixture {
+        let mut fx = Fixture::new();
+        let pos = fx.grammar.add_pos(NOUN);
+        for (reading, surface) in [
+            ("さいご", "最後"),
+            ("さいこう", "最高"),
+            ("さいこう", "再考"),
+        ] {
+            fx.dict.insert(reading, surface, 0, 0, 1000, pos);
+        }
+        fx
+    }
+
+    fn with_parts(fx: &mut Fixture, mut c: Candidate, parts: &[(&str, &str)]) -> Candidate {
+        let pos_id = fx.grammar.add_pos(NOUN);
+        c.segments = parts
+            .iter()
+            .map(|&(reading, surface)| Segment {
+                reading: reading.to_owned(),
+                surface: surface.to_owned(),
+                word: Some(fx.dict.insert(reading, surface, 0, 0, 1000, pos_id)),
+                left_id: 0,
+                right_id: 0,
+                pos_id,
+            })
+            .collect();
+        c
+    }
+
+    /// さい|こう → 最|後
+    fn mismatched(fx: &mut Fixture, base: i32) -> Candidate {
+        with_parts(
+            fx,
+            dict_cand("最後", base),
+            &[("さい", "最"), ("こう", "後")],
+        )
+    }
+
+    fn run(fx: &Fixture, on: bool, nlls: &[(&str, f32)], cands: &[Candidate]) -> Vec<i32> {
+        let c = LmRankerConfig {
+            mismatch_baseline: on,
+            ..unlimited_cfg()
+        };
+        let r = LmRanker::new(loader(&mock(nlls)), c);
+        let mut cands = cands.to_vec();
+        fx.rank(&r, &Context::new(), READING, &mut cands);
+        scores_of(&cands)
+    }
+
+    #[test]
+    fn the_best_nll_of_a_mismatched_candidate_is_not_the_baseline() {
+        let mut fx = fixture();
+        let cands = [
+            dict_cand("最高", 0),
+            mismatched(&mut fx, 1500),
+            dict_cand("再考", 3000),
+        ];
+        let nlls = [("最高", 5.0), ("最後", 1.0), ("再考", 6.0)];
+        assert_eq!(run(&fx, false, &nlls, &cands), [4000, 1500, 8000]);
+        // 基準は 最高 の 5.0。最後 は基準より良くても 0 で止まる
+        assert_eq!(run(&fx, true, &nlls, &cands), [0, 1500, 4000]);
+    }
+
+    /// 保証ではない: LM の最良の相手（再考）の辞書の点が悪いと、部品つなぎが 1 位に残る
+    #[test]
+    fn a_mismatched_candidate_can_still_win_when_the_best_rival_is_expensive() {
+        let mut fx = fixture();
+        let cands = [
+            dict_cand("最高", 0),
+            mismatched(&mut fx, 1500),
+            dict_cand("再考", 9000),
+        ];
+        let nlls = [("最高", 8.0), ("最後", 1.0), ("再考", 5.0)];
+        assert_eq!(run(&fx, true, &nlls, &cands), [3000, 1500, 9000]);
+    }
+
+    #[test]
+    fn nothing_changes_unless_a_mismatched_candidate_is_the_best() {
+        let mut fx = fixture();
+        let parts = mismatched(&mut fx, 1500);
+        let cands = [dict_cand("最高", 0), parts.clone()];
+        let nlls = [("最高", 1.0), ("最後", 3.0)];
+        assert_eq!(run(&fx, false, &nlls, &cands), [0, 3500]);
+        assert_eq!(run(&fx, true, &nlls, &cands), [0, 3500]);
+        // 全部が部品つなぎなら、比べる相手がないので全体の最小のまま
+        assert_eq!(run(&fx, true, &nlls, &[parts]), [1500]);
+    }
+
+    /// 学習で加点された候補には印が付かない（ユーザーが選んだものは止めない）
+    #[test]
+    fn a_learned_candidate_stays_the_baseline() {
+        let mut fx = fixture();
+        let learned = marked(mismatched(&mut fx, 1500), CandidateMarks::LEARNED);
+        let cands = [dict_cand("最高", 0), learned];
+        let nlls = [("最高", 5.0), ("最後", 1.0)];
+        assert_eq!(run(&fx, true, &nlls, &cands), [4000, 1500]);
+    }
+}
