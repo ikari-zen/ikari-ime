@@ -576,6 +576,16 @@ mod tests {
             gaps.len()
         );
         println!("excluded (conj type *) rows={}", lemmas.excluded_rows);
+        let compounds: Vec<(&str, &str)> = lexicon
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.left_id != row.right_id)
+            .map(|(i, row)| (row.surface.as_str(), lemmas.get(&table, i, row)))
+            .filter(|(surface, lemma)| surface != lemma)
+            .collect();
+        println!("compound rows with a derived lemma={}", compounds.len());
+        assert!(compounds.contains(&("聞こう", "聞く")));
         println!(
             "TOTAL ok={ok} rows={rows} {:.2}%",
             100.0 * ok as f64 / rows as f64
