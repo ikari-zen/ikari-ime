@@ -24,6 +24,8 @@ pub const DEFAULT_MARKED_MAX_TOTAL: i32 = 6000;
 /// 止める印の既定（ADR 0090 §3.3）
 pub const DEFAULT_MARKED_CAP_MARKS: CandidateMarks =
     CandidateMarks::LEARNED.union(CandidateMarks::LEFT_COMPOUND);
+/// 読みに合わない部品つなぎを加算の基準から外すか。既定は無効（出力を変えない。#917）
+const DEFAULT_MISMATCH_BASELINE: bool = false;
 const DEFAULT_TOPIC_WORDS: usize = 3;
 const DEFAULT_MAX_CANDIDATES: usize = 32;
 const DEFAULT_LOAD_RETRY_SECS: u64 = 10;
@@ -81,6 +83,10 @@ pub struct LmRankerConfig {
     pub marked_max_total: i32,
     /// 例外の上限で止める印（`lm.marked_cap_marks` にカンマ区切りの名前で書く。評価で 1 つずつ外して比べる）
     pub marked_cap_marks: CandidateMarks,
+    /// 加算の基準（`min NLL`）を、読みに合わない部品つなぎ（`RankInput::reading_mismatch`。#917）でない候補から取る。
+    /// 部品つなぎの候補が基準より良くても加算は 0 で止まるので、基準の候補より有利にならない
+    /// （辞書の点の差は残るので、1 位にならない保証ではない）
+    pub mismatch_baseline: bool,
     /// プロンプトに入れる左文脈の末尾の文字数
     pub context_chars: usize,
     /// プロンプトに入れる右文脈の先頭の文字数（0 = 渡さない。#270）
@@ -125,6 +131,7 @@ impl LmRankerConfig {
             max_total: MaxTotal::Capped(DEFAULT_MAX_TOTAL),
             marked_max_total: DEFAULT_MARKED_MAX_TOTAL,
             marked_cap_marks: DEFAULT_MARKED_CAP_MARKS,
+            mismatch_baseline: DEFAULT_MISMATCH_BASELINE,
             context_chars: profile.limits.context_chars,
             right_context_chars: profile.limits.right_context_chars,
             topic_words: DEFAULT_TOPIC_WORDS,
@@ -144,7 +151,8 @@ impl LmRankerConfig {
     /// 未知の `lm.*` キーと、読めない値はエラー。古い `zenz.*` は、別名で受けずに「`lm.*` に改めた」と言って止める。
     ///
     /// キー: `lm.alpha`、`lm.max_total`（整数、または `unlimited` で上限なし。0 は加点 0）、
-    /// `lm.marked_max_total`（例外の上限。整数）、`lm.marked_cap_marks`（止める印の名前のカンマ区切り。空は止める印なし）、`lm.budget_ms`、`lm.idle_unload_secs`、
+    /// `lm.marked_max_total`（例外の上限。整数）、`lm.marked_cap_marks`（止める印の名前のカンマ区切り。空は止める印なし）、
+    /// `lm.mismatch_baseline`（`true` / `false`。#917）、`lm.budget_ms`、`lm.idle_unload_secs`、
     /// `lm.context_chars`、`lm.right_context_chars`、`lm.topic_words`、`lm.max_candidates`、`lm.load_retry_secs`、
     /// `lm.compute`（`neural-engine` / `gpu` / `cpu`。この経路（zenz）では `cpu` だけが GPU を使わない）、
     /// `lm.host_ready_ms`、`lm.host_request_ms`、`lm.host_max_failures`（別プロセスのとき。掃引用）
@@ -193,6 +201,12 @@ impl LmRankerConfig {
                 }
                 "marked_cap_marks" => {
                     cfg.marked_cap_marks = parse_marks(value).map_err(bad)?;
+                }
+                "mismatch_baseline" => {
+                    cfg.mismatch_baseline = value
+                        .trim()
+                        .parse()
+                        .map_err(|_| bad("expected `true` or `false`"))?;
                 }
                 "budget_ms" => {
                     cfg.budget = Duration::from_millis(
@@ -473,6 +487,20 @@ mod tests {
                 .marked_max_total,
             0
         );
+    }
+
+    #[test]
+    fn mismatch_baseline_is_off_by_default_and_reads_true_or_false() {
+        assert!(!LmRankerConfig::default().mismatch_baseline);
+        let get = |v: &str| {
+            LmRankerConfig::from_kv(&kv(&[("lm.mismatch_baseline", v)]))
+                .map(|c| c.mismatch_baseline)
+        };
+        assert!(get(" true ").unwrap());
+        assert!(!get("false").unwrap());
+        for bad in ["", "1", "on", "True"] {
+            assert!(get(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
