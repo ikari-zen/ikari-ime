@@ -43,6 +43,8 @@ const LM_HOST_NAME: &str = "ikari-lm-host";
 const ENGINE_EXECUTABLE: &str = "Contents/XPCServices/IkariEngine.xpc/Contents/MacOS/IkariEngine";
 /// エンジンがリンクしてはいけない Core ML（`otool -L` の行にある framework の名前。Mach-O のバイト列にも残る）
 const COREML_MARK: &str = "CoreML.framework";
+/// エンジンがリンクしてはいけない Core AI（Windows では動かず、推論は子だけが持つ。ADR 0089 §9・ADR 0091 §4。2026-12-28 ユーザー決定）
+const COREAI_MARK: &str = "CoreAI.framework";
 /// reranker の形式の識別子（`ikari-reranker-coreml/1`）を照合する読み手のコードの印（`reranker/src/reranker.rs` の誤りの文）。
 /// 識別子そのものは短い定数で、命令の即値になって文字列として残らない（実物の束の子で 0 件）ので、読み手の文を印にする。
 /// エンジンに無く、LM の子にあること（無ければ印が古く、エンジンの検査が空振りしうる）。`build.sh` の `RERANKER_READER_MARK` と同じ（テストで照らす）
@@ -391,6 +393,11 @@ fn executable_problems(
             if contains(&bytes, COREML_MARK.as_bytes()) {
                 problems.push(format!(
                     "{file}: エンジンが `{COREML_MARK}` をリンクしています（推論は LM の子だけが持つ。ADR 0089 §9）"
+                ));
+            }
+            if contains(&bytes, COREAI_MARK.as_bytes()) {
+                problems.push(format!(
+                    "{file}: エンジンが `{COREAI_MARK}` をリンクしています（推論は LM の子だけが持つ。ADR 0089 §9、ADR 0091 §4）"
                 ));
             }
             if contains(&bytes, RERANKER_READER_MARK.as_bytes()) {
