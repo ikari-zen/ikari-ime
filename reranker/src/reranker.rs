@@ -15,7 +15,7 @@
 //!
 //! 2 つの記述の `layout` が `packed` のモデル（詰めた並び。[`crate::packed`]）は、段の関数の代わりに `T` の枠の関数を
 //! 読む。1 回の採点は、枠に入る組ごとに predict を呼び、トークンごとの点をここで候補ごとに平均する。`layout` が
-//! 無ければ上の動きのまま。
+//! 無ければ上の動きのまま。predict は途中で止まらないので、取り消し（[`Reranker::score_until`]）は組の呼び出しの前に見る。
 
 use std::marker::PhantomData;
 use std::path::Path;
@@ -114,7 +114,7 @@ fn warm_up_stage(f: &Loaded, tables: &Tables, b: &Built) -> Result<Duration, Loa
         Shape::Frame(fr) => {
             let g = packed::split(b, &[fr])
                 .ok_or_else(|| ScoreError::Input("warm-up input does not fit".into()))?;
-            run_packed(&[f], tables, b, &g)
+            run_packed(b, &g, &|| false, |_, row| call_packed(f, tables, row))
         }
     })
     .map_err(|e| wu(e.to_string()))?;
@@ -478,21 +478,34 @@ fn run(
     call(f, n, |inp, dst| tables.write(b, stage, inp, dst))
 }
 
-/// 組ごとに枠の関数を呼び、候補の順に点を並べる。`funcs[i]` は `groups[i]` の枠の関数。時間は全部の呼び出しの合計。
-fn run_packed(
-    funcs: &[&Loaded],
+/// 枠の関数を 1 回呼ぶ。返すのは列のトークンごとの点（余りを除く）。
+fn call_packed(
+    f: &Loaded,
     tables: &Tables,
+    row: &Packed,
+) -> Result<(Vec<f32>, [Duration; 3]), ScoreError> {
+    call(f, row.used(), |inp, dst| row.write(tables, inp, dst))
+}
+
+/// 組ごとに `predict`（組の番号と列を受け、トークンごとの点を返す）を呼び、候補の順に点を並べる。時間は全部の呼び出しの
+/// 合計。どの呼び出しの前にも `cancelled` を見て、立っていれば残りを呼ばない（途中までの点は返さない）
+fn run_packed(
     b: &Built,
     groups: &[packed::Group],
+    cancelled: &dyn Fn() -> bool,
+    mut predict: impl FnMut(usize, &Packed) -> Result<(Vec<f32>, [Duration; 3]), ScoreError>,
 ) -> Result<(Vec<f32>, [Duration; 3]), ScoreError> {
     let feed = |e: FeedError| ScoreError::Input(format!("packed: {e}"));
     let mut scores = Vec::with_capacity(b.cands.len());
     let mut times = [Duration::ZERO; 3];
-    for (f, g) in funcs.iter().zip(groups) {
+    for (i, g) in groups.iter().enumerate() {
+        if cancelled() {
+            return Err(ScoreError::Cancelled);
+        }
         let t = Instant::now();
         let row = Packed::new(b, g).map_err(feed)?;
         times[0] += t.elapsed();
-        let (tokens, spent) = call(f, row.used(), |inp, dst| row.write(tables, inp, dst))?;
+        let (tokens, spent) = predict(i, &row)?;
         for (total, d) in times.iter_mut().zip(spent) {
             *total += d;
         }
@@ -717,11 +730,23 @@ impl Reranker {
         reading: &str,
         cands: &[&str],
     ) -> Result<Scored, ScoreError> {
+        self.score_until(left, reading, cands, &|| false)
+    }
+
+    /// [`Self::score`] と同じ。詰めた並びでは、呼び出しごとの前に `cancelled` を見て、立っていれば
+    /// [`ScoreError::Cancelled`] で戻る。`layout` が無いモデルは呼び出しが 1 回なので見ない（始める前は呼ぶ側が見る）
+    pub fn score_until(
+        &mut self,
+        left: &str,
+        reading: &str,
+        cands: &[&str],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Scored, ScoreError> {
         if let Some(empty) = check_cands(cands)? {
             return Ok(empty);
         }
         self.receive(false);
-        autoreleasepool(|_| self.score_in_pool(left, reading, cands))
+        autoreleasepool(|_| self.score_in_pool(left, reading, cands, cancelled))
     }
 
     fn score_in_pool(
@@ -729,6 +754,7 @@ impl Reranker {
         left: &str,
         reading: &str,
         cands: &[&str],
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Scored, ScoreError> {
         let n = cands.len();
         let t0 = Instant::now();
@@ -758,7 +784,9 @@ impl Reranker {
                 (
                     name,
                     t_build,
-                    run_packed(&funcs, &self.tables, &b, &groups)?,
+                    run_packed(&b, &groups, cancelled, |i, row| {
+                        call_packed(funcs[i], &self.tables, row)
+                    })?,
                 )
             }
         };
@@ -939,6 +967,35 @@ mod tests {
         let mo = model(packed(160));
         let stages = [spec::M, spec::L, spec::XL].map(Shape::Stage);
         assert!(check(&manifest(&mo, &stages, packed(160)), &mo).is_err());
+    }
+
+    /// 分けた呼び出しの間で取り消しを見る。取り消したら残りを呼ばず、途中までの点も返さない
+    #[test]
+    fn cancelling_stops_before_the_next_packed_call() {
+        let b = Built {
+            shared: vec![7; 10],
+            cands: vec![vec![8; 90]; 5],
+            stage: None,
+            fallback: None,
+            left_tokens: 0,
+            cand_tokens: vec![90; 5],
+            truncated: vec![false; 5],
+            left_dropped: 0,
+        };
+        let groups = packed::split(&b, &[T160, T256]).unwrap();
+        assert_eq!(groups.len(), 3);
+        let run = |stop_after: usize| {
+            let calls = std::cell::Cell::new(0);
+            let r = run_packed(&b, &groups, &|| calls.get() >= stop_after, |i, row| {
+                assert_eq!(i, calls.get());
+                calls.set(i + 1);
+                Ok((vec![i as f32; row.used()], [Duration::ZERO; 3]))
+            });
+            (r.map(|(s, _)| s), calls.get())
+        };
+        assert_eq!(run(usize::MAX), (Ok(vec![0.0, 0.0, 1.0, 1.0, 2.0]), 3));
+        assert_eq!(run(1), (Err(ScoreError::Cancelled), 1));
+        assert_eq!(run(0), (Err(ScoreError::Cancelled), 0));
     }
 
     /// 枠の出力は `[T]`。候補ごとの `[K]` や、別の枠の形は読まない
