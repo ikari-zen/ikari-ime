@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ikari_core::{
-    Clock, ConvertError, Converter, Dictionary, Grammar, LearningStore, POSTAL_TSV_FILE_NAME,
-    Profile, UserDir, VECTORS_FILE_NAME, WordVectors,
+    Clock, ConvertError, ConvertOptions, Converter, Dictionary, Grammar, LearningStore,
+    POSTAL_TSV_FILE_NAME, Profile, UserDir, VECTORS_FILE_NAME, WordVectors,
 };
 use ikari_stack::{
     AssemblyMode, LmOverrides, LoadOptions, RankerSet, StackError, StackInputs, StackOptions,
@@ -69,6 +69,9 @@ pub struct SetupOptions {
     /// 住所 ↔ 郵便番号の表（postal.tsv。ADR 0032）。None なら表なし（郵便番号の候補は出ない）。
     /// `ikari-eval` の実行は `--postal` か `<dict>/postal.tsv`
     pub postal_tsv: Option<PathBuf>,
+    /// 前に選んだ表記を最初のプールに足す件数の上限 N（ADR 0098 §2.4）。None なら製品の既定。
+    /// 掃引（`examples/learned_reserve.rs`）だけが使う（設定キーはない）
+    pub learned_reserve: Option<usize>,
     /// 辞書の語の一覧（dict-builder の `--mark-list-out`）で、候補に `NEW_WORD`・`TOWN`・`FREQUENT_COMPOUND` の印を付ける
     /// （ADR 0090 段 2b）。None なら印を付けない（結果は今と同じ）
     pub mark_list: Option<ikari_core::MarkList>,
@@ -213,7 +216,12 @@ pub fn build(
         lm_host: opts.lm_host.clone(),
         no_packs: !opts.packs,
     };
+    let mut convert = ConvertOptions::default();
+    if let Some(n) = opts.learned_reserve {
+        convert.learned_reserve = n;
+    }
     let stack_opts = StackOptions {
+        convert,
         ranker: set,
         ranker_config: kv,
         // --lm-budget-ms が明示されたときは設定ファイルより優先する。
