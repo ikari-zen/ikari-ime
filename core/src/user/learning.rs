@@ -964,6 +964,11 @@ pub fn rewriter_key(name: &str, format: u16) -> String {
     format!("{REWRITER_KEY_PREFIX}{name}:{format}")
 }
 
+/// 保存された表記が Rewriter の候補のキー（`rewriter_key`）か
+pub(crate) fn is_rewriter_key(surface: &str) -> bool {
+    surface.starts_with(REWRITER_KEY_PREFIX)
+}
+
 fn segment_text(s: &SegmentKey) -> String {
     [s.surface.as_str(), s.reading.as_str(), s.pos_name.as_str()].join(SEGMENT_FIELD_SEPARATOR)
 }

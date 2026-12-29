@@ -144,6 +144,7 @@ fn open_setup(
         lm_budget_ms: args.lm_budget_ms,
         user_dir: args.user_dir.clone(),
         clock: None,
+        learned_reserve: None,
         packs: !args.no_packs,
         postal_tsv: Some(
             args.postal
@@ -548,6 +549,7 @@ fn open_engine_setup(args: &EngineArgs) -> Result<Setup, Box<dyn Error>> {
         lm_budget_ms: args.lm_budget_ms,
         user_dir: args.user_dir.clone(),
         clock: None,
+        learned_reserve: None,
         packs: !args.no_packs,
         postal_tsv: Some(
             args.postal

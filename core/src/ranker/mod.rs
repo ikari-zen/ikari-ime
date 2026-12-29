@@ -1,5 +1,6 @@
 //! Ranker（ADR 0001 §4.4, ADR 0002 §6.2, §7）。
 
+use std::collections::HashSet;
 use std::fmt;
 use std::time::Instant;
 
@@ -66,6 +67,13 @@ pub trait Ranker: Send + Sync {
     /// 該当する部分がない Ranker は `None`。
     fn context_free_bonus(&self, _input: &RankInput<'_>, _cands: &[Candidate]) -> Option<Vec<i32>> {
         None
+    }
+
+    /// この読みで前に選んだ表記のうち、`known`（いまの候補の表記）にないもの。加点の大きい順（ADR 0098 §2.4）。
+    /// Converter は、辞書の経路があるものだけを候補に足す（ここで返した文字列をそのまま候補にはしない）。
+    /// 学習を持たない Ranker は空。
+    fn learned_surfaces(&self, _input: &RankInput<'_>, _known: &HashSet<String>) -> Vec<String> {
+        Vec::new()
     }
 }
 
