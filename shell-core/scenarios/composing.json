@@ -90,6 +90,68 @@
         {"type_text": "hi"},
         {"press": "f1", "expect": [{"type": "consume"}]}
       ]
+    },
+    {
+      "name": "kanji sent as text joins the reading being composed",
+      "from": "#891 / ADR 0095 §3",
+      "steps": [
+        {"type_text": "ka"},
+        {"press": "sent:漢", "expect": [{"type": "set_marked_text", "text": "か漢", "highlighted_length": 2}], "engine": [{"type": "prefetch", "reading": "か漢"}]},
+        {"press": "enter", "expect": [{"type": "commit", "text": "か漢"}]}
+      ]
+    },
+    {
+      "name": "kanji sent as text starts a composition when nothing is composed",
+      "from": "#891 / ADR 0095 §3",
+      "steps": [
+        {"press": "sent:漢", "expect": [{"type": "set_marked_text", "text": "漢", "highlighted_length": 1}], "engine": [{"type": "prefetch", "reading": "漢"}]},
+        {"type_text": "ji", "expect": [{"type": "set_marked_text", "text": "漢j", "highlighted_length": 1}, {"type": "set_marked_text", "text": "漢じ", "highlighted_length": 2}]},
+        {"press": "escape", "expect": [{"type": "set_marked_text", "text": ""}]}
+      ]
+    },
+    {
+      "name": "kanji outside the BMP sent as text is one character of the reading",
+      "from": "#891 / ADR 0095 §3",
+      "steps": [
+        {"press": "sent:𠮷", "expect": [{"type": "set_marked_text", "text": "𠮷", "highlighted_length": 2}]},
+        {"press": "sent:漢", "expect": [{"type": "set_marked_text", "text": "𠮷漢", "highlighted_length": 3}]},
+        {"press": "backspace", "expect": [{"type": "set_marked_text", "text": "𠮷", "highlighted_length": 2}]},
+        {"press": "backspace", "expect": [{"type": "set_marked_text", "text": ""}]}
+      ]
+    },
+    {
+      "name": "sent text other than kanji passes through when nothing is composed",
+      "from": "#891",
+      "steps": [
+        {"press": "sent:k", "expect": [{"type": "pass_through"}], "engine": []},
+        {"press": "sent:a", "expect": [{"type": "pass_through"}], "engine": []},
+        {"press": "sent:か", "expect": [{"type": "pass_through"}]},
+        {"press": "sent:ヶ", "expect": [{"type": "pass_through"}]},
+        {"press": "sent::", "expect": [{"type": "pass_through"}]},
+        {"press": "sent:😀", "expect": [{"type": "pass_through"}]}
+      ]
+    },
+    {
+      "name": "sent text other than kanji commits the composition first then passes through",
+      "from": "#891",
+      "steps": [
+        {"type_text": "ka"},
+        {"press": "sent:漢"},
+        {"press": "sent:k", "expect": [{"type": "commit", "text": "か漢"}, {"type": "pass_through"}]},
+        {"press": "sent:a", "expect": [{"type": "pass_through"}]},
+        {"type_text": "ka", "expect": [{"type": "set_marked_text", "text": "k"}, {"type": "set_marked_text", "text": "か", "highlighted_length": 1}]},
+        {"press": "sent:other", "expect": [{"type": "commit", "text": "か"}, {"type": "pass_through"}]}
+      ]
+    },
+    {
+      "name": "sent text in the english mode passes through without starting a shortcode",
+      "from": "#891",
+      "steps": [
+        {"host": {"type": "input_mode_changed", "mode_id": "com.apple.inputmethod.Roman"}},
+        {"press": "sent:漢", "expect": [{"type": "pass_through"}]},
+        {"press": "sent::", "expect": [{"type": "pass_through"}]},
+        {"press": "sent:a", "expect": [{"type": "pass_through"}]}
+      ]
     }
   ]
 }

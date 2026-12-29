@@ -65,7 +65,7 @@
 | 欄 | 中身 |
 | --- | --- |
 | `event` | `ShellEvent` をそのまま（例: `{"type": "key", "key": {"kind": "space"}, "modifiers": {"shift": true}}`）。Swift の実行器はキーだけを扱う |
-| `press` | キー 1 つ。`修飾+…+キー`。修飾は `shift`、`ctrl`、`option`、`cmd`。キーは `space`、`enter`、`escape`、`backspace`、`left`、`right`、`up`、`down`、`other`、`f1`〜`f20`、`jis:<番号>`、それ以外は 1 文字（例: `shift+A`、`cmd+c`、`ctrl+;`、`2`） |
+| `press` | キー 1 つ。`修飾+…+キー`。修飾は `shift`、`ctrl`、`option`、`cmd`。キーは `space`、`enter`、`escape`、`backspace`、`left`、`right`、`up`、`down`、`other`、`f1`〜`f20`、`jis:<番号>`、それ以外は 1 文字（例: `shift+A`、`cmd+c`、`ctrl+;`、`2`）。先頭に `sent:` を付けると、ソフトが送った文字（`KeyInput::sent_text`。Windows の `VK_PACKET`。例: `sent:漢`） |
 | `type_text` | 文字ごとに、修飾なしの文字のキーを打つ |
 | `surrounding` | この手順から先の周辺テキスト（次に書くまで続く） |
 | `selection` | この手順だけの選択範囲 `{"range": {"location", "length"}, "text"}`（省けば選択なし） |

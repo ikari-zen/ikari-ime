@@ -277,6 +277,7 @@ impl Harness {
             is_repeat: false,
             secure: false,
             layout_text: None,
+            sent_text: false,
         };
         self.machine.handle(&input, &mut self.text)
     }
@@ -1134,6 +1135,7 @@ fn english_mode_keys_reach_the_machine_only_for_clause_deletion_and_a_remembered
             is_repeat: false,
             secure: false,
             layout_text: None,
+            sent_text: false,
         })
     };
     assert!(reaches(&h, KeyKind::Backspace, option()));
