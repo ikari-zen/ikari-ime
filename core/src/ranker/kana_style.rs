@@ -839,7 +839,7 @@ mod tests {
         for mid in [vec![te.clone()], vec![te.clone(), mo.clone()]] {
             let mut c = make(&mid);
             f.rank(None, "やってよい", &mut c);
-            assert_eq!(scores(&c), vec![5000 - 4000, 5000]);
+            assert_eq!(scores(&c), vec![5000 - 5000, 5000]);
         }
         // 「て」がない（動詞 + よい）、動詞でないもの + て は対象にしない
         let mut c = make(&[]);
