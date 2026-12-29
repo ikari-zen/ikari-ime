@@ -424,13 +424,18 @@ pub enum ExclusionRule {
     /// 和語や漢語の途中のハイフンは音がなく、表記の一部でもない（Sudachi の解析用の表記）。
     /// カタカナの外来語や英字の綴りの区切り（`セブン‐イレブン`、`Wi-Fi`、`e-文書法`）は名前の一部なので対象にしない
     HyphenInsideNativeWord,
+    /// ハイフンかダッシュ（− U+2212 など）が、かなの直後で長音の代わりに使われている（`コンピュ−タ−`/コンピューター、`アンサ−`）。
+    /// ダッシュを長音記号に置き換えると読みと一致するもの。見た目が長音に似た別の文字を入力させてしまうので変換に使わない。
+    /// 正しい長音の表記（コンピューター）は辞書に別にある（#788）
+    DashAsProlongedMark,
 }
 
 /// 規則の一覧（集計の添字）
-pub const EXCLUSION_RULES: [ExclusionRule; 3] = [
+pub const EXCLUSION_RULES: [ExclusionRule; 4] = [
     ExclusionRule::WaveDashWithoutLongVowel,
     ExclusionRule::DecorationMark,
     ExclusionRule::HyphenInsideNativeWord,
+    ExclusionRule::DashAsProlongedMark,
 ];
 
 impl ExclusionRule {
@@ -439,6 +444,7 @@ impl ExclusionRule {
             Self::WaveDashWithoutLongVowel => "wave_dash_without_long_vowel",
             Self::DecorationMark => "decoration_mark",
             Self::HyphenInsideNativeWord => "hyphen_inside_native_word",
+            Self::DashAsProlongedMark => "dash_as_prolonged_mark",
         }
     }
 
@@ -447,6 +453,7 @@ impl ExclusionRule {
             Self::WaveDashWithoutLongVowel => 0,
             Self::DecorationMark => 1,
             Self::HyphenInsideNativeWord => 2,
+            Self::DashAsProlongedMark => 3,
         }
     }
 
@@ -471,8 +478,46 @@ impl ExclusionRule {
         {
             return Some(Self::HyphenInsideNativeWord);
         }
+        if dash_as_prolonged_mark_matches_reading(row.surface, row.reading) {
+            return Some(Self::DashAsProlongedMark);
+        }
         None
     }
+}
+
+/// かなの直後にあり、直後がかなか表記の終わりのハイフン・ダッシュ（`HYPHEN_MARKS`）を長音記号に置き換え、読みと（ひらがなにそろえて）一致するか。
+/// 一致しなければ、`ゲイ‐リュサック`/ゲーリュサック、`ドン‐キホーテ` のような名前の区切りのダッシュなので対象にしない。
+fn dash_as_prolonged_mark_matches_reading(surface: &str, reading: &str) -> bool {
+    let is_kana = |c: char| is_hiragana(c) || is_katakana(c);
+    let chars: Vec<char> = surface.chars().collect();
+    let mut replaced = false;
+    let normalized: String = chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let is_prolonged_dash = i > 0
+                && HYPHEN_MARKS.contains(&c)
+                && is_kana(chars[i - 1])
+                && chars.get(i + 1).is_none_or(|&n| is_kana(n));
+            replaced |= is_prolonged_dash;
+            if is_prolonged_dash {
+                PROLONGED_SOUND_MARK
+            } else {
+                c
+            }
+        })
+        .collect();
+    replaced && to_hiragana(&normalized) == to_hiragana(reading)
+}
+
+/// カタカナをひらがなにする（それ以外はそのまま）
+fn to_hiragana(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
 }
 
 /// ハイフンかダッシュ（`HYPHEN_MARKS`）のうち、両隣がひらがなか漢字のものがあるか
@@ -1722,9 +1767,6 @@ mod tests {
             ("Wi-Fi", "わいふぁい", PERSON),
             ("HANA‐BI", "はなび", NOUN),
             ("e-文書法", "いーぶんしょほう", NOUN),
-            // 長音に当たるダッシュ（アンサ−/アンサー、すご−い/スゴーイ）
-            ("アンサ−", "あんさー", NOUN),
-            ("すご−い", "すごーい", "形容詞,一般,*,*,*,*"),
             // 長音記号と波ダッシュはこの規則の対象ではない
             ("らーめん", "らーめん", NOUN),
         ] {
@@ -1743,6 +1785,40 @@ mod tests {
             eval_with_reading(&p, "あ‐い", "きごう", "補助記号,一般,*,*,*,*").excluded,
             None
         );
+    }
+
+    #[test]
+    fn dash_standing_for_prolonged_mark_is_excluded() {
+        let p = Policy::builtin();
+        for (surface, reading, pos) in [
+            ("コンピュ−タ−", "こんぴゅーたー", NOUN),
+            ("アンサ−", "あんさー", NOUN),
+            ("すご−い", "すごーい", "形容詞,一般,*,*,*,*"),
+            ("ピチュ‐", "ぴちゅー", NOUN),
+        ] {
+            let v = eval_with_reading(&p, surface, reading, pos);
+            assert_eq!(
+                v.excluded,
+                Some(ExclusionRule::DashAsProlongedMark),
+                "{surface}"
+            );
+            assert_eq!(v.penalty, IME_EXCLUDED);
+        }
+        // 長音記号そのもの、読みに長音がない区切り、英字・数字の間のダッシュは対象外
+        for (surface, reading) in [
+            ("コンピューター", "こんぴゅーたー"),
+            ("セブン−イレブン", "せぶんいれぶん"),
+            ("ゲイ‐リュサック", "ゲーリュサック"),
+            ("ドン‐キホーテ", "どんきほーて"),
+            ("Wi-Fi", "わいふぁい"),
+            ("5−3", "ごーさん"),
+        ] {
+            assert_eq!(
+                eval_with_reading(&p, surface, reading, NOUN).excluded,
+                None,
+                "{surface}"
+            );
+        }
     }
 
     #[test]
