@@ -26,7 +26,7 @@ const DEFAULT_KANA_RESCUE_RANK: usize = 30;
 /// 語の予約枠の既定（ADR 0048 §3。0 = 無効。掃引までは今と同じ動き）
 const DEFAULT_WORD_RESERVE: usize = 0;
 /// 前に選んだ表記を最初のプールに足す件数の上限 N の既定（ADR 0098 §2.4。#784）。0 = 足さない。
-/// 仮の値。`eval/reports/learned-reserve-784-20261230.md` の表を見てユーザーが決める
+/// 2（2026-12-30 ユーザー決定。`eval/reports/learned-reserve-784-20261230.md` の表を見て決めた。ADR 0098 §8 Q2）
 const DEFAULT_LEARNED_RESERVE: usize = 2;
 /// 最初のプールに必ず足す候補の数（ひらがなとカタカナ。ADR 0048 §7）
 const POOL_FIXED_KANA_CANDIDATES: usize = 2;
