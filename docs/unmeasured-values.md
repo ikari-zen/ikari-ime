@@ -28,7 +28,7 @@
 | `engine/src/convert.rs`、`engine/src/lib.rs` | 確信度の閾値（LM なしとあり）、LM の解放の上書き | 暫定。診断ログの `gap=` を見て見直す（ADR 0089 §11） |
 | `dict-builder/src/town.rs` | 住所の連なりのコストの既定 | 掃引の結果からの暫定値。ユーザー確認待ち（ADR 0030 §12.3） |
 | `resource/src/models.rs` | reranker の行の値（`alpha`、締め切り、左文脈の長さ、sha256 と大きさ） | 暫定（ADR 0089 §11）。値が決まったら `PROVISIONAL_SHA256` から外れる |
-| `lm/src/config.rs` | LM の減点の上限 `lm.max_total`（整数のほか `unlimited` も書ける） | 既定の上限は暫定。無制限の既定は未決（alpha 未定） |
+| `lm/src/config.rs` | LM の減点の上限 `lm.max_total`（整数のほか `unlimited` も書ける） | 既定は上限なし（2026-12-29 ユーザー決定。susanoo の測定による。ADR 0090 §0 の追記）。`DEFAULT_MAX_TOTAL`（6000）は非有限 NLL の拠り所と例外の上限の既定だけに使う |
 | `lm/src/host/cage.rs` | 檻役への依頼の返事の締め切り（停止、挨拶、起動、事前の起動）、親の見張りの間隔、子の数の上限 | 仮置き。実装のレーンで計測してユーザーに確かめる |
 | `lm/src/host/cage.rs`（`INSTALL_*`）、`engine/src/core_ai.rs` | Core AI の組を置く・消すときの返事と作業の上限、子を降ろす待ち、`busy` で試し直す回数と間隔 | 暫定。実機で測る（[coreai-cage-check.md](coreai-cage-check.md) §3） |
 | `resource/src/core_ai.rs` | Core AI の manifest の行数、パスの長さと深さ、大きさの上限、使える macOS の下限 | 暫定。実物の最大（10 ファイル、185 字、深さ 7）に余裕をもたせた。下限は 27.0〜27.2 で読めるかを確かめて決める |

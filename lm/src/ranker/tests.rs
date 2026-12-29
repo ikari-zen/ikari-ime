@@ -96,6 +96,14 @@ fn cfg(budget_ms: u64, idle_ms: u64) -> LmRankerConfig {
     }
 }
 
+/// 上限 6000 を明示した設定（既定は上限なし。2026-12-29 ユーザー決定）
+fn capped_cfg(budget_ms: u64, idle_ms: u64) -> LmRankerConfig {
+    LmRankerConfig {
+        max_total: MaxTotal::Capped(6000),
+        ..cfg(budget_ms, idle_ms)
+    }
+}
+
 fn cand(surface: &str, base: i32, origin: CandidateOrigin) -> Candidate {
     Candidate {
         marks: Default::default(),
@@ -267,7 +275,7 @@ fn edge_prompt_is_sent_with_the_context_tag_and_without_conditions() {
 #[test]
 fn scores_are_added_relative_to_the_best_nll() {
     let state = mock(&[("品詞", 2.0), ("瀕死", 5.5), ("貧しい", 9.0)]);
-    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), capped_cfg(2000, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("ユーザー辞書に単語を登録するときは");
     let mut cands = vec![
@@ -310,7 +318,7 @@ fn alpha_scales_the_delta() {
 #[test]
 fn rewriter_candidates_follow_the_best_dictionary_candidate() {
     let state = mock(&[("bad", 9.0), ("good", 1.0)]);
-    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), capped_cfg(2000, 60_000));
     let fx = Fixture::new();
     let rw = CandidateOrigin::Rewriter {
         name: "date",
@@ -369,12 +377,12 @@ fn unlimited_cfg() -> LmRankerConfig {
 
 #[test]
 fn unlimited_max_total_passes_deltas_over_6000() {
-    // 差 7000 と 9000。既定（6000）では両方 6000 で止まり、無制限ではそのまま足される
+    // 差 7000 と 9000。6000 を明示した設定では両方 6000 で止まり、無制限ではそのまま足される
     let nlls = [("a", 1.0), ("b", 8.0), ("c", 10.0)];
     let mk = || vec![dict_cand("a", 0), dict_cand("b", 0), dict_cand("c", 0)];
     let fx = Fixture::new();
     let state = mock(&nlls);
-    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), capped_cfg(2000, 60_000));
     let mut capped = mk();
     fx.rank(&r, &Context::new(), "x", &mut capped);
     assert_eq!(
@@ -455,8 +463,8 @@ fn marked_cap_value_and_mark_list_come_from_the_config() {
 }
 
 #[test]
-fn defaults_give_the_same_result_with_and_without_marks() {
-    // 既定（max_total 6000）では、2 つの上限の小さいほうが同じ 6000 なので、印の有無で変わらない
+fn defaults_are_uncapped_and_marks_stop_at_6000() {
+    // 既定は上限なし（2026-12-29 ユーザー決定）。印のない候補はそのまま、印のある候補は例外の上限 6000 で止まる
     let nlls = [("a", 1.0), ("l", 8.0), ("u", 10.0), ("long", f32::INFINITY)];
     let fx = Fixture::new();
     let run = |m: CandidateMarks| {
@@ -471,11 +479,10 @@ fn defaults_give_the_same_result_with_and_without_marks() {
         fx.rank(&r, &Context::new(), "x", &mut cands);
         scores_of(&cands)
     };
-    let plain = run(CandidateMarks::EMPTY);
-    assert_eq!(plain, vec![0, 6000, 6000, 6000]);
+    assert_eq!(run(CandidateMarks::EMPTY), vec![0, 7000, 9000, 9000]);
     assert_eq!(
         run(CandidateMarks::LEARNED | CandidateMarks::LEFT_COMPOUND),
-        plain
+        vec![0, 6000, 6000, 6000]
     );
 }
 
