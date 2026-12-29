@@ -643,7 +643,14 @@ impl Ranker for LearningRanker {
             return Vec::new();
         };
         let today = self.cfg.today.unwrap_or_else(today_unix_day);
-        let table = ShareTable::build(&hits, Unit::Phrase, &features.weights, &self.cfg, today);
+        let table = ShareTable::build(
+            &hits,
+            Unit::Phrase,
+            &features.weights,
+            &self.cfg,
+            today,
+            false,
+        );
         let uncond_weight = self.unconditional_weight_of(&table, &features.unconditional);
         let recent = self.recent_choice(input.reading);
         let mut scored: Vec<(i64, &str)> = outside
