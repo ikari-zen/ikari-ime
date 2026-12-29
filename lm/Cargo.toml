@@ -81,6 +81,10 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
+# 詰めた並びの見本（公開しない）を読む（tests/reranker_child.rs。実物のモデルと見本があるときだけ流す）
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+serde_json.workspace = true
+
 [dev-dependencies]
 # `host/os/cmdline.rs` のテストを Mac でも流す
 ikari-sandbox.workspace = true
