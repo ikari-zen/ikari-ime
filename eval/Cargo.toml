@@ -23,8 +23,11 @@ ikari-proto.workspace = true
 prost.workspace = true
 ikari-import.workspace = true
 serde_json.workspace = true
+# 確保の計測（`examples/learning_weight.rs`）。`dhat-heap` を付けたときだけ入る
+dhat = { version = "0.3", optional = true }
 
 [features]
+dhat-heap = ["dep:dhat"]
 # zenz（llama.cpp）を使う。cmake が必要（ADR 0002 §13.2）
 lm-zenz = ["ikari-stack/lm-zenz"]
 # ikari-reranker（Core ML）を同じプロセスで読む（macOS だけ。評価と CLI。ADR 0089 §8.7）

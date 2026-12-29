@@ -56,7 +56,21 @@ pub(super) fn excludes_uninput_small_kana(
     surface: &str,
     reading: &str,
 ) -> bool {
-    word.is_some_and(|w| w.dict == SYSTEM_SLOT) && adds_uninput_small_kana(surface, reading)
+    word.is_some_and(|w| w.dict == SYSTEM_SLOT)
+        && (adds_uninput_small_kana(surface, reading)
+            || adds_uninput_prolonged_mark(surface, reading))
+}
+
+/// 長音記号「ー」（U+30FC）
+const PROLONGED_SOUND_MARK: char = 'ー';
+
+/// 表記の「ー」の数が、読みの「ー」の数より多いか。「下さーい」（読み「ください」）、「だーい好き」（読み「だいすき」）。
+/// 読みに「ー」を打ったとき（「らーめん」→「ラーメン」、「すごーい」）は同数なので影響を受けない。
+/// 入力していない文字を足す候補は出さない。小書き母音かな（#795）と同じで例外はない（#932、ユーザー決定 2026-12-29）。
+/// 半角の長音（ｰ）、ダッシュ、波線は対象外。
+pub(super) fn adds_uninput_prolonged_mark(surface: &str, reading: &str) -> bool {
+    let count = |t: &str| t.chars().filter(|&c| c == PROLONGED_SOUND_MARK).count();
+    count(surface) > count(reading)
 }
 
 /// 表記が、読み（lattice の部分文字列。ひらがなに正規化済み）にない小書き母音かなを足しているか。
