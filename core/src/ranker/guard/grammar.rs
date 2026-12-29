@@ -5,7 +5,9 @@
 //! LM が使えないとき（読み込み中、時間切れ、GPU が混んでいる）にも同じ誤りが出てはいけない。
 //!
 //! 規則:
-//! - 「文法候補」= `LeftContextRanker` が加点（負の差分）した候補。
+//! - 「文法候補」= `LeftContextRanker` が加点（負の差分）した候補。加えて、助詞 + 非自立の動詞の候補
+//!   （[`is_particle_plus_auxiliary`]）と、Mozc の辞書だけ、左文脈が支持する動詞・助動詞の連なり
+//!   （[`is_supported_verb_chain`]。しよ + う）。
 //! - それ以外の候補が、**内容語に基づく加点**（DocumentCache、Profile、Topic の差分の合計）によって、
 //!   最良の文法候補を追い越したら、その候補の score を「最良の文法候補の score + `margin`」まで戻す。
 //! - 内容語の加点を除いても既に最良の文法候補より上にいた候補は、そのままにする。
@@ -14,11 +16,14 @@
 //! この型は差分の合計を受け取って score を直すだけの部品で、差分を数えるのは
 //! [`CompositeRanker`](super::CompositeRanker)（各 Ranker の前後の score を比べる）。
 
+use crate::analysis::AnalyzedContext;
 use crate::candidate::{Candidate, CandidateOrigin, Segment};
 use crate::dict::Grammar;
-use crate::pos::{ConjForm, PosAttr, PosClass};
+use crate::pos::{ConjForm, PosAttr, PosClass, PosScheme};
 
 const DEFAULT_MARGIN: i32 = 1;
+/// 2026-12-29 ユーザー決定（#902）。0〜−1000 で評価の結果がほぼ同じ
+const DEFAULT_VERB_CHAIN_MAX_DIFF: i32 = -500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GrammarGuardConfig {
@@ -26,6 +31,9 @@ pub(crate) struct GrammarGuardConfig {
     pub enabled: bool,
     /// 戻した候補を、最良の文法候補よりこれだけ下に置く
     pub margin: i32,
+    /// Mozc の辞書（IPAdic）だけ: 動詞・助動詞の連なりを文法候補にする、先頭の語の
+    /// 「左文脈からの連接 − 文頭からの連接」の上限（[`is_supported_verb_chain`]）
+    pub verb_chain_max_diff: i32,
 }
 
 impl Default for GrammarGuardConfig {
@@ -33,6 +41,7 @@ impl Default for GrammarGuardConfig {
         Self {
             enabled: true,
             margin: DEFAULT_MARGIN,
+            verb_chain_max_diff: DEFAULT_VERB_CHAIN_MAX_DIFF,
         }
     }
 }
@@ -92,8 +101,8 @@ impl GrammarGuard {
     }
 }
 
-/// 「助詞 + 非自立の動詞」の候補に付ける印（`GrammarGuard` は負の値を文法候補とみなす）
-pub(in crate::ranker) const PARTICLE_AUX_MARK: i32 = -1;
+/// 左文脈の差分がなくても文法候補にする候補に付ける印（`GrammarGuard` は負の値を文法候補とみなす）
+pub(in crate::ranker) const GRAMMAR_MARK: i32 = -1;
 
 /// 「助詞 + 非自立の動詞や助動詞」（に + する、と + なる など）の候補か。辞書の語だけでできていて、
 /// どの語も内容語でない。機能語の連なりのうち、これに限る（い + し のような助詞の羅列の分割は含めない）。
@@ -121,6 +130,45 @@ pub(in crate::ranker) fn is_particle_plus_auxiliary(
             .all(|a| matches!(a.head.class, PosClass::Verb | PosClass::AuxVerb))
 }
 
+/// Mozc の辞書（IPAdic）で、動詞・助動詞だけの 2 語以上の候補（しよ + う）の先頭の語を、左文脈が支持するか（#902）。
+/// UniDic の「しよう」は 1 語で、`LeftContextRanker` が負の差分を付けるので要らない（常に偽）。
+///
+/// Mozc の連接は 0 以上で、よく使う語は語のコストの分も連接に入っているので、候補どうしの連接は比べられない。
+/// 同じ語の文頭からの連接と比べて `max_diff` 以下（左文脈のほうがそれだけつながりやすい）なら支持とみなす。
+/// 内容語の動詞（書い + た）は、話題の比較の対象なので含めない。
+pub(in crate::ranker) fn is_supported_verb_chain(
+    grammar: &dyn Grammar,
+    analysis: &AnalyzedContext,
+    cand: &Candidate,
+    max_diff: i32,
+) -> bool {
+    if grammar.pos_scheme() != PosScheme::IpaDic
+        || cand.origin != CandidateOrigin::Dictionary
+        || cand.segments.len() < 2
+    {
+        return false;
+    }
+    let is_verb = |class| matches!(class, PosClass::Verb | PosClass::AuxVerb);
+    let is_function_verb = |seg: &Segment| {
+        let attr = grammar.pos_attr(seg.pos_id);
+        seg.word.is_some()
+            && !attr.is_content()
+            && is_verb(attr.head.class)
+            && is_verb(attr.tail.class)
+    };
+    if !cand.segments.iter().all(is_function_verb) {
+        return false;
+    }
+    let first = cand.segments[0].left_id;
+    let from_start = i32::from(grammar.connection_cost(grammar.bos_eos_id(), first));
+    // i16::MAX は接続禁止。文頭に来られないことは、左文脈の支持を意味しない
+    from_start < i32::from(i16::MAX)
+        && analysis
+            .connection_to(grammar, first)
+            .saturating_sub(from_start)
+            <= max_diff
+}
+
 /// 1語でできた候補が、連用形などの「続く形」か。
 pub(in crate::ranker) fn is_continuing_form(grammar: &dyn Grammar, cand: &Candidate) -> bool {
     let [seg] = cand.segments.as_slice() else {
@@ -137,7 +185,6 @@ mod tests {
     use super::*;
     use crate::candidate::CandidateOrigin;
     use crate::dict::{DenseGrammar, UnknownParams, WordId};
-    use crate::pos::PosScheme;
 
     fn cand(surface: &str, score: i32) -> Candidate {
         Candidate {
@@ -292,6 +339,87 @@ mod tests {
         ] {
             assert!(!marked(&[NI, &format!("{ARU}>{tail}")]), "{tail}");
         }
+    }
+
+    const SHIYO: &str = "動詞,自立,*,*,サ変・スル,未然ウ接続,する";
+    const U: &str = "助動詞,*,*,*,不変化型,基本形,う";
+    /// 先頭の語の左 ID と、左文脈の最後の語の右 ID
+    const FIRST: u16 = 1;
+    const LEFT: u16 = 1;
+    const FROM_START: i16 = 4293;
+
+    /// 先頭の語の連接が、文頭から `from_start`、左文脈から `from_left` のとき、`pos_names` の並びの候補が支持されるか
+    fn is_supported(
+        scheme: PosScheme,
+        pos_names: &[&str],
+        from_start: i16,
+        from_left: i16,
+    ) -> bool {
+        let unknown = UnknownParams {
+            left_id: 0,
+            right_id: 0,
+            pos_id: 0,
+            cost_per_char: 1,
+        };
+        let mut grammar = DenseGrammar::new(2, 2, 0, unknown);
+        grammar.set_pos_scheme(scheme);
+        grammar.set(0, FIRST, from_start);
+        grammar.set(LEFT, FIRST, from_left);
+        let mut c = cand("", 0);
+        for name in pos_names {
+            c.segments.push(Segment {
+                reading: String::new(),
+                surface: String::new(),
+                word: Some(WordId { dict: 0, index: 0 }),
+                left_id: FIRST,
+                right_id: 0,
+                pos_id: grammar.add_pos(name),
+            });
+        }
+        let analysis = AnalyzedContext {
+            bos_right_id: LEFT,
+            ..AnalyzedContext::default()
+        };
+        let max_diff = GrammarGuardConfig::default().verb_chain_max_diff;
+        is_supported_verb_chain(&grammar, &analysis, &c, max_diff)
+    }
+
+    #[test]
+    fn verb_chain_is_supported_only_when_the_left_context_lowers_the_connection() {
+        let shiyou =
+            |from_left| is_supported(PosScheme::IpaDic, &[SHIYO, U], FROM_START, from_left);
+        // サーバーを再起動 + しよう（差 −1031）
+        assert!(shiyou(3262));
+        // ちょうど −500 は含む
+        assert!(shiyou(FROM_START - 500));
+        assert!(!shiyou(FROM_START - 499));
+        // このソフトの + しよう
+        assert!(!shiyou(6891));
+        // 左文脈から接続できない、文頭から接続できない
+        assert!(!shiyou(i16::MAX));
+        assert!(!is_supported(
+            PosScheme::IpaDic,
+            &[SHIYO, U],
+            i16::MAX,
+            3262
+        ));
+    }
+
+    #[test]
+    fn verb_chain_needs_two_or_more_function_verbs_in_the_ipadic_scheme() {
+        let chain = |names: &[&str]| is_supported(PosScheme::IpaDic, names, FROM_START, 3262);
+        assert!(!chain(&[SHIYO]));
+        // 内容語の動詞、助詞、名詞を含む並び、右側が名詞の 1 語
+        assert!(!chain(&["動詞,自立,*,*,五段・カ行イ音便,連用タ接続,*", TA]));
+        assert!(!chain(&[SHIYO, NI]));
+        assert!(!chain(&["名詞,一般,*,*,*,*,*", TA]));
+        assert!(!chain(&[SHIYO, &format!("{TA}>名詞,一般,*,*,*,*,*")]));
+        // Sudachi（UniDic）では働かない
+        let unidic = [
+            "動詞,非自立可能,*,*,サ行変格,連用形-一般",
+            "助動詞,*,*,*,助動詞-タ,終止形-一般",
+        ];
+        assert!(!is_supported(PosScheme::UniDic, &unidic, FROM_START, 3262));
     }
 
     #[test]

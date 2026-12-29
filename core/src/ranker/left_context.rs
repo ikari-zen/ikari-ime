@@ -15,7 +15,8 @@
 //!
 //! Mozc の辞書（IPAdic の品詞体系）では、連接コストが 0 以上の値（確率の対数）で、よくつながる組でも数千になる。絶対値を
 //! 増幅すると、増幅しない名詞に対して、ほかの品詞がいつも負ける（職に + つく が 就く でなく 就 になる）。意味があるのは
-//! 同じ左文脈での候補どうしの差だけなので、候補の中の最小の連接を基準にして、そこからの差を増幅する。
+//! 同じ左文脈での候補どうしの差だけなので、候補の中の最小の連接を基準にして、そこからの差を増幅する。ただし、名詞のあとの助詞は
+//! 増幅しない（助詞は語のコストの分が連接に入っていて、名詞や接尾辞との差がそのまま比べられない。#902）。
 //!
 //! 複合語の加点（ADR 0007 §3）: 左文脈の最後の語（名詞）と 1語の候補をつないだ表記が、辞書の 1語
 //! （普通名詞か地名。ユーザー辞書の語は人名以外の固有名詞も）で、読みもつないだものと一致するとき
@@ -148,6 +149,12 @@ impl LeftContextRanker {
         if conn >= i32::from(i16::MAX) {
             return 0;
         }
+        // Mozc の助詞は、語のコストが 0 で、その分が連接に入っている。連接の差を減点すると、減点のない名詞と接尾辞（化、歯科）に
+        // 負けやすい（鉛筆 + しか → 歯科）ので、名詞のあとの助詞は減点しない（#902）。加点もしない: LM ありで、辞書にある
+        // 複合語（慎重派）まで助詞に負ける（docs/mozc-trial-sweeps.md「名詞のあとの助詞」）
+        if is_ipadic_particle_after_noun(input, first) {
+            return 0;
+        }
         let (weight, excess) = match base {
             Some(base) if conn >= 0 => (
                 self.cfg.ipadic_weight,
@@ -265,6 +272,23 @@ impl LeftContextRanker {
             .map(|hit| hit.is_some_and(|i| compounds[i].lemma == best.lemma))
             .collect()
     }
+}
+
+/// Mozc の辞書（IPAdic）で、左文脈の最後の語が名詞（形容動詞の語幹、名詞的な接尾辞を含む。よう などの助動詞の語幹は除く）で、
+/// `first` が助詞か。の や形容詞のあと（白い + は → 歯）では、助詞より名詞が続きやすいので含めない
+fn is_ipadic_particle_after_noun(input: &RankInput<'_>, first: &Segment) -> bool {
+    if input.grammar.pos_scheme() != PosScheme::IpaDic
+        || input.grammar.pos_attr(first.pos_id).head.class != PosClass::Particle
+    {
+        return false;
+    }
+    let Some(left) = input.analysis.tokens.last() else {
+        return false;
+    };
+    let left = input.grammar.pos_attr(left.pos_id).tail;
+    matches!(left.class, PosClass::Noun | PosClass::Pronoun)
+        || (left.class == PosClass::AdjectivalNoun && !left.has(PosFlags::AUX_STEM))
+        || left.has(PosFlags::NOMINAL_SUFFIX)
 }
 
 fn is_noun(grammar: &dyn Grammar, pos_id: u16) -> bool {
@@ -1334,6 +1358,8 @@ mod compound_tests {
     const IPA_VERB: &str = "動詞,自立,*,*,一段,基本形,*";
     const IPA_PARTICLE: &str = "助詞,格助詞,一般,*,*,*,が";
     const IPA_ADJECTIVAL_TO_NOUN: &str = "名詞,形容動詞語幹,*,*,*,*,*>名詞,サ変接続,*,*,*,*,*";
+    const IPA_SUFFIX: &str = "名詞,接尾,一般,*,*,*,*";
+    const IPA_AUX_STEM: &str = "名詞,非自立,助動詞語幹,*,*,*,よう";
     const IPA_AUX_VERB: &str = "助動詞,*,*,*,特殊・ダ,基本形,だ";
     const IPA_ADJECTIVAL: &str = "名詞,形容動詞語幹,*,*,*,*,*";
 
@@ -1369,6 +1395,35 @@ mod compound_tests {
         env.grammar.set(LEFT_RIGHT_ID, SUFFIX_LEFT, 6000);
         let mut cands = vec![env.cand("つく", "就く", IPA_VERB, SUFFIX_LEFT)];
         assert_eq!(env.run("に", IPA_PARTICLE, &mut cands), vec![0]);
+    }
+
+    #[test]
+    fn ipadic_particles_after_a_noun_are_not_made_heavier() {
+        let run = |left: &str, pos: &str| {
+            let mut env = ipadic_env_with_words();
+            env.grammar.add_pos(IPA_AUX_STEM);
+            env.grammar.add_pos(IPA_SUFFIX);
+            env.grammar.set(LEFT_RIGHT_ID, NOUN_LEFT, 1300);
+            env.grammar.set(LEFT_RIGHT_ID, SUFFIX_LEFT, 3400);
+            let mut cands = vec![
+                env.cand("か", "課", IPA_NOUN, NOUN_LEFT),
+                env.cand("か", "化", IPA_SUFFIX, SUFFIX_LEFT),
+                env.cand("か", "か", IPA_PARTICLE, SUFFIX_LEFT),
+            ];
+            env.run(left, pos, &mut cands)
+        };
+        // 名詞、形容動詞の語幹、名詞的な接尾辞のあと
+        for (left, pos) in [
+            ("学生", IPA_NOUN),
+            ("簡単", IPA_ADJECTIVAL),
+            ("者", IPA_SUFFIX),
+        ] {
+            assert_eq!(run(left, pos), vec![0, 0, 0], "{left}");
+        }
+        // 助詞、よう などの助動詞の語幹のあとは、連接の差（3400 - 1300 - 500）のまま
+        for (left, pos) in [("の", IPA_PARTICLE), ("よう", IPA_AUX_STEM)] {
+            assert_eq!(run(left, pos), vec![0, 0, 1600], "{left}");
+        }
     }
 
     #[test]
