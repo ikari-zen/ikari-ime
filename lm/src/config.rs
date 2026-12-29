@@ -17,9 +17,9 @@ pub const LEGACY_CONFIG_PREFIX: &str = "zenz.";
 /// 待ちの上限。実際の待ちは変換1回の締め切り（ADR 0004 §3.4。30ms〜300ms）が決める
 const DEFAULT_BUDGET_MS: u64 = 300;
 const DEFAULT_IDLE_UNLOAD_SECS: u64 = 300; // NFR-11
-/// 既定の上限。無制限のとき、NLL が非有限の候補の加算の最後の拠り所にも使う
+/// 上限なしのとき、NLL が非有限の候補の加算の最後の拠り所に使う値（既定の上限ではない。既定は `MaxTotal::Unlimited`。2026-12-29 ユーザー決定）
 pub const DEFAULT_MAX_TOTAL: i32 = 6000;
-/// 例外の上限の既定。`lm.max_total` と同じ 6000 なので、2 つの上限の小さいほうは今と変わらない（ADR 0090 §3.4）
+/// 例外の上限の既定。印のある候補だけを止める（`lm.max_total` の既定は上限なし。ADR 0090 §3.3）
 pub const DEFAULT_MARKED_MAX_TOTAL: i32 = 6000;
 /// 止める印の既定（ADR 0090 §3.3）
 pub const DEFAULT_MARKED_CAP_MARKS: CandidateMarks =
@@ -37,7 +37,7 @@ pub const MAX_TOTAL_UNLIMITED: &str = "unlimited";
 pub enum MaxTotal {
     /// この値で頭打ちにする（0 は「加点 0」＝ LM を実質使わない）
     Capped(i32),
-    /// 頭打ちにしない（下限 0 は残る）。既定は未決（alpha 未定）で、いまの既定は `Capped(6000)`
+    /// 頭打ちにしない（下限 0 は残る）。既定（2026-12-29 ユーザー決定。ADR 0090 §0 の追記）
     Unlimited,
 }
 
@@ -122,7 +122,7 @@ impl LmRankerConfig {
             idle_unload: Duration::from_secs(DEFAULT_IDLE_UNLOAD_SECS),
             idle_unload_gpu: None,
             alpha: profile.alpha,
-            max_total: MaxTotal::Capped(DEFAULT_MAX_TOTAL),
+            max_total: MaxTotal::Unlimited,
             marked_max_total: DEFAULT_MARKED_MAX_TOTAL,
             marked_cap_marks: DEFAULT_MARKED_CAP_MARKS,
             context_chars: profile.limits.context_chars,
@@ -329,10 +329,7 @@ mod tests {
     fn max_total_reads_integer_unlimited_and_keeps_zero_as_a_cap() {
         let get =
             |v: &str| LmRankerConfig::from_kv(&kv(&[("lm.max_total", v)])).map(|c| c.max_total);
-        assert_eq!(
-            LmRankerConfig::default().max_total,
-            MaxTotal::Capped(DEFAULT_MAX_TOTAL)
-        );
+        assert_eq!(LmRankerConfig::default().max_total, MaxTotal::Unlimited);
         assert_eq!(get("1500").unwrap(), MaxTotal::Capped(1500));
         assert_eq!(get(" 12000 ").unwrap(), MaxTotal::Capped(12000));
         // 0 は今までどおり「加点 0」。無制限ではない
@@ -439,7 +436,7 @@ mod tests {
     fn marked_cap_defaults_to_the_current_cap_and_learned_and_left_compound() {
         let c = LmRankerConfig::default();
         assert_eq!(c.marked_max_total, 6000);
-        assert_eq!(c.marked_max_total, DEFAULT_MAX_TOTAL);
+        assert_eq!(DEFAULT_MARKED_MAX_TOTAL, DEFAULT_MAX_TOTAL);
         assert_eq!(
             c.marked_cap_marks,
             CandidateMarks::LEARNED | CandidateMarks::LEFT_COMPOUND
