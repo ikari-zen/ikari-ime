@@ -144,6 +144,9 @@ const FUNCTION_WORD_KATAKANA_POS1: [&str; 2] = ["助詞", "助動詞"];
 const KATAKANA_SMALL_KE: [char; 2] = ['\u{30F6}', '\u{30F5}'];
 /// 漢数字のゼロ「〇」(U+3007)。読み「れい」「ぜろ」の数詞として辞書にある
 const KANJI_ZERO: &str = "\u{3007}";
+/// 数詞の旧字・異体字の表記（廿=二十、卅=三十、卌=四十）。lemma が「二十」などの解析用の行で、読みは普通の数（ニジュッ、サンジュウ）に付く。
+/// 安いコストのまま 1 位に出ていた（にじゅっぷん → 廿分。#933）。`numeric_surface` に含めて後ろに回す（行は消さない）
+const OLD_KANJI_NUMERALS: [&str; 3] = ["\u{5EFF}", "\u{5345}", "\u{534C}"];
 /// 品詞の5列目（活用型）が活用しないことを表す値
 const CONJ_TYPE_NONE: &str = "*";
 const POS_CONJ_TYPE_FIELD: usize = 4;
@@ -700,7 +703,9 @@ impl Policy {
         hit[IDX_ASCII_OTHER] = !lower && row.surface.chars().any(|c| c.is_ascii_alphabetic());
         // 数字の表記。漢数字のゼロ「〇」（れい／ぜろ）だけは数字として扱う（一、二 は数字の読みで正しい）
         hit[IDX_NUMERIC_SURFACE] = pos2 == POS2_NUMERAL
-            && (row.surface == KANJI_ZERO || row.surface.chars().any(is_digit));
+            && (row.surface == KANJI_ZERO
+                || OLD_KANJI_NUMERALS.contains(&row.surface)
+                || row.surface.chars().any(is_digit));
         hit[IDX_KATAKANA_VARIANT] =
             row.surface.chars().any(is_katakana) && !row.lemma.chars().any(is_katakana);
         hit[IDX_SYMBOL_KANA] = pos1 == POS1_SYMBOL;
@@ -1977,6 +1982,23 @@ mod tests {
         assert_eq!(eval(&p, "二", "二", numeral).penalty, 0);
         // 数詞でなければ当たらない
         assert_eq!(eval(&p, "〇", "〇", "補助記号,一般,*,*,*,*").penalty, 0);
+    }
+
+    #[test]
+    fn old_kanji_numerals_are_numeric_surfaces_but_plain_tens_are_not() {
+        let p = Policy::builtin();
+        let numeral = "名詞,数詞,*,*,*,*";
+        // 廿・卅・卌 は後ろに回す（#933）
+        for old in ["廿", "卅", "卌"] {
+            // lemma（二十）と表記が違うので variant_surface（1500）も加わる
+            assert_eq!(eval(&p, old, "二十", numeral).penalty, 11500, "{old}");
+        }
+        // 二十・三十・十 などは残す
+        for plain in ["二十", "三十", "十", "二", "三"] {
+            assert_eq!(eval(&p, plain, plain, numeral).penalty, 0, "{plain}");
+        }
+        // 数詞でなければ当たらない（廿日市、廿日 などの固有名詞）
+        assert_eq!(eval(&p, "廿", "廿", "名詞,普通名詞,*,*,*,*").penalty, 0);
     }
 
     #[test]
