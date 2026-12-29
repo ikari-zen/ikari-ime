@@ -421,8 +421,8 @@ impl LmRanker {
         let raw_delta =
             |nll: f32| -> i32 { (cfg.alpha * (nll - min) * COST_PER_NAT).round() as i32 };
         // NLL が非有限の候補の加算。上限があればその値（今までどおり）。無制限のときは、採点内の有限な候補の
-        // 最大の加算と既定の上限（6000）の大きいほう。有限の最大だけだと、有限が 1 件だけ・差が小さいときに
-        // 採点できなかった候補の加算が 0 に近くなり、LM の最良とほぼ同点になる。既定の上限未満にはしない
+        // 最大の加算と 6000（`DEFAULT_MAX_TOTAL`）の大きいほう。有限の最大だけだと、有限が 1 件だけ・差が小さいときに
+        // 採点できなかった候補の加算が 0 に近くなり、LM の最良とほぼ同点になる。6000 未満にはしない
         let non_finite_delta = match cfg.max_total {
             MaxTotal::Capped(cap) => cap,
             MaxTotal::Unlimited => finite
