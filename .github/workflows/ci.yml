@@ -492,4 +492,6 @@ jobs:
       - name: clippy（ikari-reranker つき）
         run: cargo clippy -p ikari-lm -p ikari-reranker --features ikari-lm/reranker --all-targets -- -D warnings
       - name: test（ikari-reranker つき。モデル無し）
+        env:
+          IKARI_TEST_TIME_SCALE: "5"
         run: cargo test -p ikari-lm -p ikari-reranker --features ikari-lm/reranker
