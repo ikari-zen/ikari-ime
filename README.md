@@ -108,13 +108,13 @@ macOS の入力メソッドは、署名されたアプリとして入ります�
 ```sh
 git clone <リポジトリの URL>
 cd ikari-ime
-scripts/fetch-data.sh --only sudachi --only chive --only zenz   # 1. 元データの取得（通信します）
+scripts/fetch-data.sh --only sudachi --only chive --only reranker   # 1. 元データと ikari-reranker のモデルの取得（通信します）
 scripts/build-dict.sh                                           # 2. 辞書のビルド（data/build/dict/）
 macos/scripts/build.sh --signing adhoc --release                # 3. アプリのビルド（target/macos/release-adhoc/ikari.app）
 scripts/check.sh                                                # 4. 検証（fmt、clippy、テスト、文書のリンク）
 ```
 
-3 は `make build` でも同じです。4 のあと、`CHECK_EXIT=0` と出れば成功です。LM を使わないなら、1 から `--only zenz` を外し、3 に `--no-lm` を付けます（cmake が要りません）。
+3 は `make build` でも同じです。4 のあと、`CHECK_EXIT=0` と出れば成功です。3 の LM の子の既定は ikari-reranker（Core ML）だけです。ビルドには SentencePiece の C++ のソースが要り、無ければ `reranker-spm/fetch.sh` が取ります。モデルをアプリの束に入れるには、3 に `--stage-models --data-dir <data のディレクトリ>` を付けます（元は `<data>/raw/models/<ID>/` で、1 の `--only reranker` が取ります）。開発用の zenz も試すときは、1 に `--only zenz` を足し、3 に `--lm-zenz` を付けます（llama.cpp をビルドするので cmake が要ります。zenz のモデルは束に入らず、データの置き場に置きます）。LM を使わないなら、1 から `--only reranker` を外し、3 に `--no-lm` を付けます。
 
 注意: `make setup` や `scripts/setup.sh`（`--no-install` を付けたときも）は、データの配置の段で `~/Library/Application Support/ikari-ime/` に辞書とモデルを書き込みます。それを避けたいときは、上の手順を使ってください。
 
@@ -221,23 +221,23 @@ IKARI_ID_PREFIX=io.github.<名前> TEAM_ID=<自分のチームID> make setup SIG
 
 ### 辞書とモデルは再配布していません
 
-辞書の元データ（SudachiDict、chiVe）と言語モデル（zenz）は、このリポジトリに入っていません。
+辞書の元データ（SudachiDict、chiVe）と言語モデル（製品の ikari-reranker と、開発用の zenz）は、このリポジトリに入っていません。
 `scripts/fetch-data.sh` が配布元から取得し、sha256 を確かめます。配布元と取得の方法は、スクリプトの先頭に書いてあります。
 
 ```sh
-scripts/fetch-data.sh --only sudachi --only chive --only zenz --check   # 通信せずに、足りないものを確かめる
-scripts/fetch-data.sh --only sudachi --only chive --only zenz           # 足りないものを取得する
+scripts/fetch-data.sh --only sudachi --only chive --only reranker --check   # 通信せずに、足りないものを確かめる
+scripts/fetch-data.sh --only sudachi --only chive --only reranker           # 足りないものを取得する
 ```
 
 認証つきのプロキシの下では、`https_proxy` などの環境変数を設定して流します（取得は curl です）。手順と、確かめたこと・未確認のことは [docs/proxy-download.md](docs/proxy-download.md) にあります。
 
-`--only` を付けないと、評価用の AJIMEE（使わなくてよいもの）も取ります。LM を使わない構成では `--only zenz` を外します。地名の町字マスターと郵便番号の表（任意）は `--only abr --only postal` で取れます。`scripts/setup.sh --fetch` は、この 3 つと、abr と postal をまとめて取ります。
+`--only` を付けないと、評価用の AJIMEE（使わなくてよいもの）も取ります。LM を使わない構成では `--only reranker` を外します。開発用の zenz は `--only zenz` で取ります。地名の町字マスターと郵便番号の表（任意）は `--only abr --only postal` で取れます。`scripts/setup.sh --fetch` は、この 3 つと、abr と postal をまとめて取ります。
 
 各段は単独でも呼べます。引数の細かい仕様は各スクリプトの `--help` が正です。次の順に流します。
 
 | 順 | 段 | コマンド |
 | --- | --- | --- |
-| 1 | 元データの取得 | `scripts/fetch-data.sh --only sudachi --only chive --only zenz`（`--check` で通信せずに確認） |
+| 1 | 元データの取得 | `scripts/fetch-data.sh --only sudachi --only chive --only reranker`（`--check` で通信せずに確認） |
 | 2 | 辞書のビルド（`data/build/dict/`） | `scripts/build-dict.sh` |
 | 3 | アプリのビルドと署名 | `macos/scripts/build.sh --signing team\|adhoc`（`--release` で最適化したビルド） |
 | 4 | 検証 | `scripts/check.sh` |
@@ -323,7 +323,9 @@ flowchart LR
 ikari-ime/
   core/          変換の本体（辞書引き、順位づけ、学習、ユーザーデータ）
   input/         ローマ字、JIS かな、字種変換（辞書に依存しない）
-  lm/            言語モデル（zenz。llama.cpp は feature で切り替える）
+  lm/            言語モデルの採点と、推論を別プロセスに頼む口（開発用の zenz は llama.cpp を feature で切り替える）
+  reranker/      製品の並べ替えモデル ikari-reranker（Core ML）の読み込みと採点
+  reranker-spm/  reranker が使う SentencePiece（C++）の口（macOS だけ）
   stack/         変換器、順位づけ、LM の組み立て
   engine/        常駐エンジン（殻からの要求を受ける）
   engine-ffi/    エンジンの C の口（XPC サービスから呼ぶ）
@@ -337,6 +339,7 @@ ikari-ime/
   runmark/       起動中の印と、前回の終わり方の判定
   textfile/      テキストファイル形式の共通部分
   testtime/      時間に依存するテストの倍率
+  fuzz/          版を出す前のパーサの fuzz（配らない）
   pipe/          Windows の TIP とエンジンをつなぐ枠つきの流れ
   fetch/         取得の部品 ikari-data（通信してよい唯一の crate）
   windows/       Windows 版（TIP、常駐のエンジン、候補窓、設定画面、インストーラ）
