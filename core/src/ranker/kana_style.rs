@@ -8,6 +8,9 @@
 //! - `formal_noun`: 形式名詞は、直前が連体修飾のときだけひらがなに加点する。それ以外は漢字（時、物、所、訳）に加点する。
 //! - `aux_verb`: 補助動詞は、直前が「て／で」のときだけひらがなに加点する。それ以外の本動詞は漢字に加点する。
 //!
+//! - `te_permission`: 許可・容認の「〜てよい」「〜てもよい」は、動詞・助動詞＋「て／で」（＋「も」）の直後の「よい」のひらがなに加点する（#849）。
+//!   形容詞のあとの「て」（安くて良い）や、「て」のない「良い」は対象にしない。
+//!
 //! 規則は候補のすべての語を見る（`phrase` は候補全体）。
 //!
 //! 本動詞の漢字への加点（`aux_kanji_bonus`）は表記の選択であって、区切りの選択ではない（ADR 0010）。
@@ -42,14 +45,16 @@ const CLASS_FORMAL_NOUN: &str = "formal_noun";
 const CLASS_AUX_VERB: &str = "aux_verb";
 const CLASS_AUX_VERB_TE_ONLY: &str = "aux_verb_te_only";
 const CLASS_ANIMAL_KANA: &str = "animal_kana";
+const CLASS_TE_PERMISSION: &str = "te_permission";
 const CONFIG_PREFIX: &str = names::KANA_STYLE;
-const CONFIG_KEYS: [&str; 7] = [
+const CONFIG_KEYS: [&str; 8] = [
     "phrase_bonus",
     "formal_bonus",
     "formal_kanji_bonus",
     "aux_bonus",
     "aux_kanji_bonus",
     "animal_kana_bonus",
+    "te_permission_bonus",
     "max_total",
 ];
 /// 「て／で」（接続助詞）
@@ -61,10 +66,14 @@ const POS1_ADNOMINAL: &str = "連体詞";
 const POS1_PARTICLE: &str = "助詞";
 const POS1_NOUN: &str = "名詞";
 const POS1_PREFIX: &str = "接頭辞";
+/// 「してもよい」の「も」（「て」と許可の用言のあいだに入れてよい係助詞）
+const PERMISSION_MO: &str = "も";
 /// 形式名詞のすぐあとに続くと、形式名詞として完結していない品詞1
 const CONTENT_POS1: [&str; 4] = [POS1_NOUN, POS1_VERB, POS1_ADJECTIVE, POS1_PREFIX];
 const POS2_NUMERAL: &str = "数詞";
 const POS2_NON_INDEPENDENT: &str = "非自立可能";
+/// 許可の判定で見る、左文脈の末尾の語数（動詞 + て + も）
+const PERMISSION_LOOKBACK: usize = 3;
 const POS_SEPARATOR: char = ',';
 const ATTRIBUTIVE_NO: &str = "の";
 const CONJ_FORM_FIELD: usize = 5;
@@ -98,6 +107,8 @@ pub struct KanaStyleTable {
     aux_verbs_te_only: HashSet<String>,
     /// ひらがな -> 常用漢字表にない動物名の漢字（lemma。ひらがなを優先する）
     animal_kana: HashMap<String, String>,
+    /// 許可・容認の「〜てよい」の用言の読み（動詞の「て／で」（と「も」）の直後でだけ、ひらがなを優先する）
+    te_permission: HashSet<String>,
 }
 
 impl KanaStyleTable {
@@ -154,6 +165,9 @@ impl KanaStyleTable {
                 CLASS_AUX_VERB_TE_ONLY => table
                     .aux_verbs_te_only
                     .extend(items.iter().map(|s| (*s).to_owned())),
+                CLASS_TE_PERMISSION => table
+                    .te_permission
+                    .extend(items.iter().map(|s| (*s).to_owned())),
                 CLASS_ANIMAL_KANA => {
                     for item in items {
                         match item.split_once(KANJI_SEPARATOR) {
@@ -188,6 +202,8 @@ pub struct KanaStyleConfig {
     pub aux_kanji_bonus: i32,
     /// 常用漢字表にない動物名のひらがな（同じ lemma）への加点（同じ形の候補の中だけ）
     pub animal_kana_bonus: i32,
+    /// 許可・容認の「〜てよい」のひらがなへの加点（#849）
+    pub te_permission_bonus: i32,
     /// 1候補あたりの加点の上限
     pub max_total: i32,
 }
@@ -201,6 +217,7 @@ impl Default for KanaStyleConfig {
             aux_bonus: 4000,
             aux_kanji_bonus: 3500,
             animal_kana_bonus: 4000,
+            te_permission_bonus: 5000,
             max_total: 6000,
         }
     }
@@ -218,6 +235,7 @@ impl KanaStyleConfig {
             aux_bonus: scope.get("aux_bonus", d.aux_bonus)?,
             aux_kanji_bonus: scope.get("aux_kanji_bonus", d.aux_kanji_bonus)?,
             animal_kana_bonus: scope.get("animal_kana_bonus", d.animal_kana_bonus)?,
+            te_permission_bonus: scope.get("te_permission_bonus", d.te_permission_bonus)?,
             max_total: scope.get("max_total", d.max_total)?,
         })
     }
@@ -301,11 +319,25 @@ impl KanaStyleRanker {
         }
         // 語ごとに、直前の語（先頭は左文脈の最後のトークン）との関係で見る
         let mut before = context;
+        // 許可の「〜てよい」の判定用に、左文脈の末尾と、ここまでの語の（品詞, 表記）を持つ
+        let mut history: Vec<(Option<&str>, &str)> = input
+            .analysis
+            .tokens
+            .iter()
+            .rev()
+            .take(PERMISSION_LOOKBACK)
+            .rev()
+            .map(|t| (input.grammar.pos_name(t.pos_id), t.surface.as_str()))
+            .collect();
         for (i, seg) in cand.segments.iter().enumerate() {
             let next = cand.segments.get(i + 1);
-            let b = self.segment_bonus(input, before, seg, next);
+            let mut b = self.segment_bonus(input, before, seg, next);
+            if self.is_te_permission(seg, &history) {
+                b.general += cfg.te_permission_bonus;
+            }
             total.add(b);
             before = classify(input.grammar.pos_name(seg.pos_id), &seg.surface);
+            history.push((input.grammar.pos_name(seg.pos_id), seg.surface.as_str()));
         }
         total
     }
@@ -347,6 +379,28 @@ impl KanaStyleRanker {
             total.animal_kana += cfg.animal_kana_bonus;
         }
         total
+    }
+
+    /// 許可・容認の「〜てよい」（「〜てもよい」）のひらがな。直前が「て／で」（と「も」）で、その前が動詞・助動詞のときだけ。
+    /// 「安くてよい」のように形容詞のあとの「て」は本来の形容詞なので対象にしない（漢字の「良い」を妨げない）。
+    /// 公用文の書き表し方で、補助的な用法の「よい」は仮名（#849）
+    fn is_te_permission(&self, seg: &Segment, history: &[(Option<&str>, &str)]) -> bool {
+        if seg.surface != seg.reading || !self.table.te_permission.contains(seg.reading.as_str()) {
+            return false;
+        }
+        let mut it = history.iter().rev();
+        let mut prev = it.next();
+        if prev.is_some_and(|&(_, s)| s == PERMISSION_MO) {
+            prev = it.next();
+        }
+        let Some(&(te_pos, te_surface)) = prev else {
+            return false;
+        };
+        if !(TE_FORMS.contains(&te_surface) && te_pos.is_some_and(|p| pos1(p) == POS1_PARTICLE)) {
+            return false;
+        }
+        it.next()
+            .is_some_and(|&(p, _)| p.is_some_and(|p| matches!(pos1(p), POS1_VERB | POS1_AUXILIARY)))
     }
 
     /// 表にある動物名のひらがなで、辞書の lemma が表の漢字か読み自身（Sudachi は かたつむり のように lemma が仮名のものがある）。
@@ -757,6 +811,46 @@ mod tests {
         // 左文脈がなければ何もしない
         let mut c = make();
         f.rank(None, "みる", &mut c);
+        assert_eq!(scores(&c), vec![5000, 5000]);
+    }
+
+    #[test]
+    fn te_permission_yoi_is_kana_only_after_a_verb_and_te() {
+        let mut f = fx();
+        let adj = f
+            .env
+            .grammar
+            .add_pos("形容詞,非自立可能,*,*,形容詞,終止形-一般");
+        let yatsu = f.seg("やっ", "やっ", "やる", f.verb_end);
+        let te = f.seg("て", "て", "て", f.conj_particle);
+        let mo = f.seg("も", "も", "も", f.conj_particle);
+        let yoi_kana = f.seg("よい", "よい", "よい", adj);
+        let yoi_kanji = f.seg("よい", "良い", "良い", adj);
+        let make = |mid: &[Segment]| {
+            let mk = |last: &Segment| {
+                let mut segs = vec![yatsu.clone()];
+                segs.extend_from_slice(mid);
+                segs.push(last.clone());
+                cand(segs, 5000)
+            };
+            vec![mk(&yoi_kana), mk(&yoi_kanji)]
+        };
+        // 動詞 + て + よい、動詞 + て + も + よい: ひらがなに加点
+        for mid in [vec![te.clone()], vec![te.clone(), mo.clone()]] {
+            let mut c = make(&mid);
+            f.rank(None, "やってよい", &mut c);
+            assert_eq!(scores(&c), vec![5000 - 5000, 5000]);
+        }
+        // 「て」がない（動詞 + よい）、動詞でないもの + て は対象にしない
+        let mut c = make(&[]);
+        f.rank(None, "やよい", &mut c);
+        assert_eq!(scores(&c), vec![5000, 5000]);
+        let yasu = f.seg("やすく", "安く", "安い", adj);
+        let mut c = vec![
+            cand(vec![yasu.clone(), te.clone(), yoi_kana.clone()], 5000),
+            cand(vec![yasu, te, yoi_kanji.clone()], 5000),
+        ];
+        f.rank(None, "やすくてよい", &mut c);
         assert_eq!(scores(&c), vec![5000, 5000]);
     }
 

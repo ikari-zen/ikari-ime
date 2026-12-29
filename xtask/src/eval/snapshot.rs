@@ -122,6 +122,7 @@ const OTHER_SETS: [&str; 26] = [
     "postal",
     "rightctx",
     "small-kana",
+    "te-permission",
     "topic-joined",
     "unicode",
     "webwords",
