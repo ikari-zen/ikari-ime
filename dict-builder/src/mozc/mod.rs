@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod boundary;
+mod compound;
 mod conj;
 mod extra;
 mod id_def;
