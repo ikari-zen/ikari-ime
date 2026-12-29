@@ -914,6 +914,26 @@ mod tests {
     }
 
     #[test]
+    fn more_shared_context_never_lowers_the_bonus_after_many_other_contexts() {
+        // いろいろな文脈で選んだ読みは、文脈に依らない分の割合（n / (N + 1)）が 1 に近く、1 回だけの文脈の割合（0.8）より高い。
+        // M が 0.8 だとこの差で加点が減る（M = 1.0 なら、今日の記録どうしでは減らない）
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_overlap_record(&f, &dir);
+        for i in 0..5 {
+            let ctx = analysis(vec![token(&format!("無関係{i}"), true, f.noun, None)]);
+            store.record(&commit(&pool(&f)[1], ctx), None, TODAY);
+        }
+        let bonuses = overlap_bonuses(&store, &f, &cfg());
+        assert!(bonuses.is_sorted(), "{bonuses:?}");
+        let narrow = LearningConfig {
+            backoff_full_match_weight: 0.8,
+            ..cfg()
+        };
+        assert!(!overlap_bonuses(&store, &f, &narrow).is_sorted());
+    }
+
+    #[test]
     fn unconditional_weight_falls_linearly_with_the_matched_context() {
         let with = |m: f32| LearningConfig {
             backoff_full_match_weight: m,
