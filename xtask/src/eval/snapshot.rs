@@ -124,6 +124,7 @@ const OTHER_SETS: [&str; 26] = [
     "small-kana",
     "topic-joined",
     "unicode",
+    "verb-chain",
     "webwords",
     "weekday",
 ];
