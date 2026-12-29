@@ -31,6 +31,7 @@ pub use ingest::{
     IngestCandidate, IngestCandidates, IngestLedger, IngestPaths, IngestSource, IngestSources,
     file_name_of, format_utc,
 };
+pub(crate) use learning::is_rewriter_key;
 pub use learning::{
     Layer, LayerSel, LearningRecord, LearningStore, MAX_LEARNING_ROWS, PruneOrderFn, PruneRow,
     RecordPolicy, SaveStats, SegmentKey, Unit, default_prune_order, rewriter_key,

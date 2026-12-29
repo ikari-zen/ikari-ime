@@ -342,15 +342,34 @@ impl LmRanker {
         }
     }
 
-    /// 採点する候補の表記（重複なし。Rewriter の候補は除く）
+    /// 採点する候補の表記（重複なし。Rewriter の候補は除く）。候補の順のまま返す。
+    ///
+    /// `max_candidates` を超えるときは、学習した候補 → かな → 残り（候補の順）の順に枠へ入れる
+    /// （ADR 0098 §2.4-6。落ちるのは辞書の候補の一番後ろ）
     fn scored_surfaces<'a>(&self, cands: &'a [Candidate]) -> Vec<&'a str> {
         let mut seen = HashSet::new();
-        cands
+        let mut targets: Vec<(usize, &Candidate)> = cands
             .iter()
             .filter(|c| !matches!(c.origin, CandidateOrigin::Rewriter { .. }))
-            .map(|c| c.surface.as_str())
-            .filter(|s| seen.insert(*s))
-            .take(self.cfg.max_candidates)
+            .filter(|c| seen.insert(c.surface.as_str()))
+            .enumerate()
+            .collect();
+        if targets.len() > self.cfg.max_candidates {
+            // 安定ソートなので、同じ優先度の中は候補の順
+            targets.sort_by_key(|(_, c)| {
+                let learned = c.marks.contains(CandidateMarks::LEARNED);
+                let kana = matches!(
+                    c.origin,
+                    CandidateOrigin::Hiragana | CandidateOrigin::Katakana
+                );
+                (!learned, !kana)
+            });
+            targets.truncate(self.cfg.max_candidates);
+            targets.sort_unstable_by_key(|(i, _)| *i);
+        }
+        targets
+            .into_iter()
+            .map(|(_, c)| c.surface.as_str())
             .collect()
     }
 

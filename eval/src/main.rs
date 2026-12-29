@@ -145,6 +145,7 @@ fn open_setup(
         learning_backoff_full_match: args.learning_backoff_m,
         user_dir: args.user_dir.clone(),
         clock: None,
+        learned_reserve: None,
         packs: !args.no_packs,
         postal_tsv: Some(
             args.postal
@@ -550,6 +551,7 @@ fn open_engine_setup(args: &EngineArgs) -> Result<Setup, Box<dyn Error>> {
         learning_backoff_full_match: None,
         user_dir: args.user_dir.clone(),
         clock: None,
+        learned_reserve: None,
         packs: !args.no_packs,
         postal_tsv: Some(
             args.postal

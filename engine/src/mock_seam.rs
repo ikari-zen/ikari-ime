@@ -371,6 +371,7 @@ impl SegConv for MockSeg {
                 explicit: choices
                     .iter()
                     .any(|c| matches!(c, SegmentChoice::Candidate(j) if *j != 0)),
+                phrase_only: !single,
             });
         }
         if !single {
@@ -387,6 +388,7 @@ impl SegConv for MockSeg {
                         ),
                         analysis: Arc::clone(&template.analysis),
                         explicit: true,
+                        phrase_only: false,
                     });
                 }
             }

@@ -12,7 +12,7 @@
 //! 記録のある特徴量があれば、その重みの合計に応じて 1.0 から 0.2 へ直線で下げる（ADR 0098 §3.3）。
 //! 上限（`max_total`）は phrase の加点と word の加点に別々にかける。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::names;
@@ -20,6 +20,7 @@ use super::{RankInput, Ranker, RankerConfigError};
 use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin};
 use crate::pos::{is_content_word, same_word_role};
 use crate::user::features::UNCONDITIONAL_WEIGHT;
+use crate::user::is_rewriter_key;
 use crate::user::{
     FeatureKind, Layer, LearningRecord, LearningStore, RecordPolicy, Unit, extract_named,
     rewriter_key, today_unix_day,
@@ -431,6 +432,14 @@ fn word_role_factor(own: Option<&str>, rival: Option<&str>, factor: f32) -> f32 
     }
 }
 
+/// 今の文脈の特徴量
+struct FeatureWeights {
+    /// 特徴量 -> 重み
+    weights: HashMap<u64, f32>,
+    /// `weights` のうち `Unconditional` のもの
+    unconditional: HashSet<u64>,
+}
+
 /// 候補ごとの加点（正の値）
 struct Bonuses {
     /// 全体の加点（`rank` が引く値）
@@ -440,14 +449,8 @@ struct Bonuses {
 }
 
 impl LearningRanker {
-    fn bonuses(&self, input: &RankInput<'_>, cands: &[Candidate]) -> Bonuses {
-        let mut out = Bonuses {
-            total: vec![0; cands.len()],
-            context_only: vec![0; cands.len()],
-        };
-        if input.context.secure || cands.is_empty() || self.store.is_empty() {
-            return out;
-        }
+    /// 今の文脈の特徴量。1 つもなければ None
+    fn feature_weights(&self, input: &RankInput<'_>) -> Option<FeatureWeights> {
         let feats = extract_named(
             input.analysis,
             self.store.grammar(),
@@ -462,15 +465,62 @@ impl LearningRanker {
                 unconditional.insert(f.hash);
             }
         }
-        if weights.is_empty() {
+        (!weights.is_empty()).then_some(FeatureWeights {
+            weights,
+            unconditional,
+        })
+    }
+
+    /// 表ごとの `Unconditional` の重み。今の文脈の記録がなければ back-off の重み、あれば通常の重み
+    fn unconditional_weight_of(
+        &self,
+        table: &ShareTable,
+        weights: &HashMap<u64, f32>,
+        unconditional: &HashSet<u64>,
+    ) -> f32 {
+        // 今の文脈の記録がなければ back-off の重み。記録のある特徴量の重みの合計が増えるほど通常の重みに近づける
+        self.cfg
+            .unconditional_weight_for(table.matched_context_weight(weights, unconditional))
+    }
+
+    /// share -> 加点（四捨五入して 0..=`max_total`）
+    fn capped_bonus(&self, share: f32) -> i64 {
+        let cap = i64::from(self.cfg.max_total.max(0));
+        ((share * self.cfg.base_bonus as f32).round() as i64).clamp(0, cap)
+    }
+
+    /// 同じ読みで直前に選んだ表記（phrase のキー）と、そのときからの経過（ADR 0045 §4）
+    fn recent_choice(&self, reading: &str) -> Option<(String, u64)> {
+        (self.cfg.recent_bonus > 0)
+            .then(|| self.store.recent().latest(reading))
+            .flatten()
+    }
+
+    /// `recent_choice` が `phrase_key` のときの直前ボーナス
+    fn recent_bonus_for(&self, recent: Option<&(String, u64)>, phrase_key: &str) -> i64 {
+        recent
+            .filter(|(surface, _)| surface == phrase_key)
+            .map_or(0, |(_, age_ms)| recent_bonus(&self.cfg, *age_ms))
+    }
+
+    fn bonuses(&self, input: &RankInput<'_>, cands: &[Candidate]) -> Bonuses {
+        let mut out = Bonuses {
+            total: vec![0; cands.len()],
+            context_only: vec![0; cands.len()],
+        };
+        if input.context.secure || cands.is_empty() || self.store.is_empty() {
             return out;
         }
-        let today = self.cfg.today.unwrap_or_else(today_unix_day);
-        // 表ごとに、今の文脈の記録がなければ back-off の重み、記録のある特徴量が増えるほど通常の重みに近づける
-        let uncond_weight_of = |table: &ShareTable| {
-            self.cfg
-                .unconditional_weight_for(table.matched_context_weight(&weights, &unconditional))
+        let Some(FeatureWeights {
+            weights,
+            unconditional,
+        }) = self.feature_weights(input)
+        else {
+            return out;
         };
+        let today = self.cfg.today.unwrap_or_else(today_unix_day);
+        let uncond_weight_of =
+            |table: &ShareTable| self.unconditional_weight_of(table, &weights, &unconditional);
 
         let phrase_hits = self.store.lookup(input.reading);
         let phrase_table = ShareTable::build(
@@ -509,15 +559,9 @@ impl LearningRanker {
         // 役割が違う対抗と競うときの係数（1.0 のときは表を作らず、今と同じ動きにする）
         let rivals = (self.cfg.word_role_mismatch_factor < 1.0).then(|| span_rivals(cands));
 
-        // 同じ読みで直前に選んだ表記（phrase のキー）と、そのときからの経過。word には効かせない（ADR 0045 §4）
-        let recent = (self.cfg.recent_bonus > 0)
-            .then(|| self.store.recent().latest(input.reading))
-            .flatten();
-
-        let base = self.cfg.base_bonus as f32;
-        let cap = i64::from(self.cfg.max_total.max(0));
-        // share -> 加点（四捨五入して 0..=cap）
-        let capped = |share: f32| ((share * base).round() as i64).clamp(0, cap);
+        // word には効かせない（ADR 0045 §4）
+        let recent = self.recent_choice(input.reading);
+        let capped = |share: f32| self.capped_bonus(share);
         for (i, cand) in cands.iter().enumerate() {
             let (phrase_key, is_rewriter) = match cand.origin {
                 CandidateOrigin::Rewriter { name, format } => (rewriter_key(name, format), true),
@@ -581,10 +625,7 @@ impl LearningRanker {
                     );
                 }
             }
-            let recent_bonus = recent
-                .as_ref()
-                .filter(|(surface, _)| *surface == phrase_key)
-                .map_or(0, |(_, age_ms)| recent_bonus(&self.cfg, *age_ms));
+            let recent_bonus = self.recent_bonus_for(recent.as_ref(), &phrase_key);
             out.total[i] = (capped(phrase.context + phrase.unconditional)
                 + capped(word.context + word.unconditional)
                 + recent_bonus) as i32;
@@ -615,6 +656,58 @@ impl Ranker for LearningRanker {
                 .map(|(all, ctx)| (all - ctx).max(0))
                 .collect(),
         )
+    }
+
+    /// 順は `rank` の phrase の加点（直前ボーナスを含む）の大きい順。加点が 0 の表記は返さない。
+    /// `known` にない表記の記録がなければ、特徴量は作らない（読みの行を引くだけで終わる）
+    fn learned_surfaces(&self, input: &RankInput<'_>, known: &HashSet<String>) -> Vec<String> {
+        if input.context.secure || self.store.is_empty() {
+            return Vec::new();
+        }
+        let hits = self.store.lookup(input.reading);
+        let outside: BTreeSet<&str> = hits
+            .iter()
+            .filter(|r| r.unit == Unit::Phrase)
+            .map(|r| r.surface.as_str())
+            .filter(|s| !is_rewriter_key(s) && !known.contains(*s))
+            .collect();
+        if outside.is_empty() {
+            return Vec::new();
+        }
+        let Some(features) = self.feature_weights(input) else {
+            return Vec::new();
+        };
+        let today = self.cfg.today.unwrap_or_else(today_unix_day);
+        let table = ShareTable::build(
+            &hits,
+            Unit::Phrase,
+            &features.weights,
+            &self.cfg,
+            today,
+            false,
+        );
+        let uncond_weight =
+            self.unconditional_weight_of(&table, &features.weights, &features.unconditional);
+        let recent = self.recent_choice(input.reading);
+        let mut scored: Vec<(i64, &str)> = outside
+            .into_iter()
+            .map(|surface| {
+                let share = table.weighted_share(
+                    surface,
+                    &features.weights,
+                    &features.unconditional,
+                    uncond_weight,
+                    self.cfg.prior_count,
+                );
+                let bonus = self.capped_bonus(share.context + share.unconditional)
+                    + self.recent_bonus_for(recent.as_ref(), surface);
+                (bonus, surface)
+            })
+            .filter(|(bonus, _)| *bonus > 0)
+            .collect();
+        // 同点は表記の順（決定的にするため）
+        scored.sort_by_key(|&(bonus, _)| std::cmp::Reverse(bonus));
+        scored.into_iter().map(|(_, s)| s.to_owned()).collect()
     }
 
     fn name(&self) -> &str {
@@ -741,6 +834,7 @@ mod tests {
             candidate: c.clone(),
             analysis: Arc::new(ctx),
             explicit: true,
+            phrase_only: false,
         }
     }
 
@@ -1759,6 +1853,7 @@ mod tests {
             candidate: learned.clone(),
             analysis: Arc::new(work_context(&f)),
             explicit: true,
+            phrase_only: false,
         };
         store.record(&event, None, TODAY);
         let ranker = LearningRanker::new(Arc::clone(&store), None, cfg());
