@@ -499,6 +499,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # 同じタグから同じ環境で作るため、Xcode の版を固定する（#609）。版はここの 1 か所だけ。
+      # macos-latest は版が替わりうる（直近の試しでは macos-26 の Xcode 26.6）。ランナー自体の固定は 0.1.x では行わない
+      - name: Xcode の版を固定する
+        env:
+          XCODE_VERSION: "26.6"
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          actual="$(xcodebuild -version | sed -n '1s/^Xcode //p')"
+          test "$actual" = "$XCODE_VERSION" || { echo "Xcode $actual is selected, expected $XCODE_VERSION" >&2; exit 1; }
       # 受け取る同梱のデータの場所（BUNDLE_DIR。job の env では runner の文脈を使えないので、ここで決める）
       - name: ツールの版を表示する
         run: |
