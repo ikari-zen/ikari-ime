@@ -6,7 +6,7 @@ ikari-ime は、文脈に応じて同音異義語を選び分ける日本語の�
 
 このリポジトリはソースを公開しています。**ビルド済みのアプリは、まだ配っていません。** 使うには、Mac でソースからビルドしてください。
 
-0.x の版から、未署名のビルド済み配布物を GitHub Releases で配る予定です（最初の公開は 0.1.0 の予定。[ロードマップ](docs/roadmap.md)）。[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md) に基づき、公式のままの `zenz-v3.2-small` と辞書を同梱した**通常版**と、通信の部品を持たない**オフライン版**の 2 種を配ります。対象は Apple Silicon の Mac で、macOS 26.0 以上です。0.1.0 の配布物の名前は `ikari-0.1.0-macos-arm64-adhoc.dmg`（通常版）、`ikari-0.1.0-macos-arm64-adhoc-offline.dmg`（オフライン版）、`SHA256SUMS`、`SHA256SUMS.minisig` の予定です。dmg のショートカットと案内の形、未署名の警告の越え方は、実機確認待ちのため**未定**です（公開のときに、実機で確認した手順を足します）。
+0.x の版から、未署名のビルド済み配布物を GitHub Releases で配る予定です（最初の公開は 0.1.0 の予定。[ロードマップ](docs/roadmap.md)）。[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md) と [ADR 0089](docs/adr/0089-ikari-reranker-product-model.md)（zenz の同梱は 0089 で改めた。zenz は開発用だけで、配る物には入りません）に基づき、辞書と、自作の並べ替えモデル `ikari-reranker` を同梱した**通常版**と、通信の部品を持たない**オフライン版**の 2 種を配ります。対象は Apple Silicon の Mac で、macOS 26.0 以上です。0.1.0 の配布物の名前は `ikari-0.1.0-macos-arm64-adhoc.dmg`（通常版）、`ikari-0.1.0-macos-arm64-adhoc-offline.dmg`（オフライン版）、`SHA256SUMS`、`SHA256SUMS.minisig` の予定です。dmg のショートカットと案内の形、未署名の警告の越え方は、実機確認待ちのため**未定**です（公開のときに、実機で確認した手順を足します）。
 
 **0.x の間は、設定の形式、学習データ、プロセス間の取り決め（パイプの命令）などを、予告なく壊すことがあります。** 互換を約束するのは 1.0.0 からです。
 
@@ -35,7 +35,7 @@ ikari-ime は、文脈に応じて同音異義語を選び分ける日本語の�
 - **英語のモード**: 打鍵をそのままアプリに渡します。英字を入れるときに切り替えます。
 - **ユーザー辞書と学習**: 単語を登録できます。学習は、ユーザーの選択を候補の順位づけに使うための支援で、候補を決めるものではありません。
 - **設定アプリ「ikari 設定」**: 入力、変換、ユーザー辞書、学習とデータ（エクスポート、インポート、リセット）を管理します。
-- **LM による並べ替え**: zenz（小型の日本語モデル）を使います。`--no-lm` で使わない構成にもできます。
+- **LM による並べ替え**: macOS の配布物では、自作の `ikari-reranker`（[ADR 0089](docs/adr/0089-ikari-reranker-product-model.md)）を使います。ソースから作る構成と Windows では、今は zenz（小型の日本語モデル）を使います（zenz は開発用で、macOS の配布物には入りません）。`--no-lm` で使わない構成にもできます。
 
 機能の一覧（実装済み、一部、予定）は [docs/features.md](docs/features.md) にあります。
 
@@ -358,12 +358,13 @@ ikari-ime/
 ikari-ime のコードは [Apache License 2.0](LICENSE) です。著作者は「The ikari-ime authors」です（[NOTICE](NOTICE)）。
 
 使っている外部のデータとソフトウェアのライセンスは、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にまとめてあります。
-辞書、モデル、地名のデータはこのリポジトリには含めません。ビルド済み配布物（[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md)）では、ビルド済み辞書と無改変のモデルをアプリ内に同梱し、データのそばに `NOTICE.txt` と `licenses/`（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）を置く方針です。`system.dict` と `zenz-v3.2-small` に適用される CC BY-SA 4.0 は各データファイル単体のものであり、ikari-ime 本体（Apache License 2.0）には及びません。主なものは次のとおりです。
+辞書、モデル、地名のデータはこのリポジトリには含めません。ビルド済み配布物（[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md)）では、ビルド済み辞書と `ikari-reranker` のモデルをアプリ内に同梱し、データのそばに `NOTICE.txt` と `licenses/`（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）を置く方針です。`system.dict` に適用される CC BY-SA 4.0 は各データファイル単体のものであり、ikari-ime 本体（Apache License 2.0）には及びません。主なものは次のとおりです。
 
 - SudachiDict、chiVe: Apache License 2.0（`grammar.bin`・`vectors.bin`、および `system.dict` 内の元データ表示）
 - 町字マスター、郵便番号の変換表（デジタル庁）: 公共データ利用規約（PDL1.0）。ikari が加工して `system.dict`・`postal.tsv` に使い、元データ自体は配りません
 - Wikipedia 日本語版由来 外来語の一覧（`webwords`）およびそれを含む `system.dict`: CC BY-SA 4.0（`system.dict` ファイル単体としての表示。ikari 本体とは別ファイル）
-- zenz: Hugging Face のモデルページで CC BY-SA 4.0（2026-11-22 に再確認）。配布物には公式ファイルを無改変のまま同梱する予定です
+- zenz: Hugging Face のモデルページで CC BY-SA 4.0（2026-11-22 に再確認）。開発用で、macOS の配布物には入れません（ソースから作る構成では取得できます）
+- ikari-reranker（配布物に同梱するモデル）: ライセンスと帰属の表示は [ADR 0089 §13](docs/adr/0089-ikari-reranker-product-model.md) で確認中のため、ここにはまだ書きません。確定したら `NOTICE.txt` とあわせて足します
 - Rust、Swift、.NET / Windows App SDK の依存パッケージ: 各パッケージのライセンス（[THIRD_PARTY_LICENSES_RUST.md](THIRD_PARTY_LICENSES_RUST.md)、[THIRD_PARTY_LICENSES_RUST_WINDOWS.md](THIRD_PARTY_LICENSES_RUST_WINDOWS.md)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
 
 ## 10. 貢献の方針

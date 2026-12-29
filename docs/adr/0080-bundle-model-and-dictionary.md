@@ -2,6 +2,7 @@
 
 - 状態: 承認（2026-11-22 ユーザー。macOS の配布の形（dmg）と §12 の Q1〜Q3 もユーザーが決定済み）
 - 更新履歴: 2026-11-23 スパイクの結果を反映（C1・C2 は macOS、draft PR #589。C4 は Windows の VM、#578 のコメント）。決定の中身は変えていない
+- 更新履歴（2026-12-29）: zenz を同梱するという記述は、[ADR 0089](0089-ikari-reranker-product-model.md) §0 の 1（2026-12-24 ユーザー決定）で、製品の LM を ikari-reranker に改めた（macOS の配布物に zenz は入らない）。この ADR の本文は書き換えない。zenz は開発用だけ。置き場、表示、通常版の通信は 0089 §15 を見る
 - 日付: 2026-11-22
 - 対象: `engine`（辞書とモデルの解決）、`stack`、`ikari-resource`、`shell-core`・`shell-ffi`・`windows/settings`（版の機能の判断）、`xtask`（検査、辞書のビルド）、`macos/scripts/build.sh`、`windows/installer/`、`.github/workflows/release.yml`、`THIRD_PARTY_NOTICES.md`
 - 前提: ADR 0058（inbox と束）、0060（モデルの選択。更新 2026-11-19）、0066（前提。R1〜R6、通信しない）、0067（Windows の置き場所）、0069（真正性）、0070（更新）、0072（檻の段）、0076（ikari-data の契約）、0077（macOS の LM の檻）、0079（macOS の ikari-data）。調査は [license-redistribution-2026-11.md](../research/license-redistribution-2026-11.md)（#242）
