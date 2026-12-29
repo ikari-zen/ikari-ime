@@ -2,7 +2,8 @@
 //!
 //! `聞こう`（未然ウ接続 + `う`）や `できない`（未然形 + `ない`）は、意味を持つのは左の活用語なので、その辞書形を lemma にする。
 //! 切れ目は、左の部分が左 ID だけの行、右の部分が右 ID だけの行としてどちらも**実在する**所だけ。切り方が無い、左の行の辞書形が
-//! 導けていない、切り方によって辞書形が違う、のどれかなら決めない（表記のまま）。
+//! 導けていない、切り方によって辞書形が違う、のどれかなら決めない（表記のまま）。同じ（読み, 表記）が単独の語の行としてもあるとき
+//! （名詞の `嫌がらせ`、副詞の `相変わらず`、人名の `おりん`）も、独立した語とみなして決めない。
 //!
 //! 右が名詞の行（`いい場所`、`着ぐるみ`）や自立の動詞の行（`乞いに行く`）は、全体で別の語なので対象にしない。終助詞・格助詞も、
 //! 偶然の一致（人名の `りょうすけ` が 未然形 + `け`）が多いので対象にしない。
@@ -74,11 +75,13 @@ pub fn derive<'a>(
     // 部分の照合に使う行（左右の ID が同じもの）
     let mut heads: HashMap<(u16, &str, &str), usize> = HashMap::new();
     let mut tails: HashSet<(u16, &str, &str)> = HashSet::new();
+    let mut words: HashSet<(&str, &str)> = HashSet::new();
     for (i, row) in rows.iter().enumerate() {
         if row.left_id != row.right_id {
             continue;
         }
         let key = (row.left_id, row.reading.as_str(), row.surface.as_str());
+        words.insert((key.1, key.2));
         if role(row.left_id).predicate {
             heads.insert(key, i);
         }
@@ -90,6 +93,9 @@ pub fn derive<'a>(
     let mut out = Vec::new();
     for i in targets {
         let row = &rows[i];
+        if words.contains(&(row.reading.as_str(), row.surface.as_str())) {
+            continue;
+        }
         let mut found: Option<&str> = None;
         let mut conflicting = false;
         for (head_reading, tail_reading) in inner_cuts(&row.reading) {
@@ -215,6 +221,19 @@ mod tests {
             let rows: Vec<MozcRow> = base.iter().cloned().chain([compound]).collect();
             assert_eq!(last_lemma(&table, &rows), surface);
         }
+    }
+
+    #[test]
+    fn a_spelling_that_is_also_a_word_of_its_own_keeps_the_surface() {
+        let table = ids(&[VERB_BASE, VERB_VOLITIONAL, AUX_U, NOUN]);
+        let rows = [
+            row("きく", 1, 1, "聞く"),
+            row("きこ", 2, 2, "聞こ"),
+            row("う", 3, 3, "う"),
+            row("きこう", 4, 4, "聞こう"),
+            row("きこう", 2, 3, "聞こう"),
+        ];
+        assert_eq!(last_lemma(&table, &rows), "聞こう");
     }
 
     #[test]
