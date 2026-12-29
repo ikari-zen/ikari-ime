@@ -129,7 +129,7 @@
 | 順 | 誰が | いつ | 何を | 詳細 |
 | --- | --- | --- | --- | --- |
 | 1 | 作者 | 先に | リリースの鍵（minisign）の作成と保管、公開鍵の配置先の決定。Release を作るアカウントの 2 要素認証（パスキーか物理キー） | §4.1 |
-| 2 | リード | 1 と並行 | 試しのビルド（`workflow_dispatch`）を起動し、実機確認に使う dmg（通常版・オフライン版）を取る | §4.2 |
+| 2 | リード | 1 と並行 | 試しのビルド（`workflow_dispatch`）を起動し、実機確認に使う dmg（通常版・macOS 27 向け・オフライン版）を取る | §4.2 |
 | 3 | 作者（か作者が手を動かす人） | 2 のあと | 別の Mac か別のアカウントで、実機確認（#241、#459 の項目 6、#502、C5・C6）を 1 回にまとめて行い、記録を残す | §4.1、[0.1.0-device-check.md](0.1.0-device-check.md) |
 | 4 | リード | 3 のあと | 記録をもとに、`INSTALL.txt`、リリースノート、README、SECURITY.md を直し（未確認の印を外す）、PR にする | §4.1 の「文書の整備」 |
 | 5 | リード | 4 と並行 | `release.yml` と `security-design.md` §5.2 の「版を出す前」の検査、ライセンス表示の確認（`cargo xtask licenses --check`、THIRD_PARTY_NOTICES）、同梱物の版と更新の有無の確認 | §4.1、§4.2 |
@@ -138,7 +138,7 @@
 | 8 | リード | 7 のあと | 対象コミット（`main` の先頭）で試しのビルドを流し直し、全 job が緑であることを確かめる | §4.2 |
 | 9 | 作者 | 8 のあと | `v0.1.0` のタグを打ち、push する | §4.3 |
 | 10 | リード（閲覧）、作者（再実行の判断） | 9 のあと | workflow の完了を確かめる。失敗したら §4.4 の表に従う | §4.4 |
-| 11 | リード（取得と照合）、作者（採用） | 10 のあと | 下書き Release の確認。資産が 3 つ（dmg 2 つと `SHA256SUMS`）で、`shasum` と `gh attestation verify` が通る。リリースノートを本来の本文に書き換える | §4.5 |
+| 11 | リード（取得と照合）、作者（採用） | 10 のあと | 下書き Release の確認。資産が 4 つ（dmg 3 つと `SHA256SUMS`。macOS 27 向けが欠けたら 3 つ。§4.4）で、`shasum` と `gh attestation verify` が通る。リリースノートを本来の本文に書き換える | §4.5 |
 | 12 | 作者 | 11 のあと | `SHA256SUMS` に minisign の署名を付け、`SHA256SUMS.minisig` を**公開前の**下書きに添付する | §4.6 |
 | 13 | 作者 | 12 のあと | `Latest` を明示して公開する（公開後は資産を変えられない） | §4.7 |
 | 14 | リード（読み取り）、作者（対応） | 13 のあと | ログインしていないブラウザで確認、`Latest` の確認、公開済みの資産で 3 つの証拠が通ること。一時ディレクトリを消す | §4.8 |
@@ -164,7 +164,7 @@
 
 #### workflow・文書・ライセンスの整備（下書きは AI エージェント可、確定・反映はリード／作者）
 
-- [ ] `.github/workflows/release.yml` が 0.1.0 の配布範囲（macOS 通常版・オフライン版の 2 版）と整合し、タグからの公開経路のレビュー（#657）で挙がった修正が `main` に反映されていること。（#661 と #664 で、対象を macOS の 2 版にする分岐、成果物の明示した取り込み、`SHA256SUMS` の照合、下書きの重複防止、Windows を含める版を 0.2.0 以降にする変更は入った。本番のタグでの動きと、残りの指摘の扱いは**未確認**。）
+- [ ] `.github/workflows/release.yml` が 0.1.0 の配布範囲（macOS 通常版・オフライン版の 2 版と、macOS 27 向けの通常版。[ADR 0092](adr/0092-macos-dmg-per-os.md)）と整合し、タグからの公開経路のレビュー（#657）で挙がった修正が `main` に反映されていること。（#661 と #664 で、対象を macOS の 2 版にする分岐、成果物の明示した取り込み、`SHA256SUMS` の照合、下書きの重複防止、Windows を含める版を 0.2.0 以降にする変更は入った。本番のタグでの動きと、残りの指摘の扱いは**未確認**。）
 - [ ] [security-design.md](security-design.md) §5.2 の「版を出す前」の検査のうち macOS 0.1.0 に該当するものが済んでいること（製品のビルドであること、Smoke 無し、App Sandbox と `network.*` entitlement の検査、オフライン版に通信の部品と取得の印が無いこと、他社の部品の版、3 つの証拠）。**未確認**。
 - [ ] 配布物に含める依存と同梱データのライセンス表示を確かめたこと（`cargo xtask licenses --check`、[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)、および同梱データのそばの `NOTICE.txt`・`licenses/`。元ファイルは [dist-notices/NOTICE.txt](dist-notices/NOTICE.txt)）。
 - [ ] [README.md](../README.md) の冒頭（「ビルド済みのアプリは、まだ配っていません」）と [SECURITY.md](../SECURITY.md) の「配布」の節を配布開始に合わせて書き直したこと。README には、配布元が Releases だけであること、sha256 の比べ方、証明と署名の確かめ方、実機で確かめた OS の警告の案内（守りを切る手順は書かない）、Watch の案内を書く。
@@ -184,7 +184,7 @@
 - [ ] リード（または作者）の手元で、対象コミットに対してフルの `scripts/check.sh` が `CHECK_EXIT=0` で通っていること。
 - [ ] `cargo xtask licenses --check` が通ること。
 - [ ] 同梱する他社部品・モデル・辞書の元データの版とライセンスを確認し、更新の有無をリリースノートに書く準備ができたこと（ADR 0070 §6、ADR 0080 §8 の 3）。
-- [ ] タグを打つ前に、対象コミット（`main` の先頭）で `.github/workflows/release.yml` の試しのビルド（`workflow_dispatch`）を流し、`verify-tag`・`source-checks`・`build-dict`・`build-macos (normal)`・`build-macos (offline, -offline)` がすべて緑であることを確かめたこと。
+- [ ] タグを打つ前に、対象コミット（`main` の先頭）で `.github/workflows/release.yml` の試しのビルド（`workflow_dispatch`）を流し、`verify-tag`・`source-checks`・`build-dict`・`build-macos (normal)`・`build-macos (offline, -offline)`・`build-macos27` がすべて緑であることを確かめたこと（`build-macos27` だけが落ちて直せないときは、27 向けを外して進めるかを作者が決める。ADR 0092 §7）。
   - **起動する人**: リードが起動してよい（作者が起動してもよい）。タグも Release も作らない。
 
     ```sh
@@ -193,7 +193,8 @@
 
   - 試しのビルドでは `provenance` と `draft-release` はスキップされる。`verify-tag` のタグの検査（形、`main` に入っていること、`Cargo.toml` の版との一致）も流れない。
   - `build-windows` も流れる（版は `0.0.0`）。0.1.x のタグでは流れず配らないので、上の条件には入れていない。
-  - 成果物は artifact `release-macos-normal`・`release-macos-offline`（と `release-windows`）に 7 日残る。
+  - 成果物は artifact `release-macos-normal`・`release-macos-offline`・`release-macos27-normal`（と `release-windows`）に 7 日残る。
+  - `build-macos27` は、まだ一度も流していない（**未確認**: `xcode-27` のランナーで Xcode 27.3 と CMake の固定が効くこと、所要時間）。
   - 記録: #661 の後の `main`（`8d6568a`）の試しのビルド（run `45304091723`）は全 job が成功した。#664 の後の `main` では**未確認**。
 
 ---
@@ -225,12 +226,13 @@
 | `source-checks` | `cargo deny` と静的な検査 |
 | `build-dict` | 同梱の辞書とモデル（artifact `bundle-data`） |
 | `build-macos (normal)`・`build-macos (offline, -offline)` | dmg（artifact `release-macos-normal`・`release-macos-offline`） |
+| `build-macos27` | macOS 27 向けの dmg（`xcode-27` のランナー。artifact `release-macos27-normal`）。**失敗しても後ろは進み、dmg 2 つで下書きができる** |
 | `build-windows` | **スキップされる**（正常） |
-| `provenance` | macOS の dmg 2 つだけを取り込み、`SHA256SUMS` を作り、2 つの dmg に証明を付ける（artifact `draft-release-assets`） |
-| `draft-release` | `SHA256SUMS` と照合し、同じタグの Release（下書き・公開済み）があれば止まり、無ければ下書きを作る |
+| `provenance` | `build-macos27` が終わるのを待つ。macOS の dmg 3 つ（27 向けが欠けたら 2 つ）だけを取り込み、`SHA256SUMS` を作り、その dmg に証明を付ける（artifact `draft-release-assets`） |
+| `draft-release` | `SHA256SUMS` と照合し、同じタグの Release（下書き・公開済み）があれば止まり、無ければ下書きを作る。27 向けが欠けたら、説明の先頭にそのことと job の結果を書く |
 
 - [ ] GitHub Actions の `Release` workflow がタグ `v0.1.0` で起動し、`build-windows` を除く全 job が成功したことを確認する。
-  - **未確認（本番のタグでしか確かめられない）**: `build-windows` がスキップされても `provenance` が動くこと、`actions/attest-build-provenance` が macOS の 2 つを載せた `SHA256SUMS` で通ること、`draft-release` の同じタグの Release の確認と `gh release create --draft --verify-tag` の動き、artifact の受け渡しと所要時間。
+  - **未確認（本番のタグでしか確かめられない）**: `build-windows` がスキップされても、`build-macos27` が失敗しても、`provenance` と `draft-release` が動くこと、`actions/attest-build-provenance` が macOS の dmg を載せた `SHA256SUMS` で通ること、`draft-release` の同じタグの Release の確認と `gh release create --draft --verify-tag` の動き、artifact の受け渡しと所要時間。
   - 注意: 公開リポジトリでは、`provenance` の証明の手順が通った時点で、下書きの公開前でも GitHub の公開の attestation の台帳に記録される。あとで失敗しても、記録は取り消せない前提で扱う。
 
 #### 失敗したとき（復旧の手順は**すべて未実走**）
@@ -241,6 +243,7 @@
 | 失敗した場所 | 対応 |
 | --- | --- |
 | 検査、辞書、ビルドの job（`verify-tag`・`source-checks`・`build-dict`・`build-macos`）の一時的な失敗 | Re-run failed jobs（続きの job も流れる） |
+| `build-macos27` だけ | その版には 27 向けを足さず、次の版で出す（ADR 0092 §3.1）。`provenance` が進んだあとに **Re-run failed jobs をしない**（後ろの job も流れ直し、成果物の名前の衝突と、取り消せない証明の重複が起きるため）。27 向けなしで公開するかは作者が決める |
 | `provenance`（`draft-release-assets` を保存する前） | Re-run failed jobs |
 | `draft-release` | 下書きが残っていれば**作者が**削除してから、Re-run failed jobs（下書きが残ったままだと「同じタグの Release がある」で止まる） |
 | コードや workflow の直しが必要 | 次の版（`v0.1.1` など。番号と出し直すかは作者が決める）。失敗した版のタグは付け替えず、削除せず、再利用しない |
@@ -258,10 +261,11 @@
 `draft-release` が作るのは**下書き（draft）**であり、まだ公開されていない。
 
 - [ ] GitHub の Releases の画面で `v0.1.0`（題名もタグ名）が **Draft** の状態で、1 つだけあることを確認する。
-- [ ] 下書きに添付された資産が、次の 3 つだけであることを確認する（Windows のインストーラは無い。GitHub が自動で付ける Source code の zip と tar.gz は資産に数えない）。
-  - `ikari-0.1.0-macos-arm64-adhoc.dmg`（通常版）
+- [ ] 下書きに添付された資産が、次の 4 つだけであることを確認する（Windows のインストーラは無い。GitHub が自動で付ける Source code の zip と tar.gz は資産に数えない）。
+  - `ikari-0.1.0-macos-arm64-adhoc.dmg`（通常版、macOS 26 以降向け）
+  - `ikari-0.1.0-macos27-arm64-adhoc.dmg`（通常版、macOS 27 向け。`build-macos27` が失敗した版には無く、下書きの説明の先頭にその旨が出る。そのときは以下の 27 向けの確認を飛ばし、リリースノート・README・`SECURITY.md` の 27 向けの行を消す）
   - `ikari-0.1.0-macos-arm64-adhoc-offline.dmg`（オフライン版）
-  - `SHA256SUMS`（上の dmg 2 つの行だけ）
+  - `SHA256SUMS`（上の dmg の行だけ）
 - [ ] 一時作業ディレクトリを作り、下書き Release の全資産をダウンロードして次を確かめる（作業後に一時ディレクトリは消す）。
 
   ```sh
@@ -270,14 +274,16 @@
   shasum -a 256 --ignore-missing -c SHA256SUMS
   gh attestation verify ikari-0.1.0-macos-arm64-adhoc.dmg -R ikari-zen/ikari-ime \
     --signer-workflow ikari-zen/ikari-ime/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
+  gh attestation verify ikari-0.1.0-macos27-arm64-adhoc.dmg -R ikari-zen/ikari-ime \
+    --signer-workflow ikari-zen/ikari-ime/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
   gh attestation verify ikari-0.1.0-macos-arm64-adhoc-offline.dmg -R ikari-zen/ikari-ime \
     --signer-workflow ikari-zen/ikari-ime/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
   ```
 
-  合格の条件: `shasum` の 2 つの dmg の行が `OK`（`FAILED` が無い）、`gh attestation verify` が 2 回とも成功して終了コード 0。
+  合格の条件: `shasum` の 3 つの dmg の行が `OK`（`FAILED` が無い）、`gh attestation verify` が 3 回とも成功して終了コード 0。
 
   （注: 証明の対象は dmg で、`SHA256SUMS` 自体ではない。`--signer-workflow` と `--source-ref` の指定が、下書きの段階の証明で通るかも**未確認**。下書きの段階での `gh release download` と `gh attestation verify` の実際の動きは**未確認**。）
-- [ ] ダウンロードした通常版・オフライン版の両 dmg を開き（または読み取り専用でマウントし）、直下に `ikari.app` と案内ファイル `INSTALL.txt` の 2 つだけが入っていること、および `INSTALL.txt` に「未確認」「下書き」の印が残っていないことを確かめる。
+- [ ] ダウンロードした dmg をすべて開き（または読み取り専用でマウントし）、直下に `ikari.app` と案内ファイル `INSTALL.txt` の 2 つだけが入っていること、および `INSTALL.txt` に「未確認」「下書き」の印が残っていないことを確かめる。
 - [ ] 下書きのリリースノートの本文（workflow が入れた仮の案内文）を、**本来のリリースノート**へ書き換える。次を必ず含める:
   - 変更の概要（[CHANGELOG.md](../CHANGELOG.md) と整合）
   - 同梱した辞書・モデルの一覧（名前、元データの版、モデルの版、ライセンス、出典、前の版から元データを上げたか。ADR 0080 §4 の 4・§8 の 3）
@@ -312,7 +318,7 @@
 ### 4.7 下書き Release の公開（作者のみ。AI エージェントは実行しない）
 
 - [ ] 公開前の最終確認（作者）:
-  1. 下書きの資産が、dmg 2 つ（通常版・オフライン版）、`SHA256SUMS`、`SHA256SUMS.minisig` の 4 つであること。
+  1. 下書きの資産が、dmg 3 つ（通常版・macOS 27 向け・オフライン版）、`SHA256SUMS`、`SHA256SUMS.minisig` の 5 つであること（27 向けが欠けた版は 4 つ）。
   2. リリースノート本文が仮の案内文のまま残っておらず、同梱データ一覧を含む本来の文面になっていること。
   3. 公開後は immutable releases により資産とタグを変更・削除できないことを了解していること。
 - [ ] **作者が**下書き Release を **`Latest` を明示して**公開する（ADR 0076 §18.2）。
