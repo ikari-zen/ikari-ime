@@ -3,6 +3,7 @@
 //! 形式は `キー<TAB>値`。`#` で始まる行と空行は無視する。未知のキーと不正な値は無視して既定値を使う
 //! （入力を止めない）。ファイルがなければ既定値。
 
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -229,20 +230,60 @@ const fn reads_lm_model_with(user_models_offered: bool, development: bool) -> bo
     user_models_offered || development
 }
 
-/// 読めなければ既定値。
-pub fn load(data_dir: &Path) -> Settings {
-    ikari_textfile::read_to_string_limited(
+/// 設定ファイルがあるのに読めなかった理由の種類（ログに書く語。ADR 0073 §5）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsReadFailure {
+    /// 通常のファイルではない
+    NotRegularFile,
+    /// 上限（`MAX_SETTINGS_FILE_BYTES`）を超える
+    TooLarge,
+    NotUtf8,
+    PermissionDenied,
+    /// そのほかの入出力の誤り
+    Io,
+}
+
+impl SettingsReadFailure {
+    pub(crate) fn as_word(self) -> &'static str {
+        match self {
+            SettingsReadFailure::NotRegularFile => "not_regular_file",
+            SettingsReadFailure::TooLarge => "too_large",
+            SettingsReadFailure::NotUtf8 => "not_utf8",
+            SettingsReadFailure::PermissionDenied => "permission_denied",
+            SettingsReadFailure::Io => "io",
+        }
+    }
+
+    /// ファイルがないのはふつうの状態なので None
+    fn from_error(error: &io::Error) -> Option<SettingsReadFailure> {
+        match error.kind() {
+            io::ErrorKind::NotFound => None,
+            io::ErrorKind::InvalidInput => Some(SettingsReadFailure::NotRegularFile),
+            io::ErrorKind::FileTooLarge => Some(SettingsReadFailure::TooLarge),
+            io::ErrorKind::InvalidData => Some(SettingsReadFailure::NotUtf8),
+            io::ErrorKind::PermissionDenied => Some(SettingsReadFailure::PermissionDenied),
+            _ => Some(SettingsReadFailure::Io),
+        }
+    }
+}
+
+/// 読めなければ既定値。ファイルがあるのに読めなかったときは、その理由の種類も返す（呼び出し側がログに 1 行書く）。
+/// 読み方は殻（`shell-core` の `SettingsStore`）と同じ
+pub(crate) fn load(data_dir: &Path) -> (Settings, Option<SettingsReadFailure>) {
+    let text = match ikari_textfile::read_to_string_limited_no_follow(
         data_dir.join(SETTINGS_FILE_NAME),
         ikari_textfile::MAX_SETTINGS_FILE_BYTES,
-    )
-    .map(|text| {
-        let mut settings = parse(&text);
-        if !reads_lm_model() {
-            settings.lm_model = None;
+    ) {
+        Ok(text) => text,
+        Err(error) => {
+            return (Settings::default(), SettingsReadFailure::from_error(&error));
         }
-        settings
-    })
-    .unwrap_or_default()
+    };
+    let mut settings = parse(&text);
+    if !reads_lm_model() {
+        settings.lm_model = None;
+    }
+    (settings, None)
 }
 
 #[cfg(test)]
@@ -303,11 +344,28 @@ mod tests {
             ikari_textfile::testing::read_variants("engine.lm\toff\nengine.idle_unload_secs\t60\n")
         {
             std::fs::write(dir.join(SETTINGS_FILE_NAME), text).unwrap();
-            let s = load(&dir);
+            let (s, failure) = load(&dir);
+            assert_eq!(failure, None, "{v:?}");
             assert_eq!(s.lm, Some(false), "{v:?}");
             assert_eq!(s.idle_unload_secs, Some(60), "{v:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_failures_map_to_fixed_words() {
+        let word = |kind: io::ErrorKind| {
+            SettingsReadFailure::from_error(&kind.into()).map(SettingsReadFailure::as_word)
+        };
+        assert_eq!(word(io::ErrorKind::NotFound), None);
+        assert_eq!(word(io::ErrorKind::InvalidInput), Some("not_regular_file"));
+        assert_eq!(word(io::ErrorKind::FileTooLarge), Some("too_large"));
+        assert_eq!(word(io::ErrorKind::InvalidData), Some("not_utf8"));
+        assert_eq!(
+            word(io::ErrorKind::PermissionDenied),
+            Some("permission_denied")
+        );
+        assert_eq!(word(io::ErrorKind::Other), Some("io"));
     }
 
     #[test]
@@ -485,6 +543,9 @@ mod tests {
 
     #[test]
     fn missing_file_is_the_default() {
-        assert_eq!(load(Path::new("/nonexistent/ikari")), Settings::default());
+        assert_eq!(
+            load(Path::new("/nonexistent/ikari")),
+            (Settings::default(), None)
+        );
     }
 }

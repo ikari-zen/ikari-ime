@@ -989,3 +989,4 @@ mod real;
 mod rewarm;
 mod segments;
 mod session;
+mod settings_file;
