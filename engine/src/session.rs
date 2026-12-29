@@ -127,7 +127,7 @@ impl Inner {
             s.last_used = now;
         }
         self.drop_session_state(key);
-        // 書くのは見回りのスレッド（同じ接続の次の要求を、ファイルの書き込みで待たせない）
+        // 書くのは保存のスレッド（同じ接続の次の要求を、ファイルの書き込みで待たせない）
         self.request_save();
         envelope::Body::Ack(pb::Ack {})
     }
