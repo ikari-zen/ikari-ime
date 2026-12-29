@@ -279,7 +279,7 @@ impl Conversion {
     }
 
     /// 合成の部品になる（辞書の語で、助詞・助動詞でない）セグメントか
-    fn is_composable_segment(&self, seg: &Segment) -> bool {
+    pub(super) fn is_composable_segment(&self, seg: &Segment) -> bool {
         seg.word.is_some()
             && self
                 .grammar

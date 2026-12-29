@@ -366,18 +366,29 @@ pub fn render_markdown(summary: &Summary, results: &[CaseResult], meta: &ReportM
 }
 
 /// `render_cases_tsv` の列（`--baseline` と `compare` が名前で読む）
-pub(crate) const CASES_TSV_HEADER: &str = "id\tkind\tcontext\treading\texpected\ttop1\trank\tcold_ms\twarm_p99_ms\ttags\tsplit\tconfident";
+pub(crate) const CASES_TSV_HEADER: &str = "id\tkind\tcontext\treading\texpected\ttop1\trank\tcold_ms\twarm_p99_ms\ttags\tsplit\tconfident\tmismatch\tmismatch_span\tmismatch_candidates";
 
 /// ケース別の結果を TSV にする（ヘッダ行あり。時間は ms）
 ///
-/// 最後の `confident` 列は、`confident_gap` 以上の差（または候補 1 件）なら 1、そうでなければ 0（#787。sweep が数える）
+/// `confident` 列は、`confident_gap` 以上の差（または候補 1 件）なら 1、そうでなければ 0（#787。sweep が数える）
+///
+/// 末尾の 3 列は、読みに合わない部品つなぎの印（#917。順位には使わない）:
+/// `mismatch` は 1 位に印が付くか（0/1）、`mismatch_span` は 1 位の不一致の部品の範囲（`開始-終了`。
+/// 語の分割の添字で 0 始まり、終わりは含まない。印がなければ空）、`mismatch_candidates` は生成した候補のうち
+/// 印の付いたもの全部（`順位:開始-終了:表記` を `|` でつなぐ）
 pub fn render_cases_tsv(results: &[CaseResult], confident_gap: i32) -> String {
     let mut out = String::from(CASES_TSV_HEADER);
     out.push('\n');
     for r in results {
+        let top_mismatch = r.mismatches.iter().find(|m| m.rank == 1);
+        let mismatches: Vec<String> = r
+            .mismatches
+            .iter()
+            .map(|m| format!("{}:{}:{}", m.rank, span_cell(&m.span), m.surface))
+            .collect();
         let _ = writeln!(
             out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             r.case.id,
             r.case.kind,
             r.case.context,
@@ -390,9 +401,16 @@ pub fn render_cases_tsv(results: &[CaseResult], confident_gap: i32) -> String {
             r.case.tags.join(","),
             r.case.split.map_or("", Split::as_str),
             u8::from(r.top_gap.is_confident(confident_gap)),
+            u8::from(top_mismatch.is_some()),
+            top_mismatch.map_or_else(String::new, |m| span_cell(&m.span)),
+            mismatches.join("|"),
         );
     }
     out
+}
+
+fn span_cell(span: &std::ops::Range<usize>) -> String {
+    format!("{}-{}", span.start, span.end)
 }
 
 #[cfg(test)]
@@ -428,7 +446,7 @@ mod tests {
         let flags: Vec<&str> = tsv
             .lines()
             .skip(1)
-            .map(|l| l.rsplit('\t').next().unwrap())
+            .map(|l| l.split('\t').nth(11).unwrap())
             .collect();
         assert_eq!(flags, ["1", "1", "0", "1", "0"]);
     }
@@ -617,5 +635,40 @@ mod tests {
         assert_eq!(a[10], "");
         let b: Vec<&str> = lines[2].split('\t').collect();
         assert_eq!(b[6], "");
+    }
+
+    #[test]
+    fn cases_tsv_appends_mismatch_columns_at_the_end() {
+        let mismatched = |rank, surface: &str, span| crate::MismatchedCandidate {
+            rank,
+            surface: surface.into(),
+            span,
+        };
+        let mut results = vec![
+            result("top", "k", &[], Some(1)),
+            result("lower", "k", &[], Some(1)),
+            result("none", "k", &[], Some(1)),
+        ];
+        results[0].mismatches = vec![mismatched(1, "最後に", 0..2), mismatched(4, "が最後", 1..3)];
+        results[1].mismatches = vec![mismatched(2, "最後", 0..2)];
+        let tsv = render_cases_tsv(&results, 5000);
+        // 既存の列の順は変えない（読む側を壊さない）
+        assert!(tsv.starts_with(
+            "id\tkind\tcontext\treading\texpected\ttop1\trank\tcold_ms\twarm_p99_ms\ttags\tsplit\tconfident\t\
+             mismatch\tmismatch_span\tmismatch_candidates\n"
+        ));
+        let tails: Vec<Vec<&str>> = tsv
+            .lines()
+            .skip(1)
+            .map(|l| l.split('\t').skip(12).collect())
+            .collect();
+        assert_eq!(
+            tails,
+            [
+                vec!["1", "0-2", "1:0-2:最後に|4:1-3:が最後"],
+                vec!["0", "", "2:0-2:最後"],
+                vec!["0", "", ""],
+            ]
+        );
     }
 }
