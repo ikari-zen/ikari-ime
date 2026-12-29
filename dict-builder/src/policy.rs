@@ -424,13 +424,18 @@ pub enum ExclusionRule {
     /// 和語や漢語の途中のハイフンは音がなく、表記の一部でもない（Sudachi の解析用の表記）。
     /// カタカナの外来語や英字の綴りの区切り（`セブン‐イレブン`、`Wi-Fi`、`e-文書法`）は名前の一部なので対象にしない
     HyphenInsideNativeWord,
+    /// ハイフンかダッシュ（− U+2212 など）が、かなの直後で長音の代わりに使われている（`コンピュ−タ−`/コンピューター、`アンサ−`）。
+    /// 読みに「ー」があり、その数がダッシュの数以上のもの。見た目が長音に似た別の文字を入力させてしまうので変換に使わない。
+    /// 正しい長音の表記（コンピューター）は辞書に別にある（#788）
+    DashAsProlongedMark,
 }
 
 /// 規則の一覧（集計の添字）
-pub const EXCLUSION_RULES: [ExclusionRule; 3] = [
+pub const EXCLUSION_RULES: [ExclusionRule; 4] = [
     ExclusionRule::WaveDashWithoutLongVowel,
     ExclusionRule::DecorationMark,
     ExclusionRule::HyphenInsideNativeWord,
+    ExclusionRule::DashAsProlongedMark,
 ];
 
 impl ExclusionRule {
@@ -439,6 +444,7 @@ impl ExclusionRule {
             Self::WaveDashWithoutLongVowel => "wave_dash_without_long_vowel",
             Self::DecorationMark => "decoration_mark",
             Self::HyphenInsideNativeWord => "hyphen_inside_native_word",
+            Self::DashAsProlongedMark => "dash_as_prolonged_mark",
         }
     }
 
@@ -447,6 +453,7 @@ impl ExclusionRule {
             Self::WaveDashWithoutLongVowel => 0,
             Self::DecorationMark => 1,
             Self::HyphenInsideNativeWord => 2,
+            Self::DashAsProlongedMark => 3,
         }
     }
 
@@ -471,8 +478,31 @@ impl ExclusionRule {
         {
             return Some(Self::HyphenInsideNativeWord);
         }
+        if dash_after_kana_count(row.surface) > 0
+            && dash_after_kana_count(row.surface)
+                <= row
+                    .reading
+                    .chars()
+                    .filter(|&c| c == PROLONGED_SOUND_MARK)
+                    .count()
+        {
+            return Some(Self::DashAsProlongedMark);
+        }
         None
     }
+}
+
+/// ハイフンかダッシュ（`HYPHEN_MARKS`）のうち、直前がかな（ひらがな・カタカナ）で、直後がかなか表記の終わりのものの数
+fn dash_after_kana_count(surface: &str) -> usize {
+    let is_kana = |c: char| is_hiragana(c) || is_katakana(c);
+    let chars: Vec<char> = surface.chars().collect();
+    (1..chars.len())
+        .filter(|&i| {
+            HYPHEN_MARKS.contains(&chars[i])
+                && is_kana(chars[i - 1])
+                && chars.get(i + 1).is_none_or(|&c| is_kana(c))
+        })
+        .count()
 }
 
 /// ハイフンかダッシュ（`HYPHEN_MARKS`）のうち、両隣がひらがなか漢字のものがあるか
@@ -1722,9 +1752,6 @@ mod tests {
             ("Wi-Fi", "わいふぁい", PERSON),
             ("HANA‐BI", "はなび", NOUN),
             ("e-文書法", "いーぶんしょほう", NOUN),
-            // 長音に当たるダッシュ（アンサ−/アンサー、すご−い/スゴーイ）
-            ("アンサ−", "あんさー", NOUN),
-            ("すご−い", "すごーい", "形容詞,一般,*,*,*,*"),
             // 長音記号と波ダッシュはこの規則の対象ではない
             ("らーめん", "らーめん", NOUN),
         ] {
@@ -1743,6 +1770,38 @@ mod tests {
             eval_with_reading(&p, "あ‐い", "きごう", "補助記号,一般,*,*,*,*").excluded,
             None
         );
+    }
+
+    #[test]
+    fn dash_standing_for_prolonged_mark_is_excluded() {
+        let p = Policy::builtin();
+        for (surface, reading, pos) in [
+            ("コンピュ−タ−", "こんぴゅーたー", NOUN),
+            ("アンサ−", "あんさー", NOUN),
+            ("すご−い", "すごーい", "形容詞,一般,*,*,*,*"),
+            ("ピチュ‐", "ぴちゅー", NOUN),
+        ] {
+            let v = eval_with_reading(&p, surface, reading, pos);
+            assert_eq!(
+                v.excluded,
+                Some(ExclusionRule::DashAsProlongedMark),
+                "{surface}"
+            );
+            assert_eq!(v.penalty, IME_EXCLUDED);
+        }
+        // 長音記号そのもの、読みに長音がない区切り、英字・数字の間のダッシュは対象外
+        for (surface, reading) in [
+            ("コンピューター", "こんぴゅーたー"),
+            ("セブン−イレブン", "せぶんいれぶん"),
+            ("Wi-Fi", "わいふぁい"),
+            ("5−3", "ごーさん"),
+        ] {
+            assert_eq!(
+                eval_with_reading(&p, surface, reading, NOUN).excluded,
+                None,
+                "{surface}"
+            );
+        }
     }
 
     #[test]
