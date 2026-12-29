@@ -504,6 +504,19 @@ final class LockedBox<T: Sendable>: @unchecked Sendable {
         #expect(!BridgeServer.isOwnedRealDirectory(file.path))
         #expect(!BridgeServer.isOwnedRealDirectory(root.appendingPathComponent("none").path))
     }
+
+    @Test func absentOrOwnedAcceptsMissingButNotLinkOrFile() throws {
+        let root = try makeTemp()
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(BridgeServer.isAbsentOrOwnedRealDirectory(root.path))
+        #expect(BridgeServer.isAbsentOrOwnedRealDirectory(root.appendingPathComponent("none").path))
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+        #expect(!BridgeServer.isAbsentOrOwnedRealDirectory(link.path))
+        let file = root.appendingPathComponent("file")
+        FileManager.default.createFile(atPath: file.path, contents: Data())
+        #expect(!BridgeServer.isAbsentOrOwnedRealDirectory(file.path))
+    }
 }
 
 #if IKARI_HAS_SHELL_FFI
