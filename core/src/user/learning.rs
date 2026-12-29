@@ -2066,6 +2066,45 @@ mod tests {
         days
     }
 
+    /// ファイルのバイト列の固定（形式が変わると、書いた学習を別の版で読めなくなる）
+    #[test]
+    fn save_writes_the_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("learning.tsv");
+        let want = "#ikari-learning\tschema=1\tsalt=00000000000000ab\n\
+            layer\tsource\tunit\treading\tsurface\tsegments\tfeature\tcount\tlast_day\n\
+            usage\t-\tphrase\tきしゃ\t記者\t記者/きしゃ/名詞\t0000000000000000\t4\t20000\n\
+            initial\t4294967295\tword\tきしゃ\t汽車\t汽車/きしゃ/名詞\t00000000000000ff\t1\t0\n\
+            usage\t-\tword\tきしゃ\t帰社\t帰社/きしゃ/名詞\tffffffffffffffff\t4294967295\t4294967295\n";
+        std::fs::write(&path, want).unwrap();
+        let store = LearningStore::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let stats = store.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), want);
+        assert_eq!((stats.rows, stats.bytes, stats.pruned), (3, want.len(), 0));
+    }
+
+    /// 分割して書いても、1 回で直列化したものと同じバイト列になる（分割の境目の前後の行数で）
+    #[test]
+    fn save_in_chunks_writes_the_same_bytes_as_to_text() {
+        for n in [
+            0,
+            1,
+            SAVE_CHUNK_ROWS,
+            SAVE_CHUNK_ROWS + 1,
+            SAVE_CHUNK_ROWS * 2 + 7,
+        ] {
+            let (_d, store) = open_tmp();
+            for i in 0..n {
+                store.write().insert(test_key(i), test_stat(i as u32));
+            }
+            let stats = store.save().unwrap();
+            let written = std::fs::read(store.path()).unwrap();
+            assert!(written == store.to_text().as_bytes(), "{n} rows differ");
+            assert_eq!((stats.rows, stats.bytes), (n, written.len()));
+        }
+    }
+
     #[test]
     fn save_over_the_row_limit_prunes_to_the_floor() {
         let (_d, store) = open_tmp();
