@@ -374,6 +374,24 @@ fn learned_candidates_are_scored_even_beyond_the_limit() {
     assert_eq!(scores_of(&cands), vec![0, 2000, 2000, 500]);
 }
 
+/// 印がなければ、枠を超えても今までと同じ先頭の候補を採点する（製品のプールは 辞書 → かな → 英字の置き換え の順）
+#[test]
+fn without_learned_marks_the_scored_set_is_the_head_of_the_pool() {
+    let state = mock(&[("a", 1.0), ("b", 2.0), ("kana", 3.0), ("extra", 1.0)]);
+    let mut c = capped_cfg(2000, 60_000);
+    c.max_candidates = 3;
+    let r = LmRanker::new(loader(&state), c);
+    let fx = Fixture::new();
+    let mut cands = vec![
+        dict_cand("a", 0),
+        dict_cand("b", 0),
+        cand("kana", 0, CandidateOrigin::Hiragana),
+        dict_cand("extra", 0),
+    ];
+    fx.rank(&r, &Context::new(), "x", &mut cands);
+    assert_eq!(scores_of(&cands), vec![0, 1000, 2000, 2000]);
+}
+
 #[test]
 fn non_finite_nll_is_penalized_not_fatal() {
     let state = mock(&[("a", 1.0), ("long", f32::INFINITY), ("nan", f32::NAN)]);

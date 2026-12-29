@@ -27,7 +27,7 @@ const DEFAULT_KANA_RESCUE_RANK: usize = 30;
 const DEFAULT_WORD_RESERVE: usize = 0;
 /// 前に選んだ表記を最初のプールに足す件数の上限 N の既定（ADR 0098 §2.4。#784）。0 = 足さない。
 /// 仮の値。`eval/reports/learned-reserve-784-20261230.md` の表を見てユーザーが決める
-const DEFAULT_LEARNED_RESERVE: usize = 1;
+const DEFAULT_LEARNED_RESERVE: usize = 2;
 /// 最初のプールに必ず足す候補の数（ひらがなとカタカナ。ADR 0048 §7）
 const POOL_FIXED_KANA_CANDIDATES: usize = 2;
 /// 最初のプールの件数を `--ranker-config` で指す接頭辞とキー（`convert.pool_size`、`convert.word_reserve`）

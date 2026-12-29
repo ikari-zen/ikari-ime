@@ -54,6 +54,10 @@ struct Spelling {
     /// (ノード, 表記の中のノードの終わり) -> 表記の中のノードの始まり。
     /// 読みの先頭と末尾の両方へ届くものだけを持つ（行き止まりを展開しない）
     starts: HashMap<(u32, u32), u32>,
+    /// 展開した (ノード, 表記の中のノードの始まり)。ヒューリスティックは、展開のたびにコストが下がらない
+    /// （`best` が 1 つ左のノードの `best` + 辺の最小なので）ため、最初に取り出したものが最良。2 度目は捨てる。
+    /// 表記が同じで品詞や区切りだけが違う経路は長い読みで指数的に増えるので、これがないと予算を使い切る
+    expanded: HashSet<(u32, u32)>,
 }
 
 impl Spelling {
@@ -104,6 +108,7 @@ impl Spelling {
         Self {
             len: surface.len() as u32,
             starts,
+            expanded: HashSet::new(),
         }
     }
 }
@@ -153,8 +158,8 @@ impl NBest {
         nb
     }
 
-    /// `with_end` と同じ。ただし、出す経路はノードの表記をつなげると `surface` とちょうど同じになる
-    /// （ADR 0098 §2.4）。コストの昇順は保つ（ヒューリスティックの扱いは `through` と同じ）。
+    /// ノードの表記をつなげると `surface` とちょうど同じになる経路のうち、最良のものを探す（ADR 0098 §2.4）。
+    /// 正しいのは最初の `next` だけ（同じ状態を 2 度展開しないので、2 本目からは欠ける）。
     /// 経路が 1 本もなければ、はじめから `is_exhausted`。
     ///
     /// `node_surface` はノードの表記を返す。候補にできないノードは None（そのノードを通らない）。
@@ -240,8 +245,13 @@ impl NBest {
         while *pops > 0 {
             let Reverse(state) = self.heap.pop()?;
             *pops -= 1;
-            let Step { node, rest, .. } = self.steps[state.step as usize];
-            let node = lattice.node(node);
+            let Step { node: id, rest, .. } = self.steps[state.step as usize];
+            if let Constraint::Spelling(s) = &mut self.constraint
+                && !s.expanded.insert((id, rest))
+            {
+                continue;
+            }
+            let node = lattice.node(id);
             if node.start == 0 {
                 // best(node) は BOS からの連接を含むので、f がパス全体のコスト
                 return Some(self.finish(state.step, state.f));
@@ -604,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn spelling_yields_exactly_the_paths_with_the_surface_in_ascending_order() {
+    fn spelling_finds_the_best_path_with_the_surface() {
         let (g, mut d) = sample();
         // 同じ表記になる経路が複数あるもの（変換 = 変 + 換）と、区切りの位置が読みと表記でずれるもの
         d.insert("かん", "換", ID_NOUN, ID_NOUN, 1700, 0);
@@ -623,16 +633,36 @@ mod tests {
                 node_text(&lat, &d, n)
             });
             let mut pops = UNLIMITED;
-            let mut got = Vec::new();
-            while let Some(p) = nb.next(&lat, &g, &mut pops) {
-                got.push((p.cost, p.nodes));
-            }
-            assert!(got.windows(2).all(|w| w[0].0 <= w[1].0), "{surface}");
-            got.sort();
-            let mut want: Vec<_> = all.iter().filter(|(_, n)| text(n) == *surface).collect();
-            want.sort();
-            assert_eq!(got.iter().collect::<Vec<_>>(), want, "{surface}");
+            let got = nb.next(&lat, &g, &mut pops).expect("path");
+            assert_eq!(text(&got.nodes), *surface);
+            let same = all.iter().filter(|(_, n)| text(n) == *surface);
+            assert_eq!(Some(got.cost), same.map(|(c, _)| *c).min(), "{surface}");
         }
+    }
+
+    #[test]
+    fn spelling_does_not_blow_up_when_many_paths_share_the_surface() {
+        // 同じ表記の語が 1 文字ごとに 4 つある。経路は 4 の 30 乗本だが、状態は 120 だけ
+        const LEN: usize = 30;
+        const HOMOGRAPHS: i16 = 4;
+        let mut g = grammar();
+        g.set(ID_NOUN, ID_NOUN, 100);
+        let mut d = dict_for(&g);
+        for i in 0..HOMOGRAPHS {
+            d.insert("あ", "亜", ID_NOUN, ID_NOUN, 100 + i, 0);
+        }
+        // 「ああ」の安い別表記で、ヒューリスティックを緩くする
+        d.insert("ああ", "嗚呼", ID_NOUN, ID_NOUN, -5000, 0);
+        let lat = build(&"あ".repeat(LEN), &d, &g, g.bos_eos_id());
+        let surface = "亜".repeat(LEN);
+        let mut nb = NBest::spelling(&lat, &g, g.bos_eos_id(), &surface, |n| {
+            node_text(&lat, &d, n)
+        });
+        let mut pops = 1000;
+        let path = nb
+            .next(&lat, &g, &mut pops)
+            .expect("path within the budget");
+        assert_eq!(path.nodes.len(), LEN);
     }
 
     #[test]
