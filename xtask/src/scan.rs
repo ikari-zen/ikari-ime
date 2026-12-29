@@ -11,7 +11,7 @@
 //!
 //! `--stage <フォルダ>` は、インストーラに入れる配置の形（ADR 0067 §3.1）のフォルダを、置き場所ごとの検査で調べる（`stage.rs`）。
 //! `--macos-app <ikari.app> --edition normal|offline` は、配る macOS の束を、版ごとに調べる（`macos.rs`。ADR 0080 §7.4）。
-//! `--dmg macos26|macos27` を足すと、束の子の Core AI のリンクが、その dmg の種類と合うかを見る（`dmg_kind.rs`。ADR 0092 §3.2）。
+//! `--dmg macos26|macos27` を足すと、束の子の Core AI のリンクと最低の OS が、その dmg の種類と合うかを見る（`dmg_kind.rs`。ADR 0092 §3.2・§4）。
 
 mod dmg_kind;
 mod macos;
@@ -98,7 +98,7 @@ pub struct Args {
     #[arg(long, value_enum, requires = "macos_app")]
     edition: Option<macos::Edition>,
     /// --macos-app の束が、どちらの dmg か（ADR 0092 §3.2）。束の子の Core AI のリンクと食い違えば止める。
-    /// `macos26`（26 以降向けとオフライン版）は Core AI のリンクが無いこと、`macos27` は弱いリンクがあること
+    /// `macos26`（26 以降向けとオフライン版）は Core AI のリンクが無く最低の OS が 26.0、`macos27` は弱いリンクがあり 27.0 であること
     #[arg(long, value_enum, requires = "macos_app")]
     dmg: Option<dmg_kind::DmgKind>,
 }
@@ -121,7 +121,7 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
     }
     if let (Some(app), Some(kind)) = (&args.macos_app, args.dmg) {
         log(&format!(
-            "束の Core AI のリンクを {kind:?} と照らす（ADR 0092 §3.2）"
+            "束の Core AI のリンクと最低の OS を {kind:?} と照らす（ADR 0092 §3.2・§4）"
         ));
         problems.extend(dmg_kind::check(app, kind)?);
     }

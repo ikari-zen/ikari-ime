@@ -410,6 +410,17 @@ elif [[ "$out" == *"--edition は normal か offline"* ]]; then
 else
   fail "--edition nope の理由が想定と違う: $out"
 fi
+# --core-ai（macOS 27 向け。ADR 0092 §3）は、オフライン版と LM なしには使えない
+for extra in "--edition offline" --no-lm; do
+  # shellcheck disable=SC2086 # 語に分けて渡す
+  if out="$("$IKARI_SCRIPTS_DIR/build.sh" --core-ai $extra 2>&1)"; then
+    fail "--core-ai $extra が通ってしまった"
+  elif [[ "$out" == *"--core-ai は $extra と一緒に使えません"* ]]; then
+    echo "ok: --core-ai $extra は落ちる"
+  else
+    fail "--core-ai $extra の理由が想定と違う: $out"
+  fi
+done
 if out="$("$IKARI_SCRIPTS_DIR/build.sh" --data-dir "$TMP/does-not-exist" 2>&1)"; then
   fail "存在しない --data-dir が通ってしまった"
 elif [[ "$out" == *"--data-dir がディレクトリではありません"* ]]; then

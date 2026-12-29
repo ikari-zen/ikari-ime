@@ -5,7 +5,8 @@
 //! - 強い読み込み（`LC_LOAD_DYLIB` など）は、`/usr/lib/` と `/System/Library/` の下（macOS 26 にある）か、束の中（`@rpath/` など）だけ
 //! - 名前に `CoreAI` を含むものは、弱い読み込み（`LC_LOAD_WEAK_DYLIB`）でなければならない。無いのは許す
 //!   （`coreai` を付けないビルド、または L1 の実装が入る前。`--require-core-ai` で「弱いリンクが 1 つある」ことを求める）
-//! - 最低の OS（`LC_BUILD_VERSION` の minos）は 26 以下
+//! - 最低の OS（`LC_BUILD_VERSION` の minos）は 26 以下。macOS 27 向けの dmg も同じ（Core AI を弱いリンクに保つため。27 向けを
+//!   26 で断るのは Info.plist の `LSMinimumSystemVersion` で、`scan-product --dmg` が見る。ADR 0092 §4.1）
 //!
 //! 判断の置き場所: Rust（ビルドの検査。シェルは呼ぶだけ）。
 
