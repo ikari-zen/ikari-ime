@@ -73,6 +73,19 @@ impl<'a> ScopedKv<'a> {
         }
     }
 
+    /// 名前つきの値として読む。指定がなければ `default`。`parse` が失敗したらそのエラー。
+    pub(super) fn get_enum<T>(
+        &self,
+        name: &str,
+        default: T,
+        parse: fn(&str) -> Result<T, RankerConfigError>,
+    ) -> Result<T, RankerConfigError> {
+        match self.values.get(name) {
+            Some(raw) => parse(raw.trim()),
+            None => Ok(default),
+        }
+    }
+
     /// 有限の 0 以上の小数として読む。
     pub(super) fn get_float(&self, name: &str, default: f32) -> Result<f32, RankerConfigError> {
         let value = self.get(name, default)?;
