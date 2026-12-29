@@ -1,0 +1,13 @@
+# 許可・容認の「〜てよい」の仮名書き（#849。te_permission）と、守る側の評価セット。表記の好みが絡むため期待は下書き（ユーザーの確認待ち）
+# permission: 動詞＋て／で（＋も）の直後の よい をひらがなにしたい側、guard: 形容詞の て、「て」なし、連体の 良い など今のまま漢字のもの
+# split は FNV-1a64(id) % 5 == 0 なら test、それ以外は dev。調整は dev だけで行う。
+id	kind	tags	profile	context	reading	expected	note	split	source
+typ-01	permission	permission			やってよい	やってよい	動詞+て+よい	dev	issue849
+typ-02	permission	permission			つかってよい	使ってよい	動詞+て+よい	dev	issue849
+typ-03	permission	permission			たべてもよい	食べてもよい	動詞+て+も+よい	dev	issue849
+typ-04	permission	permission			かいてもよい	書いてもよい	動詞+て+も+よい	dev	issue849
+typ-05	permission	permission			のんでもよい	飲んでもよい	で+も+よい	test	issue849
+typ-06	permission	permission			しらべてよい	調べてよい	動詞+て+よい	dev	issue849
+typ-07	guard	guard			やすくてよい	安くて良い	形容詞+て は対象外（漢字のまま）	dev	issue849
+typ-08	guard	guard			なかがよい	仲が良い	「て」がない 良い は対象外	dev	issue849
+typ-09	guard	guard			よいてんき	良い天気	連体の 良い は対象外	dev	issue849
