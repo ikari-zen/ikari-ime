@@ -2,6 +2,7 @@
 //!
 //! - `gen --rows N --out DIR`: 人工の learning.tsv を DIR に作る（典型の行は約 211 バイト）。
 //! - `open-save --dir DIR`: `LearningStore::open` と `save` の時間、書いたバイト、最大 RSS。`/usr/bin/time -l` と併せて使う。
+//! - `save-alloc --dir DIR`: `save` 1 回のヒープ確保の回数とバイト（`--features dhat-heap` が要る。所要は dhat で遅くなるので見ない）。
 //! - `lookup --dict DICT --total N --ks 10,100,1000,10000 [--feature match]`: 総行数 N に固定し、1 つの読みの行数 k を変えて、
 //!   `lookup` と `Converter::convert`（LM なし。ranker=full）の p50/p99 を出す。
 //!
@@ -18,6 +19,10 @@ use ikari_core::{Context, LearningStore, open_dir};
 use ikari_eval::rss::max_rss_bytes;
 use ikari_eval::setup::{SetupOptions, build, default_postal_path, default_vectors_path};
 use ikari_stack::RankerSet;
+
+#[cfg(feature = "dhat-heap")]
+#[global_allocator]
+static ALLOC: dhat::Alloc = dhat::Alloc;
 
 const HEADER_COLUMNS: &str =
     "layer\tsource\tunit\treading\tsurface\tsegments\tfeature\tcount\tlast_day";
@@ -162,9 +167,25 @@ fn main() {
                 mib(rss2),
             );
         }
+        #[cfg(feature = "dhat-heap")]
+        Some("save-alloc") => save_alloc(&args),
         Some("lookup") => lookup(&args),
-        _ => eprintln!("usage: gen | open-save | lookup"),
+        _ => eprintln!("usage: gen | open-save | save-alloc（--features dhat-heap） | lookup"),
     }
+}
+
+#[cfg(feature = "dhat-heap")]
+fn save_alloc(args: &[String]) {
+    let path = PathBuf::from(arg(args, "--dir").unwrap()).join(LEARNING_FILE_NAME);
+    let store = LearningStore::open(&path).unwrap();
+    // 数え始めるのは `open` のあと（`max_bytes` は save が上乗せした分だけになる）
+    let _profiler = dhat::Profiler::builder().testing().build();
+    let saved = store.save().unwrap();
+    let heap = dhat::HeapStats::get();
+    println!(
+        "rows={} save_bytes={} alloc_blocks={} alloc_bytes={} peak_bytes={}",
+        saved.rows, saved.bytes, heap.total_blocks, heap.total_bytes, heap.max_bytes
+    );
 }
 
 fn lookup(args: &[String]) {

@@ -14,13 +14,15 @@ pub(crate) struct SaveState {
     pub(crate) stale: bool,
 }
 
-/// 見回りのスレッドへの合図（`Inner::janitor`）
+/// 見回りと保存のスレッドへの合図（`Inner::janitor`）
 #[derive(Default)]
 pub(crate) struct JanitorSignal {
     /// `Engine` が落ちた。以後の要求は処理しない
     pub(crate) stopped: bool,
-    /// 次の見回りを待たずに学習を保存する
+    /// 間隔を待たずに学習を保存する（`EndSession`）
     pub(crate) save_requested: bool,
+    /// 見回りが、保存の間隔が過ぎたのを見つけた。保存のスレッドが、書く前にもう一度確かめる
+    pub(crate) save_due: bool,
 }
 
 pub(crate) type Stamp = Option<(SystemTime, u64)>;
@@ -329,13 +331,21 @@ impl Inner {
         lock_mutex(&self.cache).clear();
     }
 
-    /// 学習の保存を見回りのスレッドに頼み、待たずに戻る。書く前に止まっても、`Shutdown` と `Drop` が書く
+    /// 学習の保存を保存のスレッドに頼み、待たずに戻る。書く前に止まっても、`Shutdown` と `Drop` が書く
     /// （`dirty` は書き始めるまで立ったまま）
     pub(crate) fn request_save(&self) {
         lock_mutex(&self.janitor.0).save_requested = true;
         self.janitor.1.notify_all();
     }
 
+    /// 前の保存から `SAVE_INTERVAL` がたち、まだ書いていない学習があるか
+    pub(crate) fn save_is_due(&self) -> bool {
+        let state = lock_mutex(&self.save);
+        state.dirty && state.last_save.elapsed() >= SAVE_INTERVAL
+    }
+
+    /// 書いていない学習があれば、呼んだスレッドで保存する。別のスレッドが保存中なら、終わりを待ってから見る
+    /// （戻ったときには、呼ぶ前の学習はファイルにある。書けなかったときは `dirty` が残る）
     pub(crate) fn save_now(&self) {
         let started = Instant::now();
         // ファイルの書き込みは `save` を持たずにやる（Commit が dirty を立てるのを待たせない）。
@@ -359,6 +369,10 @@ impl Inner {
         let writing = Instant::now();
         let result = store.save();
         let write_us = micros_u64(writing);
+        #[cfg(test)]
+        if let Some(hook) = lock_mutex(&self.after_save_write).take() {
+            hook();
+        }
         let mut state = lock_mutex(&self.save);
         let (error, note) = match result {
             Ok(stats) => {
