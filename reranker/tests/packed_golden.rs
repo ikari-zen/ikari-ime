@@ -5,7 +5,7 @@
 //!   cargo test --release -p ikari-reranker --features coreml --test packed_golden -- --ignored --nocapture
 //! ```
 //!
-//! 計算の装置は CPU だけ。見本の int8 の点は `CPU_AND_NE` で作ったものなので、ビットの一致は求めない。
+//! 計算の装置は既定で CPU だけ（`IKARI_PACKED_UNITS=ane` で CPU_AND_NE）。見本の int8 の点は `CPU_AND_NE` で作ったものなので、ビットの一致は求めない。
 
 #![cfg(all(feature = "coreml", target_os = "macos"))]
 
@@ -24,6 +24,8 @@ use sha2::{Digest, Sha256};
 const GOLDEN_FORMAT: &str = "packed-golden/1";
 /// 見本の点との差の上限。約束に許容差は無いので、学習側が報告した int8 と FP32 の差の最大（約 0.2）を使う
 const SCORE_TOL: f32 = 0.2;
+/// 見本の FP32 との差の上限。見本の int8 と FP32 の差が long_candidate で 0.237 あるので、そこまで許す（int8 の点がビットまで一致していても、FP32 とはこれだけ離れる）
+const FP32_TOL: f32 = 0.25;
 /// 詰めたときと 1 候補だけのときの差の上限。理屈の上では同じ点なので、FP16 の 1 刻み（8..16 で 1/128）ほど
 const ALONE_TOL: f32 = 0.01;
 
@@ -216,7 +218,11 @@ fn top(scores: &[f32]) -> usize {
 fn the_scores_on_the_cpu_are_close_to_the_golden() {
     let (dir, _, golden) = open();
     let opts = LoadOptions {
-        units: Units::CpuOnly,
+        units: if std::env::var_os("IKARI_PACKED_UNITS").is_some_and(|v| v == "ane") {
+            Units::CpuAndNe
+        } else {
+            Units::CpuOnly
+        },
         warm_up: true,
         inputs_version: spec::inputs_version(KNOWN[0].0).unwrap(),
         load_xl: false,
@@ -247,7 +253,7 @@ fn the_scores_on_the_cpu_are_close_to_the_golden() {
             "{name}: 見本の int8 との差 {d_int8:.6}、FP32 との差 {d_fp32:.6}、1 候補だけとの差 {d_alone:.6}"
         );
         assert!(d_int8 <= SCORE_TOL, "{name}: int8 との差 {d_int8}");
-        assert!(d_fp32 <= SCORE_TOL, "{name}: FP32 との差 {d_fp32}");
+        assert!(d_fp32 <= FP32_TOL, "{name}: FP32 との差 {d_fp32}");
         assert!(d_alone <= ALONE_TOL, "{name}: 1 候補だけとの差 {d_alone}");
         assert_eq!(top(&got.scores), top(int8), "{name}: 1 位（int8）");
         assert_eq!(top(&got.scores), top(fp32), "{name}: 1 位（FP32）");
