@@ -7,7 +7,7 @@
 //! 「その位置の直前に出た語」「近くに出た内容語の集合」へ戻せる。文章は復元できないが、
 //! 「近くに出た語の集合」は推測されうる。`Bag` は既定で有効（利用者の決定）にしてあるので、
 //! 気になる場合は学習ファイルとエクスポートの扱いに注意すること。
-//! `Unconditional` は固定値、`Topic` はクラスタ番号（64 通り）だけなので、ここからは何も戻せない。
+//! `Unconditional` は固定値、`Topic` はクラスタの中心の指紋（64 通り）だけなので、ここからは何も戻せない。
 
 use crate::analysis::{AnalyzedContext, ContextToken};
 use crate::dict::Grammar;
@@ -63,6 +63,11 @@ pub struct Feature {
 #[derive(Clone, Debug, Default)]
 pub struct ContextFeatures {
     pub features: Vec<Feature>,
+}
+
+/// `Topic` のハッシュの材料。クラスタの番号は辞書を作り直すと付け直されるので使わない（#721、ADR 0098 §4）。
+fn topic_body(fingerprint: u64) -> String {
+    format!("{fingerprint:016x}")
 }
 
 /// ソルト（little endian）を前置した FNV-1a 64。
@@ -138,11 +143,11 @@ pub fn extract_named(
     }
 
     if let Some(v) = vectors
-        && let Some(cluster) = topic_cluster(tokens, v)
+        && let Some(fingerprint) = topic_fingerprint(tokens, v)
     {
         features.push(Feature {
             kind: FeatureKind::Topic,
-            hash: salted_hash(salt, PREFIX_TOPIC, &cluster.to_string()),
+            hash: salted_hash(salt, PREFIX_TOPIC, &topic_body(fingerprint)),
             weight: TOPIC_WEIGHT,
         });
     }
@@ -157,8 +162,8 @@ fn pos_label(token: &ContextToken, grammar: Option<&dyn Grammar>) -> String {
     }
 }
 
-/// 最新の内容語のベクトルを `0.97^距離` で重み付けして平均し、最も近いクラスタの番号を返す。
-fn topic_cluster(tokens: &[ContextToken], vectors: &dyn WordVectors) -> Option<u16> {
+/// 最新の内容語のベクトルを `0.97^距離` で重み付けして平均し、最も近いクラスタの指紋を返す。
+fn topic_fingerprint(tokens: &[ContextToken], vectors: &dyn WordVectors) -> Option<u64> {
     let dims = vectors.dims();
     if dims == 0 {
         return None;
@@ -192,7 +197,7 @@ fn topic_cluster(tokens: &[ContextToken], vectors: &dyn WordVectors) -> Option<u
     for s in &mut sum {
         *s /= norm;
     }
-    vectors.nearest_cluster(&sum)
+    vectors.cluster_fingerprint(vectors.nearest_cluster(&sum)?)
 }
 
 #[cfg(test)]
