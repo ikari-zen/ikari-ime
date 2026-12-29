@@ -25,6 +25,8 @@ mod katakana_like;
 mod keys;
 #[cfg(all(test, feature = "dev-knobs"))]
 mod keys_tests;
+#[cfg(test)]
+mod learned_tests;
 mod mismatch;
 #[cfg(test)]
 mod mismatch_tests;
@@ -185,6 +187,7 @@ impl Converter {
             page_size: opts.page_size.clamp(1, MAX_PAGE_SIZE),
             pool_size: opts.pool_size.max(1),
             word_reserve: opts.word_reserve,
+            learned_reserve: opts.learned_reserve,
             kana_rescue_rank: opts.kana_rescue_rank,
             chunk_size: opts.chunk_size.max(1),
             max_astar_pops: opts.max_astar_pops,

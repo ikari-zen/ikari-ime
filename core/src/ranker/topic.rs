@@ -635,6 +635,9 @@ mod tests {
         fn nearest_cluster(&self, _v: &[f32]) -> Option<u16> {
             None
         }
+        fn cluster_fingerprint(&self, _cluster: u16) -> Option<u64> {
+            None
+        }
         fn rank(&self, _lemma_id: u32) -> Option<u32> {
             None
         }

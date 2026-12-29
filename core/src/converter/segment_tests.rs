@@ -800,6 +800,8 @@ fn commit_without_changes_records_only_the_whole() {
     // 読み全体だけ。変えていない文節は個別に記録しない
     assert_eq!(commit.events.len(), 1);
     let whole = &commit.events[0];
+    // 語は覚えない（ADR 0098 §3.2 AC-11）
+    assert!(whole.phrase_only);
     assert_eq!(whole.reading, "ゆーざーじしょにたんごをとうろくする");
     assert_eq!(whole.candidate.surface, "ユーザー辞書に単語を登録する");
     let words: Vec<&str> = whole
@@ -842,6 +844,9 @@ fn commit_records_changed_clauses_with_the_left_clause_as_context() {
         .unwrap();
     assert_eq!(commit.surface, "ユーザー辞書に単語をとうろくする");
     assert_eq!(commit.events.len(), 2);
+    // 読み全体は phrase だけ。語は変えた文節の事象が覚える（ADR 0098 §3.2 AC-11）
+    assert!(commit.events[0].phrase_only);
+    assert!(!commit.events[1].phrase_only);
     assert_eq!(
         commit.events[0].reading,
         "ゆーざーじしょにたんごをとうろくする"
