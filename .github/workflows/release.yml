@@ -557,7 +557,10 @@ jobs:
             "$app/Contents/Helpers/IkariSettings.app/Contents/MacOS/IkariSettings" \
             "$app/Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-cage")" || { echo "$scanned" >&2; exit 1; }
           echo "network.* entitlements: allowed only for ${allowed:-nothing} (scanned $scanned Mach-O files)"
-          cargo run --locked --quiet --package xtask -- scan-product --macos-app "$mnt/ikari.app" --edition "$EDITION"
+          cargo run --locked --quiet --package xtask -- scan-product --macos-app "$mnt/ikari.app" --edition "$EDITION" --dmg macos26
+          # Mach-O のリンクを直接読む（ADR 0092 §6）: 強いリンクは系統の中だけ、Core AI は弱いリンクだけ、最低の OS は 26 以下。
+          # この 2 つの dmg（26 以降向け、オフライン版）は Core AI なしなので --require-core-ai は付けない（27 向けの job だけが付ける）
+          cargo run --locked --quiet --package xtask -- scan-links "$mnt/ikari.app"
           mkdir -p out
           cp "$dmg" out/
           ls -l out
