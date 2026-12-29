@@ -157,8 +157,9 @@ fn entries_keep_mozc_costs_and_take_inflected_lemmas_from_id_def() {
     // 重複は安いほう
     assert_eq!(rows("いぬ"), [row("犬", 3000, "犬"), row("戌", 5000, "戌")]);
     assert_eq!(rows("き"), [row("来", 3000, "来る"), row("木", 3500, "木")]);
-    // 左右が違う行は表記のまま。活用しない語の語彙（県名）は使わない
-    assert_eq!(rows("きた")[0], row("来た", 2500, "来た"));
+    // 左右が違う行でも、活用語 + 付属語なら、左の活用語の辞書形
+    assert_eq!(rows("きた")[0], row("来た", 2500, "来る"));
+    // 活用しない語の語彙（県名）は使わない
     assert_eq!(rows("あおもり"), [row("青森", 3000, "青森")]);
     for absent in ["10がつ", "くど", "ぎぶす"] {
         assert!(rows(absent).is_empty(), "{absent}");

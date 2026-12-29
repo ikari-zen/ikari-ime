@@ -4,11 +4,13 @@
 //! (b) 語彙が `*` の活用語は、同じ品詞・活用型の基本形の行から導いた語尾の規則（`conj.rs`）で辞書形を作る。作った（読み, 表記）が
 //!     基本形の ID の行に無ければ採らない。
 //! 五段は語尾の表、`サ変・スル` の語幹が空の形は固定の `する`（`conj.rs`）。活用型が `*` の活用語は対象外（`Lemmas::excluded_rows`）。
-//! どちらでもなければ表記のまま（左右の ID が違う行は複合で、片側の語彙は語全体の辞書形ではない）。
+//! (c) 左右の ID が違う複合の行は、「活用語 + 付属語・非自立の語」（`聞こう`）だけ、左の活用語の辞書形にする（`compound.rs`）。
+//! どれでもなければ表記のまま（ほかの複合の行では、片側の語彙は語全体の辞書形ではない）。
 
 use std::collections::{BTreeMap, HashMap};
 
 use super::MozcRow;
+use super::compound;
 use super::conj;
 use super::id_def::IdTable;
 
@@ -56,7 +58,7 @@ pub fn lemma_of<'a>(ids: &'a IdTable, row: &'a MozcRow) -> &'a str {
     ids.inflected_lexeme(row.left_id).unwrap_or(&row.surface)
 }
 
-/// (b) で導いた lemma。行の添字ごと
+/// (b) と (c) で導いた lemma。行の添字ごと
 #[derive(Debug, Default)]
 pub struct Lemmas {
     derived: Vec<Option<String>>,
@@ -66,7 +68,7 @@ pub struct Lemmas {
 }
 
 impl Lemmas {
-    /// 行 `index` の lemma。(b) で導けていればそれ、なければ (a)
+    /// 行 `index` の lemma。(b)、(c) で導けていればそれ、なければ (a)
     pub fn get<'a>(&'a self, ids: &'a IdTable, index: usize, row: &'a MozcRow) -> &'a str {
         self.derived
             .get(index)
@@ -123,7 +125,7 @@ fn parse(name: &str) -> Option<Pos<'_>> {
     })
 }
 
-/// 語彙が `*` の活用語の行について、辞書形を導く。`rows` は読みで整列済みでなくてもよい
+/// 語彙が `*` の活用語の行と、「活用語 + 付属語」の複合の行について、辞書形を導く。`rows` は読みで整列済みでなくてもよい
 pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
     let id_count = ids.len();
     let mut by_id: Vec<Vec<usize>> = vec![Vec::new(); id_count];
@@ -309,6 +311,10 @@ pub fn derive(ids: &IdTable, rows: &[MozcRow]) -> (Lemmas, Vec<FormStat>) {
             }
         }
         stats.push(stat);
+    }
+    let compounds = compound::derive(ids, rows, |i| lemmas.get(ids, i, &rows[i]));
+    for (i, lemma) in compounds {
+        lemmas.derived[i] = Some(lemma);
     }
     (lemmas, stats)
 }
@@ -570,6 +576,16 @@ mod tests {
             gaps.len()
         );
         println!("excluded (conj type *) rows={}", lemmas.excluded_rows);
+        let compounds: Vec<(&str, &str)> = lexicon
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.left_id != row.right_id)
+            .map(|(i, row)| (row.surface.as_str(), lemmas.get(&table, i, row)))
+            .filter(|(surface, lemma)| surface != lemma)
+            .collect();
+        println!("compound rows with a derived lemma={}", compounds.len());
+        assert!(compounds.contains(&("聞こう", "聞く")));
         println!(
             "TOTAL ok={ok} rows={rows} {:.2}%",
             100.0 * ok as f64 / rows as f64
