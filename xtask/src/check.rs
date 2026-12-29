@@ -15,6 +15,7 @@ use crate::data::run::{
 mod docs;
 mod frameworks;
 mod installer;
+mod notices;
 mod product;
 mod public_clone;
 mod record;
@@ -134,6 +135,7 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
     docs::identity(root)?;
     docs::leaks(root)?;
     docs::adr_status(root)?;
+    notices::cpp_parts(root)?;
     supply::net_crates(root, supply::Edition::Normal)?;
     supply::net_crates(root, supply::Edition::Offline)?;
     supply::actions_pinned(root)?;
