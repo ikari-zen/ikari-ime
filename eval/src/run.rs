@@ -1,5 +1,6 @@
 //! 評価セットの実行（順位と応答時間の計測）。
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,31 @@ pub struct CaseResult {
     pub top_gap: TopGap,
     /// 候補の印の集計（ADR 0090 段 2b。ここまでに生成した候補について）
     pub marks: MarkStats,
+    /// 読みに合わない部品つなぎの候補（#917。ここまでに生成した候補について、順位の順）
+    pub mismatches: Vec<MismatchedCandidate>,
+}
+
+/// 読みに合わない部品つなぎの候補（`Conversion::reading_mismatch`）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MismatchedCandidate {
+    /// 1始まり
+    pub rank: usize,
+    pub surface: String,
+    /// 不一致の部品の範囲（語の分割の添字。0始まり、終わりは含まない）
+    pub span: Range<usize>,
+}
+
+fn mismatches_of(conversion: &ikari_core::Conversion) -> Vec<MismatchedCandidate> {
+    let cands = conversion.generated().iter().enumerate();
+    cands
+        .filter_map(|(i, c)| {
+            Some(MismatchedCandidate {
+                rank: i + 1,
+                surface: c.surface.clone(),
+                span: conversion.reading_mismatch(c)?,
+            })
+        })
+        .collect()
 }
 
 /// 変換が生成した候補（`Conversion::generated`）の印の集計
@@ -225,6 +251,7 @@ pub fn run_with(
                 astar_truncated: conversion.astar_truncated(),
                 top_gap,
                 marks: MarkStats::of(&conversion),
+                mismatches: mismatches_of(&conversion),
             }
         })
         .collect()
