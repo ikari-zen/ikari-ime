@@ -59,6 +59,9 @@ pub fn read_holdout(
     for path in &set.missing {
         eprintln!("warning: 取り込み元が見つかりません: {path}");
     }
+    for name in &set.unlocated {
+        eprintln!("warning: 取り込み元の場所がないため評価用の文を読めません: {name}");
+    }
     for path in &set.changed {
         eprintln!("warning: 取り込み後にファイルが変わっています: {path}");
     }

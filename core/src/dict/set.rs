@@ -156,9 +156,7 @@ impl Dictionary for DictionarySet {
         }
     }
 
-    fn prefault(&self) {
-        for d in &self.dicts {
-            d.prefault();
-        }
+    fn prefault(&self, keep_going: &dyn Fn() -> bool) -> bool {
+        self.dicts.iter().all(|d| d.prefault(keep_going))
     }
 }

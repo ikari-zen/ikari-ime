@@ -127,7 +127,7 @@ impl Inner {
             s.last_used = now;
         }
         self.drop_session_state(key);
-        // 書くのは見回りのスレッド（同じ接続の次の要求を、ファイルの書き込みで待たせない）
+        // 書くのは保存のスレッド（同じ接続の次の要求を、ファイルの書き込みで待たせない）
         self.request_save();
         envelope::Body::Ack(pb::Ack {})
     }
@@ -175,6 +175,13 @@ impl Inner {
         lock_mutex(&self.sessions)
             .get(&SessionKey::new(conn, session_id))
             .is_some_and(|s| s.secure)
+    }
+
+    /// 休止していない secure のセッションがあるか（あれば、要求と関係のない行も書かないため。NFR-18）
+    pub(crate) fn has_active_secure_session(&self) -> bool {
+        lock_mutex(&self.sessions)
+            .values()
+            .any(|s| s.secure && s.paused_at.is_none())
     }
 
     /// (secure, 確定履歴)。セッションがなければ `UNKNOWN_SESSION`。

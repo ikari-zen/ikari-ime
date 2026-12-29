@@ -356,6 +356,16 @@ pub fn check_reranker_id(id: &str) -> Result<(), &'static str> {
 /// ikari-reranker 130m の Release の tar（ADR 0089 §4）。**暫定**（同上）
 const RERANKER_130M_R1_URL: &str = "https://github.com/ikari-zen/ikari-reranker/releases/download/130m-r1/ikari-reranker-130m-r1-int8.tar";
 
+/// reranker の行の Core AI の組（機種ごと。ADR 0091 §6.3）。12-31 に値を入れる PR がここを埋める。今は空
+const RERANKER_130M_R1_CORE_AI: &[CoreAiPackage] = &[];
+
+/// 行の Core AI の組を、`coreai` の feature があるときだけ載せる（ADR 0092 §3.2）。無いビルドでは空
+/// （取得のボタンも形の切り替えも出ない。エンジン、檻役、設定画面、取得の部品のどれから見ても同じ）。
+/// 切り替えはここ 1 か所。使う側に feature の条件を散らさない
+const fn core_ai_rows(rows: &'static [CoreAiPackage]) -> &'static [CoreAiPackage] {
+    if cfg!(feature = "coreai") { rows } else { &[] }
+}
+
 /// アプリに埋めたモデルの表（唯一。ADR 0060 §5、ADR 0089 §6）。足すときは評価してユーザーに聞く（CLAUDE.md）。
 /// reranker の行の値は**暫定**（ADR 0089 §11。表とコードの注記）: `alpha` 3.0、締め切りは今の値、sha256 と大きさは
 /// [`PROVISIONAL_SHA256`] の欄が `pack` のあとに決まる
@@ -391,7 +401,7 @@ pub const MODELS: &[ModelSpec] = &[
             ready_deadline_ms: 60_000,
             full_load_deadline_ms: 300_000,
         }),
-        core_ai: &[],
+        core_ai: core_ai_rows(RERANKER_130M_R1_CORE_AI),
     },
 ];
 
@@ -917,6 +927,23 @@ mod tests {
     #[test]
     fn at_most_one_row_offers_core_ai() {
         assert!(MODELS.iter().filter(|m| !m.core_ai.is_empty()).count() <= 1);
+    }
+
+    /// `coreai` が無いビルドでは、行に組を足しても空になる（Core AI なしの dmg。ADR 0092 §3.2）
+    #[test]
+    #[cfg(not(feature = "coreai"))]
+    fn without_the_coreai_feature_rows_are_gated_empty() {
+        static ROW: [CoreAiPackage; 1] = [SAMPLE_CORE_AI];
+        assert!(core_ai_rows(&ROW).is_empty());
+        const { assert!(!CORE_AI_OFFERED) };
+    }
+
+    /// `coreai` があるビルドでは、組がそのまま載る
+    #[test]
+    #[cfg(feature = "coreai")]
+    fn with_the_coreai_feature_rows_are_kept() {
+        static ROW: [CoreAiPackage; 1] = [SAMPLE_CORE_AI];
+        assert_eq!(core_ai_rows(&ROW).len(), 1);
     }
 
     /// 今の表は Core ML だけ（ADR 0091 §10.1 の (a)・(b)）: どの行も、どの機種の語でも Core AI の組を返さない

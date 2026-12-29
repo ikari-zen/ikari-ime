@@ -672,6 +672,7 @@ dependencies = [
  "ikari-engine",
  "ikari-pipe",
  "ikari-proto",
+ "ikari-sandbox",
  "ikari-shell-core",
  "ikari-testtime",
  "prost",
@@ -684,6 +685,7 @@ name = "ikari-eval"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "dhat",
  "ikari-core",
  "ikari-dict-builder",
  "ikari-dict-format",

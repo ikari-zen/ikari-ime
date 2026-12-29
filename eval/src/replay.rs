@@ -684,7 +684,7 @@ pub struct EngineSetup {
     pub ranker_config: BTreeMap<String, String>,
     /// LM の締め切り。None なら設定の既定（`engine.lm_deadline_ms`）
     pub lm_deadline: Option<Duration>,
-    /// engine.log を一時ディレクトリに書く（`prefetch_done`、`lookahead_done` の所要を読むため。#751、#753）
+    /// engine.log を一時ディレクトリに書く（`prefetch_done`、`lookahead_done` の所要を読む（#751、#753）、`--replay-engine-log` で写す（#808））
     pub engine_log: bool,
 }
 

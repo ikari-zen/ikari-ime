@@ -26,7 +26,9 @@ use super::dictionary::{USER_DICT_SECTION_NAME, UserDictionary};
 use super::ingest::{INGEST_SOURCES_SECTION_NAME, IngestSources};
 use super::learning::{LEARNING_SECTION_NAME, LearningStore};
 use super::profile::{PROFILE_SECTION_NAME, Profile};
-use super::util::{check_schema, parse_error, parse_header, prepare_tmp, read_optional};
+use super::util::{
+    MAX_USER_FILE_BYTES, check_schema, parse_error, parse_header, prepare_tmp, read_optional,
+};
 use super::{UserDataError, UserDir};
 
 pub const EXPORT_SCHEMA: u32 = 1;
@@ -58,6 +60,17 @@ fn ensure_newline(mut s: String) -> String {
     s
 }
 
+/// エクスポートのファイルを読む量の上限（バイト）。4 つのセクション（各々 `MAX_USER_FILE_BYTES` まで）の合計
+const MAX_EXPORT_FILE_BYTES: u64 = MAX_USER_FILE_BYTES * 4;
+
+/// エクスポートのファイルを読む。通常のファイルだけ、上限つき（FIFO などは開かない。ADR 0073 §5）
+pub fn read_export_file(path: &std::path::Path) -> Result<String, UserDataError> {
+    Ok(ikari_textfile::read_to_string_limited(
+        path,
+        MAX_EXPORT_FILE_BYTES,
+    )?)
+}
+
 /// ユーザーデータをエクスポート用のテキストにする。ファイルがないものは空のデータとして書く。
 /// 既存のファイルが不正なら、不正なものを書き出さずにエラーにする。
 pub fn export_text(dir: &UserDir) -> Result<String, UserDataError> {
@@ -77,11 +90,9 @@ pub fn export_text(dir: &UserDir) -> Result<String, UserDataError> {
     };
     // 開く時に検証される。なければ空のストア（ソルトは新しく作られる）
     let learning = LearningStore::open(&dir.learning_tsv())?.to_text();
+    // 台帳はファイル名だけの形にして書く（場所の対応表 `ingest_paths.tsv` は含めない）
     let sources = match read_optional(&dir.ingest_sources_tsv())? {
-        Some(t) => {
-            IngestSources::parse(&t)?;
-            t
-        }
+        Some(t) => IngestSources::parse(&t)?.to_text(),
         None => IngestSources::default().to_text(),
     };
 
@@ -186,7 +197,7 @@ fn validate_tagged(
     purpose: Purpose,
 ) -> Result<Sections, Tagged> {
     let tag = |index: usize| move |e: UserDataError| (Some(SECTION_NAMES[index]), e);
-    let bodies = split_sections(text).map_err(|e| (None, e))?;
+    let mut bodies = split_sections(text).map_err(|e| (None, e))?;
     let profile = Profile::parse_settings(&bodies[0]).map_err(tag(0))?;
     let user_dict = UserDictionary::parse(&bodies[1]).map_err(tag(1))?;
     if let Some(grammar) = grammar {
@@ -198,6 +209,8 @@ fn validate_tagged(
     }
     LearningStore::validate_text(&bodies[2]).map_err(tag(2))?;
     let sources = IngestSources::parse(&bodies[3]).map_err(tag(3))?;
+    // 古い形（場所つき）も、ファイル名だけの形にして取り込む
+    bodies[3] = sources.to_text();
     let learning_rows = bodies[2].lines().skip(2).filter(|l| !l.is_empty()).count();
     Ok(Sections {
         summary: ImportSummary {
@@ -315,6 +328,17 @@ pub fn import_text(dir: &UserDir, text: &str) -> Result<ImportSummary, UserDataE
             }
         }
     }
+    // 取り込んだ台帳の番号には、この機械の場所の対応表は合わない。ファイルを差し替える前に消す
+    match fs::remove_file(dir.ingest_paths_tsv()) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            for t in &tmps {
+                let _ = fs::remove_file(t);
+            }
+            return Err(e.into());
+        }
+    }
     for (tmp, target) in tmps.iter().zip(&targets) {
         fs::rename(tmp, target)?;
     }
@@ -326,6 +350,16 @@ mod tests {
     use super::super::dictionary::UserDictEntry;
     use super::super::profile::ProfileWeight;
     use super::*;
+
+    #[test]
+    fn read_export_file_rejects_non_regular_and_reads_regular() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(read_export_file(d.path()).is_err());
+        let f = d.path().join("e.txt");
+        fs::write(&f, "ok").unwrap();
+        assert_eq!(read_export_file(&f).unwrap(), "ok");
+        assert!(read_export_file(&d.path().join("none")).is_err());
+    }
 
     fn populated(dir: &UserDir) {
         let mut d = UserDictionary::default();
@@ -355,6 +389,52 @@ mod tests {
         .iter()
         .map(|p| fs::read_to_string(p).ok())
         .collect()
+    }
+
+    fn legacy_sources_text(full: &str) -> String {
+        format!(
+            "#ikari-ingest-sources\tschema=1\nid\tpath\timported_at\tfnv64\tprompt_version\tsentences_ok\tsentences_dropped\n1\t{full}\t5\t00000000000000ff\tv\t1\t0\n"
+        )
+    }
+
+    #[test]
+    fn export_has_file_names_only_and_import_accepts_old_form() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let (da, db) = (UserDir::new(a.path()), UserDir::new(b.path()));
+        populated(&da);
+        for full in ["/home/someone/secret/a.jsonl", r"C:\Users\someone\a.jsonl"] {
+            fs::write(da.ingest_sources_tsv(), legacy_sources_text(full)).unwrap();
+            fs::write(
+                da.ingest_paths_tsv(),
+                format!("#ikari-ingest-paths\tschema=1\nid\tpath\n1\t{full}\n"),
+            )
+            .unwrap();
+            let text = export_text(&da).unwrap();
+            assert!(!text.contains("someone"), "{text}");
+            assert!(text.contains("\t1\ta.jsonl\t") || text.contains("1\ta.jsonl\t"));
+            // 古い形のエクスポート（場所つき）を取り込んでも、場所は残さない
+            let old = text.replace("1\ta.jsonl\t", &format!("1\t{full}\t"));
+            let old = old.replace(
+                "#ikari-ingest-sources\tschema=2",
+                "#ikari-ingest-sources\tschema=1",
+            );
+            fs::write(db.ingest_paths_tsv(), "stale").unwrap();
+            import_text(&db, &old).unwrap();
+            assert!(
+                !fs::read_to_string(db.ingest_sources_tsv())
+                    .unwrap()
+                    .contains("someone")
+            );
+            assert!(!db.ingest_paths_tsv().exists());
+            assert_eq!(
+                IngestSources::open(&db.ingest_sources_tsv())
+                    .unwrap()
+                    .list()[0]
+                    .path,
+                "a.jsonl"
+            );
+        }
     }
 
     #[test]

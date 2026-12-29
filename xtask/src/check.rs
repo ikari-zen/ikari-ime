@@ -15,6 +15,7 @@ use crate::data::run::{
 mod docs;
 mod frameworks;
 mod installer;
+mod notices;
 mod product;
 mod public_clone;
 mod record;
@@ -134,6 +135,7 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
     docs::identity(root)?;
     docs::leaks(root)?;
     docs::adr_status(root)?;
+    notices::cpp_parts(root)?;
     supply::net_crates(root, supply::Edition::Normal)?;
     supply::net_crates(root, supply::Edition::Offline)?;
     supply::actions_pinned(root)?;
@@ -155,6 +157,7 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
         "scripts/test-diag-report.sh",
         "scripts/test-hooks.sh",
         "scripts/test-clean.sh",
+        "scripts/test-ci-wait.sh",
         // ANE のタイムアウトを数える道具の数え方（固定のログ。log は呼ばない）
         "scripts/test-ane-timeouts.sh",
         // ikari-data の entitlement の検査が外れ方を落とすか（#489。plutil が無い OS では飛ばす）

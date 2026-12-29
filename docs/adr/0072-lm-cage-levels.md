@@ -301,3 +301,7 @@ ADR 0065 は、利用者の機械で推論の速さを測って、LM の既定�
 - ADR 0065（未マージ。ブランチ `docs/adr-0065-lm-self-diagnosis`）
 - `lm/src/host/`、`docs/architecture.md` §2.2 の「LM の子」の行
 - 関連する Issue: #413（S5）、#423、#424、#428
+
+## 追記（2026-12-28。#766）
+
+- §3（Windows の段 1・段 2）: 子に渡す環境変数は、渡すものの一覧（`windows/sandbox/src/environment.rs`）で決める。`PATH` は渡さない。開発用の `IKARI_*` は `dev-knobs` のビルドだけが渡す。

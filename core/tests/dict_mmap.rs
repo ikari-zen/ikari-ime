@@ -935,8 +935,8 @@ fn prefault_leaves_lookups_unchanged() {
     let (_dir, a, _b) = open_pair(&[te("ひんし", "品詞", 10), te("ひ", "日", 1)], &[]);
     let mut before = Vec::new();
     a.lookup_exact("ひんし", &mut |e| before.push(e.id));
-    a.prefault();
-    a.prefault();
+    assert!(a.prefault(&|| true));
+    assert!(!a.prefault(&|| false));
     let mut after = Vec::new();
     a.lookup_exact("ひんし", &mut |e| after.push(e.id));
     assert!(!before.is_empty());

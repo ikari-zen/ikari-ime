@@ -217,12 +217,27 @@ SOFTWARE.
 
 辞書を作る道具（dict-builder の `webwords` が使う bzip2、regex、sha2 など）、評価、CLI、xtask は、配るバイナリに含まれないので、一覧に入れていません。
 
-## 言語モデルと推論エンジン（フェーズ2のエンジンが使用）
+## 言語モデルと推論エンジン
+
+### ikari-reranker（macOS 版が同梱する言語モデル。候補の並べ替え専用）
+
+- **適用対象**: `IkariLMCage.xpc/Contents/Resources/models/ikari-reranker-*/` の下のモデルのファイル。この節のライセンス条件はモデルのファイルにのみ適用され、ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません
+- **配布元（公式の置き場）**: https://github.com/ikari-zen/ikari-reranker （Release のアーカイブに `manifest.json`、`README.md`（モデルカード）、`LICENSE.txt`、`NOTICE.txt` が入り、同じ物を `IkariLMCage.xpc/Contents/Resources/models/` の下にも同梱する予定です）
+- **重みのライセンス**: CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/ / 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja ）
+- **元のモデル（初期値）**: `sbintuitions/modernbert-ja-130m`（MIT License。Copyright (c) 2025 SB Intuitions。全文は同梱の `licenses/MIT-MODERNBERT-JA.txt`、元ファイルは [docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt](docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt)）
+- **教師のモデル**: zenz-small（Miwa-Keita 作。zenz の出力で学習した）。重みの出どころとして記します。教師の出力で学んだ重みの扱い（zenz の CC BY-SA 4.0 との関係）は確認中です
+- **学習データの出典とそのライセンス条件**: 確認中です（確認でき次第、この表示に反映します）
+- **加工**: 学習済みの重みを Core ML の形式に変換したもの（学習の重みのファイルは含みません）
+- **推論の C++ の部品**（`ikari-lm-host` に静的に含まれます。固定した版は [reranker-spm/cpp/sources.tsv](reranker-spm/cpp/sources.tsv)）: SentencePiece（Apache-2.0）、abseil-cpp（Apache-2.0）、protobuf の lite（BSD-3-Clause）、darts_clone（BSD）、utf8_range（MIT）、flatbuffers（Core ML の形式。Apache-2.0）（ADR 0089 §13。版を上げるたびに見直す）
+
+## Windows 版（0.2.0）だけが同梱する言語モデルと推論エンジン
+
+次の 2 項目（llama.cpp、zenz）は、現在の macOS の配る物（0.1.0）には**入りません**。zenz は開発用（`lm-zenz`）と Windows 版のものです。macOS 版の表示は上の ikari-reranker の節です。
 
 ### llama.cpp
 
 - **ライセンス**: MIT（Copyright (c) 2023-2026 The ggml authors）
-- **用途**: 言語モデルの推論。Rust クレート `llama-cpp-2` / `llama-cpp-sys-2`（版は `Cargo.lock` のとおり。MIT or Apache-2.0）経由で、LM 推論用の別プロセス `ikari-lm-host`（ADR 0060 Q4、ADR 0072 §5）にだけ含まれます。変換のエンジン（`IkariEngine.xpc`、`ikari-engine-host.exe`）には入れません（ADR 0072 §5）。macOS 版は `IkariLMCage.xpc` 配下で静的リンク（Metal シェーダ埋め込み）、Windows 版は `ikari-lm-host.exe` が同じフォルダの `llama*.dll`・`ggml*.dll`・`backends\` を読み込みます。いずれもネットワークは使いません
+- **用途**: 言語モデルの推論。Rust クレート `llama-cpp-2` / `llama-cpp-sys-2`（版は `Cargo.lock` のとおり。MIT or Apache-2.0）経由で、LM 推論用の別プロセス `ikari-lm-host`（ADR 0060 Q4、ADR 0072 §5）にだけ含まれます。変換のエンジン（`IkariEngine.xpc`、`ikari-engine-host.exe`）には入れません（ADR 0072 §5）。macOS 版では開発用のビルド（`lm-zenz`）だけが `IkariLMCage.xpc` 配下で静的リンクします（配る物は入れません）。Windows 版は `ikari-lm-host.exe` が同じフォルダの `llama*.dll`・`ggml*.dll`・`backends\` を読み込みます。いずれもネットワークは使いません
 - **リポジトリ**: https://github.com/ggml-org/llama.cpp
 - **許諾文（全文。llama-cpp-sys-2 に入っている llama.cpp の `LICENSE`）**:
 
@@ -252,19 +267,136 @@ SOFTWARE.
 
 ### zenz-v3.2 small（モデルファイル単体）
 
-- **適用対象**: 同梱するモデルファイル `zenz-v3.2-small-Q5_K_M.gguf`（この節のライセンス条件はこのモデルファイルにのみ適用され、ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません）
+- **適用対象**: Windows 版が同梱するモデルファイル `zenz-v3.2-small-Q5_K_M.gguf`（この節のライセンス条件はこのモデルファイルにのみ適用され、ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません）
 - **作者**: Miwa-Keita（Hugging Face アカウント名。`Keita Miwa` の表記は同一作者の `zenz-v2.5-small` のモデルカードに基づく）
 - **ライセンス**: クリエイティブ・コモンズ 表示-継承 4.0 国際（CC BY-SA 4.0。https://creativecommons.org/licenses/by-sa/4.0/ / 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja ）
 - **出典**: https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf （確認日: 2026-11-22、commit `ef3e66e3665fe6a19598e6578e9b88a994b647fd`、元ファイル名 `ggml-model-Q5_K_M.gguf`、sha256 `29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673`）
 - **変更の有無**: 変更なし（配布元のファイルを無改変のまま同梱）
 - **無保証**: 本モデルはライセンスに基づき「現状のまま（AS-IS）」で提供され、作者および配布者による保証はありません（CC BY-SA 4.0 Section 5）。
-- **用途・同梱方針**: 候補の再ランキング（既定の唯一の LM）。リポジトリには含めず、ソースからビルドする場合は `scripts/install-data.sh` でユーザーデータディレクトリへ配置します。ビルド済み配布物（通常版・オフライン版。ADR 0080。レーン 4〜6 未実装のため詳細は**未定**）では、無改変のままアプリ内の同梱場所（そばに `NOTICE.txt` を配置）に同梱する方針です。
+- **用途・同梱方針**: 候補の再ランキング。リポジトリには含めません。Windows 版（0.2.0）では無改変のままアプリ内の同梱場所（そばに `NOTICE.txt` を配置）に同梱する方針です。macOS 版の配る物には入りません。
 - **注記**: 配布元のモデルページには元になったモデルおよび学習データの記載がありません（参考として、同一作者の `zenz-v2.5-small` では元モデルに `ku-nlp/gpt2-small-japanese-char`（CC BY-SA 4.0）が明記されています）。
 
 ### kanakanji-edge
 
 - **ライセンス**: 重みは Apache-2.0、語彙は ku-nlp の CC BY-SA 4.0（`eval/reports/phase1-lm-compare.md` の記載による）
 - **用途**: 比較実験用の代替 LM（`model_kind = kanakanji-edge`）。既定では使わず、バンドルにも含めない
+
+## 推論に静的に入る C++ の部品（ikari-reranker。macOS 版の `ikari-lm-host`）
+
+ikari-reranker の推論（`reranker-spm`。ADR 0089）は、本家 SentencePiece と、その依存を静的にビルドして `ikari-lm-host` に入れます。取得元と版（tag）、コミット、archive の sha256 は [reranker-spm/cpp/sources.tsv](reranker-spm/cpp/sources.tsv) に固定しています。下の著作権表示と許諾文は、その固定版の `LICENSE` と、ソースの先頭の表示から写したものです（原文は `licenses/CPP-*.txt`。元ファイルは [docs/dist-notices/licenses/](docs/dist-notices/NOTICE.txt)）。版を上げるたびに見直します。
+
+| 部品 | 版 | ライセンス | 著作権（ソースの表示） | 実行ファイルに入るか |
+| --- | --- | --- | --- | --- |
+| SentencePiece | v0.2.3 | Apache-2.0 | Copyright 2018 Google Inc. | 入る |
+| abseil-cpp | 20260817.0 | Apache-2.0 | Copyright 2017 The Abseil Authors | 入る（SentencePiece と protobuf-lite が使う分） |
+| protobuf（protobuf-lite） | v36.2 | BSD-3-Clause | Copyright 2008 Google Inc. | 入る（`protoc` と完全版は入れない） |
+| utf8_range（protobuf の third_party） | protobuf v36.2 に同梱 | MIT | Copyright (c) 2019 Yibo Cai | 入る（protobuf-lite が使う） |
+| darts_clone（SentencePiece の third_party） | SentencePiece v0.2.3 に同梱 | BSD-3-Clause | Copyright (c) 2008-2011, Susumu Yata | 入る（ヘッダだけの部品。正規化と unigram が使う） |
+| libsais（SentencePiece の third_party） | SentencePiece v0.2.3 に同梱 | Apache-2.0 | （載せない） | 入らない見込み: 学習用ライブラリ（`sentencepiece_train`）にだけ入り、推論は `sentencepiece-static` だけをつなぐ |
+| rapidhash（SentencePiece の third_party） | SentencePiece v0.2.3 に同梱 | BSD-2-Clause | （載せない） | 入らない見込み: v0.2.3 の `src/` からも CMake からも使われない |
+| flatbuffers | v25.12.19-2026-02-06-03fffb2 | Apache-2.0 | （載せない） | 入らない見込み: ビルドの依存として取得するが、SentencePiece v0.2.3 の `src/` は参照しない |
+
+「入らない見込み」の 3 件は、ソースと CMake の読みによる推測で、完成した `ikari-lm-host` のシンボルでの確認は済んでいません（確認までは載せない扱いとし、確認の結果で増減します）。
+
+### SentencePiece（Apache License 2.0）
+
+- **著作権**: Copyright 2018 Google Inc.
+- **許諾文**: Apache License 2.0 の全文は `licenses/CPP-SENTENCEPIECE-APACHE-2.0.txt`（固定版の `LICENSE`。[LICENSE](LICENSE) と同じ条文）。固定版に `NOTICE` ファイルはありません
+- **リポジトリ**: https://github.com/google/sentencepiece
+
+### abseil-cpp（Apache License 2.0）
+
+- **著作権**: Copyright 2017 The Abseil Authors
+- **許諾文**: Apache License 2.0 の全文は `licenses/CPP-ABSEIL-APACHE-2.0.txt`（固定版の `LICENSE`）。固定版に `NOTICE` ファイルはありません
+- **リポジトリ**: https://github.com/abseil/abseil-cpp
+
+### protobuf（BSD-3-Clause）
+
+- **リポジトリ**: https://github.com/protocolbuffers/protobuf
+- **許諾文（固定版の `LICENSE`。全文は `licenses/CPP-PROTOBUF-BSD-3-CLAUSE.txt`）**:
+
+```text
+Copyright 2008 Google Inc.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+    * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Code generated by the Protocol Buffer compiler is owned by the owner
+of the input file used when generating it.  This code is not
+standalone and requires a support library to be linked with it.  This
+support library is itself covered by the above license.
+```
+
+### utf8_range（MIT License）
+
+- **入手元**: protobuf の `third_party/utf8_range`（固定版に同梱）
+- **許諾文（固定版の `LICENSE`。全文は `licenses/CPP-UTF8-RANGE-MIT.txt`）**:
+
+```text
+MIT License
+
+Copyright (c) 2019 Yibo Cai
+Copyright 2022 Google LLC
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### darts_clone（BSD-3-Clause）
+
+- **入手元**: SentencePiece の `third_party/darts_clone`（固定版に同梱）
+- **許諾文（固定版の `LICENSE`。全文は `licenses/CPP-DARTS-CLONE-BSD-3-Clause.txt`）**: 次のとおり。条文の 3 つめの条件に `<ORGANIZATION>` の語が残っているが、原文のまま写す
+
+```text
+Copyright (c) 2008-2011, Susumu Yata
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer. 
+- Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution. 
+- Neither the name of the <ORGANIZATION> nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## Swift 依存パッケージ（macOS の殻とエンジンのサービス）
 
@@ -297,7 +429,7 @@ SOFTWARE.
 ## ライセンス表示義務
 
 ikari-ime のコードは Apache License 2.0 です（[LICENSE](LICENSE)、[NOTICE](NOTICE)）。辞書、モデル、地名のデータはこのリポジトリに含めません。
-ビルド済み配布物（ADR 0080。パッケージ化はレーン 4〜6 未実装のため**未定**）では、ビルド済み辞書と無改変の `zenz-v3.2-small` をアプリ内に同梱し、データのそばに `NOTICE.txt` と `licenses/`（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）を置くほか、このファイルをアプリ（macOS の `IkariSettings.app` および Windows の `{app}\` と設定画面。設定画面への組み込み詳細はレーン 3 未実装のため**未定**）に含めます。`system.dict` と `zenz-v3.2-small-Q5_K_M.gguf` にかかる CC BY-SA 4.0 は各データファイル単体への適用であり、ikari-ime 本体（Apache-2.0）には及びません。
+ビルド済み配布物（ADR 0080）では、ビルド済み辞書とモデルをアプリ内に同梱し、データのそばに `NOTICE.txt` と `licenses/`（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）を置くほか、このファイルをアプリに含めます。macOS 版（0.1.0）が同梱する言語モデルは ikari-reranker だけです（zenz は同梱しません）。`system.dict` と ikari-reranker の重みにかかる CC BY-SA 4.0 は各データファイル単体への適用であり、ikari-ime 本体（Apache-2.0）には及びません。
 自分で学習したアダプタなどを他人に配るときは、元のモデルと学習データの条件を確かめて、その条件に従ってください（zenz のモデルページには、元になったモデルと学習データのライセンスの記載がありません）。
 
 ## ライセンス確認

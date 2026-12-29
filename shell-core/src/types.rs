@@ -122,6 +122,10 @@ pub struct KeyInput {
     /// （`None` なら、JIS の刻印から読む）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_text: Option<String>,
+    /// キーボードの打鍵ではなく、ソフトが送った文字（Windows の `VK_PACKET`。漢直のソフトなど。#891）。漢字だけを読みに
+    /// 入れ、ほかは素通しにする（`sent_text`）。macOS では見分けないので、proto には載せない
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sent_text: bool,
 }
 
 impl KeyInput {
@@ -133,6 +137,7 @@ impl KeyInput {
             is_repeat: false,
             secure: false,
             layout_text: None,
+            sent_text: false,
         }
     }
 }

@@ -188,6 +188,10 @@ pub(crate) struct ReplayArgs {
     /// engine.log を一時ディレクトリに書き、先行計算と文節の先読みの所要も表に足す（#751、#753）
     #[arg(long)]
     pub(crate) replay_segment_ops_ms: Option<u64>,
+    /// エンジンの engine.log を、終了時にこのパスへ写す（`convert` と `dict_rewarm` の `majflt` を見るため。#808）。
+    /// 写すのは今のファイルだけ（4 MB を超えるか日付が変わると回るので、再生はその前に終える）
+    #[arg(long)]
+    pub(crate) replay_engine_log: Option<PathBuf>,
     /// 送る文節の操作: nav（→ のあと Shift+←）、resize（Shift+← だけ）、commit（Enter だけ。学習は一時ディレクトリの中）、
     /// pages（文節 1 以降の 1 ページ目を順に開く。`--out-cases` の候補の順の比較用）
     #[arg(long, default_value = "nav", value_parser = parse_seg_op)]

@@ -499,6 +499,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # 同じタグから同じ環境で作るため、Xcode の版を固定する（#609）。版はここの 1 か所だけ。
+      # macos-latest は版が替わりうる（直近の試しでは macos-26 の Xcode 26.6）。ランナー自体の固定は 0.1.x では行わない
+      - name: Xcode の版を固定する
+        env:
+          XCODE_VERSION: "26.6"
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          actual="$(xcodebuild -version | sed -n '1s/^Xcode //p')"
+          test "$actual" = "$XCODE_VERSION" || { echo "Xcode $actual is selected, expected $XCODE_VERSION" >&2; exit 1; }
       # 受け取る同梱のデータの場所（BUNDLE_DIR。job の env では runner の文脈を使えないので、ここで決める）
       - name: ツールの版を表示する
         run: |
@@ -526,7 +536,7 @@ jobs:
           test "$listed" = "$present" || { printf 'files differ from data.sha256:\n%s\n---\n%s\n' "$listed" "$present" >&2; exit 1; }
           shasum -a 256 -c "$BUNDLE_DIR/data.sha256"
       # ad-hoc 署名のアプリを作る（署名の証明書は使わない）。build.sh が、エンジンと LM の子に Sandbox の権限があり、
-      # ネットワークの権限が無いこと（オフライン版は束のどこにも無いこと）、同梱のデータの封印とモデルの sha256 を検査する
+      # ネットワークの権限が無いこと（オフライン版は束のどこにも無いこと）、同梱のデータの封印を検査する（配る束に zenz の gguf は無い。ADR 0089 §7.1・§9）
       # （ADR 0069 §6 の 5、ADR 0080 §3.4・§7.3）。--distribution で、Smoke を束に入れず、エンジンの許可リストからも外す（#40）。
       # --dmg で dmg にする（圧縮は make-dmg.sh の既定）。出力は target/macos/release-adhoc-dist<-offline>/
       - name: ikari.app をビルドして dmg にする（ad-hoc、配布用）
@@ -557,7 +567,10 @@ jobs:
             "$app/Contents/Helpers/IkariSettings.app/Contents/MacOS/IkariSettings" \
             "$app/Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-cage")" || { echo "$scanned" >&2; exit 1; }
           echo "network.* entitlements: allowed only for ${allowed:-nothing} (scanned $scanned Mach-O files)"
-          cargo run --locked --quiet --package xtask -- scan-product --macos-app "$mnt/ikari.app" --edition "$EDITION"
+          cargo run --locked --quiet --package xtask -- scan-product --macos-app "$mnt/ikari.app" --edition "$EDITION" --dmg macos26
+          # Mach-O のリンクを直接読む（ADR 0092 §6）: 強いリンクは系統の中だけ、Core AI は弱いリンクだけ、最低の OS は 26 以下。
+          # この 2 つの dmg（26 以降向け、オフライン版）は Core AI なしなので --require-core-ai は付けない（27 向けの job だけが付ける）
+          cargo run --locked --quiet --package xtask -- scan-links "$mnt/ikari.app"
           mkdir -p out
           cp "$dmg" out/
           ls -l out
@@ -601,6 +614,12 @@ jobs:
         with:
           name: release-windows
           path: dist
+      # 同梱した辞書とモデルの sha256 の一覧（build-dict が作る data.sha256）。Release の資産に足し、SHA256SUMS と証明の対象にする（#760）。
+      # 取るのは 1 つの名前の成果物だけ。dist の外に置き、下の「期待のファイルだけ」の検査のあとに dist へ写す
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bundle-data
+          path: ${{ runner.temp }}/bundle
       - name: 取り込んだ成果物が期待のファイルだけであることを確かめる
         working-directory: dist
         env:
@@ -618,6 +637,15 @@ jobs:
             printf 'unexpected release files:\n%s\nexpected:\n%s\n' "$actual" "$expected" >&2
             exit 1
           fi
+      - name: 同梱データの sha256 の一覧を足す
+        working-directory: dist
+        env:
+          TAG: ${{ github.ref_name }}
+          BUNDLE_DIR: ${{ runner.temp }}/bundle
+        run: |
+          set -euo pipefail
+          test -s "$BUNDLE_DIR/data.sha256" || { echo "data.sha256 がありません" >&2; exit 1; }
+          cp "$BUNDLE_DIR/data.sha256" "ikari-${TAG#v}-data.sha256"
       - name: SHA256SUMS を作る
         working-directory: dist
         run: |
@@ -661,7 +689,7 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          files=("ikari-${TAG#v}-macos-arm64-adhoc.dmg" "ikari-${TAG#v}-macos-arm64-adhoc-offline.dmg")
+          files=("ikari-${TAG#v}-macos-arm64-adhoc.dmg" "ikari-${TAG#v}-macos-arm64-adhoc-offline.dmg" "ikari-${TAG#v}-data.sha256")
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
             files+=("ikari-ime-${TAG#v}-windows-x64-setup.exe")
           fi

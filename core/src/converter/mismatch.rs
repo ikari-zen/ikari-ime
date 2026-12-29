@@ -1,13 +1,15 @@
 //! 「読みに合わない部品つなぎ」の判定（#917）。
 //!
 //! 隣り合う部品の表記をつなぐと辞書の 1 語 W と同じ字面になるのに、つないだ読みが W の読みに無いもの
-//! （さい|こう → 最|後 = 最後。辞書の読みは さいご だけ）。評価の書き出しに使う事実だけを返し、
-//! 候補の集合・点・順には使わない（呼ばれたときに計算するので、変換の時間も変わらない）。
+//! （さい|こう → 最|後 = 最後。辞書の読みは さいご だけ）。事実だけを返し、
+//! 呼ばれたときに計算する。使うのは、評価の書き出しと、LM の加算の基準（`lm.mismatch_baseline`。既定は無効）。
 
 use std::ops::Range;
 
-use super::conversion::Conversion;
+use super::conversion::{Conversion, is_composable_segment};
 use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin, Segment};
+use crate::dict::{Dictionary, Grammar};
+use crate::ranker::RankInput;
 
 /// 「部品つなぎ」とみなす最小の部品の数
 const MIN_PARTS: usize = 2;
@@ -30,6 +32,33 @@ impl Conversion {
     /// W が固有名詞（人名・地名・組織名など）なら付けない。一般語との衝突だけを見る（#917、ユーザー決定 2026-12-29）。
     /// 数詞＋助数詞、「御」＋名詞、ユーザー辞書の語を含む範囲と、学習で加点された候補には付けない。
     pub fn reading_mismatch(&self, cand: &Candidate) -> Option<Range<usize>> {
+        let probe = MismatchProbe {
+            dict: &*self.dict,
+            grammar: &*self.grammar,
+        };
+        probe.find(cand)
+    }
+}
+
+impl RankInput<'_> {
+    /// [`Conversion::reading_mismatch`] と同じ判定（並べ替えの途中で使う）
+    pub fn reading_mismatch(&self, cand: &Candidate) -> Option<Range<usize>> {
+        let probe = MismatchProbe {
+            dict: self.dict,
+            grammar: self.grammar,
+        };
+        probe.find(cand)
+    }
+}
+
+/// 判定に使う辞書と品詞の表
+struct MismatchProbe<'a> {
+    dict: &'a dyn Dictionary,
+    grammar: &'a dyn Grammar,
+}
+
+impl MismatchProbe<'_> {
+    fn find(&self, cand: &Candidate) -> Option<Range<usize>> {
         if cand.origin != CandidateOrigin::Dictionary
             || cand.marks.intersects(CandidateMarks::LEARNED)
         {
@@ -38,14 +67,16 @@ impl Conversion {
         let segs = &cand.segments;
         (0..segs.len()).find_map(|start| {
             (start + MIN_PARTS..=segs.len())
-                .take_while(|&end| self.is_composable_segment(&segs[end - 1]))
+                .take_while(|&end| is_composable_segment(self.grammar, &segs[end - 1]))
                 .find(|&end| self.is_mismatched_span(&segs[start..end]))
                 .map(|end| start..end)
         })
     }
 
     fn is_mismatched_span(&self, parts: &[Segment]) -> bool {
-        if !parts.iter().all(|s| self.is_composable_segment(s)) || self.is_exempt_span(parts) {
+        if !parts.iter().all(|s| is_composable_segment(self.grammar, s))
+            || self.is_exempt_span(parts)
+        {
             return false;
         }
         let surface: String = parts.iter().map(|s| s.surface.as_str()).collect();

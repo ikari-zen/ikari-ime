@@ -1,13 +1,16 @@
 //! `cargo xtask scan-product --macos-app <ikari.app> --edition normal|offline`: 配る macOS の束（dmg に入れる `ikari.app`）の検査
 //! （ADR 0080 §7.4 の「配る物の中身」と「実行ファイルの文字列」、ADR 0069 §4.1・§6）。ファイルのバイト列を読むだけで、道具は要らない。
+//!   - 束の全ファイルが「あってよい物」の表（`ALLOWED_FILES`、`ALLOWED_RESOURCE_DIRS`）に載っていて、シンボリックリンクが無いこと
+//!     （データの場所とモデルの場所は、それぞれ下の専用の検査が持つ。#744 D-14）
 //!   - 束のどこにも `ikari-smoke`（開発用の確認の道具。ADR 0069 §6）が無いこと
 //!   - 通常版は取得の部品（`Contents/Helpers/ikari-data`）があり、オフライン版は束のどこにも無く、殻の署名も指していないこと
 //!   - 取得の印（`FETCH_MARKS`）: オフライン版は、束の中のどの実行ファイル（Mach-O）にも無いこと（通信の部品が入っていないことの直接の検査）。
 //!     通常版は、印のそれぞれが、どれかの実行ファイルにあること（印の表が古くなって、検査が空振りしていないことの確かめ）
 //!   - OS の通信の部品の印（`OS_NETWORK_MARKS`。Swift の `URLSession`、`Network.framework` など）: 通常版の `ikari-data` のほかは、
 //!     どの版のどの実行ファイルにも無いこと（Swift の殻や設定アプリが直接通信するコードの検査）
-//!   - 実行ファイルに、開発用の文字列と測定ツールの印が無く、LM の子のほかに llama.cpp の印が無いこと（`scan-product` と同じ語）
-//!   - 同梱のデータ（ADR 0080 §3.1）: 決まった名前のファイルだけがあり、モデルが表の sha256（`ikari_resource::ZENZ_SMALL_SHA256`）と合い、
+//!   - 実行ファイルに、開発用の文字列と測定ツールの印が無く、LM の子を含めてどこにも llama.cpp の印が無いこと（ADR 0089 §9）。
+//!     エンジンは Core ML をリンクせず、reranker の形式の識別子も持たないこと
+//!   - 同梱のデータ（ADR 0080 §3.1）: 決まった名前のファイルだけがあり、`models/` に zenz の gguf が無く（配る束は空。ADR 0089 §7.1・§9）、
 //!     データの全ファイルがエンジンの署名（`CodeResources`）に載っていること
 //!
 //! 封印の検査の分け方: 署名そのものの検証（署名のあとに中身が変わっていないか）は `codesign --verify --deep --strict` が持つ
@@ -17,10 +20,8 @@
 
 use std::path::{Path, PathBuf};
 
-use ikari_resource::{ZENZ_SMALL_FILE_NAME, ZENZ_SMALL_SHA256};
-
+use super::models::CAGE_MODELS_REL;
 use super::{find_dev_lm, find_dev_strings, find_llama, find_probe};
-use crate::data::sha256::sha256_file;
 
 /// 版（ADR 0080 §7.3。`build.sh --edition` と同じ名前）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -36,8 +37,47 @@ const DATA_NAME: &str = "ikari-data";
 const DATA_HELPER: &str = "Contents/Helpers/ikari-data";
 /// 殻の署名（取得の部品はこれが封印する）
 const APP_CODE_RESOURCES: &str = "Contents/_CodeSignature/CodeResources";
-/// LM の子（llama.cpp が入っていて正しい。ADR 0072 §5）
+/// LM の子（配る束では llama.cpp が無く、Core ML の reranker を持つ。ADR 0089 §9）
 const LM_HOST_NAME: &str = "ikari-lm-host";
+/// エンジン（推論を持たない。ADR 0089 §9）の実行ファイル
+const ENGINE_EXECUTABLE: &str = "Contents/XPCServices/IkariEngine.xpc/Contents/MacOS/IkariEngine";
+/// エンジンがリンクしてはいけない Core ML（`otool -L` の行にある framework の名前。Mach-O のバイト列にも残る）
+const COREML_MARK: &str = "CoreML.framework";
+/// エンジンがリンクしてはいけない Core AI（Windows では動かず、推論は子だけが持つ。ADR 0089 §9・ADR 0091 §4。2026-12-28 ユーザー決定）
+const COREAI_MARK: &str = "CoreAI.framework";
+/// reranker の形式の識別子（`ikari-reranker-coreml/1`）を照合する読み手のコードの印（`reranker/src/reranker.rs` の誤りの文）。
+/// 識別子そのものは短い定数で、命令の即値になって文字列として残らない（実物の束の子で 0 件）ので、読み手の文を印にする。
+/// エンジンに無く、LM の子にあること（無ければ印が古く、エンジンの検査が空振りしうる）。`build.sh` の `RERANKER_READER_MARK` と同じ（テストで照らす）
+const RERANKER_READER_MARK: &str = ": unknown format";
+/// 束の中にあってよい固定のファイル（束からの相対。実物の束の一覧から作った。Resources の物は下の `ALLOWED_RESOURCE_DIRS`）。
+/// 増やすときは、ビルドの手順（`build.sh`）と一緒にこの表を直す（余分な物が混ざっても通ってしまうのを防ぐ表）
+const ALLOWED_FILES: &[&str] = &[
+    "Contents/Info.plist",
+    APP_CODE_RESOURCES,
+    "Contents/MacOS/ikari",
+    DATA_HELPER,
+    "Contents/Helpers/IkariSettings.app/Contents/Info.plist",
+    "Contents/Helpers/IkariSettings.app/Contents/MacOS/IkariSettings",
+    "Contents/Helpers/IkariSettings.app/Contents/_CodeSignature/CodeResources",
+    "Contents/XPCServices/IkariEngine.xpc/Contents/Info.plist",
+    ENGINE_EXECUTABLE,
+    XPC_CODE_RESOURCES,
+    "Contents/XPCServices/IkariLMCage.xpc/Contents/Info.plist",
+    "Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-cage",
+    "Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-host",
+    "Contents/XPCServices/IkariLMCage.xpc/Contents/_CodeSignature/CodeResources",
+];
+/// Resources の下（深さは問わない）に置いてよいファイルの拡張子。(フォルダ, 拡張子の一覧)。
+/// 殻は PDF のアイコン・キー割り当て(tsv)・Info.plist の文言(strings)、設定アプリはアイコン(icns)・ライセンス表示(md)・キー割り当て
+const ALLOWED_RESOURCE_DIRS: &[(&str, &[&str])] = &[
+    ("Contents/Resources", &["pdf", "tsv", "strings"]),
+    (
+        "Contents/Helpers/IkariSettings.app/Contents/Resources",
+        &["icns", "md", "tsv"],
+    ),
+];
+/// 専用の検査が持つ場所（置き場の中は、この表では見ない）。同梱のデータと、檻役のモデル
+const SEPARATELY_CHECKED_DIRS: &[&str] = &[DATA_REL, CAGE_MODELS_REL];
 /// Mach-O として見たことを確かめる実行ファイル（殻、エンジン、設定アプリ）。見ていなければ、検査が空振りしている
 const REQUIRED_EXECUTABLES: &[&str] = &[
     "Contents/MacOS/ikari",
@@ -90,10 +130,17 @@ const SEAL_KEY_PREFIX: &str = "Resources/data/";
 pub const DICT_REQUIRED: &[&str] = &["grammar.bin", "system.dict", "vectors.bin"];
 pub const DICT_OPTIONAL: &[&str] = &["emoji.tsv", "postal.tsv", "BUILD_INFO"];
 const DICT_DIR: &str = "dict";
+/// zenz の gguf の置き場。配る束では空（あれば止める。ADR 0089 §7.1・§9）
 const MODELS_DIR: &str = "models";
 /// データの場所の直下に置いてよいもの（`NOTICE.txt` と `licenses/` は配布の条件なので必須。下の `bundled_data_problems`）
-const DATA_TOP_DIRS: &[&str] = &[DICT_DIR, MODELS_DIR, "licenses"];
+const DATA_TOP_DIRS: &[&str] = &[DICT_DIR, "licenses"];
 const DATA_TOP_FILES: &[&str] = &["NOTICE.txt"];
+
+/// 配る束の `NOTICE.txt` に載せない語（小文字で照らす。zenz の gguf と llama.cpp は配る束に入らない。ADR 0089 §7.1・§13）。
+/// 教師のモデルの名前（zenz-small）は重みの出どころとして載せるので、`zenz` だけは禁じない
+const NOTICE_FORBIDDEN_WORDS: &[&str] = &["gguf", "llama.cpp", "zenz-v3.2-small-q5_k_m"];
+/// ikari-reranker を同梱する束の `NOTICE.txt` に必ず載せる語（モデルの名前、重みのライセンス、元のモデル）
+const NOTICE_REQUIRED_WORDS: &[&str] = &["ikari-reranker", "CC BY-SA 4.0", "modernbert-ja"];
 
 /// Mach-O の先頭の 4 バイト（64 ビット、32 ビット、fat、fat 64）
 const MACHO_MAGICS: &[[u8; 4]] = &[
@@ -103,18 +150,17 @@ const MACHO_MAGICS: &[[u8; 4]] = &[
     [0xca, 0xfe, 0xba, 0xbf],
 ];
 
-/// プリセットのモデルの名前と sha256（表の値。テストでは差し替える）
-struct Pinned<'a> {
-    model_file: &'a str,
-    model_sha256: &'a str,
+/// 検査の設定（テストでは差し替える）。配る束には zenz の gguf を置かない（ADR 0089 §7.1・§9）ので、zenz の名前や sha256 は持たない
+struct Pinned {
     /// 檻役の束に ikari-reranker の同梱が必須か。配る束（この検査の用途）は真。試験の偽の束は偽にできる
     require_cage_models: bool,
+    /// 束全体の「あってよい物」の表で照らすか。配る束は真。試験の偽の束は、置き場所の決まりと関係ない検査では偽にできる
+    check_layout: bool,
 }
 
-const PINNED: Pinned<'static> = Pinned {
-    model_file: ZENZ_SMALL_FILE_NAME,
-    model_sha256: ZENZ_SMALL_SHA256,
+const PINNED: Pinned = Pinned {
     require_cage_models: true,
+    check_layout: true,
 };
 
 /// 束の問題の文を返す（空なら合格）。束として読めなければ Err
@@ -132,9 +178,12 @@ fn check_with(app: &Path, edition: Edition, pinned: &Pinned) -> Result<Vec<Strin
     let entries = walk(app)?;
     let mut problems = Vec::new();
     problems.extend(smoke_problems(&entries));
+    if pinned.check_layout {
+        problems.extend(unexpected_entry_problems(&entries));
+    }
     problems.extend(data_helper_problems(app, edition, &entries)?);
     problems.extend(executable_problems(app, edition, &entries)?);
-    problems.extend(bundled_data_problems(app, pinned)?);
+    problems.extend(bundled_data_problems(app, pinned.require_cage_models)?);
     // 檻役の束の ikari-reranker は、表と完全に合うこと。この検査は配る束（dmg の中）に使うので、同梱が無ければ誤り
     // （ADR 0089 §9・§17。開発の束は `--no-lm` や `--lm-zenz` で作るが、`scan-product --macos-app` には渡さない）
     let reranker_rows = crate::model::stage::models_for(None).map_err(|e| e.to_string())?;
@@ -213,6 +262,45 @@ fn smoke_problems(entries: &[Entry]) -> Vec<String> {
         .collect()
 }
 
+/// 束の中の 1 項目が、表にある物か（`rel` は束からの相対）。無ければ理由の文
+fn unexpected_entry_problem(rel: &str, kind: Kind) -> Option<String> {
+    if SEPARATELY_CHECKED_DIRS
+        .iter()
+        .any(|dir| rel == *dir || rel.strip_prefix(dir).is_some_and(|r| r.starts_with('/')))
+    {
+        return None;
+    }
+    if kind == Kind::Symlink {
+        return Some("配る束にシンボリックリンクを置かない".to_owned());
+    }
+    if kind != Kind::File {
+        return None;
+    }
+    if ALLOWED_FILES.contains(&rel) {
+        return None;
+    }
+    let extension = rel.rsplit_once('.').map(|(_, ext)| ext);
+    let in_allowed_resource = ALLOWED_RESOURCE_DIRS.iter().any(|(dir, extensions)| {
+        rel.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+            && extension.is_some_and(|ext| extensions.contains(&ext))
+    });
+    (!in_allowed_resource).then(|| {
+        "配る束に置く物ではありません（表にない。余分な物が混ざっていないか。xtask/src/scan/macos.rs の ALLOWED_FILES）"
+            .to_owned()
+    })
+}
+
+/// 束全体の「あってよい物」の検査（#744 D-14）。Smoke は `smoke_problems` が報告するので重ねない
+fn unexpected_entry_problems(entries: &[Entry]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|e| !e.rel.to_ascii_lowercase().contains(SMOKE_NAME_PART))
+        .filter_map(|e| {
+            unexpected_entry_problem(&e.rel, e.kind).map(|p| format!("{}: {p}", e.path.display()))
+        })
+        .collect()
+}
+
 /// 通常版は取得の部品がある。オフライン版は、束のどこにも無く、殻の署名も指していない
 fn data_helper_problems(
     app: &Path,
@@ -267,6 +355,7 @@ fn executable_problems(
     let mut problems = Vec::new();
     let mut seen_marks: Vec<&str> = Vec::new();
     let mut seen_files: Vec<&str> = Vec::new();
+    let mut reader_in_host = false;
     for entry in entries.iter().filter(|e| e.kind == Kind::File) {
         if !is_macho(&entry.path)? {
             continue;
@@ -290,10 +379,30 @@ fn executable_problems(
                 "{file}: LM の開発用の口の印 `{word}` が入っています（ADR 0088 §5）"
             ));
         }
-        if entry.name() != LM_HOST_NAME {
-            for word in find_llama(&bytes) {
+        // 配る束は、LM の子（{LM_HOST_NAME}）を含めてどこにも llama.cpp が無い（zenz は開発用。ADR 0089 §9）
+        for word in find_llama(&bytes) {
+            problems.push(format!(
+                "{file}: llama.cpp の印 `{word}` が入っています（配る束には、LM の子の {LM_HOST_NAME} を含めて llama.cpp を入れない。ADR 0089 §9）"
+            ));
+        }
+        if entry.name() == LM_HOST_NAME && contains(&bytes, RERANKER_READER_MARK.as_bytes()) {
+            reader_in_host = true;
+        }
+        // エンジンに推論が無い: Core ML をリンクせず、reranker の形式の識別子も持たない
+        if entry.rel == ENGINE_EXECUTABLE {
+            if contains(&bytes, COREML_MARK.as_bytes()) {
                 problems.push(format!(
-                    "{file}: llama.cpp の印 `{word}` が入っています（LM は別プロセスの {LM_HOST_NAME} だけが持つ。ADR 0072 §5）"
+                    "{file}: エンジンが `{COREML_MARK}` をリンクしています（推論は LM の子だけが持つ。ADR 0089 §9）"
+                ));
+            }
+            if contains(&bytes, COREAI_MARK.as_bytes()) {
+                problems.push(format!(
+                    "{file}: エンジンが `{COREAI_MARK}` をリンクしています（推論は LM の子だけが持つ。ADR 0089 §9、ADR 0091 §4）"
+                ));
+            }
+            if contains(&bytes, RERANKER_READER_MARK.as_bytes()) {
+                problems.push(format!(
+                    "{file}: エンジンに reranker の形式を読むコードの印 `{RERANKER_READER_MARK}` があります（ADR 0089 §9）"
                 ));
             }
         }
@@ -316,6 +425,12 @@ fn executable_problems(
                 ));
             }
         }
+    }
+    if !reader_in_host {
+        problems.push(format!(
+            "{}: LM の子（{LM_HOST_NAME}）に形式を読むコードの印 `{RERANKER_READER_MARK}` がありません（印が古く、エンジンの検査が空振りしうる。xtask/src/scan/macos.rs の RERANKER_READER_MARK を直す）",
+            app.display()
+        ));
     }
     for required in REQUIRED_EXECUTABLES {
         if !seen_files.contains(required) {
@@ -359,8 +474,38 @@ fn non_empty(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
 }
 
+/// 表示（`NOTICE.txt`）の中身が束の実態と合っているか（#867）。配る束は zenz の gguf を持たないので、zenz や gguf を
+/// 載せた表示は止める。ikari-reranker を同梱する束（`require_reranker`）では、ikari-reranker の記載を必須にする
+fn notice_text_problems(path: &Path, require_reranker: bool) -> Vec<String> {
+    // 無い・空は呼び出し側が別に報告する
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let lower = text.to_lowercase();
+    let mut problems = Vec::new();
+    for word in NOTICE_FORBIDDEN_WORDS {
+        if lower.contains(word) {
+            problems.push(format!(
+                "{}: 表示に配る束にないもの（{word}）の記載があります（ADR 0089 §13）",
+                path.display()
+            ));
+        }
+    }
+    if require_reranker {
+        for word in NOTICE_REQUIRED_WORDS {
+            if !text.contains(word) {
+                problems.push(format!(
+                    "{}: 表示に同梱のモデルの記載（{word}）がありません（ADR 0089 §13）",
+                    path.display()
+                ));
+            }
+        }
+    }
+    problems
+}
+
 /// 同梱のデータ（ADR 0080 §3.1、§3.4）
-fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, String> {
+fn bundled_data_problems(app: &Path, require_notice_reranker: bool) -> Result<Vec<String>, String> {
     let data = at(app, DATA_REL);
     if !data.is_dir() {
         return Ok(vec![format!(
@@ -371,7 +516,7 @@ fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, Str
     let mut problems = Vec::new();
     let entries = walk(&data)?;
     for entry in &entries {
-        if let Some(problem) = data_entry_problem(entry, pinned) {
+        if let Some(problem) = data_entry_problem(entry) {
             problems.push(format!("{}: {problem}", entry.path.display()));
         }
     }
@@ -393,6 +538,10 @@ fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, Str
             ));
         }
     }
+    problems.extend(notice_text_problems(
+        &at(&data, "NOTICE.txt"),
+        require_notice_reranker,
+    ));
     if !entries
         .iter()
         .any(|e| e.rel.starts_with("licenses/") && e.kind == Kind::File && non_empty(&e.path))
@@ -401,21 +550,6 @@ fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, Str
             "{}: 許諾文（licenses/ の中身のあるファイル）がありません",
             at(&data, "licenses").display()
         ));
-    }
-    let model = at(&data, &format!("{MODELS_DIR}/{}", pinned.model_file));
-    match model.is_file() {
-        false => problems.push(format!("{}: モデルがありません", model.display())),
-        true => {
-            let got = sha256_file(&model)
-                .map_err(|e| format!("{} を読めません: {e}", model.display()))?;
-            if got != pinned.model_sha256 {
-                problems.push(format!(
-                    "{}: モデルの sha256 が表の値と違います（{got}。表は {}。resource/src/models.rs）",
-                    model.display(),
-                    pinned.model_sha256
-                ));
-            }
-        }
     }
     // データの全ファイルが、エンジンの束の署名に載っている（封印から漏れていない）
     let resources = at(app, XPC_CODE_RESOURCES);
@@ -438,26 +572,35 @@ fn bundled_data_problems(app: &Path, pinned: &Pinned) -> Result<Vec<String>, Str
 }
 
 /// データの場所の 1 項目が、置いてよい物か（よければ None）
-fn data_entry_problem(entry: &Entry, pinned: &Pinned) -> Option<String> {
+fn data_entry_problem(entry: &Entry) -> Option<String> {
     if entry.kind == Kind::Symlink {
         return Some("同梱のデータにシンボリックリンクを置かない".to_owned());
     }
     let parts: Vec<&str> = entry.rel.split('/').collect();
+    // zenz の gguf（開発用）は配る束に置かない。models/ は空のフォルダも含めて置かない
+    if parts.first() == Some(&MODELS_DIR) {
+        return Some(format!(
+            "配る束に zenz の gguf を置かない（{MODELS_DIR}/ は空。ADR 0089 §7.1・§9。製品の LM のモデルは檻役の束にある）"
+        ));
+    }
     let allowed = match (parts.as_slice(), entry.kind) {
         ([dir], Kind::Dir) => DATA_TOP_DIRS.contains(dir),
         ([file], Kind::File) => DATA_TOP_FILES.contains(file),
         ([DICT_DIR, file], Kind::File) => {
             DICT_REQUIRED.contains(file) || DICT_OPTIONAL.contains(file)
         }
-        ([MODELS_DIR, file], Kind::File) => *file == pinned.model_file,
         (["licenses", ..], _) => true,
         _ => false,
     };
     (!allowed).then(|| {
         format!(
-            "同梱のデータに置く物ではありません（{DICT_DIR}/ の {}、{MODELS_DIR}/{}、{}、licenses/ だけ）",
-            DICT_REQUIRED.iter().chain(DICT_OPTIONAL).copied().collect::<Vec<_>>().join("・"),
-            pinned.model_file,
+            "同梱のデータに置く物ではありません（{DICT_DIR}/ の {}、{}、licenses/ だけ）",
+            DICT_REQUIRED
+                .iter()
+                .chain(DICT_OPTIONAL)
+                .copied()
+                .collect::<Vec<_>>()
+                .join("・"),
             DATA_TOP_FILES.join("・")
         )
     })

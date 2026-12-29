@@ -262,7 +262,7 @@ impl Conversion {
             let composable: Vec<bool> = cand
                 .segments
                 .iter()
-                .map(|s| self.is_composable_segment(s))
+                .map(|s| is_composable_segment(&*self.grammar, s))
                 .collect();
             for len in MIN_COMPOSITE_SEGMENTS..=cand.segments.len() {
                 for i in 0..=cand.segments.len() - len {
@@ -290,15 +290,6 @@ impl Conversion {
             }
         }
         out
-    }
-
-    /// 合成の部品になる（辞書の語で、助詞・助動詞でない）セグメントか
-    pub(super) fn is_composable_segment(&self, seg: &Segment) -> bool {
-        seg.word.is_some()
-            && self
-                .grammar
-                .known_pos_attr(seg.pos_id)
-                .is_some_and(|a| !NON_COMPOSITE_CLASSES.contains(&a.head.class))
     }
 
     /// 区間 `[start, end)` をちょうど覆う辞書のノードのうち、ノードのコストが最小のもの（未知語は除く）
@@ -500,6 +491,14 @@ impl Conversion {
         chunk.sort_by_key(|c| c.score);
         self.generated.append(&mut chunk);
     }
+}
+
+/// 合成の部品になる（辞書の語で、助詞・助動詞でない）セグメントか
+pub(super) fn is_composable_segment(grammar: &dyn Grammar, seg: &Segment) -> bool {
+    seg.word.is_some()
+        && grammar
+            .known_pos_attr(seg.pos_id)
+            .is_some_and(|a| !NON_COMPOSITE_CLASSES.contains(&a.head.class))
 }
 
 /// ADR 0052 §3.1: 読みそのままの平仮名・片仮名が `limit` 位（1 始まり）より後ろにあるときだけ、

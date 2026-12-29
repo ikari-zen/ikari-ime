@@ -40,6 +40,11 @@ const COL_DICT_FORM: usize = 13;
 /// 品詞2が固有名詞
 const POS2_PROPER_NOUN: &str = "固有名詞";
 const POS_SEPARATOR: char = ',';
+const POS2_NUMERAL: &str = "数詞";
+/// 数詞の旧字の表記（廿・卅・卌）と、その lemma（二十・三十・四十）。
+/// Sudachi の「二十」「三十」の数詞の行は分割専用（左 ID -1）で、ニジュッ・サンジュッ などの読みで使える行は旧字の表記だけ。
+/// そのまま入れると にじゅっぷん → 廿分 が 1 位に出るので、表記を lemma に戻す（#933）
+const OLD_NUMERAL_SURFACES: [(&str, &str); 3] = [("廿", "二十"), ("卅", "三十"), ("卌", "四十")];
 /// d2s: notcore の固有名詞のうち、読みがこの文字数以下のものは入れない（ADR 0012 §3.5）
 const NOTCORE_SHORT_READING_CHARS: usize = 2;
 /// d2s: 表記が ASCII の印字文字だけ（英字の名前）の固有名詞は、読みがこの文字数以下なら入れない
@@ -146,6 +151,17 @@ fn input_error(path: &Path, line: usize, message: impl Into<String>) -> BuildErr
         line,
         message: message.into(),
     }
+}
+
+/// 数詞の旧字の表記（廿）を、lemma（二十）に戻した表記。品詞2が数詞で、lemma が対応する新字のときだけ（廿日市、廿日 などは対象外）
+fn modernize_numeral_surface(surface: &str, pos2: &str, lemma: &str) -> Option<&'static str> {
+    if pos2 != POS2_NUMERAL {
+        return None;
+    }
+    OLD_NUMERAL_SURFACES
+        .iter()
+        .find(|(old, modern)| *old == surface && *modern == lemma)
+        .map(|(_, modern)| *modern)
 }
 
 impl LexAccumulator {
@@ -359,6 +375,8 @@ impl LexAccumulator {
             "" | NO_VALUE => surface.to_string(),
             lemma => unescape_unicode(lemma).into_owned(),
         };
+        let surface = modernize_numeral_surface(&surface, cols[COL_POS_FIRST + 1], &lemma)
+            .map_or(surface, |modern| Cow::Owned(modern.to_string()));
         self.rows.push(RawRow {
             reading,
             surface: surface.into_owned(),
@@ -643,6 +661,26 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("test.csv:7"), "{err}");
+    }
+
+    #[test]
+    fn old_numeral_surfaces_become_their_lemma_only_for_numerals() {
+        let mut a = acc();
+        let line = |surface: &str, pos2: &str, reading: &str, lemma: &str| {
+            format!(
+                "{surface},1,1,9465,{surface},名詞,{pos2},*,*,*,*,{reading},{lemma},*,A,*,*,*,*"
+            )
+        };
+        add(&mut a, &line("廿", "数詞", "ニジュッ", "二十")).unwrap();
+        add(&mut a, &line("卅", "数詞", "サンジュウ", "三十")).unwrap();
+        add(&mut a, &line("廿", "固有名詞", "ハツカ", "廿")).unwrap();
+        add(&mut a, &line("二", "数詞", "ニ", "二")).unwrap();
+        let lex = a.finish();
+        let mut surfaces: Vec<&str> = lex.rows.iter().map(|r| r.0.surface.as_str()).collect();
+        surfaces.sort_unstable();
+        let mut expected = ["二十", "三十", "廿", "二"];
+        expected.sort_unstable();
+        assert_eq!(surfaces, expected);
     }
 
     #[test]

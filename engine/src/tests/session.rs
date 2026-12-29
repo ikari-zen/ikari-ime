@@ -1,6 +1,7 @@
 //! セッション、確定、学習の保存、確定履歴
 
 use super::*;
+use crate::workers::SaveWork;
 
 #[test]
 fn commit_learns_and_end_session_saves() {
@@ -92,7 +93,8 @@ fn the_save_timer_writes_after_the_interval() {
     // 5 秒待たずに、最後の保存を過去にして後始末を 1 回回す
     lock_mutex(&e.inner.save).last_save = Instant::now() - SAVE_INTERVAL - Duration::from_secs(1);
     e.inner.tick();
-    assert!(path.exists());
+    // 書くのは保存のスレッド
+    wait_until(|| path.exists());
     assert!(!lock_mutex(&e.inner.save).dirty);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -324,6 +326,126 @@ fn requests_after_end_session_do_not_wait_for_the_save() {
         assert!(answered.is_ok(), "the requests waited for the save");
     });
     wait_until(|| path.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 書いていない学習があり、保存の間隔が過ぎた状態にする
+fn make_save_due(e: &Engine) {
+    let mut state = lock_mutex(&e.inner.save);
+    state.dirty = true;
+    state.last_save = Instant::now() - SAVE_INTERVAL - Duration::from_secs(1);
+}
+
+/// 書き込みが終わらない間も、見回りは止まらない
+#[test]
+fn the_tick_does_not_wait_for_the_save() {
+    let (e, dir, path) = engine_with_unsaved_learning("tick-no-wait");
+    std::thread::scope(|scope| {
+        let writing = lock_mutex(&e.inner.save_io);
+        make_save_due(&e);
+        let (done, ticked) = std::sync::mpsc::channel();
+        let e = &e;
+        scope.spawn(move || {
+            e.inner.tick();
+            e.inner.tick();
+            let _ = done.send(());
+        });
+        // 上限は、待ってしまう不具合のときに固まらないためだけのもの
+        let ticked = ticked.recv_timeout(rank_sync_limit());
+        assert!(!path.exists(), "the save is still blocked");
+        drop(writing);
+        assert!(ticked.is_ok(), "the tick waited for the save");
+    });
+    wait_until(|| path.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 保存が長引いた間に見回りが出した依頼では、終わった直後に続けて書かない（書く回数を増やさない）
+#[test]
+fn a_due_save_is_checked_again_before_writing() {
+    let (e, dir, path) = engine_with_unsaved_learning("due-again");
+    // 自動の保存と競わないよう、スレッドは止めて手で回す
+    e.inner.stop();
+    lock_mutex(&e.inner.save).last_save = Instant::now();
+    e.inner.run_save_work(SaveWork::Due);
+    assert!(!path.exists());
+    assert!(lock_mutex(&e.inner.save).dirty);
+    // EndSession の依頼は間隔を見ない
+    e.inner.run_save_work(SaveWork::Requested);
+    assert!(path.exists());
+    assert!(!lock_mutex(&e.inner.save).dirty);
+    // 間隔が過ぎていれば書く
+    std::fs::remove_file(&path).unwrap();
+    make_save_due(&e);
+    e.inner.run_save_work(SaveWork::Due);
+    assert!(path.exists());
+    drop(e);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 保存中に確定と EndSession が来て、そのままエンジンが落ちても、保存は 1 つずつ走り、確定を失わない
+#[test]
+fn a_commit_during_a_save_is_written_before_the_engine_is_gone() {
+    // EndSession があると保存のスレッドか `Drop` が、なければ `Drop` が、残りを書く
+    for ends_session in [true, false] {
+        let (e, dir, path) = engine_with_unsaved_learning("commit-while-saving");
+        let store = e.inner.stack().learning.clone().unwrap();
+        let (written_tx, written) = std::sync::mpsc::channel();
+        let (proceed_tx, proceed) = std::sync::mpsc::channel::<()>();
+        *lock_mutex(&e.inner.after_save_write) = Some(Box::new(move || {
+            let _ = written_tx.send(());
+            let _ = proceed.recv_timeout(rank_sync_limit());
+        }));
+        end_session(&e);
+        // 1 回目の中身を書き終え、保存のスレッドがまだ終えていない
+        written.recv_timeout(rank_sync_limit()).unwrap();
+        assert!(e.inner.save_io.try_lock().is_err(), "one save at a time");
+        assert!(!lock_mutex(&e.inner.save).dirty);
+        begin(&e, 1, false);
+        commit_first(&e, 1, "ひんし");
+        assert!(lock_mutex(&e.inner.save).dirty);
+        if ends_session {
+            end_session(&e);
+        }
+        let first = LearningStore::open(&path).unwrap().records();
+        assert_ne!(first, store.records(), "the commit missed the first save");
+        proceed_tx.send(()).unwrap();
+        drop(e);
+        assert_eq!(
+            LearningStore::open(&path).unwrap().records(),
+            store.records()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// `Shutdown` の返事は、保存のスレッドの途中の保存と、そのあとの確定の保存が終わってから返る
+/// （macOS の殻は、返事を送ってからプロセスを終わらせる）
+#[test]
+fn shutdown_replies_after_the_running_save_and_the_rest() {
+    let (e, dir, path) = engine_with_unsaved_learning("shutdown-while-saving");
+    let store = e.inner.stack().learning.clone().unwrap();
+    let (written_tx, written) = std::sync::mpsc::channel();
+    let (proceed_tx, proceed) = std::sync::mpsc::channel::<()>();
+    *lock_mutex(&e.inner.after_save_write) = Some(Box::new(move || {
+        let _ = written_tx.send(());
+        let _ = proceed.recv_timeout(rank_sync_limit());
+    }));
+    end_session(&e);
+    written.recv_timeout(rank_sync_limit()).unwrap();
+    begin(&e, 1, false);
+    commit_first(&e, 1, "ひんし");
+    std::thread::scope(|scope| {
+        let shutdown = scope.spawn(|| {
+            send(&e, envelope::Body::Shutdown(pb::Shutdown::default()));
+            // 返事の時点のファイル（このあとプロセスが終わっても残るもの）
+            LearningStore::open(&path).unwrap().records()
+        });
+        proceed_tx.send(()).unwrap();
+        assert_eq!(shutdown.join().unwrap(), store.records());
+    });
+    assert!(!lock_mutex(&e.inner.save).dirty);
+    drop(e);
     let _ = std::fs::remove_dir_all(dir);
 }
 
