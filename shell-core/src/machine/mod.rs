@@ -34,6 +34,7 @@ use crate::english::{InputMode, is_printable};
 use crate::host::{Clock, TextAccess};
 use crate::keymap::{KeyChord, Keymap, KeymapAction};
 use crate::panel::{AnchorSource, PanelSide};
+use crate::sent_text::is_kanji_text;
 use crate::settings::ENGINE_PAGE_SIZE;
 use crate::shortcode::{
     CANDIDATE_PAGE_SIZE, ShortcodeAfterCommit, ShortcodeChoosing, ShortcodeCommit,
@@ -616,9 +617,25 @@ impl InputStateMachine {
         self.episode.as_mut()
     }
 
+    /// ソフトが送った文字を、読みに入れるか（ADR 0095 §3）
+    fn takes_sent_text(&self, input: &KeyInput) -> bool {
+        let KeyKind::Character { text } = &input.key else {
+            return false;
+        };
+        let before = match &self.state {
+            InputState::Composing { .. } => self.composer_display(),
+            _ => String::new(),
+        };
+        is_kanji_text(text, &before)
+    }
+
     fn dispatch(&mut self, input: &KeyInput, text: &mut dyn TextAccess) -> Vec<ShellAction> {
         if self.delete_preview.is_some() {
             return self.handle_delete_preview(input, text);
+        }
+        // ソフトが送った文字は、漢字だけを読みに入れる。ほかは、順序が入れ替わらないように、今の表示を確定してから渡す
+        if input.sent_text && !self.takes_sent_text(input) {
+            return self.commit_display_then_pass();
         }
         if self.is_shortcode_state() {
             // ショートコードの間は、キー割り当てより先に機械へ渡す

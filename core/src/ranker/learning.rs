@@ -55,7 +55,8 @@ const DEFAULT_PRIOR_COUNT: f32 = 1.0;
 
 /// 記録の重みの既定（ADR 0057）
 const DEFAULT_EXPLICIT_WEIGHT: u32 = 4;
-const DEFAULT_TOP_WEIGHT: u32 = 1;
+/// 1 位のままの確定は学習しない（2026-12-29 ユーザー決定。#931。ADR 0057 §1 の 2）
+const DEFAULT_TOP_WEIGHT: u32 = 0;
 const DEFAULT_TOP_REFRESH: bool = true;
 
 #[derive(Clone, Debug, PartialEq)]

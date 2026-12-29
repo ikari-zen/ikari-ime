@@ -212,6 +212,11 @@ const TEMP_FILE_ATTEMPTS: usize = 4;
 /// 一時ファイルは毎回新しく作る（同じ名前のものが既にあれば、それには書かない）
 fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        // 設定のフォルダは、フォルダそのものだけを受け付ける
+        #[cfg(unix)]
+        if fs::symlink_metadata(parent).is_ok_and(|m| !m.is_dir()) {
+            return Err(std::io::ErrorKind::NotADirectory.into());
+        }
         fs::create_dir_all(parent)?;
     }
     let (temp, mut file) = create_temp_file(path, temp_token)?;
@@ -401,6 +406,27 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["other", "settings.tsv", taken.as_str()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_requires_a_plain_settings_folder() {
+        let dir = TempDir::new("folder");
+        let other = dir.0.join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("settings.tsv"), "paging.size\t5\n").unwrap();
+        let folder = dir.0.join("folder");
+        std::os::unix::fs::symlink(&other, &folder).unwrap();
+        let (mut store, _) = SettingsStore::open(folder.join("settings.tsv"));
+        assert_eq!(
+            store.update(vec![entry("paging.size", "7")], vec![]),
+            Err(StoreError::WriteFailed)
+        );
+        assert_eq!(
+            fs::read_to_string(other.join("settings.tsv")).unwrap(),
+            "paging.size\t5\n"
+        );
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
     }
 
     #[test]
