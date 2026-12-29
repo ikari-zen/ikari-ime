@@ -298,7 +298,7 @@ impl Engine {
         }
         secure_data_dir(&data_dir);
         let locations = DataLocations::new(&data_dir, bundled);
-        let settings = settings::load(&data_dir);
+        let (settings, settings_failure) = settings::load(&data_dir);
         let lm_requested = settings.lm.unwrap_or(cfg.enable_lm);
 
         let lock = EngineLock::acquire(&data_dir).map_err(|e| EngineError::Open(e.to_string()))?;
@@ -432,6 +432,10 @@ impl Engine {
         }
         for (file_name, reason) in &resolved.rejects {
             engine.inner.record_lm_reject(file_name, *reason);
+        }
+        // 設定ファイルを読めなかったときは既定値で続け、1 行だけ残す（理由の種類だけ。ADR 0073 §5）
+        if let Some(failure) = settings_failure {
+            engine.inner.record_settings_unreadable(failure);
         }
         // 使えない `engine.lm_compute` は既定に倒し、1 行だけ残す（値は書かない。ADR 0089 §8.6）
         if settings.lm_compute_ignored {
