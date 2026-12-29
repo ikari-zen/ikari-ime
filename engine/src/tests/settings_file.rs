@@ -84,7 +84,13 @@ fn non_utf8_settings_use_defaults() {
 
 #[test]
 fn a_folder_in_place_of_settings_uses_defaults() {
-    assert_defaults_with_one_line("settings-dir", "not_regular_file", |p| {
+    // Windows はフォルダを開くと PermissionDenied を返す（動作は同じで、ログの理由の語だけ違う）。
+    let reason = if cfg!(windows) {
+        "permission_denied"
+    } else {
+        "not_regular_file"
+    };
+    assert_defaults_with_one_line("settings-dir", reason, |p| {
         std::fs::create_dir(p).unwrap();
     });
 }
