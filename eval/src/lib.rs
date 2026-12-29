@@ -16,6 +16,7 @@ pub mod lm_timing;
 pub mod ops;
 pub mod reach;
 pub mod reading;
+pub mod reading_rows;
 pub mod replay;
 pub mod report;
 pub mod resolve_keys;
@@ -38,7 +39,8 @@ pub use report::{
     render_cases_tsv, render_markdown, summarize,
 };
 pub use run::{
-    CaseResult, EvalConfig, MarkStats, ProfileResolver, RunOptions, TopGap, run, run_with,
+    CaseResult, EvalConfig, MarkStats, MismatchedCandidate, ProfileResolver, RunOptions, TopGap,
+    run, run_with,
 };
 pub use segments::{SegmentCase, load_segment_cases};
 pub(crate) use set::validate_expected;

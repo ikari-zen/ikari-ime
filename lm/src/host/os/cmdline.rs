@@ -11,26 +11,21 @@ const BACKSLASH: u16 = b'\\' as u16;
 const SPACE: u16 = b' ' as u16;
 const NUL: u16 = 0;
 
-/// 描画・推論の部品の設定を渡す環境変数の名前の先頭（大文字小文字を区別しない）。子に引き継がせない（#766）
-const BLOCKED_ENV_PREFIXES: [&str; 3] = ["VK_", "GGML_", "LLAMA_"];
+/// 開発用の口の環境変数の名前の先頭（`IKARI_LM_GPU`、偽の子の記録の場所など）。開発用のビルドだけ、子に渡す
+#[cfg(feature = "dev-knobs")]
+const DEV_ENV_PREFIX: &str = "IKARI_";
 /// 暗黙のレイヤを全部切る設定（子に必ず渡す）
 const IMPLICIT_LAYERS_OFF: (&str, &str) = ("VK_LOADER_LAYERS_DISABLE", "~implicit~");
 
-/// 子（LM の子）に渡す環境。親の環境から `VK_*`・`GGML_*`・`LLAMA_*` を落とし、暗黙のレイヤを切る設定を足す。
-/// 名前の大文字小文字の順に並べる（OS の環境ブロックの決まり）。
+/// 子（LM の子）に渡す環境。一覧は `ikari_sandbox::environment`。
 pub(super) fn child_environment(
     parent: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = parent
-        .into_iter()
-        .filter(|(name, _)| {
-            let upper = name.to_string_lossy().to_ascii_uppercase();
-            !BLOCKED_ENV_PREFIXES.iter().any(|p| upper.starts_with(p))
-        })
-        .collect();
-    env.push((IMPLICIT_LAYERS_OFF.0.into(), IMPLICIT_LAYERS_OFF.1.into()));
-    env.sort_by_key(|(name, _)| name.to_string_lossy().to_ascii_uppercase());
-    env
+    #[cfg(feature = "dev-knobs")]
+    let also = |name: &str| name.starts_with(DEV_ENV_PREFIX);
+    #[cfg(not(feature = "dev-knobs"))]
+    let also = |_: &str| false;
+    ikari_sandbox::environment::child_environment(parent, also, IMPLICIT_LAYERS_OFF)
 }
 
 /// `program` と `args`（どちらも NUL を含まない UTF-16）から、終端の NUL つきのコマンドラインを作る。
@@ -82,27 +77,43 @@ fn invalid(what: &str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn child_environment_drops_backend_settings_and_disables_implicit_layers() {
+    fn child_environment_passes_only_the_listed_names_and_disables_implicit_layers() {
         let os = |s: &str| OsString::from(s);
-        let env = child_environment(vec![
-            (os("Path"), os("x")),
-            (os("VK_ADD_LAYER_PATH"), os("x")),
-            (os("vk_icd_filenames"), os("x")),
-            (os("VK_LOADER_LAYERS_DISABLE"), os("")),
-            (os("GGML_BACKEND_PATH"), os("x")),
-            (os("llama_x"), os("x")),
-            (os("OTHER"), os("1")),
-        ]);
-        let names: Vec<String> = env
-            .iter()
-            .map(|(n, _)| n.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, ["OTHER", "Path", "VK_LOADER_LAYERS_DISABLE"]);
-        assert_eq!(env[2].1, os("~implicit~"));
+        let env = child_environment(
+            [
+                "windir",
+                "SystemRoot",
+                "Path",
+                "VK_ADD_LAYER_PATH",
+                "vk_loader_layers_disable",
+                "GGML_BACKEND_PATH",
+                "llama_x",
+                "LOCALAPPDATA",
+                "LOCALAPPDATA2",
+                "OTHER",
+            ]
+            .map(|name| (os(name), os("x"))),
+        );
+        let expected = [
+            ("LOCALAPPDATA", "x"),
+            ("SystemRoot", "x"),
+            ("VK_LOADER_LAYERS_DISABLE", "~implicit~"),
+            ("windir", "x"),
+        ]
+        .map(|(name, value)| (os(name), os(value)));
+        assert_eq!(env, expected);
     }
 
-    use super::*;
+    /// 開発用の口は、開発用のビルドだけが子に渡す
+    #[test]
+    fn development_variables_pass_only_in_development_builds() {
+        let env = child_environment([("IKARI_LM_GPU".into(), "0".into())]);
+        let passed = env.iter().any(|(name, _)| name == "IKARI_LM_GPU");
+        assert_eq!(passed, cfg!(feature = "dev-knobs"));
+    }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()

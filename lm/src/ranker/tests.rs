@@ -96,6 +96,14 @@ fn cfg(budget_ms: u64, idle_ms: u64) -> LmRankerConfig {
     }
 }
 
+/// 上限 6000 を明示した設定（既定は上限なし。2026-12-29 ユーザー決定）
+fn capped_cfg(budget_ms: u64, idle_ms: u64) -> LmRankerConfig {
+    LmRankerConfig {
+        max_total: MaxTotal::Capped(6000),
+        ..cfg(budget_ms, idle_ms)
+    }
+}
+
 fn cand(surface: &str, base: i32, origin: CandidateOrigin) -> Candidate {
     Candidate {
         marks: Default::default(),
@@ -267,7 +275,7 @@ fn edge_prompt_is_sent_with_the_context_tag_and_without_conditions() {
 #[test]
 fn scores_are_added_relative_to_the_best_nll() {
     let state = mock(&[("品詞", 2.0), ("瀕死", 5.5), ("貧しい", 9.0)]);
-    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), capped_cfg(2000, 60_000));
     let fx = Fixture::new();
     let ctx = Context::new().with_left_text("ユーザー辞書に単語を登録するときは");
     let mut cands = vec![
@@ -310,7 +318,7 @@ fn alpha_scales_the_delta() {
 #[test]
 fn rewriter_candidates_follow_the_best_dictionary_candidate() {
     let state = mock(&[("bad", 9.0), ("good", 1.0)]);
-    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), capped_cfg(2000, 60_000));
     let fx = Fixture::new();
     let rw = CandidateOrigin::Rewriter {
         name: "date",
@@ -369,12 +377,12 @@ fn unlimited_cfg() -> LmRankerConfig {
 
 #[test]
 fn unlimited_max_total_passes_deltas_over_6000() {
-    // 差 7000 と 9000。既定（6000）では両方 6000 で止まり、無制限ではそのまま足される
+    // 差 7000 と 9000。6000 を明示した設定では両方 6000 で止まり、無制限ではそのまま足される
     let nlls = [("a", 1.0), ("b", 8.0), ("c", 10.0)];
     let mk = || vec![dict_cand("a", 0), dict_cand("b", 0), dict_cand("c", 0)];
     let fx = Fixture::new();
     let state = mock(&nlls);
-    let r = LmRanker::new(loader(&state), cfg(2000, 60_000));
+    let r = LmRanker::new(loader(&state), capped_cfg(2000, 60_000));
     let mut capped = mk();
     fx.rank(&r, &Context::new(), "x", &mut capped);
     assert_eq!(
@@ -455,8 +463,8 @@ fn marked_cap_value_and_mark_list_come_from_the_config() {
 }
 
 #[test]
-fn defaults_give_the_same_result_with_and_without_marks() {
-    // 既定（max_total 6000）では、2 つの上限の小さいほうが同じ 6000 なので、印の有無で変わらない
+fn defaults_are_uncapped_and_marks_stop_at_6000() {
+    // 既定は上限なし（2026-12-29 ユーザー決定）。印のない候補はそのまま、印のある候補は例外の上限 6000 で止まる
     let nlls = [("a", 1.0), ("l", 8.0), ("u", 10.0), ("long", f32::INFINITY)];
     let fx = Fixture::new();
     let run = |m: CandidateMarks| {
@@ -471,11 +479,10 @@ fn defaults_give_the_same_result_with_and_without_marks() {
         fx.rank(&r, &Context::new(), "x", &mut cands);
         scores_of(&cands)
     };
-    let plain = run(CandidateMarks::EMPTY);
-    assert_eq!(plain, vec![0, 6000, 6000, 6000]);
+    assert_eq!(run(CandidateMarks::EMPTY), vec![0, 7000, 9000, 9000]);
     assert_eq!(
         run(CandidateMarks::LEARNED | CandidateMarks::LEFT_COMPOUND),
-        plain
+        vec![0, 6000, 6000, 6000]
     );
 }
 
@@ -1611,5 +1618,114 @@ mod raw_input {
         assert_eq!(r.stats().warm_ups, 1);
         assert_eq!(state.prompt_calls.load(Ordering::SeqCst), 0);
         assert_eq!(lock(&state.events).first(), Some(&"normalize_raw"));
+    }
+}
+
+/// `lm.mismatch_baseline`（読みに合わない部品つなぎを、加算の基準から外す。#917）
+mod mismatch_baseline {
+    use ikari_core::Segment;
+
+    use super::*;
+
+    const READING: &str = "さいこう";
+    const NOUN: &str = "名詞,普通名詞,一般,*,*,*";
+
+    /// 最後 は「さいご」だけ、最高 と 再考 は「さいこう」で辞書にある
+    fn fixture() -> Fixture {
+        let mut fx = Fixture::new();
+        let pos = fx.grammar.add_pos(NOUN);
+        for (reading, surface) in [
+            ("さいご", "最後"),
+            ("さいこう", "最高"),
+            ("さいこう", "再考"),
+        ] {
+            fx.dict.insert(reading, surface, 0, 0, 1000, pos);
+        }
+        fx
+    }
+
+    fn with_parts(fx: &mut Fixture, mut c: Candidate, parts: &[(&str, &str)]) -> Candidate {
+        let pos_id = fx.grammar.add_pos(NOUN);
+        c.segments = parts
+            .iter()
+            .map(|&(reading, surface)| Segment {
+                reading: reading.to_owned(),
+                surface: surface.to_owned(),
+                word: Some(fx.dict.insert(reading, surface, 0, 0, 1000, pos_id)),
+                left_id: 0,
+                right_id: 0,
+                pos_id,
+            })
+            .collect();
+        c
+    }
+
+    /// さい|こう → 最|後
+    fn mismatched(fx: &mut Fixture, base: i32) -> Candidate {
+        with_parts(
+            fx,
+            dict_cand("最後", base),
+            &[("さい", "最"), ("こう", "後")],
+        )
+    }
+
+    fn run(fx: &Fixture, on: bool, nlls: &[(&str, f32)], cands: &[Candidate]) -> Vec<i32> {
+        let c = LmRankerConfig {
+            mismatch_baseline: on,
+            ..unlimited_cfg()
+        };
+        let r = LmRanker::new(loader(&mock(nlls)), c);
+        let mut cands = cands.to_vec();
+        fx.rank(&r, &Context::new(), READING, &mut cands);
+        scores_of(&cands)
+    }
+
+    #[test]
+    fn the_best_nll_of_a_mismatched_candidate_is_not_the_baseline() {
+        let mut fx = fixture();
+        let cands = [
+            dict_cand("最高", 0),
+            mismatched(&mut fx, 1500),
+            dict_cand("再考", 3000),
+        ];
+        let nlls = [("最高", 5.0), ("最後", 1.0), ("再考", 6.0)];
+        assert_eq!(run(&fx, false, &nlls, &cands), [4000, 1500, 8000]);
+        // 基準は 最高 の 5.0。最後 は基準より良くても 0 で止まる
+        assert_eq!(run(&fx, true, &nlls, &cands), [0, 1500, 4000]);
+    }
+
+    /// 保証ではない: LM の最良の相手（再考）の辞書の点が悪いと、部品つなぎが 1 位に残る
+    #[test]
+    fn a_mismatched_candidate_can_still_win_when_the_best_rival_is_expensive() {
+        let mut fx = fixture();
+        let cands = [
+            dict_cand("最高", 0),
+            mismatched(&mut fx, 1500),
+            dict_cand("再考", 9000),
+        ];
+        let nlls = [("最高", 8.0), ("最後", 1.0), ("再考", 5.0)];
+        assert_eq!(run(&fx, true, &nlls, &cands), [3000, 1500, 9000]);
+    }
+
+    #[test]
+    fn nothing_changes_unless_a_mismatched_candidate_is_the_best() {
+        let mut fx = fixture();
+        let parts = mismatched(&mut fx, 1500);
+        let cands = [dict_cand("最高", 0), parts.clone()];
+        let nlls = [("最高", 1.0), ("最後", 3.0)];
+        assert_eq!(run(&fx, false, &nlls, &cands), [0, 3500]);
+        assert_eq!(run(&fx, true, &nlls, &cands), [0, 3500]);
+        // 全部が部品つなぎなら、比べる相手がないので全体の最小のまま
+        assert_eq!(run(&fx, true, &nlls, &[parts]), [1500]);
+    }
+
+    /// 学習で加点された候補には印が付かない（ユーザーが選んだものは止めない）
+    #[test]
+    fn a_learned_candidate_stays_the_baseline() {
+        let mut fx = fixture();
+        let learned = marked(mismatched(&mut fx, 1500), CandidateMarks::LEARNED);
+        let cands = [dict_cand("最高", 0), learned];
+        let nlls = [("最高", 5.0), ("最後", 1.0)];
+        assert_eq!(run(&fx, true, &nlls, &cands), [4000, 1500]);
     }
 }

@@ -144,6 +144,9 @@ const FUNCTION_WORD_KATAKANA_POS1: [&str; 2] = ["助詞", "助動詞"];
 const KATAKANA_SMALL_KE: [char; 2] = ['\u{30F6}', '\u{30F5}'];
 /// 漢数字のゼロ「〇」(U+3007)。読み「れい」「ぜろ」の数詞として辞書にある
 const KANJI_ZERO: &str = "\u{3007}";
+/// 数詞の旧字・異体字の表記（廿=二十、卅=三十、卌=四十）。lemma が「二十」などの解析用の行で、読みは普通の数（ニジュッ、サンジュウ）に付く。
+/// 安いコストのまま 1 位に出ていた（にじゅっぷん → 廿分。#933）。`numeric_surface` に含めて後ろに回す（行は消さない）
+const OLD_KANJI_NUMERALS: [&str; 3] = ["\u{5EFF}", "\u{5345}", "\u{534C}"];
 /// 品詞の5列目（活用型）が活用しないことを表す値
 const CONJ_TYPE_NONE: &str = "*";
 const POS_CONJ_TYPE_FIELD: usize = 4;
@@ -424,13 +427,18 @@ pub enum ExclusionRule {
     /// 和語や漢語の途中のハイフンは音がなく、表記の一部でもない（Sudachi の解析用の表記）。
     /// カタカナの外来語や英字の綴りの区切り（`セブン‐イレブン`、`Wi-Fi`、`e-文書法`）は名前の一部なので対象にしない
     HyphenInsideNativeWord,
+    /// ハイフンかダッシュ（− U+2212 など）が、かなの直後で長音の代わりに使われている（`コンピュ−タ−`/コンピューター、`アンサ−`）。
+    /// ダッシュを長音記号に置き換えると読みと一致するもの。見た目が長音に似た別の文字を入力させてしまうので変換に使わない。
+    /// 正しい長音の表記（コンピューター）は辞書に別にある（#788）
+    DashAsProlongedMark,
 }
 
 /// 規則の一覧（集計の添字）
-pub const EXCLUSION_RULES: [ExclusionRule; 3] = [
+pub const EXCLUSION_RULES: [ExclusionRule; 4] = [
     ExclusionRule::WaveDashWithoutLongVowel,
     ExclusionRule::DecorationMark,
     ExclusionRule::HyphenInsideNativeWord,
+    ExclusionRule::DashAsProlongedMark,
 ];
 
 impl ExclusionRule {
@@ -439,6 +447,7 @@ impl ExclusionRule {
             Self::WaveDashWithoutLongVowel => "wave_dash_without_long_vowel",
             Self::DecorationMark => "decoration_mark",
             Self::HyphenInsideNativeWord => "hyphen_inside_native_word",
+            Self::DashAsProlongedMark => "dash_as_prolonged_mark",
         }
     }
 
@@ -447,6 +456,7 @@ impl ExclusionRule {
             Self::WaveDashWithoutLongVowel => 0,
             Self::DecorationMark => 1,
             Self::HyphenInsideNativeWord => 2,
+            Self::DashAsProlongedMark => 3,
         }
     }
 
@@ -471,8 +481,46 @@ impl ExclusionRule {
         {
             return Some(Self::HyphenInsideNativeWord);
         }
+        if dash_as_prolonged_mark_matches_reading(row.surface, row.reading) {
+            return Some(Self::DashAsProlongedMark);
+        }
         None
     }
+}
+
+/// かなの直後にあり、直後がかなか表記の終わりのハイフン・ダッシュ（`HYPHEN_MARKS`）を長音記号に置き換え、読みと（ひらがなにそろえて）一致するか。
+/// 一致しなければ、`ゲイ‐リュサック`/ゲーリュサック、`ドン‐キホーテ` のような名前の区切りのダッシュなので対象にしない。
+fn dash_as_prolonged_mark_matches_reading(surface: &str, reading: &str) -> bool {
+    let is_kana = |c: char| is_hiragana(c) || is_katakana(c);
+    let chars: Vec<char> = surface.chars().collect();
+    let mut replaced = false;
+    let normalized: String = chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let is_prolonged_dash = i > 0
+                && HYPHEN_MARKS.contains(&c)
+                && is_kana(chars[i - 1])
+                && chars.get(i + 1).is_none_or(|&n| is_kana(n));
+            replaced |= is_prolonged_dash;
+            if is_prolonged_dash {
+                PROLONGED_SOUND_MARK
+            } else {
+                c
+            }
+        })
+        .collect();
+    replaced && to_hiragana(&normalized) == to_hiragana(reading)
+}
+
+/// カタカナをひらがなにする（それ以外はそのまま）
+fn to_hiragana(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
 }
 
 /// ハイフンかダッシュ（`HYPHEN_MARKS`）のうち、両隣がひらがなか漢字のものがあるか
@@ -655,7 +703,9 @@ impl Policy {
         hit[IDX_ASCII_OTHER] = !lower && row.surface.chars().any(|c| c.is_ascii_alphabetic());
         // 数字の表記。漢数字のゼロ「〇」（れい／ぜろ）だけは数字として扱う（一、二 は数字の読みで正しい）
         hit[IDX_NUMERIC_SURFACE] = pos2 == POS2_NUMERAL
-            && (row.surface == KANJI_ZERO || row.surface.chars().any(is_digit));
+            && (row.surface == KANJI_ZERO
+                || OLD_KANJI_NUMERALS.contains(&row.surface)
+                || row.surface.chars().any(is_digit));
         hit[IDX_KATAKANA_VARIANT] =
             row.surface.chars().any(is_katakana) && !row.lemma.chars().any(is_katakana);
         hit[IDX_SYMBOL_KANA] = pos1 == POS1_SYMBOL;
@@ -1722,9 +1772,6 @@ mod tests {
             ("Wi-Fi", "わいふぁい", PERSON),
             ("HANA‐BI", "はなび", NOUN),
             ("e-文書法", "いーぶんしょほう", NOUN),
-            // 長音に当たるダッシュ（アンサ−/アンサー、すご−い/スゴーイ）
-            ("アンサ−", "あんさー", NOUN),
-            ("すご−い", "すごーい", "形容詞,一般,*,*,*,*"),
             // 長音記号と波ダッシュはこの規則の対象ではない
             ("らーめん", "らーめん", NOUN),
         ] {
@@ -1743,6 +1790,40 @@ mod tests {
             eval_with_reading(&p, "あ‐い", "きごう", "補助記号,一般,*,*,*,*").excluded,
             None
         );
+    }
+
+    #[test]
+    fn dash_standing_for_prolonged_mark_is_excluded() {
+        let p = Policy::builtin();
+        for (surface, reading, pos) in [
+            ("コンピュ−タ−", "こんぴゅーたー", NOUN),
+            ("アンサ−", "あんさー", NOUN),
+            ("すご−い", "すごーい", "形容詞,一般,*,*,*,*"),
+            ("ピチュ‐", "ぴちゅー", NOUN),
+        ] {
+            let v = eval_with_reading(&p, surface, reading, pos);
+            assert_eq!(
+                v.excluded,
+                Some(ExclusionRule::DashAsProlongedMark),
+                "{surface}"
+            );
+            assert_eq!(v.penalty, IME_EXCLUDED);
+        }
+        // 長音記号そのもの、読みに長音がない区切り、英字・数字の間のダッシュは対象外
+        for (surface, reading) in [
+            ("コンピューター", "こんぴゅーたー"),
+            ("セブン−イレブン", "せぶんいれぶん"),
+            ("ゲイ‐リュサック", "ゲーリュサック"),
+            ("ドン‐キホーテ", "どんきほーて"),
+            ("Wi-Fi", "わいふぁい"),
+            ("5−3", "ごーさん"),
+        ] {
+            assert_eq!(
+                eval_with_reading(&p, surface, reading, NOUN).excluded,
+                None,
+                "{surface}"
+            );
+        }
     }
 
     #[test]
@@ -1901,6 +1982,23 @@ mod tests {
         assert_eq!(eval(&p, "二", "二", numeral).penalty, 0);
         // 数詞でなければ当たらない
         assert_eq!(eval(&p, "〇", "〇", "補助記号,一般,*,*,*,*").penalty, 0);
+    }
+
+    #[test]
+    fn old_kanji_numerals_are_numeric_surfaces_but_plain_tens_are_not() {
+        let p = Policy::builtin();
+        let numeral = "名詞,数詞,*,*,*,*";
+        // 廿・卅・卌 は後ろに回す（#933）
+        for old in ["廿", "卅", "卌"] {
+            // lemma（二十）と表記が違うので variant_surface（1500）も加わる
+            assert_eq!(eval(&p, old, "二十", numeral).penalty, 11500, "{old}");
+        }
+        // 二十・三十・十 などは残す
+        for plain in ["二十", "三十", "十", "二", "三"] {
+            assert_eq!(eval(&p, plain, plain, numeral).penalty, 0, "{plain}");
+        }
+        // 数詞でなければ当たらない（廿日市、廿日 などの固有名詞）
+        assert_eq!(eval(&p, "廿", "廿", "名詞,普通名詞,*,*,*,*").penalty, 0);
     }
 
     #[test]

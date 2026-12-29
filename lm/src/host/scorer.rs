@@ -32,9 +32,9 @@ mod form;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -71,6 +71,9 @@ const DEFAULT_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 /// 仮置き（同上）: 連続でこの回数失敗したら、子の起動を諦める。gguf の子で GPU を使う設定では、GPU の子でこの回数、
 /// そのあと CPU の子でこの回数（合わせて 2 倍）
 const DEFAULT_MAX_FAILURES: u32 = 3;
+/// 諦めてから、失敗の数えを作り直して LM を試し直すまでの間隔（#743。ADR 0089 §8.3）。
+/// 暫定。測って決める（`docs/unmeasured-values.md`）
+const GAVE_UP_RETRY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// 暫定（ADR 0089 §8.3 の (2)、§11。S2 の実測で改める）: 全部の形（L・XL）の読み込みの上限。reranker だけが使う
 /// （zenz の子は `Ready` の時点で読み込みが済んでいる）。S1 の参考値は全部で 80〜100 秒
 const DEFAULT_FULL_LOAD_DEADLINE: Duration = Duration::from_secs(300);
@@ -88,6 +91,13 @@ const REPLY_QUEUE_BOUND: usize = 4;
 /// 取り消して返事をまだ読んでいない要求の数の上限。健全な子は取り消した要求にも返事をするので、数件を超えて
 /// たまるのは、子が詰まっている印（これを超えたら子を回収する。計測で決めた値ではない）
 const MAX_ABANDONED: usize = 64;
+
+/// 1 件の要求で子に送る枠の上限（`Score` と `Cancel`）
+const FRAMES_PER_REQUEST: usize = 2;
+/// 親 → 子の送り口に溜める枠の上限。[`MAX_ABANDONED`] から決まる（新しく選んだ値ではない）: 読んでから返事をする子なら、
+/// 残るのは、返事のない要求（取り消した分と今の 1 件）の枠と、返事の済んだ要求の `Cancel` 1 枚まで。越えるのは、
+/// 子が入力を読んでいない印
+const SEND_QUEUE_BOUND: usize = FRAMES_PER_REQUEST * (MAX_ABANDONED + 1) + 1;
 
 const READER_THREAD_NAME: &str = "ikari-lm-host-read";
 const WRITER_THREAD_NAME: &str = "ikari-lm-host-write";
@@ -207,6 +217,10 @@ pub struct HostHealth {
     last_full_load_micros: AtomicU64,
     /// モデルの形（ADR 0091 §3。表のモデルの子だけが使う）
     form: FormHealth,
+    /// 失敗の数が上限に達して諦めた時刻（#743。復帰の間隔の起点。戻したら None）
+    gave_up_at: Mutex<Option<Instant>>,
+    /// 時間がたって数えを作り直した回数（[`Self::recover_if_due`]）
+    recoveries: AtomicU32,
 }
 
 /// `core-ai` の子の失敗の種類（ADR 0091 §3 の規則の 1〜3）
@@ -274,7 +288,57 @@ impl HostHealth {
             last_full_load: AtomicU8::new(0),
             last_full_load_micros: AtomicU64::new(0),
             form: FormHealth::new(current_macos()),
+            gave_up_at: Mutex::new(None),
+            recoveries: AtomicU32::new(0),
         }
+    }
+
+    /// 失敗の数で諦めた（モデルを用意できないのは含めない）
+    fn gave_up_by_failures(&self) -> bool {
+        self.consecutive_failures() >= self.max_failures
+            || self.load_failures.load(Ordering::Acquire) >= self.max_failures
+    }
+
+    /// 諦めた時刻を覚える（最初の 1 回だけ）
+    fn stamp_give_up(&self, now: Instant) {
+        if self.gave_up_by_failures() {
+            let mut at = self.gave_up_at.lock().unwrap_or_else(|e| e.into_inner());
+            at.get_or_insert(now);
+        }
+    }
+
+    /// 失敗の数で諦めてから [`GAVE_UP_RETRY_INTERVAL`] がたっていたら、数えを作り直して `true`（#743）。
+    /// 作り直しは [`Self::reset`] と同じ。モデルを用意できないと断られた諦めは、時間では戻さない。
+    /// 時刻は呼び出し側が渡す（試験で時計を進めるため）。作り直したあとに再び失敗が重なれば、また諦める
+    fn recover_if_due(&self, now: Instant) -> bool {
+        if self.model_unavailable.load(Ordering::Acquire) || !self.gave_up_by_failures() {
+            return false;
+        }
+        let due = {
+            let mut at = self.gave_up_at.lock().unwrap_or_else(|e| e.into_inner());
+            match *at {
+                Some(t) if now.saturating_duration_since(t) >= GAVE_UP_RETRY_INTERVAL => {
+                    *at = None;
+                    true
+                }
+                Some(_) => false,
+                None => {
+                    // 数えを直接動かして諦めた（起点が無い）ときは、今を起点にする
+                    *at = Some(now);
+                    false
+                }
+            }
+        };
+        if due {
+            self.reset();
+            self.recoveries.fetch_add(1, Ordering::AcqRel);
+        }
+        due
+    }
+
+    /// 時間がたって数えを作り直した回数
+    pub fn recoveries(&self) -> u32 {
+        self.recoveries.load(Ordering::Acquire)
     }
 
     /// 今の子が読んだモデルの形（子がいない・gguf は None。ADR 0091 §10.2）
@@ -405,6 +469,7 @@ impl HostHealth {
         self.consecutive_failures.store(0, Ordering::Release);
         self.load_failures.store(0, Ordering::Release);
         self.model_unavailable.store(false, Ordering::Release);
+        *self.gave_up_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.form.reset();
     }
 
@@ -440,6 +505,10 @@ impl HostHealth {
             self.load_failures(),
             u8::from(self.model_unavailable()),
         );
+        let note = match self.recoveries() {
+            0 => note,
+            n => format!("{note} host_recoveries={n} host_recovery_reason=interval"),
+        };
         let note = match self.form.log_note() {
             Some(form) => format!("{note} {form}"),
             None => note,
@@ -480,6 +549,8 @@ impl HostHealth {
             self.gpu_failed.store(true, Ordering::Release);
             self.consecutive_failures.store(0, Ordering::Release);
             self.load_failures.store(0, Ordering::Release);
+        } else {
+            self.stamp_give_up(Instant::now());
         }
     }
 
@@ -669,7 +740,7 @@ impl SpawnFailure {
 struct Live {
     // 宣言順 = drop 順。先に子を回収すると、パイプが閉じて 2 つのスレッドが終わる
     proc: ChildProc,
-    to_child: Sender<Vec<u8>>,
+    to_child: SyncSender<Vec<u8>>,
     from_child: Receiver<Incoming>,
     /// 取り消しの合図で、待っている受け口を起こすための送り口。これを持つので、子の出力が閉じたことは
     /// 読み取りのスレッドが `Incoming::Closed` で知らせる。満杯なら送らない（待つ側が印を見る）
@@ -713,11 +784,11 @@ impl Live {
                 }
                 let _ = reply_tx.send(Incoming::Closed);
             });
-        // 送り口は数の上限を持たない（#296）。上限 1 だと、取り消しの `Cancel` を書き込みのスレッドが取り出す前に
-        // 次の `Score` を送ると満杯で失敗し、生きている子を「書けない」として kill していた。要求は 1 件ずつなので、
-        // 詰まった子（返事が来ない）は、要求の締め切り（取り消した要求の待ちも合わせて見る）か、返事のない取り消しの数の
-        // 上限で気づき、子を回収する（枠はそこで捨てる）
-        let (to_child, frames) = mpsc::channel::<Vec<u8>>();
+        // 送り口の上限は、正常な子では満杯にならない大きさにする（#296。上限 1 だと、書き込みのスレッドが `Cancel` を
+        // 取り出す前に次の `Score` を送ると満杯になり、生きている子を kill していた）。返事をしない子は、要求の締め切り
+        // （取り消した要求の待ちも合わせて見る）か、返事のない取り消しの数の上限で先に気づく。満杯は入力を読まない子で、
+        // どちらも子を回収する（枠はそこで捨てる）
+        let (to_child, frames) = mpsc::sync_channel::<Vec<u8>>(SEND_QUEUE_BOUND);
         let writer = thread::Builder::new()
             .name(WRITER_THREAD_NAME.to_owned())
             .spawn(move || {
@@ -807,7 +878,7 @@ struct HostScorer {
 impl HostScorer {
     /// 子を起動して `Ready` を待つ。諦めたあとは、起動せずに失敗を返す
     fn start(spec: &HostSpec, health: &Arc<HostHealth>) -> Result<HostScorer, LmError> {
-        if health.gave_up() {
+        if health.gave_up() && !health.recover_if_due(Instant::now()) {
             return Err(LmError::Load("lm host gave up".to_owned()));
         }
         // 檻役の口が無いときは、段 1 に落とさず、起動しない（ADR 0077 §6）。口が来るのを待つ状態で、
@@ -1158,9 +1229,14 @@ impl HostScorer {
         if frame.len() > MAX_FRAME_BYTES {
             return Err(LmError::NotReady);
         }
-        // 送れないのは、書き込みのスレッドが終わったとき（子のパイプが閉じた）だけ
-        if live.to_child.send(frame).is_err() {
-            return Err(self.fail("write"));
+        match live.to_child.try_send(frame) {
+            Ok(()) => {}
+            // 子が入力を読んでいない（[`SEND_QUEUE_BOUND`]）
+            Err(TrySendError::Full(_)) => {
+                return Err(self.fail_as("stalled", CoreAiFailure::Timeout));
+            }
+            // 書き込みのスレッドが終わった（子のパイプが閉じた）
+            Err(TrySendError::Disconnected(_)) => return Err(self.fail("write")),
         }
         // 待ちの間だけ: 印が立ったら子に `Cancel` を送り、この受け口を起こす。どちらも詰まらない送り方にする
         // （印を立てるのはエンジンの別のスレッド。子が届く前に終わっていれば、その返事を読み捨てる）
@@ -1168,7 +1244,8 @@ impl HostScorer {
             let to_child = live.to_child.clone();
             let wake = live.wake.clone();
             cancel.on_cancel(move || {
-                let _ = to_child.send(Request::Cancel { id }.encode());
+                // 満杯なら送らない（次の要求が満杯に気づいて、子を回収する）
+                let _ = to_child.try_send(Request::Cancel { id }.encode());
                 // 詰まらせない（満杯でも、待つ側は届いた物を読むたびに印を見る）
                 let _ = wake.try_send(Incoming::Cancelled(id));
             })
@@ -1307,6 +1384,48 @@ mod tests {
         assert_eq!(l.ready_deadline, Duration::from_secs(60));
         assert_eq!(l.request_deadline, Duration::from_secs(30));
         assert_eq!(l.max_failures, 3);
+    }
+
+    #[test]
+    fn gives_up_then_recovers_after_the_interval_and_gives_up_again() {
+        let h = HostHealth::new(2, false);
+        let t0 = Instant::now();
+        h.record_failure();
+        h.record_failure();
+        assert!(h.gave_up());
+        // 間隔の前は戻らない
+        assert!(!h.recover_if_due(t0 + GAVE_UP_RETRY_INTERVAL - Duration::from_secs(1)));
+        assert!(h.gave_up());
+        // 間隔がたったら戻る（理由と回数だけがログに出る）
+        let t1 = t0 + GAVE_UP_RETRY_INTERVAL + Duration::from_secs(1);
+        assert!(h.recover_if_due(t1));
+        assert!(!h.gave_up());
+        assert_eq!(h.recoveries(), 1);
+        assert!(
+            h.log_note()
+                .contains("host_recoveries=1 host_recovery_reason=interval")
+        );
+        // 再び失敗が重なれば、また諦める。起点は新しく取り直す
+        h.record_failure();
+        h.record_failure();
+        assert!(h.gave_up());
+        // 起点は失敗を数えた実時刻なので、そのあとの時刻から間隔を測る
+        let t2 = Instant::now();
+        assert!(!h.recover_if_due(t2));
+        assert!(h.recover_if_due(t2 + GAVE_UP_RETRY_INTERVAL + Duration::from_secs(1)));
+        assert_eq!(h.recoveries(), 2);
+    }
+
+    #[test]
+    fn load_failures_also_recover_but_model_unavailable_does_not() {
+        let h = HostHealth::new(1, false);
+        let t0 = Instant::now();
+        h.record_load_failure();
+        assert!(h.gave_up());
+        assert!(h.recover_if_due(t0 + GAVE_UP_RETRY_INTERVAL * 2));
+        h.record_model_unavailable();
+        assert!(!h.recover_if_due(t0 + GAVE_UP_RETRY_INTERVAL * 5));
+        assert!(h.gave_up());
     }
 
     #[test]
@@ -1537,7 +1656,7 @@ mod tests {
             let args = [OsString::from("600")];
             let (proc, _, _) =
                 os::spawn(std::path::Path::new("/bin/sleep"), &args, Cage::Standard).unwrap();
-            let (to_child, frames) = mpsc::channel();
+            let (to_child, frames) = mpsc::sync_channel(SEND_QUEUE_BOUND);
             let (replies, from_child) = mpsc::sync_channel(REPLY_QUEUE_BOUND);
             let live = Live {
                 proc,
@@ -1631,6 +1750,69 @@ mod tests {
         assert!(matches!(request(&mut quiet), Err(LmError::Inference(_))));
         assert!(!quiet.scorer.alive());
         assert_eq!(quiet.scorer.health.consecutive_failures(), 1);
+    }
+
+    /// 返事が届いていても、送った枠が読まれないままたまったら、子を回収して失敗に数える
+    #[cfg(unix)]
+    #[test]
+    fn frames_left_unread_drop_the_child_even_if_replies_arrive() {
+        let mut s = Scripted::new(ikari_testtime::scaled(Duration::from_secs(60)));
+        let request = |s: &mut Scripted| s.scorer.nll("p", &["良".to_owned()], &CancelToken::new());
+        for id in 1..=SEND_QUEUE_BOUND as u64 {
+            let reply = Reply::Scores { id, nll: vec![0.0] };
+            s.replies.send(Incoming::Reply(reply)).unwrap();
+            assert_eq!(request(&mut s), Ok(vec![0.0]));
+        }
+        assert_eq!(s.scorer.health.consecutive_failures(), 0);
+        assert!(matches!(request(&mut s), Err(LmError::Inference(_))));
+        assert!(!s.scorer.alive());
+        assert_eq!(s.scorer.health.consecutive_failures(), 1);
+    }
+
+    /// 起動した子の送り口は、子が標準入力を読まなければ、上限で満杯になる
+    #[cfg(unix)]
+    #[test]
+    fn the_send_queue_of_a_child_that_never_reads_fills_up() {
+        let args = [OsString::from("600")];
+        let child = os::spawn(std::path::Path::new("/bin/sleep"), &args, Cage::Standard).unwrap();
+        let live = Live::attach(child).unwrap_or_else(|_| panic!("attach"));
+        // パイプに 1 枚も入りきらない大きさ。書き込みのスレッドは最初の 1 枚で止まる
+        let frame = vec![0_u8; MAX_FRAME_BYTES];
+        let sent = (0..=SEND_QUEUE_BOUND + 1)
+            .take_while(|_| live.to_child.try_send(frame.clone()).is_ok())
+            .count();
+        // 書き込みのスレッドが 1 枚を取り出したあとなら、1 枚多く入る
+        assert!(
+            (SEND_QUEUE_BOUND..=SEND_QUEUE_BOUND + 1).contains(&sent),
+            "{sent}"
+        );
+    }
+
+    /// 返事のない取り消しが数の上限までたまり、枠が 1 枚も読まれていなくても、送り口は満杯にならない（#296）
+    #[cfg(unix)]
+    #[test]
+    fn the_send_queue_holds_every_frame_of_the_allowed_unanswered_requests() {
+        let mut s = Scripted::new(ikari_testtime::scaled(Duration::from_secs(60)));
+        while s.scorer.abandoned.len() < MAX_ABANDONED {
+            let token = CancelToken::new();
+            thread::scope(|scope| {
+                // 送る前に取り消されたら、たまった数に入らないので、もう一度頼む
+                scope.spawn(|| {
+                    thread::sleep(Duration::from_millis(1));
+                    token.cancel();
+                });
+                let got = s.scorer.nll("p", &["良".to_owned()], &token);
+                assert_eq!(got, Err(LmError::Cancelled));
+            });
+        }
+        // 取り消した要求ごとに `Score` と `Cancel` の 2 枚が入る
+        let queued = s.frames.try_iter().count();
+        let most = FRAMES_PER_REQUEST * MAX_ABANDONED;
+        assert_eq!(queued, most);
+        // 返事の済んだ要求の `Cancel` と、今の要求の 2 枚が入る余りがある
+        assert!(most + 1 + FRAMES_PER_REQUEST <= SEND_QUEUE_BOUND);
+        assert!(s.scorer.alive());
+        assert_eq!(s.scorer.health.consecutive_failures(), 0);
     }
 
     /// 空の読み・表記は送らず、子の失敗にも数えない
@@ -1886,7 +2068,6 @@ mod tests {
         const EXIT: &'static str = "exit 0";
 
         fn new(arch: &str, core_ai: &[Reply], then: &str) -> FormRig {
-            use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let file = |name: &str, replies: &[Reply]| {
                 let path = dir.path().join(name);
@@ -1907,8 +2088,7 @@ mod tests {
                 "#!/bin/sh\ncase \"$*\" in\n*--print-arch*) cat '{arch}';;\n\
                  *core-ai*) cat '{ai}'; {then};;\n*) cat '{ml}'; {stay};;\nesac\n"
             );
-            std::fs::write(&program, text).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ikari_testtime::write_executable(&program, &text);
             let mut health = HostHealth::new(2, false);
             health.form = FormHealth::new(Some(form::tests::V27_3));
             FormRig {

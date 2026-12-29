@@ -469,6 +469,47 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 - うまくいかないとき: 入力できなくなる、固まる、変換が動いてしまった、のどれかと、アプリの名前、欄の種類を記録する。
 - 英語のモード（ADR 0026）の secure の素通しは、`shell-core` が同じ `secure` の口で扱う（実装は別の issue）。ここでは日本語のモードで確かめる。
 
+**読み取りの結果の種類の測定（2026-11-19。#452）**: main の CI の windows-artifact（コミット cbc9dbd。dev-knobs ビルド）、Windows 11 の VM（日本語）。TIP の診断ログ（`input scope` の行）の読み取りの結果と、欄に入った文字を見た。
+
+| 欄 | 読み取りの結果（ログ） | 打鍵の結果 |
+| --- | --- | --- |
+| Notepad（Win11） | app=failed(GetValue 0x80004005) tip=failed(GetProperty 0x80004005) | 変換できた |
+| Win32 の Edit（WinForms の通常欄、複数行、RichEdit、ComboBox、数値の上下） | app=not-set(vt=0) tip=failed(GetProperty 0x80004005) | 変換できた |
+| 資格情報の入力（`Get-Credential`）のユーザー名 | app=not-set / tip=failed（上と同じ） | 変換できた |
+| WPF の TextBox | app=scopes[0] tip=skipped | 変換できた |
+| Edge: text / textarea / contenteditable | scopes[0] | 変換できた |
+| Edge: number / tel / email / url / search / inputmode=numeric | scopes[29] / [32] / [5] / [1] / [50] / [28]（disabled=0） | 変換できた |
+| 設定アプリの検索欄（XAML） | scopes[52] | 変換できた |
+| Win32 の password 欄、資格情報の password 欄、WPF の PasswordBox | 行が出ない（TSF の文脈がない） | 打鍵がそのまま入る |
+| Edge: password | scopes[61]、disabled=1 | 打鍵がそのまま入る |
+
+- 分かったこと: 上の通常の欄は、いずれも通常として扱われた。`present-unreadable`（値はあるのに読めない）は、測った欄では 1 つも出なかった。読めない結果は `failed(...)` と `not-set` だけで、どちらも通常として扱う分類。
+- 測っていない: Windows Hello の PIN 欄、UWP の `PasswordBox`、UAC、Chrome / Firefox。
+- 実装後（#470）の版での再測定は、下の 2026-12-28 の表。
+
+**再測定（2026-12-28。#452）**: #470 より後の版（VM に入っていた dev-knobs ビルド。コミット f0c70a44。`windows/tip/src/com/field.rs`、`secure.rs`、`log.rs` は main の 4b46752e と差がない）、Windows 11 の VM（日本語）。`ikari` ユーザーのデスクトップのセッションで測った（一時ユーザーは使わず、TIP の登録は替えていない）。TIP の診断ログ（`input scope` の行）を `dbgcap.ps1` で取り、キーは `virsh send-key`（`ka` と Space）。欄に入った文字は、自作のアプリは値のファイル、ブラウザはページの `title`、設定アプリは UI Automation の値で読んだ。
+
+| 欄 | 読み取りの結果（ログ） | 打鍵の結果 |
+| --- | --- | --- |
+| Notepad | app=failed(GetValue 0x80004005) tip=failed(GetProperty 0x80004005) | 変換できた |
+| Win32 の Edit（WinForms の TextBox） | app=not-set(vt=0) tip=failed(GetProperty 0x80004005) | 変換できた |
+| Win32 の Edit（WinForms の TextBox。`UseSystemPasswordChar`） | 行が出ない | 打鍵がそのまま入った（`ka `） |
+| WPF の TextBox | app=scopes[0] tip=skipped | 変換できた |
+| WPF の PasswordBox | 行が出ない | 打鍵がそのまま入った（`ka `） |
+| 資格情報の入力（Win32 の CredUI。ユーザー名） | app=not-set(vt=0) tip=failed(GetProperty 0x80004005) | 欄の中身は読めず、ログのみ（通常の欄と同じ行） |
+| 同じ窓の password 欄 | 行が出ない（Tab の 1 行は、移る前のユーザー名の欄の読み取り） | 欄の中身は読めず、ログのみ（行が出ない） |
+| Edge: text / password | scopes[0] / scopes[61] disabled=1 empty=1 | 変換できた / そのまま入った |
+| Chrome 159: text / password | scopes[0] / scopes[61] disabled=1 empty=1 | 変換できた / そのまま入った |
+| Firefox 162: text / password | scopes[0] / scopes[31] disabled=1 empty=0 | 変換できた / そのまま入った |
+| 設定アプリの検索欄（XAML） | scopes[52] | 変換できた |
+| 設定アプリ「VPN を追加」のユーザー名欄（XAML の TextBox） | scopes[57] | 変換できた |
+| 同じ窓のパスワード欄（XAML の PasswordBox） | 行が出ない | 打鍵がそのまま入った（欄の値は 3 文字のマスク） |
+
+- 分かったこと: `present-unreadable` は、どの欄でも出なかった（読めない結果は `failed(...)` と `not-set` だけ。いずれも通常の欄）。通常の欄で、secure と判定されたものはなかった。ブラウザ 3 種（Edge、Chrome、Firefox）の password 欄は、入力スコープ（61 または 31）と `disabled=1` の両方が出て、打鍵がそのまま入った。Win32、WPF、XAML の PasswordBox は、TIP の読み取りまで来ない（読み取りの行が出ない）ままだった。
+- 資格情報の入力は、`Get-Credential` の窓が、この起動の仕方（スケジュールタスクで起動したプロセス）では「アクセスが拒否されました」で開かなかったので、Win32 の `CredUIPromptForCredentialsW` の窓で測った（11-19 の窓とは別）。
+- Firefox の最初の 1 回は、初回起動の案内の画面（Continue を押すまで続く）のため、欄に打鍵が届かなかった。案内を閉じた 2 回目の結果を載せている。
+- 測っていない: Windows Hello の PIN 欄（`ikari` ユーザーのアカウントのパスワードがなく、一時ユーザーでのログオンも画面なしでは確かめられない）、UAC。UWP の `PasswordBox` は、UWP のアプリそのものではなく、設定アプリの XAML の PasswordBox で代えた。
+
 ### 5.6 スパイク（捨てるコード。main に入れない）
 
 #### 項目 33: 候補窓の方式のスパイク（S10）
@@ -616,8 +657,8 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 
 #### 項目 52: Smart App Control の案内（ADR 0069 §3 の 5）
 
-- やること: (a) Smart App Control の状態（Windows セキュリティ → アプリとブラウザーの制御）と、`reg query HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy /v VerifiedAndReputablePolicyState` の値を並べて記録する（オン、評価、オフのそれぞれ。VM で作れる分だけ）。(b) オンのとき、インストーラそのものが起動できるか。起動できれば、案内（署名が付くまで使えない）が出ること。(c) 評価のとき、案内が出ないこと、TIP の DLL が読み込まれるか。
-- 期待する結果（**見込み**）: (a) オン = 1、評価 = 2、オフ = 0。(b) インストーラが止められる見込み（そのときは案内は README だけになる）。起動できれば案内が出る。(c) 出ない。読み込まれる。
+- やること: (a) Smart App Control の状態（Windows セキュリティ → アプリとブラウザーの制御）と、`reg query HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy /v VerifiedAndReputablePolicyState` の値を並べて記録する（オン、評価、オフのそれぞれ。VM で作れる分だけ）。(b) オンのとき、インストーラそのものが起動できるか。起動できれば、案内（署名が付くまで使えない）が出ること。(c) 評価のとき、案内が出ないこと、TIP の DLL が読み込まれるか。(d) UAC を切った使い捨ての VM で、変換が動かないことの知らせが出て、OK で続けられ、キャンセルで終わること。
+- 期待する結果（**見込み**）: (a) オン = 1、評価 = 2、オフ = 0。(b) インストーラが止められる見込み（そのときは案内は README だけになる）。起動できれば案内が出る。(c) 出ない。読み込まれる。(d) そのとおり。
 - うまくいかないとき: 止めたときの画面の文と、イベント ビューアーの CodeIntegrity の記録を残す。
 
 #### 項目 53: OS のエラー報告からの除外（ADR 0073 §4）
@@ -691,6 +732,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
   - 結果: (a) 終了コード 10。フォルダは空のまま残り、削除の入口は無い。(b) 終了コード 0。(c) 6 本とも、正常な状態では期待どおりの出力（版、`tip\<版>`、登録の行、`Run` の行、規則 4 行、除外の exe 4 つ）、失敗した状態では、登録・自動起動・規則・除外が「出ない」。期待どおり。
 - **未確認**: `netsh`（規則）と helper（エラー報告の除外）の失敗での 11。一般のユーザーでの確認、画面の文言（`FinishedFailed`）、`/LOG=` での調べ方、更新で終了コード 10 になったときの手順そのもの（項目 75 の (b) で、前の版が残ることは確認済み）。
 - 備考: 文書の手順どおりにやって不具合は見つからなかった。
+- **未実施（#860）**: 失敗の画面の文言は、`ikari.iss` の `StepFailed`（手順の名前つき。例: 「ファイアウォールの規則の作成に失敗しました（ikari-ime: block outbound …）。原因を直してから、インストーラをもう一度実行してください。…」）と `FinishedFailed`（「インストールは完了していません。」）に書いた。VM で規則の作成を失敗させ（`netsh` を失敗させる）、**画面（`/VERYSILENT` なし）に出た文言を、ここに文字で記録する**。
 
 #### 項目 82: 同梱のデータ（`data\`）、`/DEdition=normal|offline`、`THIRD_PARTY_NOTICES.md` の導入・更新・削除（ADR 0080 §4・§6・§7.3、#584）
 
@@ -709,6 +751,26 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
   - (d) 期待どおり（終了コード 0）。`C:\Program Files\ikari-ime\data\` を含むインストール先全体、削除の入口、`Run`、ファイアウォール規則（0 件）、エラー報告の除外がすべて消え、`%LOCALAPPDATA%\ikari-ime` の利用者データは残った。
   - (e) 期待どおり（導入・更新・削除とも終了コード 0）。0.0.1 導入・0.0.2 更新のいずれでも `C:\Program Files\ikari-ime\ikari-data.exe` は存在せず（`check-dir` は `checked=1263 problems=0` で通常版より 1 ファイル少ない）、ファイアウォール規則は送信ブロックの 4 件のみ、`data\` と `THIRD_PARTY_NOTICES.md` は通常版と同様に配置・上書きされ、削除でインストール先全体が消えた。確認後に Inno Setup と作業フォルダを撤去し、VM を基準状態に戻した。
   - (f) 期待どおり（2026-11-26。VM。stage は同じ試しのビルドの導入物から組み直し、`data\` は `release.yml` の `build-windows` と同じ行で、小さな代わりの辞書とモデルを置いた。`ISCC` 6.7.4）。通常版 0.0.1 → オフライン版 0.0.1 は終了コード 0 で `ikari-data.exe` が消えた。通常版 0.0.1 → オフライン版 0.0.2（直前に `ikari-data.exe transfer` を起動。上書きの時点で動いていたかは未確認）も終了コード 0 で消えた。共有なしで開いたままのオフライン版 0.0.2 は終了コード 11 で、`ikari-data.exe` と登録の版（0.0.1）が残り、閉じて流し直すと終了コード 0 で消えて版は 0.0.2 になった。オフライン版 → 通常版は `ikari-data.exe` が置かれた。規則はどの時点も 4 件（`ikari-data.exe` の規則なし）、削除はどれも終了コード 0 でインストール先が消えた。終了コード 11 のときの画面の文言は未確認（`/VERYSILENT`）。確認後に Inno Setup と作業フォルダを撤去した。
+
+- 項目 83（#814。更新で送信ブロックの規則が入らなかったとき、自動起動を残さない。登録だけ失敗したときは、前の版の自動起動を残す）:
+  手順（VM。先にスナップショット）: (a) 版 0.0.1 を導入し、`HKLM\Software\Microsoft\Windows\CurrentVersion\Run` に `ikari-ime` があり、規則が 4 件あることを確かめる。(b) `netsh.exe` の `Image File Execution Options` の `Debugger` に試験用の差し替え役を置き、決めた回の `add rule` だけを終了コード 1 にする（削除とほかの追加は本物の `netsh` に渡す）。(c) 版 0.0.2 を `/VERYSILENT` で上書きする。(d) (b) を外して、0.0.2 を流し直す。
+  手順の追加（登録だけの失敗。どれも別の回で、(a) から始める）: (e) `regsvr32.exe` の `Debugger` に同じ差し替え役を置き、引数に `\tip\0.0.2\` を含む登録だけを終了コード 1 にする。(f) 差し替えをせず、`HKLM\Software\Classes\CLSID\{TIP の CLSID}` に Administrators の `SetValue` と `CreateSubKey` の拒否を付け、本物の `DllRegisterServer` を、クラスを書く前に失敗させる。(g) 同じ拒否を `HKLM\Software\Microsoft\CTF\TIP\{TIP の CLSID}` に付け、クラスを書いたあと（プロファイルの登録）で失敗させる。(e)〜(g) とも 0.0.2 を上書きし、(e) と (g) は、差し替えか拒否を外して流し直す。拒否は `Set-Acl` では外せない。`OpenSubKey` に `ReadPermissions, ChangePermissions` だけを渡して開き、`SetAccessControl` で外す。
+  注意: Windows Defender ファイアウォールのサービス（`mpssvc`）を止める方法は使えない（`NOT_STOPPABLE` で、管理者でも停止を拒まれる）。`netsh.exe` を別名に写して呼ぶ方法も使えない（写しが異常終了する）。
+  期待: (c) は終了コード 11 で終わり、`Run` の `ikari-ime` が無いこと（更新前は有った）。(d) は終了コード 0 で、規則 4 件と `Run` が揃うこと。(e)〜(g) は終了コード 11 で終わり、規則 4 件（作り直されていないこと。`InstanceID` が更新前と同じ）と `Run` が残ること。
+  結果（1 回目。`RemoveAutostart` が登録より前にあった形）: **確認済み（2026-12-28。VM。293b9bca の CI の成果物と、同じコミットからビルドした helper で stage を組み、設定画面と候補窓は除き、データは小さな代わりの物を置いた。`ISCC` 6.7.4。修正の前と後の違いは `ikari.iss` だけ）**。
+  - 修正前（1 件目の規則で失敗）: 終了コード 11。旧規則は消えて 0 件、登録は 0.0.2 を向き、`Run` が残った（#814 を再現）。
+  - 修正後（1 件目で失敗）: 終了コード 11。規則 0 件、登録は 0.0.2 で、`Run` は無い。流し直すと終了コード 0 で、規則 4 件と `Run` が揃った。
+  - 修正後（3 件目で失敗）: 終了コード 11。先に入った規則 2 件が残り、`Run` は無い。流し直しは 1 件目のときと同じ結果。
+  - 修正後（失敗なしの更新）: 終了コード 0。規則 4 件、`Run` あり。
+  - 失敗の文は、`/LOG` の記録で「ファイアウォールの規則の作成に失敗しました（…）。…手順は docs\windows-user-guide.md の「5.3 インストールに失敗したとき」にあります。」を確かめた。確認後、VM をスナップショットに戻した。
+  結果（2 回目。`RemoveAutostart` を登録のあとに動かした形）: **確認済み（2026-12-28。VM。a32949cd の `ikari.iss` と helper、02a537ce の CI の成果物。stage の組み方と `ISCC` は 1 回目と同じ。前の版 0.0.1 は main の `ikari.iss`）**。
+  - 規則で失敗（1 件目、3 件目）: 終了コード 11。規則は 0 件、2 件。登録は 0.0.2 で、`Run` は無い。1 件目の失敗のあとに流し直すと、終了コード 0 で規則 4 件と `Run` が揃った。
+  - 登録だけ失敗（(e)、(f)）: 終了コード 11。登録は 0.0.1 を指したまま、`tip\0.0.1` の DLL は無事、規則 4 件は作り直されず、`Run` は残った。(e) を流し直すと、終了コード 0 で 0.0.2 に揃った。
+  - 登録の途中で失敗（(g)）: 終了コード 11。登録は 0.0.2 を指した。規則 4 件は作り直されず、`Run` は残った。流し直すと、終了コード 0 で揃った。
+  - 失敗なしの更新: 終了コード 0。登録は 0.0.2、`tip\` は 0.0.2 だけ、規則 4 件、`Run` あり。
+  - 比較（1 回目の形で (e)）: 前の版の登録と規則 4 件は残ったが、`Run` は消えた（動かした理由の再現）。
+  - 登録の失敗の文は、`/LOG` の記録で「入力方式の登録に失敗しました（DllRegisterServer）。…」を確かめた。確認後、VM をスナップショットに戻した。
+  - **未確認**: 画面に出したときの見た目と最後の画面（`/VERYSILENT` のため）、失敗のあとのサインアウトとサインイン、登録で失敗した状態での実際の入力。残る点: 失敗した更新のあと、TIP は新版を向いており、入力のときに TIP がエンジンを起動する経路は、この修正では止めていない（失敗の画面で入れ直しを促す。ADR 0083、#859）。
 - **未確認**: 実データ（`bundle-data` 約 750MB）を入れたときの `ISCC`（lzma2）の圧縮時間・成果物の大きさと展開時間、および同梱された実辞書・実モデルを Windows のエンジンと LM の子が実際に読んで変換する通し確認（ADR 0080 §10 の C5・C6）。
 
 ### 5.10 候補窓の本体（W3。ADR 0062、ADR 0068 §5）
@@ -893,3 +955,28 @@ ikari のコミット（git rev-parse --short HEAD）:
 - issue: #331（この手順書）、#81（Windows 対応）、#128（開発環境）
 - PR（確認待ちの出どころ）: #315（W1-b）、#318（W2-b）、#326（W4-s2）、#329（再接続）、#330（W5-a）
 - スクリプト: [../windows/dev/common.ps1](../windows/dev/common.ps1)、[build.ps1](../windows/dev/build.ps1)、[install-data.ps1](../windows/dev/install-data.ps1)、[register.ps1](../windows/dev/register.ps1)、[unregister.ps1](../windows/dev/unregister.ps1)、[clean-tip.ps1](../windows/dev/clean-tip.ps1)、[start-engine.ps1](../windows/dev/start-engine.ps1)、[status.ps1](../windows/dev/status.ps1)、[latency.ps1](../windows/dev/latency.ps1)
+
+## 9. パイプの同時接続の上限の測定（#771）
+
+エンジンの口（上限 64）と設定の口（上限 4）で、上限での挙動を実機（VM）で測った記録です。測定用のコードは製品に入れず、`pipe/src/os/windows.rs` の `#[ignore]` の試験（`measure_concurrency_*`）に置いています。値（`limits.rs`）は、この測定では変えていません。
+
+手順（Mac でクロスビルドし、VM の一時フォルダで流す。VM に Rust は要らない）:
+
+1. `cargo xwin test -p ikari-pipe --target x86_64-pc-windows-msvc --lib --no-run` で試験の exe を作り、VM の `%TEMP%` の下の一時フォルダに `scp` で送る。
+2. VM で `.\pipe-test.exe --ignored --nocapture --test-threads=1 measure_concurrency` を流す（パイプの名前は試験ごとの一時の名前で、動いているエンジンとぶつからない）。
+3. 一時フォルダを消す。既存のエンジン・候補窓のプロセスと、導入物には触れない。
+
+条件: Windows 11（10.0.26300）の VM、デバッグビルド、エコーのサーバー（変換なし）、クライアントは同じプロセスのスレッド。応答時間はパイプの往復だけで、1 回の測定（再現の回数は 1）。
+
+| 項目 | エンジン（上限 64、インスタンス 65） | 設定（上限 4、インスタンス 5） |
+| --- | --- | --- |
+| 上限までの接続 | 64 本すべて成功 | 4 本すべて成功 |
+| 接続にかかる時間（p50 / p99） | 0.46 ms / 0.71 ms | 0.58 ms / 0.62 ms（4 本） |
+| 順に要求（全接続に 100 回ずつ）の応答 p50 / p99 | 1 本 43 µs / 77 µs、16 本 40 µs / 53 µs、32 本 34 µs / 54 µs、64 本 27 µs / 60 µs | 4 本 26 µs / 59 µs |
+| 全接続から同時に要求（50 回ずつ）の応答 p50 / p99 / 最大 | 30 µs / 67 µs / 251 µs（3200 回） | 29 µs / 169 µs / 429 µs（200 回） |
+| 上限 + 1 本目 | 拒否（接続が `PermissionDenied`、201 µs で失敗）。サーバーの拒否の数 1 | 同じ（133 µs）。拒否の数 1 |
+| 拒否のあとの既存の接続 | 64/64 が使える | 4/4 が使える |
+| 1 本閉じたあとの新しい接続 | 通る（3.0 ms 後、2 回目の試み） | 通る（0.75 ms 後、1 回目） |
+| 全部閉じたあとに上限まで再接続 | 64 本が 39 ms で成功 | 4 本が 2.5 ms で成功 |
+
+実アプリでの TIP の接続数は測っていない（疑似のクライアントによる測定）。残りの確認は #771 に書く。

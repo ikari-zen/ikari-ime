@@ -18,6 +18,7 @@
 
 pub mod appcontainer;
 pub mod cmdline;
+pub mod environment;
 
 #[cfg(windows)]
 mod os;

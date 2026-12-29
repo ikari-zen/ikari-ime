@@ -12,8 +12,8 @@ use ikari_core::emoji::EmojiTable;
 use ikari_core::postal::PostalTable;
 use ikari_core::rewriter::SymbolRewriter;
 use ikari_core::user::{
-    IngestSources, LearningStore, Profile, UserDictionary, VocabularyPack, check_export,
-    validate_export,
+    IngestPaths, IngestSources, LearningStore, Profile, UserDictionary, VocabularyPack,
+    check_export, validate_export,
 };
 use ikari_dict_format::{
     DICT_KIND_SYSTEM, DictEntryInput, DictSpec, GrammarSpec, PosRecord, VectorsSpec, encode_dict,
@@ -108,9 +108,10 @@ fn user_data_seeds() -> Vec<Vec<u8>> {
     );
     let profile = "#ikari-profile\tschema=1\n";
     let ingest = concat!(
-        "#ikari-ingest-sources\tschema=1\n",
+        "#ikari-ingest-sources\tschema=2\n",
         "id\tpath\timported_at\tfnv64\tprompt_version\tsentences_ok\tsentences_dropped\n",
     );
+    let paths = "#ikari-ingest-paths\tschema=1\nid\tpath\n1\ta.jsonl\n";
     let pack = "#ikari-pack\tschema=1\tid=sample\tname=Sample\nらす\tRust\t名詞\tlatin\n";
     let export = format!(
         concat!(
@@ -131,6 +132,7 @@ fn user_data_seeds() -> Vec<Vec<u8>> {
         learning.as_bytes().to_vec(),
         profile.as_bytes().to_vec(),
         ingest.as_bytes().to_vec(),
+        paths.as_bytes().to_vec(),
         pack.as_bytes().to_vec(),
         export.into_bytes(),
         "かな\t仮名\t名詞\tメモ\n".as_bytes().to_vec(),
@@ -357,6 +359,7 @@ pub fn fuzz_user_data(data: &[u8]) {
         let _ = LearningStore::validate_text(text);
         let _ = Profile::parse_settings(text);
         let _ = IngestSources::parse(text);
+        let _ = IngestPaths::parse(text);
         let _ = VocabularyPack::parse(text);
         let _ = validate_export(text);
         let _ = check_export(text, None);
@@ -476,6 +479,7 @@ mod tests {
         );
         assert!(u_str.iter().any(|t| Profile::parse_settings(t).is_ok()));
         assert!(u_str.iter().any(|t| IngestSources::parse(t).is_ok()));
+        assert!(u_str.iter().any(|t| IngestPaths::parse(t).is_ok()));
         assert!(u_str.iter().any(|t| VocabularyPack::parse(t).is_ok()));
         assert!(u_str.iter().any(|t| validate_export(t).is_ok()));
 
