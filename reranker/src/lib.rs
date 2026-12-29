@@ -9,6 +9,7 @@
 //! | `normalize` | 左文脈と読みの整え（子の中で呼ぶ） | どこでも |
 //! | `build` | `Encoder` の上で 1 回の入力を組む（`Built`） | どこでも |
 //! | `feeds` | `Built` から Core ML の入力を書く。長さだけで決まる表 | どこでも |
+//! | `packed` | 詰めた並び（`layout` が `packed` のモデル）の入力と、候補ごとの点の平均 | どこでも |
 //! | `api` | 読み込みと採点の型 | どこでも |
 //! | `coreai` | Core AI の薄い口（ADR 0091 §4。今はスタブで、使えないと返す） | どこでも（中身は macOS、feature `coreai`） |
 //! | `emb` | Core AI の形の埋め込みの表引きと、emb の入力の形 | どこでも |
@@ -30,6 +31,7 @@ pub mod coreai_reader;
 pub mod emb;
 pub mod feeds;
 pub mod normalize;
+pub mod packed;
 pub mod spec;
 
 #[cfg(all(feature = "coreml", target_os = "macos"))]
