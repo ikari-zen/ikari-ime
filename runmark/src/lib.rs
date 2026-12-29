@@ -118,7 +118,7 @@ pub struct RunMark {
 
 impl RunMark {
     /// 前回の印（`path`）を読んで判定し、今回の印を作り直す。
-    /// 印がない（初めての起動）、または書けないときは判定が `None`。
+    /// 印がない（初めての起動）、または書けない（置き場所がフォルダそのものでないときも）ときは判定が `None`。
     /// 親のディレクトリがなければ作る（権限は自分だけ）。
     ///
     /// シグナルの処理（`install_signal_handlers`）の書き先は、最後に `begin` した印になる。
@@ -268,8 +268,26 @@ fn parse_digits<T: std::str::FromStr>(s: &str) -> Option<T> {
     s.parse().ok()
 }
 
+/// 印の置き場所として確かめるフォルダの段数（ログのフォルダと、その親のデータのフォルダ）
+#[cfg(unix)]
+const CHECKED_FOLDERS: usize = 2;
+
+/// 印の置き場所が、フォルダそのものか（まだないものは、これから作るのでよい）
+#[cfg(unix)]
+fn has_plain_folders(path: &Path) -> bool {
+    path.ancestors()
+        .skip(1)
+        .take(CHECKED_FOLDERS)
+        .filter(|p| !p.as_os_str().is_empty())
+        .all(|p| fs::symlink_metadata(p).map_or(true, |m| m.is_dir()))
+}
+
 /// 今回の印を作り直し、1 行目を書く。以後の書き込みは追記
 fn recreate(path: &Path) -> Option<File> {
+    #[cfg(unix)]
+    if !has_plain_folders(path) {
+        return None;
+    }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && !parent.is_dir()
     {
@@ -511,6 +529,29 @@ mod tests {
             assert!(meta.is_file());
             assert_eq!(meta.permissions().mode() & 0o777, PRIVATE_FILE_MODE);
             assert!(fs::read_to_string(&path).unwrap().ends_with("exit=clean\n"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn begin_requires_a_plain_folder() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        fs::create_dir_all(other.join("logs")).unwrap();
+        fs::write(other.join("test.run"), "keep").unwrap();
+        fs::write(other.join("logs/test.run"), "keep").unwrap();
+        // ログのフォルダと、その親（データのフォルダ）
+        fs::create_dir(dir.path().join("data")).unwrap();
+        symlink(&other, dir.path().join("data/logs")).unwrap();
+        symlink(&other, dir.path().join("data2")).unwrap();
+        for path in ["data/logs/test.run", "data2/logs/test.run"] {
+            let (mark, prev) = RunMark::begin(&dir.path().join(path));
+            assert!(mark.file.is_none(), "{path}");
+            assert_eq!(prev, None, "{path}");
+        }
+        for path in ["test.run", "logs/test.run"] {
+            assert_eq!(fs::read_to_string(other.join(path)).unwrap(), "keep");
         }
     }
 

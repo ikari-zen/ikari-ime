@@ -487,6 +487,7 @@ mod tests {
             is_repeat: false,
             secure: false,
             layout_text: None,
+            sent_text: false,
         }
     }
 

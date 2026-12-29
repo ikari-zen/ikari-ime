@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# 表の Core AI の組（`ModelSpec::core_ai`）を実際に載せる（ADR 0092 §3.2）。既定はオフ（Core AI なしの dmg。表の `core_ai` は空）。
+# 27 向けの dmg を作る手段だけが付ける。束の中の実行ファイルは別々にビルドするので、付ける側は子ごとに揃える（scan-product が食い違いを見る）
+coreai = []
+
 [dependencies]
 ikari-dict-format.workspace = true
 ikari-textfile.workspace = true

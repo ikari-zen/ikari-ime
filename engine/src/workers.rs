@@ -1,10 +1,19 @@
-//! 裏のスレッド（先行計算、保存の掃除）の本体と停止。
+//! 裏のスレッド（先行計算、見回り、学習の保存）の本体と停止。
 
 use ikari_stack::{LmDevice, lm_cancel, lm_trace};
 
 use super::*;
 use crate::convert::device_word;
 use crate::rss::Usage;
+
+/// 保存のスレッドの仕事
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveWork {
+    /// すぐ保存する（`EndSession`）
+    Requested,
+    /// 保存の間隔が過ぎていれば保存する（見回り）
+    Due,
+}
 
 impl Inner {
     pub(crate) fn stop(&self) {
@@ -127,37 +136,64 @@ impl Inner {
         );
     }
 
-    /// 見回りのスレッド。`JANITOR_TICK` ごとに `tick`、保存を頼まれたら（`request_save`）すぐ保存する
+    /// 見回りのスレッド。`JANITOR_TICK` ごとに `tick`。学習の保存は待たない（`saver_loop` がする）
     pub(crate) fn janitor_loop(&self) {
-        let mut next_tick = Instant::now() + JANITOR_TICK;
-        while let Some(save_requested) = self.wait_for_janitor_work(next_tick) {
-            if save_requested {
-                self.save_now();
-            }
-            // 保存の依頼が続いても、見回りは遅らせない
-            if Instant::now() >= next_tick {
-                self.tick();
-                next_tick = Instant::now() + JANITOR_TICK;
-            }
+        while self.wait_for_next_tick(Instant::now() + JANITOR_TICK) {
+            self.tick();
         }
     }
 
-    /// `until` か保存の依頼まで待つ。返すのは保存を頼まれたか。止まるときは None（残りの保存は `Drop` がする）
-    fn wait_for_janitor_work(&self, until: Instant) -> Option<bool> {
+    /// `until` まで待つ。止まるときは false
+    fn wait_for_next_tick(&self, until: Instant) -> bool {
+        let (signal, wake) = &self.janitor;
+        let mut signal = lock_mutex(signal);
+        loop {
+            if signal.stopped {
+                return false;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            signal = wake
+                .wait_timeout(signal, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// 学習の保存のスレッド。頼まれるたびに 1 つずつ保存する。保存中に来た依頼は、終わってから見る。
+    /// 優先度は下げない: 保存が長引くと、落ちたときに失う学習が増え、`save_io` や学習の行の錠を待つ要求も遅れる
+    pub(crate) fn saver_loop(&self) {
+        while let Some(work) = self.wait_for_save_work() {
+            self.run_save_work(work);
+        }
+    }
+
+    /// 間隔による依頼は、書く前に確かめ直す（保存が長引いた間に来た分で、続けて書かない）
+    pub(crate) fn run_save_work(&self, work: SaveWork) {
+        if work == SaveWork::Requested || self.save_is_due() {
+            self.save_now();
+        }
+    }
+
+    /// 保存の依頼まで待つ。止まるときは None（残りの保存は `Drop` がする）
+    fn wait_for_save_work(&self) -> Option<SaveWork> {
         let (signal, wake) = &self.janitor;
         let mut signal = lock_mutex(signal);
         loop {
             if signal.stopped {
                 return None;
             }
-            let left = until.saturating_duration_since(Instant::now());
-            if signal.save_requested || left.is_zero() {
-                return Some(std::mem::take(&mut signal.save_requested));
+            let requested = std::mem::take(&mut signal.save_requested);
+            let due = std::mem::take(&mut signal.save_due);
+            if requested {
+                return Some(SaveWork::Requested);
             }
-            signal = wake
-                .wait_timeout(signal, left)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+            if due {
+                return Some(SaveWork::Due);
+            }
+            signal = wake.wait(signal).unwrap_or_else(|e| e.into_inner());
         }
     }
 
@@ -168,12 +204,9 @@ impl Inner {
         lock_mutex(&self.cache).expire(now);
         lock_mutex(&self.conversions).expire(now);
         self.expire_context(now);
-        let due = {
-            let state = lock_mutex(&self.save);
-            state.dirty && state.last_save.elapsed() >= SAVE_INTERVAL
-        };
-        if due {
-            self.save_now();
+        if self.save_is_due() {
+            lock_mutex(&self.janitor.0).save_due = true;
+            self.janitor.1.notify_all();
         }
         self.maybe_rewarm(Instant::now());
     }
