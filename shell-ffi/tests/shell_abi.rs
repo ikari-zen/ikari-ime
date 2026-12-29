@@ -119,6 +119,7 @@ fn space() -> Vec<u8> {
         is_repeat: false,
         secure: false,
         layout_text: None,
+        sent_text: false,
     }))
 }
 
