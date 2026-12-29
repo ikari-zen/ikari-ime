@@ -15,7 +15,8 @@
 //!
 //! Mozc の辞書（IPAdic の品詞体系）では、連接コストが 0 以上の値（確率の対数）で、よくつながる組でも数千になる。絶対値を
 //! 増幅すると、増幅しない名詞に対して、ほかの品詞がいつも負ける（職に + つく が 就く でなく 就 になる）。意味があるのは
-//! 同じ左文脈での候補どうしの差だけなので、候補の中の最小の連接を基準にして、そこからの差を増幅する。
+//! 同じ左文脈での候補どうしの差だけなので、候補の中の最小の連接を基準にして、そこからの差を増幅する。ただし、名詞のあとの助詞は
+//! 増幅せず、一定の加点にする（`ipadic_particle_bonus`。#902）。
 //!
 //! 複合語の加点（ADR 0007 §3）: 左文脈の最後の語（名詞）と 1語の候補をつないだ表記が、辞書の 1語
 //! （普通名詞か地名。ユーザー辞書の語は人名以外の固有名詞も）で、読みもつないだものと一致するとき
@@ -35,7 +36,7 @@ use crate::dict::{Dictionary, Grammar, IME_EXCLUDED, SYSTEM_SLOT, WordEntry, Wor
 use crate::pos::{PosClass, PosFlags, PosScheme, ProperKind};
 
 const CONFIG_PREFIX: &str = names::LEFT_CONTEXT;
-const CONFIG_KEYS: [&str; 7] = [
+const CONFIG_KEYS: [&str; 8] = [
     "weight",
     "threshold",
     "max_total",
@@ -43,6 +44,7 @@ const CONFIG_KEYS: [&str; 7] = [
     "numeral_counter",
     "ipadic_weight",
     "ipadic_threshold",
+    "ipadic_particle_bonus",
 ];
 
 /// `numeral_counter` の値: 0 で無効、それ以外で有効
@@ -70,6 +72,9 @@ pub struct LeftContextConfig {
     pub ipadic_weight: f32,
     /// Mozc の辞書（IPAdic）で、最小の連接との差のうち増幅しない分（`threshold` の代わり）。暫定値
     pub ipadic_threshold: i32,
+    /// Mozc の辞書（IPAdic）で、名詞のあとの助詞に付ける加点（正の値）。連接の差による減点の代わり。暫定値。
+    /// 選び方は `docs/mozc-trial-sweeps.md`「名詞のあとの助詞」
+    pub ipadic_particle_bonus: i32,
 }
 
 impl Default for LeftContextConfig {
@@ -82,6 +87,7 @@ impl Default for LeftContextConfig {
             numeral_counter: true,
             ipadic_weight: 1.0,
             ipadic_threshold: 500,
+            ipadic_particle_bonus: 1000,
         }
     }
 }
@@ -106,6 +112,7 @@ impl LeftContextConfig {
             )? != NUMERAL_COUNTER_OFF,
             ipadic_weight: scope.get_float("ipadic_weight", d.ipadic_weight)?,
             ipadic_threshold: scope.get("ipadic_threshold", d.ipadic_threshold)?,
+            ipadic_particle_bonus: scope.get("ipadic_particle_bonus", d.ipadic_particle_bonus)?,
         })
     }
 }
@@ -147,6 +154,11 @@ impl LeftContextRanker {
         // 範囲外の ID は i16::MAX（接続禁止）が返る。禁止の接続を重くしても意味がないので無視する
         if conn >= i32::from(i16::MAX) {
             return 0;
+        }
+        // Mozc の助詞は、語のコストが 0 で、その分が連接に入っている。連接の差を減点すると、減点のない名詞と接尾辞（化、歯科）に
+        // いつも負けるので、名詞のあとの助詞は減点せず、一定の加点にする（#902）
+        if is_ipadic_particle_after_noun(input, first) {
+            return -self.cfg.ipadic_particle_bonus;
         }
         let (weight, excess) = match base {
             Some(base) if conn >= 0 => (
@@ -265,6 +277,23 @@ impl LeftContextRanker {
             .map(|hit| hit.is_some_and(|i| compounds[i].lemma == best.lemma))
             .collect()
     }
+}
+
+/// Mozc の辞書（IPAdic）で、左文脈の最後の語が名詞（形容動詞の語幹、名詞的な接尾辞を含む。よう などの助動詞の語幹は除く）で、
+/// `first` が助詞か。の や形容詞のあと（白い + は → 歯）では、助詞より名詞が続きやすいので含めない
+fn is_ipadic_particle_after_noun(input: &RankInput<'_>, first: &Segment) -> bool {
+    if input.grammar.pos_scheme() != PosScheme::IpaDic
+        || input.grammar.pos_attr(first.pos_id).head.class != PosClass::Particle
+    {
+        return false;
+    }
+    let Some(left) = input.analysis.tokens.last() else {
+        return false;
+    };
+    let left = input.grammar.pos_attr(left.pos_id).tail;
+    matches!(left.class, PosClass::Noun | PosClass::Pronoun)
+        || (left.class == PosClass::AdjectivalNoun && !left.has(PosFlags::AUX_STEM))
+        || left.has(PosFlags::NOMINAL_SUFFIX)
 }
 
 fn is_noun(grammar: &dyn Grammar, pos_id: u16) -> bool {
@@ -1334,6 +1363,8 @@ mod compound_tests {
     const IPA_VERB: &str = "動詞,自立,*,*,一段,基本形,*";
     const IPA_PARTICLE: &str = "助詞,格助詞,一般,*,*,*,が";
     const IPA_ADJECTIVAL_TO_NOUN: &str = "名詞,形容動詞語幹,*,*,*,*,*>名詞,サ変接続,*,*,*,*,*";
+    const IPA_SUFFIX: &str = "名詞,接尾,一般,*,*,*,*";
+    const IPA_AUX_STEM: &str = "名詞,非自立,助動詞語幹,*,*,*,よう";
     const IPA_AUX_VERB: &str = "助動詞,*,*,*,特殊・ダ,基本形,だ";
     const IPA_ADJECTIVAL: &str = "名詞,形容動詞語幹,*,*,*,*,*";
 
@@ -1369,6 +1400,39 @@ mod compound_tests {
         env.grammar.set(LEFT_RIGHT_ID, SUFFIX_LEFT, 6000);
         let mut cands = vec![env.cand("つく", "就く", IPA_VERB, SUFFIX_LEFT)];
         assert_eq!(env.run("に", IPA_PARTICLE, &mut cands), vec![0]);
+    }
+
+    #[test]
+    fn ipadic_particles_after_a_noun_get_a_fixed_bonus() {
+        let bonus = LeftContextConfig::default().ipadic_particle_bonus;
+        let run = |left: &str, pos: &str, particle_left: u16| {
+            let mut env = ipadic_env_with_words();
+            env.grammar.add_pos(IPA_AUX_STEM);
+            env.grammar.add_pos(IPA_SUFFIX);
+            env.grammar.set(LEFT_RIGHT_ID, NOUN_LEFT, 1300);
+            env.grammar.set(LEFT_RIGHT_ID, SUFFIX_LEFT, 3400);
+            env.grammar.set(LEFT_RIGHT_ID, WEAK_LEFT, i16::MAX);
+            let mut cands = vec![
+                env.cand("か", "課", IPA_NOUN, NOUN_LEFT),
+                env.cand("か", "化", IPA_SUFFIX, SUFFIX_LEFT),
+                env.cand("か", "か", IPA_PARTICLE, particle_left),
+            ];
+            env.run(left, pos, &mut cands)
+        };
+        // 名詞、形容動詞の語幹、名詞的な接尾辞のあと
+        for (left, pos) in [
+            ("学生", IPA_NOUN),
+            ("簡単", IPA_ADJECTIVAL),
+            ("者", IPA_SUFFIX),
+        ] {
+            assert_eq!(run(left, pos, SUFFIX_LEFT), vec![0, 0, -bonus], "{left}");
+        }
+        // 助詞、よう などの助動詞の語幹のあとは、連接の差（3400 - 1300 - 500）のまま
+        for (left, pos) in [("の", IPA_PARTICLE), ("よう", IPA_AUX_STEM)] {
+            assert_eq!(run(left, pos, SUFFIX_LEFT), vec![0, 0, 1600], "{left}");
+        }
+        // 接続できない助詞には加点しない
+        assert_eq!(run("学生", IPA_NOUN, WEAK_LEFT), vec![0, 0, 0]);
     }
 
     #[test]
@@ -1461,8 +1525,9 @@ mod compound_tests {
 
     #[test]
     fn ipadic_counters_make_no_compound_when_a_function_word_is_a_candidate() {
-        // 5年 + が、3円 + だ: 加点した名詞に、助詞・助動詞が負けないようにする
-        for function_word in [IPA_PARTICLE, IPA_AUX_VERB] {
+        // 5年 + が、3円 + だ: 加点した名詞に、助詞・助動詞が負けないようにする（名詞は 0 のまま。助詞は名詞のあとの加点を受ける）
+        let particle = -LeftContextConfig::default().ipadic_particle_bonus;
+        for (function_word, delta) in [(IPA_PARTICLE, particle), (IPA_AUX_VERB, 0)] {
             let mut env = ipadic_counters();
             env.grammar.add_pos(IPA_AUX_VERB);
             let mut cands = vec![
@@ -1471,7 +1536,7 @@ mod compound_tests {
             ];
             assert_eq!(
                 env.run("年", IPA_COUNTER, &mut cands),
-                vec![0, 0],
+                vec![0, delta],
                 "{function_word}"
             );
         }
@@ -1526,12 +1591,14 @@ mod compound_tests {
         let kv: BTreeMap<String, String> = [
             ("left_context.ipadic_weight", "2"),
             ("left_context.ipadic_threshold", "1000"),
+            ("left_context.ipadic_particle_bonus", "700"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
         let cfg = LeftContextConfig::from_kv(&kv).unwrap();
         assert_eq!((cfg.ipadic_weight, cfg.ipadic_threshold), (2.0, 1000));
+        assert_eq!(cfg.ipadic_particle_bonus, 700);
         assert_eq!(cfg.weight, LeftContextConfig::default().weight);
     }
 
