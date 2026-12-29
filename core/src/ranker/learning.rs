@@ -8,7 +8,8 @@
 //! 「最後に選んだものを 1 位にする」学習ではない（ただし同じ読みで直前に選んだ表記だけは、窓の間、
 //! 文脈に依らない加点を受ける。ADR 0045）。`Unconditional` の重みは低い（0.2）ので、別の文脈
 //! （`Prev`、`Bag`、`Topic` が一致しない）での選択はほとんど効かない。ただし、今の文脈の特徴量に
-//! その読みの記録が 1 つもないときだけ、`Unconditional` の重みを 1.0 にする（back-off。ADR 0013）。
+//! その読みの記録が 1 つもないときは、`Unconditional` の重みを 1.0 にする（back-off。ADR 0013）。
+//! 記録のある特徴量があれば、その重みの合計に応じて 1.0 から 0.2 へ直線で下げる（ADR 0098 §3.3）。
 //! 上限（`max_total`）は phrase の加点と word の加点に別々にかける。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -38,6 +39,10 @@ const MILLIS_PER_SEC: u64 = 1000;
 
 /// back-off のときの `Unconditional` の重みの既定（ADR 0013 §9 Q2）
 const DEFAULT_BACKOFF_WEIGHT: f32 = 1.0;
+
+/// back-off が終わる（`Unconditional` の重みが通常の値まで下がる）ときの、記録のある文脈の特徴量の重みの合計
+/// （ADR 0098 §3.3 の M）。仮の値。掃引の表を見てユーザーが決める（同 §8 Q4）
+const DEFAULT_BACKOFF_FULL_MATCH_WEIGHT: f32 = 1.0;
 
 /// 役割が違う対抗と競うときの word の係数の既定。1.0 は弱めない（ADR 0044 §16。0.25 から ADR 0057 で 0.1 に下げた）
 const DEFAULT_WORD_ROLE_MISMATCH_FACTOR: f32 = 0.1;
@@ -79,6 +84,11 @@ pub struct LearningConfig {
     /// 今の文脈の特徴量に、その読みの記録が 1 つもないときの `Unconditional` の重み（ADR 0013 案 C）。
     /// `unconditional_weight` と同じ値にすると back-off をしない
     pub unconditional_backoff_weight: f32,
+    /// 記録のある文脈の特徴量の重みの合計がこの値に届くまで、`Unconditional` の重みを
+    /// `unconditional_backoff_weight` から `unconditional_weight` へ直線で下げる（ADR 0098 §3.3 の M）。
+    /// 0 なら、記録が 1 つでもあればすぐ `unconditional_weight` にする（ADR 0013 のままの動き。比較用）。
+    /// 設定のキーではない（`from_kv` は見ない）。評価だけが差し替える
+    pub backoff_full_match_weight: f32,
     /// 経過日数の基準日（UNIX 日）。None なら現在の日。テスト用
     pub today: Option<u32>,
     /// `share = n / (N + prior_count)` の平滑化。観測が少ないほど、層の重みと経過日数による減衰が
@@ -109,6 +119,7 @@ impl Default for LearningConfig {
             max_total: DEFAULT_MAX_TOTAL,
             unconditional_weight: UNCONDITIONAL_WEIGHT,
             unconditional_backoff_weight: DEFAULT_BACKOFF_WEIGHT,
+            backoff_full_match_weight: DEFAULT_BACKOFF_FULL_MATCH_WEIGHT,
             today: None,
             prior_count: DEFAULT_PRIOR_COUNT,
             explicit_weight: DEFAULT_EXPLICIT_WEIGHT,
@@ -200,6 +211,19 @@ impl LearningConfig {
         }
     }
 
+    /// 記録のある文脈の特徴量の重みの合計が `matched` のときの、`Unconditional` の重み（ADR 0098 §3.3）
+    fn unconditional_weight_for(&self, matched: f32) -> f32 {
+        if matched <= 0.0 {
+            return self.unconditional_backoff_weight;
+        }
+        if matched >= self.backoff_full_match_weight {
+            return self.unconditional_weight;
+        }
+        let ratio = matched / self.backoff_full_match_weight;
+        self.unconditional_backoff_weight
+            + (self.unconditional_weight - self.unconditional_backoff_weight) * ratio
+    }
+
     /// 層の重み × 経過日数による減衰（半減期）の後の回数。
     fn effective_count(&self, r: &LearningRecord, today: u32) -> f32 {
         let age = today.saturating_sub(r.last_day) as f32;
@@ -273,9 +297,17 @@ impl ShareTable {
         t
     }
 
-    /// 今の文脈の特徴量（`Unconditional` 以外）の記録が 1 つでもあるか
-    fn has_context_record(&self, unconditional: &HashSet<u64>) -> bool {
-        self.totals.keys().any(|f| !unconditional.contains(f))
+    /// 今の文脈の特徴量（`Unconditional` 以外）のうち、記録があるものの重みの合計。どの表記の記録かは問わない
+    fn matched_context_weight(
+        &self,
+        weights: &HashMap<u64, f32>,
+        unconditional: &HashSet<u64>,
+    ) -> f32 {
+        self.totals
+            .keys()
+            .filter(|f| !unconditional.contains(f))
+            .filter_map(|f| weights.get(f))
+            .sum()
     }
 
     /// `Σ_f w_f × n(f, surface) / (N(f) + prior)` を、文脈の特徴量の分と `Unconditional` の分に分けて返す。
@@ -434,13 +466,10 @@ impl LearningRanker {
             return out;
         }
         let today = self.cfg.today.unwrap_or_else(today_unix_day);
-        // 表ごとに、今の文脈の記録がなければ back-off の重み、あれば通常の重み
+        // 表ごとに、今の文脈の記録がなければ back-off の重み、記録のある特徴量が増えるほど通常の重みに近づける
         let uncond_weight_of = |table: &ShareTable| {
-            if table.has_context_record(&unconditional) {
-                self.cfg.unconditional_weight
-            } else {
-                self.cfg.unconditional_backoff_weight
-            }
+            self.cfg
+                .unconditional_weight_for(table.matched_context_weight(&weights, &unconditional))
         };
 
         let phrase_hits = self.store.lookup(input.reading);
@@ -816,6 +845,102 @@ mod tests {
             learned_bonus(&store, &f, cfg(), &work),
             learned_bonus(&store, &f, no_backoff_cfg(), &work)
         );
+    }
+
+    /// 記録したときの左文脈の内容語の数（ADR 0098 §3.3 の表と同じ）
+    const OVERLAP_BAG_LEMMAS: usize = 11;
+
+    /// 内容語 `OVERLAP_BAG_LEMMAS` 個と助詞 1 つの左文脈。はじめの `shared` 個は記録した文脈と同じ語で、残りは違う語。
+    /// `same_prev` なら最後の助詞も同じにする
+    fn overlap_context(f: &Fixture, shared: usize, same_prev: bool) -> AnalyzedContext {
+        let mut tokens: Vec<_> = (0..OVERLAP_BAG_LEMMAS)
+            .map(|i| {
+                let side = if i < shared { "共通" } else { "別" };
+                token(&format!("{side}{i}"), true, f.noun, None)
+            })
+            .collect();
+        let last = if same_prev { "を" } else { "は" };
+        tokens.push(token(last, false, f.particle, None));
+        analysis(tokens)
+    }
+
+    /// 重なりなし・1 語・半分・全部の内容語（直前の助詞は違う）・直前の語まで同じ、の順の加点
+    fn overlap_bonuses(store: &Arc<LearningStore>, f: &Fixture, cfg: &LearningConfig) -> Vec<i32> {
+        [
+            (0, false),
+            (1, false),
+            (OVERLAP_BAG_LEMMAS / 2, false),
+            (OVERLAP_BAG_LEMMAS, false),
+            (OVERLAP_BAG_LEMMAS, true),
+        ]
+        .into_iter()
+        .map(|(shared, same_prev)| {
+            learned_bonus(
+                store,
+                f,
+                cfg.clone(),
+                &overlap_context(f, shared, same_prev),
+            )
+        })
+        .collect()
+    }
+
+    fn store_with_overlap_record(f: &Fixture, dir: &tempfile::TempDir) -> Arc<LearningStore> {
+        let store = open_store(dir, f);
+        let ctx = overlap_context(f, OVERLAP_BAG_LEMMAS, true);
+        store.record(&commit(&pool(f)[1], ctx), None, TODAY);
+        store
+    }
+
+    #[test]
+    fn more_shared_context_never_lowers_the_bonus() {
+        // ADR 0098 §3.3 AC-06: 左文脈の語が 1 つ重なっただけで、加点が大きく減らない
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_overlap_record(&f, &dir);
+        let bonuses = overlap_bonuses(&store, &f, &cfg());
+        assert!(bonuses[0] > 0);
+        assert!(bonuses.is_sorted(), "{bonuses:?}");
+        assert!(bonuses[0] < bonuses[bonuses.len() - 1]);
+        // 両端（重なりなしと、直前の語まで同じ）は、これまでの切り替えと同じ
+        let step = LearningConfig {
+            backoff_full_match_weight: 0.0,
+            ..cfg()
+        };
+        let before = overlap_bonuses(&store, &f, &step);
+        assert_eq!(bonuses[0], before[0]);
+        assert_eq!(bonuses.last(), before.last());
+        assert!(before[1] < before[0], "切り替えでは 1 語の重なりで減る");
+    }
+
+    #[test]
+    fn unconditional_weight_falls_linearly_with_the_matched_context() {
+        let with = |m: f32| LearningConfig {
+            backoff_full_match_weight: m,
+            ..cfg()
+        };
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        let c = with(1.0);
+        assert_eq!(c.unconditional_weight_for(0.0), 1.0);
+        assert!(close(c.unconditional_weight_for(0.5), 0.6));
+        assert_eq!(c.unconditional_weight_for(1.0), 0.2);
+        assert_eq!(c.unconditional_weight_for(3.3), 0.2);
+        assert!(close(
+            with(3.3).unconditional_weight_for(0.4),
+            1.0 - 0.8 * 0.4 / 3.3
+        ));
+        // 0 は、記録が 1 つでもあればすぐ通常の重み
+        assert_eq!(with(0.0).unconditional_weight_for(0.0), 1.0);
+        assert_eq!(with(0.0).unconditional_weight_for(0.01), 0.2);
+    }
+
+    #[test]
+    fn backoff_full_match_weight_is_not_a_config_key() {
+        let kv = BTreeMap::from([(
+            "learning.backoff_full_match_weight".to_string(),
+            "0.8".to_string(),
+        )]);
+        assert!(LearningConfig::from_kv(&kv).is_err());
     }
 
     #[test]

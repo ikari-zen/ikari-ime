@@ -59,6 +59,8 @@ pub struct SetupOptions {
     /// LM を別プロセス（`ikari-lm-host`）で動かすときの実行ファイル。None なら同じプロセス
     pub lm_host: Option<PathBuf>,
     pub lm_budget_ms: Option<u64>,
+    /// 学習の back-off が終わる重なりの量（ADR 0098 §3.3 の M）の差し替え。None なら製品の既定
+    pub learning_backoff_full_match: Option<f32>,
     /// 学習ストアの置き場所。None なら一時ディレクトリ（利用者のデータを評価に混ぜない）
     pub user_dir: Option<PathBuf>,
     /// Rewriter の時計。None なら SystemClock
@@ -226,6 +228,7 @@ pub fn build(
         },
         mode: AssemblyMode::Eval,
         no_analyzer: opts.no_analyzer,
+        learning_backoff_full_match: opts.learning_backoff_full_match,
         clock: opts.clock.clone(),
         postal_tsv: opts.postal_tsv.clone(),
         ..StackOptions::default()
