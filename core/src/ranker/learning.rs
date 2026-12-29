@@ -256,12 +256,14 @@ impl ShareTable {
         weights: &HashMap<u64, f32>,
         cfg: &LearningConfig,
         today: u32,
+        single_word_phrases: bool,
     ) -> Self {
         let mut t = Self::default();
-        for r in hits
-            .iter()
-            .filter(|r| r.unit == unit && weights.contains_key(&r.feature))
-        {
+        for r in hits.iter().filter(|r| {
+            weights.contains_key(&r.feature)
+                && (r.unit == unit
+                    || (single_word_phrases && unit == Unit::Word && r.is_single_word_phrase()))
+        }) {
             let e = cfg.effective_count(r, today);
             *t.totals.entry(r.feature).or_default() += e;
             *t.by_surface
@@ -442,12 +444,18 @@ impl LearningRanker {
         };
 
         let phrase_hits = self.store.lookup(input.reading);
-        let phrase_table =
-            ShareTable::build(&phrase_hits, Unit::Phrase, &weights, &self.cfg, today);
+        let phrase_table = ShareTable::build(
+            &phrase_hits,
+            Unit::Phrase,
+            &weights,
+            &self.cfg,
+            today,
+            false,
+        );
         let phrase_uncond_weight = uncond_weight_of(&phrase_table);
         let mut word_tables: HashMap<String, (ShareTable, f32)> = HashMap::new();
         let input_word_table =
-            ShareTable::build(&phrase_hits, Unit::Word, &weights, &self.cfg, today);
+            ShareTable::build(&phrase_hits, Unit::Word, &weights, &self.cfg, today, false);
         let input_word_weight = uncond_weight_of(&input_word_table);
         word_tables.insert(
             input.reading.to_string(),
@@ -508,8 +516,15 @@ impl LearningRanker {
                     let (table, uncond_weight) =
                         word_tables.entry(seg.reading.clone()).or_insert_with(|| {
                             let hits = self.store.lookup(&seg.reading);
-                            let table =
-                                ShareTable::build(&hits, Unit::Word, &weights, &self.cfg, today);
+                            // 語の読みが入力の読みと違うときだけ、1 語の phrase の行も word として読む
+                            let table = ShareTable::build(
+                                &hits,
+                                Unit::Word,
+                                &weights,
+                                &self.cfg,
+                                today,
+                                true,
+                            );
                             let w = uncond_weight_of(&table);
                             (table, w)
                         });
@@ -1579,5 +1594,51 @@ mod tests {
             );
             assert_eq!(LearningConfig::from_kv(&kv).is_ok(), ok, "{value}");
         }
+    }
+    /// ADR 0098 §3.1 AC-03: 1 語の確定（`word` の行を持たない）が、助詞つきの読みの語の加点に効く
+    #[test]
+    fn ac03_single_word_commit_reaches_the_reading_with_a_particle() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir, &f);
+        let one = |s: &str| cand(vec![seg(s, "きこう", f.noun)], 1000);
+        let with_particle = |s: &str, base: i32| {
+            cand(
+                vec![seg(s, "きこう", f.noun), seg("を", "を", f.particle)],
+                base,
+            )
+        };
+        let learned = one("帰校");
+        let event = CommitEvent {
+            reading: "きこう".to_string(),
+            candidate: learned.clone(),
+            analysis: Arc::new(work_context(&f)),
+            explicit: true,
+        };
+        store.record(&event, None, TODAY);
+        let ranker = LearningRanker::new(Arc::clone(&store), None, cfg());
+        let bonus = |reading: &str, cands: Vec<Candidate>, surface: &str| {
+            let ctx = Context::new();
+            let analysis = work_context(&f);
+            let input = RankInput {
+                reading,
+                context: &ctx,
+                grammar: &*f.grammar,
+                analysis: &analysis,
+                dict: &f.dict,
+                deadline: None,
+            };
+            let mut cands = cands;
+            let before = score_of(&cands, surface);
+            ranker.rank(&input, &mut cands);
+            before - score_of(&cands, surface)
+        };
+        // 「きこう」での加点は、1 語の phrase の行そのもの
+        let same = bonus("きこう", vec![one("帰校"), one("機構")], "帰校");
+        assert!(same > 0);
+        // 「きこうを」の「帰校を」にも付く。覚えていない「機構を」には付かない
+        let pool = || vec![with_particle("帰校", 3000), with_particle("機構", 3000)];
+        assert!(bonus("きこうを", pool(), "帰校を") > 0);
+        assert_eq!(bonus("きこうを", pool(), "機構を"), 0);
     }
 }

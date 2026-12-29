@@ -181,6 +181,23 @@ pub struct LearningRecord {
     pub last_day: u32,
 }
 
+impl LearningRecord {
+    /// 1 語の確定で作られた `phrase` の行か（内容語 1 つだけの `segments`。ADR 0098 §3.1）。
+    /// 1 語の確定は `word` の行を作らないので、語の加点を引くときは `word` の行として読む。
+    pub fn is_single_word_phrase(&self) -> bool {
+        if self.unit != Unit::Phrase || self.segments.contains(SEGMENT_JOINER) {
+            return false;
+        }
+        let mut fields = self.segments.rsplitn(3, SEGMENT_FIELD_SEPARATOR);
+        let (Some(pos), Some(reading), Some(surface)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return false;
+        };
+        surface == self.surface && reading == self.reading && is_content_word(pos)
+    }
+}
+
 /// 並び順は読みが先頭（読みで範囲検索するため）。
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
