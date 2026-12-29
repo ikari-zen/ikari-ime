@@ -1,0 +1,5 @@
+# topic-joined: #930（話題の加点が、内容語のセグメントを複数持つ語つなぎの候補を 1 位にする）の再現。
+# 左文脈は内容語が 1 語（確認）の文。期待は 1 語の候補。直す前は 際こう（際 + こう）が 1 位だった。
+# split は FNV-1a64(id) % 5 == 0 なら test、それ以外は dev。
+id	kind	tags	profile	context	reading	expected	note	split	source
+t930-saikou	話題	issue930		確認しました。	さいこう	最高	際こう（際 + こう）に負けていた	dev	issue930
