@@ -123,6 +123,24 @@ pub fn closes_phrase(pos_name: &str) -> bool {
         || PHRASE_ENDING_POS1.contains(&pos1)
 }
 
+/// 接続助詞の「て」（音便の「で」を含む）の読み。「ば」「ながら」「ので」などは対象にしない
+const TE_READINGS: [&str; 2] = ["て", "で"];
+/// 用言の品詞1
+const PREDICATE_POS1: [&str; 2] = ["動詞", "形容詞"];
+
+/// 語が接続助詞の「て」「で」そのものか（ADR 0096 §3.5）。「て」かどうかは品詞名では分からないので読みも見る。
+pub fn is_te_conjunction(pos_name: &str, reading: &str) -> bool {
+    let mut fields = pos_name.split(POS_FIELD_SEPARATOR);
+    let pos1 = fields.next().unwrap_or("");
+    let pos2 = fields.next().unwrap_or("");
+    pos1 == PARTICLE_POS1 && pos2 == CONNECTIVE_PARTICLE_POS2 && TE_READINGS.contains(&reading)
+}
+
+/// 語が用言（動詞・形容詞）か（ADR 0096 §3.5）。
+pub fn is_predicate(pos_name: &str) -> bool {
+    PREDICATE_POS1.contains(&pos1(pos_name))
+}
+
 /// 文節の区切りの規則に必要な、語ごとの情報
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClauseWord {
@@ -131,6 +149,10 @@ pub struct ClauseWord {
     pub joins_following_noun: bool,
     /// `closes_phrase`
     pub closes_phrase: bool,
+    /// `is_te_conjunction`（接続助詞の「て」「で」そのもの。ADR 0096 §3.5）
+    pub te_conjunction: bool,
+    /// `is_predicate`（動詞・形容詞。ADR 0096 §3.5）
+    pub predicate: bool,
 }
 
 /// 語の並びを文節にまとめる（ADR 0006 §2.2）。`true` の位置が新しい文節の先頭。最初の語は必ず先頭。
@@ -144,7 +166,10 @@ pub fn clause_starts(words: &[ClauseWord]) -> Vec<bool> {
             (None, _) => true,
             (Some(_), SegmentRole::Dependent) if leading_attached => false,
             (Some(_), SegmentRole::Attach) => false,
-            (Some(p), SegmentRole::Dependent) => p.closes_phrase,
+            // 「て」のあとの補助の用言は新しい文節にする（ADR 0096 §3.5）。名詞（こと など）は付けたまま
+            (Some(p), SegmentRole::Dependent) => {
+                p.closes_phrase || (p.te_conjunction && word.predicate)
+            }
             (Some(_), SegmentRole::Prefix) => true,
             (Some(p), SegmentRole::Start) => p.role != SegmentRole::Prefix,
             (Some(p), SegmentRole::Compound) => !p.joins_following_noun,
@@ -253,17 +278,33 @@ mod tests {
     }
 
     fn word(pos: &str) -> ClauseWord {
+        word_with_reading(pos, "")
+    }
+
+    fn word_with_reading(pos: &str, reading: &str) -> ClauseWord {
         ClauseWord {
             role: segment_role(pos),
             joins_following_noun: joins_following_noun(pos),
             closes_phrase: closes_phrase(pos),
+            te_conjunction: is_te_conjunction(pos, reading),
+            predicate: is_predicate(pos),
         }
     }
 
     fn clauses(poses: &[&str]) -> Vec<usize> {
         let words: Vec<ClauseWord> = poses.iter().map(|p| word(p)).collect();
+        sizes_of(&words)
+    }
+
+    /// (品詞名, 読み) の並びを文節の語数にする
+    fn clauses_r(words: &[(&str, &str)]) -> Vec<usize> {
+        let words: Vec<ClauseWord> = words.iter().map(|(p, r)| word_with_reading(p, r)).collect();
+        sizes_of(&words)
+    }
+
+    fn sizes_of(words: &[ClauseWord]) -> Vec<usize> {
         let mut sizes: Vec<usize> = Vec::new();
-        for starts in clause_starts(&words) {
+        for starts in clause_starts(words) {
             if starts {
                 sizes.push(1);
             } else {
@@ -440,5 +481,84 @@ mod tests {
     #[test]
     fn punctuation_attaches_to_the_left() {
         assert_eq!(clauses(&[NOUN, PARTICLE, PUNCT]), [3]);
+    }
+
+    const TE: (&str, &str) = ("助詞,接続助詞,*,*,*,*", "て");
+    const DE: (&str, &str) = ("助詞,接続助詞,*,*,*,*", "で");
+
+    #[test]
+    fn auxiliary_predicate_after_te_starts_a_clause() {
+        // かえて｜ほしい
+        assert_eq!(
+            clauses_r(&[(VERB, "かえ"), TE, (ADJ_DEPENDENT, "ほしい")]),
+            [2, 1]
+        );
+        // かいて｜おく、たべて｜いる
+        assert_eq!(
+            clauses_r(&[(VERB, "かい"), TE, (VERB_DEPENDENT, "おく")]),
+            [2, 1]
+        );
+        // おしえて｜ください
+        assert_eq!(
+            clauses_r(&[(VERB, "おしえ"), TE, (VERB_DEPENDENT, "ください")]),
+            [2, 1]
+        );
+        // はじめて｜よい
+        assert_eq!(
+            clauses_r(&[(VERB, "はじめ"), TE, (ADJ_DEPENDENT, "よい")]),
+            [2, 1]
+        );
+        // ほうこくして｜おいて｜ください
+        assert_eq!(
+            clauses_r(&[
+                (VERB, "し"),
+                TE,
+                (VERB_DEPENDENT, "おい"),
+                TE,
+                (VERB_DEPENDENT, "ください"),
+            ]),
+            [2, 2, 1]
+        );
+    }
+
+    #[test]
+    fn voiced_te_also_splits() {
+        assert_eq!(
+            clauses_r(&[(VERB, "よん"), DE, (VERB_DEPENDENT, "いる")]),
+            [2, 1]
+        );
+    }
+
+    #[test]
+    fn other_connective_particles_do_not_split() {
+        for reading in ["ば", "ながら", "ので", "たり"] {
+            assert_eq!(
+                clauses_r(&[
+                    (VERB, "よめ"),
+                    ("助詞,接続助詞,*,*,*,*", reading),
+                    (VERB_DEPENDENT, "いる")
+                ]),
+                [3],
+                "{reading}"
+            );
+        }
+    }
+
+    #[test]
+    fn te_does_not_split_dependent_nouns_or_auxiliaries() {
+        // 食べて｜こと は付けたまま（名詞の Dependent は変えない）
+        assert_eq!(
+            clauses_r(&[(VERB, "たべ"), TE, (NOUN_DEPENDENT, "こと")]),
+            [3]
+        );
+        // 縮約の「てない」は助動詞なので前に付く
+        assert_eq!(clauses_r(&[(VERB, "かえ"), (AUX, "てない")]), [2]);
+        assert_eq!(clauses_r(&[(VERB, "かえ"), TE, (AUX, "ない")]), [3]);
+    }
+
+    #[test]
+    fn leading_te_does_not_make_a_te_only_clause() {
+        // 読みが「て」から始まる「てほしい」
+        assert_eq!(clauses_r(&[TE, (ADJ_DEPENDENT, "ほしい")]), [2]);
     }
 }
