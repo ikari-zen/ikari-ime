@@ -1,5 +1,7 @@
 //! `cargo xtask scan-product --macos-app <ikari.app> --edition normal|offline`: 配る macOS の束（dmg に入れる `ikari.app`）の検査
 //! （ADR 0080 §7.4 の「配る物の中身」と「実行ファイルの文字列」、ADR 0069 §4.1・§6）。ファイルのバイト列を読むだけで、道具は要らない。
+//!   - 束の全ファイルが「あってよい物」の表（`ALLOWED_FILES`、`ALLOWED_RESOURCE_DIRS`）に載っていて、シンボリックリンクが無いこと
+//!     （データの場所とモデルの場所は、それぞれ下の専用の検査が持つ。#744 D-14）
 //!   - 束のどこにも `ikari-smoke`（開発用の確認の道具。ADR 0069 §6）が無いこと
 //!   - 通常版は取得の部品（`Contents/Helpers/ikari-data`）があり、オフライン版は束のどこにも無く、殻の署名も指していないこと
 //!   - 取得の印（`FETCH_MARKS`）: オフライン版は、束の中のどの実行ファイル（Mach-O）にも無いこと（通信の部品が入っていないことの直接の検査）。
@@ -18,6 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::models::CAGE_MODELS_REL;
 use super::{find_dev_lm, find_dev_strings, find_llama, find_probe};
 
 /// 版（ADR 0080 §7.3。`build.sh --edition` と同じ名前）
@@ -44,6 +47,35 @@ const COREML_MARK: &str = "CoreML.framework";
 /// 識別子そのものは短い定数で、命令の即値になって文字列として残らない（実物の束の子で 0 件）ので、読み手の文を印にする。
 /// エンジンに無く、LM の子にあること（無ければ印が古く、エンジンの検査が空振りしうる）。`build.sh` の `RERANKER_READER_MARK` と同じ（テストで照らす）
 const RERANKER_READER_MARK: &str = ": unknown format";
+/// 束の中にあってよい固定のファイル（束からの相対。実物の束の一覧から作った。Resources の物は下の `ALLOWED_RESOURCE_DIRS`）。
+/// 増やすときは、ビルドの手順（`build.sh`）と一緒にこの表を直す（余分な物が混ざっても通ってしまうのを防ぐ表）
+const ALLOWED_FILES: &[&str] = &[
+    "Contents/Info.plist",
+    APP_CODE_RESOURCES,
+    "Contents/MacOS/ikari",
+    DATA_HELPER,
+    "Contents/Helpers/IkariSettings.app/Contents/Info.plist",
+    "Contents/Helpers/IkariSettings.app/Contents/MacOS/IkariSettings",
+    "Contents/Helpers/IkariSettings.app/Contents/_CodeSignature/CodeResources",
+    "Contents/XPCServices/IkariEngine.xpc/Contents/Info.plist",
+    ENGINE_EXECUTABLE,
+    XPC_CODE_RESOURCES,
+    "Contents/XPCServices/IkariLMCage.xpc/Contents/Info.plist",
+    "Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-cage",
+    "Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-host",
+    "Contents/XPCServices/IkariLMCage.xpc/Contents/_CodeSignature/CodeResources",
+];
+/// Resources の下（深さは問わない）に置いてよいファイルの拡張子。(フォルダ, 拡張子の一覧)。
+/// 殻は PDF のアイコン・キー割り当て(tsv)・Info.plist の文言(strings)、設定アプリはアイコン(icns)・ライセンス表示(md)・キー割り当て
+const ALLOWED_RESOURCE_DIRS: &[(&str, &[&str])] = &[
+    ("Contents/Resources", &["pdf", "tsv", "strings"]),
+    (
+        "Contents/Helpers/IkariSettings.app/Contents/Resources",
+        &["icns", "md", "tsv"],
+    ),
+];
+/// 専用の検査が持つ場所（置き場の中は、この表では見ない）。同梱のデータと、檻役のモデル
+const SEPARATELY_CHECKED_DIRS: &[&str] = &[DATA_REL, CAGE_MODELS_REL];
 /// Mach-O として見たことを確かめる実行ファイル（殻、エンジン、設定アプリ）。見ていなければ、検査が空振りしている
 const REQUIRED_EXECUTABLES: &[&str] = &[
     "Contents/MacOS/ikari",
@@ -120,10 +152,13 @@ const MACHO_MAGICS: &[[u8; 4]] = &[
 struct Pinned {
     /// 檻役の束に ikari-reranker の同梱が必須か。配る束（この検査の用途）は真。試験の偽の束は偽にできる
     require_cage_models: bool,
+    /// 束全体の「あってよい物」の表で照らすか。配る束は真。試験の偽の束は、置き場所の決まりと関係ない検査では偽にできる
+    check_layout: bool,
 }
 
 const PINNED: Pinned = Pinned {
     require_cage_models: true,
+    check_layout: true,
 };
 
 /// 束の問題の文を返す（空なら合格）。束として読めなければ Err
@@ -141,6 +176,9 @@ fn check_with(app: &Path, edition: Edition, pinned: &Pinned) -> Result<Vec<Strin
     let entries = walk(app)?;
     let mut problems = Vec::new();
     problems.extend(smoke_problems(&entries));
+    if pinned.check_layout {
+        problems.extend(unexpected_entry_problems(&entries));
+    }
     problems.extend(data_helper_problems(app, edition, &entries)?);
     problems.extend(executable_problems(app, edition, &entries)?);
     problems.extend(bundled_data_problems(app, pinned.require_cage_models)?);
@@ -218,6 +256,45 @@ fn smoke_problems(entries: &[Entry]) -> Vec<String> {
                 "{}: 配る束に開発用の確認の道具（{SMOKE_NAME_PART}）があります（--distribution でビルドする。ADR 0069 §6）",
                 e.path.display()
             )
+        })
+        .collect()
+}
+
+/// 束の中の 1 項目が、表にある物か（`rel` は束からの相対）。無ければ理由の文
+fn unexpected_entry_problem(rel: &str, kind: Kind) -> Option<String> {
+    if SEPARATELY_CHECKED_DIRS
+        .iter()
+        .any(|dir| rel == *dir || rel.strip_prefix(dir).is_some_and(|r| r.starts_with('/')))
+    {
+        return None;
+    }
+    if kind == Kind::Symlink {
+        return Some("配る束にシンボリックリンクを置かない".to_owned());
+    }
+    if kind != Kind::File {
+        return None;
+    }
+    if ALLOWED_FILES.contains(&rel) {
+        return None;
+    }
+    let extension = rel.rsplit_once('.').map(|(_, ext)| ext);
+    let in_allowed_resource = ALLOWED_RESOURCE_DIRS.iter().any(|(dir, extensions)| {
+        rel.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+            && extension.is_some_and(|ext| extensions.contains(&ext))
+    });
+    (!in_allowed_resource).then(|| {
+        "配る束に置く物ではありません（表にない。余分な物が混ざっていないか。xtask/src/scan/macos.rs の ALLOWED_FILES）"
+            .to_owned()
+    })
+}
+
+/// 束全体の「あってよい物」の検査（#744 D-14）。Smoke は `smoke_problems` が報告するので重ねない
+fn unexpected_entry_problems(entries: &[Entry]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|e| !e.rel.to_ascii_lowercase().contains(SMOKE_NAME_PART))
+        .filter_map(|e| {
+            unexpected_entry_problem(&e.rel, e.kind).map(|p| format!("{}: {p}", e.path.display()))
         })
         .collect()
 }
