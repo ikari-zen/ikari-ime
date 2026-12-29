@@ -265,7 +265,7 @@ impl Default for RecordPolicy {
     fn default() -> Self {
         Self {
             explicit_weight: 4,
-            top_weight: 1,
+            top_weight: 0,
             top_refresh: true,
         }
     }
@@ -452,7 +452,11 @@ impl LearningStore {
             return;
         }
         if reading.chars().count() <= MAX_READING_CHARS {
-            self.recent.note(&reading, &surface_key);
+            // 直前ボーナスの元になる「直前の選択」も、1 位のままの確定では覚えない（#931）。
+            // `top_weight` を上げて 1 位の確定も学習する設定にしたときだけ覚える
+            if ev.explicit || weight > 0 {
+                self.recent.note(&reading, &surface_key);
+            }
             for f in feats
                 .features
                 .iter()
@@ -1340,6 +1344,22 @@ mod tests {
         assert!(hits.iter().all(|h| h.count == 2 * w && h.last_day == 12));
         assert!(hits.iter().all(|h| h.unit == Unit::Phrase));
         assert!(hits.iter().all(|h| h.layer == Layer::Usage));
+    }
+
+    #[test]
+    fn default_policy_learns_nothing_from_a_top_choice() {
+        // #931（2026-12-29 ユーザー決定）: 1 位のままの確定は、記録も直前の選択も作らない
+        let (_d, store) = open_tmp();
+        let mut ev = commit("ひんし", vec![seg("品詞", "ひんし", true)], tech());
+        ev.explicit = false;
+        store.record(&ev, None, 10);
+        assert!(store.is_empty());
+        assert!(store.recent().latest("ひんし").is_none());
+        // 1 位以外を選べば学習する
+        ev.explicit = true;
+        store.record(&ev, None, 10);
+        assert!(!store.is_empty());
+        assert!(store.recent().latest("ひんし").is_some());
     }
 
     #[test]
