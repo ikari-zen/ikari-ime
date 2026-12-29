@@ -355,6 +355,25 @@ fn candidates_beyond_the_limit_get_the_worst_delta() {
     );
 }
 
+/// ADR 0098 §2.4-6: 枠を超えたら、学習した候補 → かな → 残り の順に採点する
+#[test]
+fn learned_candidates_are_scored_even_beyond_the_limit() {
+    let state = mock(&[("a", 1.0), ("b", 2.0), ("kana", 3.0), ("learned", 1.5)]);
+    let mut c = capped_cfg(2000, 60_000);
+    c.max_candidates = 3;
+    let r = LmRanker::new(loader(&state), c);
+    let fx = Fixture::new();
+    let mut cands = vec![
+        dict_cand("a", 0),
+        dict_cand("b", 0),
+        cand("kana", 0, CandidateOrigin::Hiragana),
+        marked(dict_cand("learned", 0), CandidateMarks::LEARNED),
+    ];
+    fx.rank(&r, &Context::new(), "x", &mut cands);
+    // 落ちるのは、印のない辞書の候補の一番後ろ（b）。採点した中で最悪（kana の 2000）が付く
+    assert_eq!(scores_of(&cands), vec![0, 2000, 2000, 500]);
+}
+
 #[test]
 fn non_finite_nll_is_penalized_not_fatal() {
     let state = mock(&[("a", 1.0), ("long", f32::INFINITY), ("nan", f32::NAN)]);

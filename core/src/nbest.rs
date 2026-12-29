@@ -5,10 +5,10 @@
 //! ノードの間の辺には、前向きと同じ `Lattice::edge_extra` を足す（ADR 0008 §3.1。ヒューリスティックが正確なまま）。
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use crate::dict::Grammar;
-use crate::lattice::Lattice;
+use crate::lattice::{Lattice, Node};
 
 /// 経路の連結リストのアリーナ上の添字
 type StepId = u32;
@@ -18,6 +18,8 @@ const NO_STEP: StepId = StepId::MAX;
 struct Step {
     node: u32,
     next: StepId,
+    /// `Constraint::Spelling` のとき、表記のうち `node` より前に残っている長さ（バイト）。ほかの制約では 0
+    rest: u32,
 }
 
 /// 優先度付きキューの要素。`f` が同じなら先に積んだものを先に出す（決定的にするため）。
@@ -45,11 +47,79 @@ struct Through {
     end: u32,
 }
 
+/// `NBest::spelling` の制約。つなげた表記が、決めた表記とちょうど同じになる経路だけを通す
+struct Spelling {
+    /// 表記の長さ（バイト）
+    len: u32,
+    /// (ノード, 表記の中のノードの終わり) -> 表記の中のノードの始まり。
+    /// 読みの先頭と末尾の両方へ届くものだけを持つ（行き止まりを展開しない）
+    starts: HashMap<(u32, u32), u32>,
+}
+
+impl Spelling {
+    /// `node_surface` はノードの表記（候補にできないノードは None）
+    fn new<'a>(
+        lattice: &'a Lattice,
+        surface: &str,
+        node_surface: impl Fn(&'a Node) -> Option<&'a str>,
+    ) -> Self {
+        // 末尾から、表記が一致するノードをたどる。`ends[p]` は、読みの位置 p に対応しうる表記の位置
+        let chars = lattice.len_chars();
+        let mut ends: Vec<Vec<u32>> = vec![Vec::new(); chars + 1];
+        ends[chars].push(surface.len() as u32);
+        let mut edges = Vec::new();
+        for pos in (1..=chars).rev() {
+            let here = std::mem::take(&mut ends[pos]);
+            if here.is_empty() {
+                continue;
+            }
+            for &id in lattice.ending_at(pos as u32) {
+                let node = lattice.node(id);
+                let Some(text) = node_surface(node) else {
+                    continue;
+                };
+                for &end in &here {
+                    let Some(rest) = surface[..end as usize].strip_suffix(text) else {
+                        continue;
+                    };
+                    let start = rest.len() as u32;
+                    edges.push((id, start, end));
+                    let before = &mut ends[node.start as usize];
+                    if !before.contains(&start) {
+                        before.push(start);
+                    }
+                }
+            }
+        }
+        // 先頭から、届くものだけを残す（`edges` は読みの終わりの位置の降順なので、逆に見れば左から決まる）
+        let mut reached: HashSet<(u32, u32)> = HashSet::from([(0, 0)]);
+        let mut starts = HashMap::new();
+        for (id, start, end) in edges.into_iter().rev() {
+            let node = lattice.node(id);
+            if reached.contains(&(node.start, start)) {
+                reached.insert((node.end, end));
+                starts.insert((id, end), start);
+            }
+        }
+        Self {
+            len: surface.len() as u32,
+            starts,
+        }
+    }
+}
+
+/// 出す経路の制約
+enum Constraint {
+    None,
+    Through(Through),
+    Spelling(Spelling),
+}
+
 pub(crate) struct NBest {
     heap: BinaryHeap<Reverse<State>>,
     steps: Vec<Step>,
     seq: u64,
-    through: Option<Through>,
+    constraint: Constraint,
     /// EOS の代わりの右の語の左ID（`with_end`）。同じ区間の `through` を作り直すために持つ
     end_left_id: u16,
 }
@@ -72,7 +142,7 @@ impl NBest {
     ) -> Self {
         let node = lattice.node(through);
         let mut nb = Self::empty(
-            Some(Through {
+            Constraint::Through(Through {
                 id: through,
                 start: node.start,
                 end: node.end,
@@ -83,43 +153,69 @@ impl NBest {
         nb
     }
 
-    /// `new` の EOS を、右の文節の最初の語の左ID（`end_left_id`）にしたもの（ADR 0006 §3.1-2）。
-    /// 右の文節との連接コストがパスのコストに入る。`new(l, g)` は `with_end(l, g, g.bos_eos_id())` と同じ。
-    pub fn with_end(lattice: &Lattice, grammar: &dyn Grammar, end_left_id: u16) -> Self {
-        let mut nb = Self::empty(None, end_left_id);
+    /// `with_end` と同じ。ただし、出す経路はノードの表記をつなげると `surface` とちょうど同じになる
+    /// （ADR 0098 §2.4）。コストの昇順は保つ（ヒューリスティックの扱いは `through` と同じ）。
+    /// 経路が 1 本もなければ、はじめから `is_exhausted`。
+    ///
+    /// `node_surface` はノードの表記を返す。候補にできないノードは None（そのノードを通らない）。
+    pub fn spelling<'a>(
+        lattice: &'a Lattice,
+        grammar: &dyn Grammar,
+        end_left_id: u16,
+        surface: &str,
+        node_surface: impl Fn(&'a Node) -> Option<&'a str>,
+    ) -> Self {
+        let spelling = Spelling::new(lattice, surface, node_surface);
+        let mut nb = Self::empty(Constraint::Spelling(spelling), end_left_id);
         nb.push_initial(lattice, grammar, end_left_id);
         nb
     }
 
-    fn empty(through: Option<Through>, end_left_id: u16) -> Self {
+    /// `new` の EOS を、右の文節の最初の語の左ID（`end_left_id`）にしたもの（ADR 0006 §3.1-2）。
+    /// 右の文節との連接コストがパスのコストに入る。`new(l, g)` は `with_end(l, g, g.bos_eos_id())` と同じ。
+    pub fn with_end(lattice: &Lattice, grammar: &dyn Grammar, end_left_id: u16) -> Self {
+        let mut nb = Self::empty(Constraint::None, end_left_id);
+        nb.push_initial(lattice, grammar, end_left_id);
+        nb
+    }
+
+    fn empty(constraint: Constraint, end_left_id: u16) -> Self {
         NBest {
             heap: BinaryHeap::new(),
             steps: Vec::new(),
             seq: 0,
-            through,
+            constraint,
             end_left_id,
         }
     }
 
     /// 読みの末尾で終わるノードから探索を始める
     fn push_initial(&mut self, lattice: &Lattice, grammar: &dyn Grammar, end_left_id: u16) {
+        let rest = match &self.constraint {
+            Constraint::Spelling(s) => s.len,
+            Constraint::None | Constraint::Through(_) => 0,
+        };
         for &id in lattice.ending_at(lattice.len_chars() as u32) {
-            if !self.allows(lattice.node(id), id) {
+            let Some(rest) = self.enter(lattice.node(id), id, rest) else {
                 continue;
-            }
+            };
             let node = lattice.node(id);
             let g = i32::from(grammar.connection_cost(node.right_id, end_left_id));
-            let step = self.push_step(id, NO_STEP);
+            let step = self.push_step(id, NO_STEP, rest);
             self.push_state(node.best + g, step, g);
         }
     }
 
-    /// `through` の制約のもとで、`node`（id は `id`）を経路に入れてよいか。
-    /// 後ろ向きに進むので、`through` の右側のノードだけを見ればよい（左側は `through` から先の連接で重ならない）
-    fn allows(&self, node: &crate::lattice::Node, id: u32) -> bool {
-        match self.through {
-            None => true,
-            Some(t) => id == t.id || node.start >= t.end || node.end <= t.start,
+    /// 制約のもとで `node`（id は `id`）を経路に入れてよければ、入れたあとの `Step::rest` を返す。
+    /// `rest` は 1 つ右のノードの `Step::rest`（末尾なら表記の長さ）。
+    fn enter(&self, node: &Node, id: u32, rest: u32) -> Option<u32> {
+        match &self.constraint {
+            Constraint::None => Some(0),
+            // 後ろ向きに進むので、`through` の右側のノードだけを見ればよい（左側は `through` から先の連接で重ならない）
+            Constraint::Through(t) => {
+                (id == t.id || node.start >= t.end || node.end <= t.start).then_some(0)
+            }
+            Constraint::Spelling(s) => s.starts.get(&(id, rest)).copied(),
         }
     }
 
@@ -144,7 +240,8 @@ impl NBest {
         while *pops > 0 {
             let Reverse(state) = self.heap.pop()?;
             *pops -= 1;
-            let node = lattice.node(self.steps[state.step as usize].node);
+            let Step { node, rest, .. } = self.steps[state.step as usize];
+            let node = lattice.node(node);
             if node.start == 0 {
                 // best(node) は BOS からの連接を含むので、f がパス全体のコスト
                 return Some(self.finish(state.step, state.f));
@@ -152,23 +249,23 @@ impl NBest {
             let node_cost = i32::from(node.cost);
             for &p in lattice.ending_at(node.start) {
                 let prev = lattice.node(p);
-                if !self.allows(prev, p) {
+                let Some(rest) = self.enter(prev, p, rest) else {
                     continue;
-                }
+                };
                 let g = state.g
                     + node_cost
                     + i32::from(grammar.connection_cost(prev.right_id, node.left_id))
                     + lattice.edge_extra(prev, node);
-                let step = self.push_step(p, state.step);
+                let step = self.push_step(p, state.step, rest);
                 self.push_state(prev.best + g, step, g);
             }
         }
         None
     }
 
-    fn push_step(&mut self, node: u32, next: StepId) -> StepId {
+    fn push_step(&mut self, node: u32, next: StepId, rest: u32) -> StepId {
         let id = self.steps.len() as StepId;
-        self.steps.push(Step { node, next });
+        self.steps.push(Step { node, next, rest });
         id
     }
 
@@ -495,6 +592,63 @@ mod tests {
         let mut pops = 0;
         assert!(nb.next(&lat, &g, &mut pops).is_none());
         assert!(!nb.is_exhausted());
+    }
+
+    // ---- spelling（ADR 0098 §2.4）----
+
+    fn node_text<'a>(lat: &'a Lattice, d: &'a dyn Dictionary, n: &'a Node) -> Option<&'a str> {
+        match n.word {
+            Some(w) => d.entry(w).map(|e| e.surface),
+            None => Some(lat.slice(n)),
+        }
+    }
+
+    #[test]
+    fn spelling_yields_exactly_the_paths_with_the_surface_in_ascending_order() {
+        let (g, mut d) = sample();
+        // 同じ表記になる経路が複数あるもの（変換 = 変 + 換）と、区切りの位置が読みと表記でずれるもの
+        d.insert("かん", "換", ID_NOUN, ID_NOUN, 1700, 0);
+        let lat = build("へんかんする", &d, &g, g.bos_eos_id());
+        let all = brute_force(&lat, &g);
+        let text = |nodes: &[u32]| -> String {
+            nodes
+                .iter()
+                .map(|&id| node_text(&lat, &d, lat.node(id)).unwrap())
+                .collect()
+        };
+        let surfaces: HashSet<String> = all.iter().map(|(_, n)| text(n)).collect();
+        assert!(surfaces.len() > 3);
+        for surface in &surfaces {
+            let mut nb = NBest::spelling(&lat, &g, g.bos_eos_id(), surface, |n| {
+                node_text(&lat, &d, n)
+            });
+            let mut pops = UNLIMITED;
+            let mut got = Vec::new();
+            while let Some(p) = nb.next(&lat, &g, &mut pops) {
+                got.push((p.cost, p.nodes));
+            }
+            assert!(got.windows(2).all(|w| w[0].0 <= w[1].0), "{surface}");
+            got.sort();
+            let mut want: Vec<_> = all.iter().filter(|(_, n)| text(n) == *surface).collect();
+            want.sort();
+            assert_eq!(got.iter().collect::<Vec<_>>(), want, "{surface}");
+        }
+    }
+
+    #[test]
+    fn spelling_without_a_path_is_exhausted_from_the_start() {
+        let (g, d) = sample();
+        let lat = build("へんかんする", &d, &g, g.bos_eos_id());
+        // 途中まで一致するもの、前後に余りが出るもの、空
+        for surface in ["変換", "換する", "大変換する", "変換するる", ""] {
+            let nb = NBest::spelling(&lat, &g, g.bos_eos_id(), surface, |n| {
+                node_text(&lat, &d, n)
+            });
+            assert!(nb.is_exhausted(), "{surface}");
+        }
+        // 候補にできないノードは通らない
+        let nb = NBest::spelling(&lat, &g, g.bos_eos_id(), "変換する", |_| None);
+        assert!(nb.is_exhausted());
     }
 
     // ---- 副詞の直後の名詞（ADR 0008）: 前向きと後ろ向きが同じ辺の補正を使う ----

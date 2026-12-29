@@ -3,6 +3,7 @@
 //!
 //! 共有の部品は `config.rs`（`ScopedKv`）と `common.rs`（候補のセグメントの扱い）にある。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::common::content_segments;
@@ -301,6 +302,13 @@ impl Ranker for CompositeRanker {
             self.keep_noun_suru_first(input, before, cands);
         }
         self.english_first(input, cands);
+    }
+
+    fn learned_surfaces(&self, input: &RankInput<'_>, known: &HashSet<String>) -> Vec<String> {
+        self.rankers
+            .iter()
+            .flat_map(|r| r.learned_surfaces(input, known))
+            .collect()
     }
 
     fn name(&self) -> &str {
