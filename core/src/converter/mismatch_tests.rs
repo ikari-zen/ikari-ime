@@ -158,6 +158,50 @@ fn honorific_prefix_with_noun_is_exempt() {
     assert_eq!(mark(&system_only(&words, "おさけ"), "御酒"), None);
 }
 
+/// 一般語との衝突だけに付ける。品詞の違う行があるときは、コストが最小の行で決める
+#[test]
+fn words_that_are_proper_nouns_are_exempt() {
+    let proper = [
+        "名詞,固有名詞,人名,姓,*,*",
+        "名詞,固有名詞,地名,一般,*,*",
+        "名詞,固有名詞,組織,*,*,*,*",
+    ];
+    for pos in proper {
+        let words = [
+            ("こ", "小", NOUN),
+            ("はやし", "林", NOUN),
+            ("おばやし", "小林", pos),
+        ];
+        assert_eq!(
+            mark(&system_only(&words, "こはやし"), "小林"),
+            None,
+            "{pos}"
+        );
+    }
+    let with_costs = |proper_cost: i16, general_cost: i16| {
+        let mut g = grammar();
+        let proper_id = g.add_pos(proper[0]);
+        let mut d = InMemoryDictionary::new(g.grammar_id());
+        d.insert("さい", "最", ID_NOUN, ID_NOUN, COST, POS_ID_NOUN);
+        d.insert("こう", "後", ID_NOUN, ID_NOUN, COST, POS_ID_NOUN);
+        d.insert("もなか", "最後", ID_NOUN, ID_NOUN, proper_cost, proper_id);
+        d.insert(
+            "さいご",
+            "最後",
+            ID_NOUN,
+            ID_NOUN,
+            general_cost,
+            POS_ID_NOUN,
+        );
+        let mut set = DictionarySet::new();
+        set.push(Arc::new(d)).unwrap();
+        mark(&convert(g, set, "さいこう"), "最後")
+    };
+    assert_eq!(with_costs(2000, 1000), Some(0..2));
+    assert_eq!(with_costs(1000, 1000), Some(0..2));
+    assert_eq!(with_costs(1000, 2000), None);
+}
+
 #[test]
 fn particles_are_not_parts() {
     // 今日|は は、辞書の 今日は（こんにちは）と同じ字面でも、部品つなぎではない

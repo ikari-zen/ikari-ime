@@ -15,6 +15,8 @@ const MIN_PARTS: usize = 2;
 const HONORIFIC_PREFIX: &str = "御";
 /// 名詞の品詞1（UniDic と IPAdic で共通）
 const POS1_NOUN: &str = "名詞";
+/// 固有名詞の細分類（UniDic と IPAdic で共通）
+const PROPER_NOUN_FIELD: &str = "固有名詞";
 /// 数を表す品詞の細分類（UniDic の 数詞、IPAdic の 数、何・数 などの接頭詞の 数接続）
 const NUMERAL_FIELDS: [&str; 3] = ["数詞", "数", "数接続"];
 /// 助数詞を表す品詞の細分類（UniDic の 助数詞・助数詞可能、IPAdic の 助数詞）
@@ -25,6 +27,7 @@ impl Conversion {
     ///
     /// 部品の区切りと一致する範囲だけを見る（日|時計 の「日時」は見ない）。同じ位置から複数あれば短い方。
     /// 部品は語の予約枠の「合成」と同じ（辞書の語で、助詞・助動詞でない。きょう|は → 今日は を数えない）。
+    /// W が固有名詞（人名・地名・組織名など）なら付けない。一般語との衝突だけを見る（#917、ユーザー決定 2026-12-29）。
     /// 数詞＋助数詞、「御」＋名詞、ユーザー辞書の語を含む範囲と、学習で加点された候補には付けない。
     pub fn reading_mismatch(&self, cand: &Candidate) -> Option<Range<usize>> {
         if cand.origin != CandidateOrigin::Dictionary
@@ -46,10 +49,7 @@ impl Conversion {
             return false;
         }
         let surface: String = parts.iter().map(|s| s.surface.as_str()).collect();
-        let mut is_word = false;
-        self.dict
-            .common_prefix_search_surface(&surface, &mut |len, _| is_word |= len == surface.len());
-        if !is_word {
+        if !self.is_general_word(&surface) {
             return false;
         }
         let reading: String = parts.iter().map(|s| s.reading.as_str()).collect();
@@ -57,6 +57,20 @@ impl Conversion {
         self.dict
             .lookup_exact(&reading, &mut |e| has_reading |= e.surface == surface);
         !has_reading
+    }
+
+    /// 表記が辞書の 1 語で、固有名詞でないか。品詞の違う行があるときは、コストが最小の行で決める
+    /// （#917 の衝突の型の分類と同じ。同じコストなら一般語とみなす）
+    fn is_general_word(&self, surface: &str) -> bool {
+        let mut cheapest: Option<(i16, bool)> = None;
+        self.dict
+            .common_prefix_search_surface(surface, &mut |len, e| {
+                if len == surface.len() {
+                    let row = (e.cost, self.pos_has_field(e.pos_id, &[PROPER_NOUN_FIELD]));
+                    cheapest = Some(cheapest.map_or(row, |best| best.min(row)));
+                }
+            });
+        cheapest.is_some_and(|(_, proper)| !proper)
     }
 
     /// 辞書に読みが無くても正しいことが多いので、印を付けない範囲か
@@ -69,10 +83,14 @@ impl Conversion {
                 .any(|s| s.word.is_some_and(|w| self.dict.is_user_authored(w)))
     }
 
-    /// 品詞名（`,` 区切り）の欄のどれかが `fields` のどれかと一致するか
     fn has_pos_field(&self, seg: &Segment, fields: &[&str]) -> bool {
+        self.pos_has_field(seg.pos_id, fields)
+    }
+
+    /// 品詞名（`,` 区切り）の欄のどれかが `fields` のどれかと一致するか
+    fn pos_has_field(&self, pos_id: u16, fields: &[&str]) -> bool {
         self.grammar
-            .pos_name(seg.pos_id)
+            .pos_name(pos_id)
             .is_some_and(|name| name.split(',').any(|f| fields.contains(&f)))
     }
 }
