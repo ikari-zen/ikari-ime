@@ -10,7 +10,7 @@ use std::process::Command;
 
 use crate::data::run::{Failure, cargo, log, repo_root, run as exec};
 
-use super::{MANIFEST_FILE, run_build, validate_date};
+use super::{KnownSource, MANIFEST_FILE, run_build, validate_date};
 
 /// 抜き取りの語数
 pub(super) const SAMPLE_SIZE: usize = 30;
@@ -343,7 +343,14 @@ pub(super) fn run_measure(opts: Options) -> Result<(), Failure> {
     if list.is_file() && list_report.is_file() {
         log(&format!("一覧があるので build を省く: {}", list.display()));
     } else {
-        run_build(date, &opts.work, &out, opts.data.clone())?;
+        run_build(
+            date,
+            &opts.work,
+            &out,
+            opts.data.clone(),
+            KnownSource::Sudachi,
+            None,
+        )?;
     }
 
     build_binaries(&root, opts.lm.is_some())?;

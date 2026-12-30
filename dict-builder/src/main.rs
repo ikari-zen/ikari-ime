@@ -206,6 +206,16 @@ enum Command {
         #[arg(long, value_name = "COST", default_value_t = mozc::DEFAULT_WEBWORDS_COST, allow_negative_numbers = true)]
         webwords_cost: i16,
     },
+    /// Mozc の語彙を Sudachi の lex.csv の形に書き出す。`webwords classify --lex` に渡すと、外来語の一覧の「既知」（ADR 0055 の行 0）が
+    /// Mozc 基準になる（Sudachi の lex.csv の代わりに渡す）
+    MozcKnownLex {
+        /// Mozc の元データのディレクトリ
+        #[arg(long, value_name = "DIR")]
+        mozc_raw: PathBuf,
+        /// 出力する lex.csv
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
     /// Wikipedia 日本語版から集めた外来語の収集・判定・辞書の行の生成（ADR 0055。issue #113）
     Webwords {
         #[command(subcommand)]
@@ -482,6 +492,11 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         })?;
         print!("{report}");
         eprintln!("built in {:.2?}", started.elapsed());
+        return Ok(());
+    }
+    if let Some(Command::MozcKnownLex { mozc_raw, out }) = &args.command {
+        let rows = mozc::write_mozc_known_lex(mozc_raw, out)?;
+        println!("wrote {rows} rows to {}", out.display());
         return Ok(());
     }
     if let Some(Command::Vectors {

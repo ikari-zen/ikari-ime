@@ -272,3 +272,23 @@ fn an_empty_request_is_an_error() {
     });
     assert!(matches!(result, Err(BuildError::Config(_))));
 }
+
+#[test]
+fn known_lex_has_katakana_rows_in_sudachi_form_for_the_webwords_classifier() {
+    let fx = Fixture::new();
+    let out = fx.path("known.csv");
+    let rows = mozc::write_mozc_known_lex(&fx.path("raw"), &out).unwrap();
+    assert_eq!(rows, 5);
+    let text = fs::read_to_string(&out).unwrap();
+    // 表記が 1 列目と 5 列目、品詞（普通名詞に読み替えた一般名詞）が 6 列目から
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("ラーメン,"))
+        .unwrap_or_else(|| panic!("{text}"));
+    let cols: Vec<&str> = line.split(',').collect();
+    assert_eq!(cols[4], "ラーメン");
+    assert_eq!(&cols[5..7], ["名詞", "普通名詞"]);
+    // 固有名詞は、2 つ目の品詞の列が `固有名詞`（F4c の目印の元）
+    let place = text.lines().find(|l| l.contains("千代田町")).unwrap();
+    assert_eq!(place.split(',').nth(6), Some("固有名詞"));
+}

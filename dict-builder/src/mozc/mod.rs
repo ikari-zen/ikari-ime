@@ -37,7 +37,7 @@ use extra::ExtraKind;
 
 pub use extra::{
     DEFAULT_CHAIN_COST, DEFAULT_MUNICIPALITY_CHAIN_COST, DEFAULT_TOWN_COST, DEFAULT_WEBWORDS_COST,
-    ExtraConfig, ExtraReport, build_extra_lex,
+    ExtraConfig, ExtraReport, build_extra_lex, write_mozc_known_lex,
 };
 pub use lex::{
     MozcRow, SKIP_DECORATION, SKIP_DIGIT_READING, SKIP_HYPHEN, SKIP_KANA_EDIT, SKIP_KANJI_ADDED,

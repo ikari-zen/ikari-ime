@@ -191,6 +191,15 @@ pub fn build_extra_lex(cfg: ExtraConfig) -> Result<ExtraReport, BuildError> {
     Ok(report)
 }
 
+/// Mozc の語彙を Sudachi の lex.csv の形に書き出す（`webwords classify` の既知の語の照合元にする。ADR 0055 の Mozc 基準）。
+/// `build_extra_lex` が内部で作る作業用のファイルと同じ中身。書いた行数を返す。
+pub fn write_mozc_known_lex(mozc_raw: &Path, out: &Path) -> Result<usize, BuildError> {
+    let ids = IdTable::read(&mozc_raw.join(ID_DEF_FILE))?;
+    let lexicon = lex::read_dictionaries(mozc_raw, &id_classes(&ids)?)?;
+    write_known_lex(&lexicon.rows, &ids, out)?;
+    Ok(lexicon.rows.len())
+}
+
 /// lex.csv の行を（読み, 表記）で選んで書き直す。除いた行数を返す
 fn retain_rows(path: &Path, mut keep: impl FnMut(&str, &str) -> bool) -> Result<usize, BuildError> {
     let text = fs::read_to_string(path)?;

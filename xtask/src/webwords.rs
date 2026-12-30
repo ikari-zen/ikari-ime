@@ -92,6 +92,12 @@ enum Action {
         /// data のディレクトリ（Sudachi の lex.csv を読む。既定はリポジトリの data/）
         #[arg(long, value_name = "DIR")]
         data: Option<PathBuf>,
+        /// 「既知」（ADR 0055 §2.2 の行 0）の照合元。sudachi（既定）は Sudachi と ABR、mozc は Mozc と ABR（0.1.0 の配布は mozc 基準）
+        #[arg(long, value_enum, default_value_t = KnownSource::Sudachi)]
+        known: KnownSource,
+        /// `--known mozc` のとき、Mozc の元データのディレクトリ（読むだけ）
+        #[arg(long, value_name = "DIR")]
+        mozc_raw: Option<PathBuf>,
     },
     /// Release の手前まで: 一覧（なければ build）→ 承認済みの既定の値での測り直し → 比較の表 → 抜き取り 30 語 → まとめ。悪化があれば非 0 で終わる
     Measure {
@@ -128,6 +134,18 @@ enum Action {
     },
 }
 
+/// 一覧の「既知」の照合元（ADR 0055 の Mozc 基準。2026-12-30 ユーザー決定）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum KnownSource {
+    Sudachi,
+    Mozc,
+}
+
+/// 一覧のヘッダの `sudachi=` の欄に、Mozc 基準のとき書く値の頭（その後ろに Mozc の元データのディレクトリ名）
+const MOZC_HEADER_PREFIX: &str = "mozc-";
+/// Mozc の語彙を書き出す作業用のファイル（出力先に置く。一覧の元データではない）
+const MOZC_KNOWN_LEX_FILE: &str = "mozc_known_lex.csv";
+
 pub fn run(args: Args) -> Result<(), XtaskError> {
     let result = match args.command {
         Action::Fetch { dump, work } => run_fetch(&dump, &work),
@@ -136,7 +154,9 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             work,
             out,
             data,
-        } => run_build(&dump, &work, &out, data),
+            known,
+            mozc_raw,
+        } => run_build(&dump, &work, &out, data, known, mozc_raw.as_deref()),
         Action::Measure {
             dump,
             work,
@@ -554,6 +574,8 @@ fn run_build(
     work: &Path,
     out_dir: &Path,
     data: Option<PathBuf>,
+    known: KnownSource,
+    mozc_raw: Option<&Path>,
 ) -> Result<(), Failure> {
     validate_date(date)?;
     let root = repo_root();
@@ -569,12 +591,28 @@ fn run_build(
 
     let data = data.unwrap_or_else(|| root.join("data"));
     let get = |name: &str| consts.get(name).map_err(|e| Failure::new(e.to_string()));
-    let sudachi_version = get("SUDACHI_VERSION")?;
+    let mut sudachi_version = get("SUDACHI_VERSION")?.to_owned();
     let sudachi_dir = data.join("raw").join(get("SUDACHI_DIR_NAME")?);
-    let mut lex: Vec<PathBuf> = ["small_lex.csv", "core_lex.csv", "notcore_lex.csv"]
-        .iter()
-        .map(|name| sudachi_dir.join(name))
-        .collect();
+    let mut lex: Vec<PathBuf> = match known {
+        KnownSource::Sudachi => ["small_lex.csv", "core_lex.csv", "notcore_lex.csv"]
+            .iter()
+            .map(|name| sudachi_dir.join(name))
+            .collect(),
+        // Mozc 基準の lex は、ビルドの途中（builder ができてから）に書き出す
+        KnownSource::Mozc => Vec::new(),
+    };
+    if known == KnownSource::Mozc {
+        let raw = mozc_raw.ok_or_else(|| {
+            Failure::new("--known mozc には --mozc-raw <元データのディレクトリ> が要ります")
+        })?;
+        let label = raw.file_name().map_or_else(
+            || "unknown".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        sudachi_version = format!("{MOZC_HEADER_PREFIX}{label}");
+    } else if mozc_raw.is_some() {
+        return Err(Failure::new("--mozc-raw は --known mozc と一緒に使います"));
+    }
     // ABR の町名の lex があれば、辞書のビルドと同じく既知の語の照合に使う（なくても作れる）
     let town_lex = data.join("build").join(get("ABR_TOWN_LEX_FILE")?);
     if town_lex.is_file() {
@@ -602,6 +640,20 @@ fn run_build(
         std::env::consts::EXE_SUFFIX
     ));
 
+    if let Some(raw) = mozc_raw {
+        let known_lex = out_dir.join(MOZC_KNOWN_LEX_FILE);
+        log("Mozc の語彙を Sudachi の lex の形に書き出す（既知の語の照合元）");
+        exec(
+            Command::new(&builder)
+                .arg("mozc-known-lex")
+                .arg("--mozc-raw")
+                .arg(raw)
+                .arg("--out")
+                .arg(&known_lex),
+        )?;
+        lex.insert(0, known_lex);
+    }
+
     log("collect（本文から片仮名の連なりを数える。時間がかかる）");
     exec(Command::new(&builder).args(collect_args(&inputs, &collected)))?;
     let collected_text = std::fs::read_to_string(&collected)
@@ -615,7 +667,7 @@ fn run_build(
         inputs: &inputs,
         lex: &lex,
         date,
-        sudachi: sudachi_version,
+        sudachi: &sudachi_version,
         articles,
         out: &list,
         report: &report,
@@ -680,7 +732,36 @@ mod tests {
             "x", "build", "--dump", "20261001", "--work", "w", "--out", "o",
         ])
         .unwrap();
-        assert!(matches!(build.args.command, Action::Build { .. }));
+        assert!(matches!(
+            build.args.command,
+            Action::Build {
+                known: KnownSource::Sudachi,
+                ..
+            }
+        ));
+        let mozc = Cli::try_parse_from([
+            "x",
+            "build",
+            "--dump",
+            "20261001",
+            "--work",
+            "w",
+            "--out",
+            "o",
+            "--known",
+            "mozc",
+            "--mozc-raw",
+            "m",
+        ])
+        .unwrap();
+        assert!(matches!(
+            mozc.args.command,
+            Action::Build {
+                known: KnownSource::Mozc,
+                mozc_raw: Some(_),
+                ..
+            }
+        ));
     }
 
     #[test]
