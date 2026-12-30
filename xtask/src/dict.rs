@@ -38,10 +38,11 @@ pub struct Args {
     /// data のディレクトリ（既定はリポジトリの data/）
     #[arg(long)]
     data: Option<PathBuf>,
-    /// 元データの出所。mozc は `--mozc-raw` を読んで data/build/dict-mozc/ に作る（毎回作り直す。下の掃引用の引数は、地名・連なり・外来語のコストと `--no-chain`・`--no-webwords` だけ使える）
+    /// 元データの出所。mozc は `--mozc-raw`（省略すると data fetch の置き場所）を読んで data/build/dict-mozc/ に作る（毎回作り直す。下の掃引用の引数は、地名・連なり・外来語のコストと `--no-chain`・`--no-webwords` だけ使える）
     #[arg(long, value_enum, default_value_t = Source::Sudachi)]
     source: Source,
-    /// Mozc の元データ（id.def、connection_single_column.txt、dictionary00〜09.txt）のディレクトリ
+    /// Mozc の元データ（id.def、connection_single_column.txt、dictionary00〜09.txt）のディレクトリ。省略すると `cargo xtask data fetch --only mozc` が
+    /// 置いた data/build/mozc-raw-<コミット>/。どちらも、固定した版の sha256 と合わなければ止める
     #[arg(long, value_name = "DIR")]
     mozc_raw: Option<PathBuf>,
     /// Mozc の辞書だけで作り、町名・住所の連なり・外来語を足さない（`--source mozc` だけ。比較用）

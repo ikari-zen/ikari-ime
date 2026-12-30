@@ -3,9 +3,10 @@
 #
 #   scripts/build-dict.sh [--data <data のディレクトリ>] [--rebuild] [--town-cost <コスト>] [--chain-cost <コスト>] [--chain-municipality-cost <コスト>] [--no-chain] [--policy <ファイル>]
 #                       [--no-webwords] [--webwords-min-df <N>] [--webwords-cost <コスト>] [--webwords-proper-offset <区分>=<値>]...
-#   scripts/build-dict.sh --source mozc --mozc-raw <Mozc の元データのディレクトリ> [--data <data のディレクトリ>] [--no-extra | --require-extra]
+#   scripts/build-dict.sh --source mozc [--mozc-raw <Mozc の元データのディレクトリ>] [--data <data のディレクトリ>] [--no-extra | --require-extra]
 #
 #   --source mozc Mozc の辞書（id.def、connection_single_column.txt、dictionary00〜09.txt）から data/build/dict-mozc/ に作る（既定は sudachi）。
+#                 元データは cargo xtask data fetch --only mozc で取る（--mozc-raw を省略するとその置き場所）。固定した版の sha256 と合わなければ止める
 #                 data/build/dict/ には触らない。毎回作り直す。chiVe があれば vectors.bin も作る。下の「任意の入力」があれば、Mozc に無い
 #                 町名・住所の連なり・外来語を足し、emoji.tsv と postal.tsv も同じディレクトリに置く。下の引数のうち使えるのは
 #                 --town-cost、--chain-cost、--chain-municipality-cost、--no-chain、--no-webwords、--webwords-cost（コストの既定は Mozc 用の値）

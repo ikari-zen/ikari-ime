@@ -11,25 +11,15 @@ use super::{
     Args, BUILD_INFO_FORMAT, BUILDER_PACKAGE, OUTPUT_PREFIX, RemoveOnDrop, UNSET_COST, mk, tree_id,
 };
 use crate::data::consts::LibConsts;
+use crate::data::mozc as source;
 use crate::data::run::{Failure, cargo, log, repo_root, run as exec};
 use crate::data::sha256::sha256_file;
 
 const OUT_DIR: &str = "dict-mozc";
-const DICTIONARY_FILES: usize = 10;
 const VECTORS_FILE: &str = "vectors.bin";
 
-/// 元データのファイル（BUILD_INFO の並び）
-fn input_files(raw: &Path) -> Vec<PathBuf> {
-    ["id.def", "connection_single_column.txt"]
-        .into_iter()
-        .map(str::to_owned)
-        .chain((0..DICTIONARY_FILES).map(|i| format!("dictionary{i:02}.txt")))
-        .map(|name| raw.join(name))
-        .collect()
-}
-
 /// Mozc で使えない引数が指定されていれば、黙って無視せずエラーにする
-fn check_args(args: &Args) -> Result<&Path, Failure> {
+fn check_args(args: &Args) -> Result<(), Failure> {
     let unsupported = args.policy.is_some()
         || args.webwords_min_df.is_some()
         || !args.webwords_proper_offset.is_empty()
@@ -40,10 +30,7 @@ fn check_args(args: &Args) -> Result<&Path, Failure> {
             "--source mozc では、ポリシー、外来語の df の下限と固有名詞、上書き表、当たった語の一覧の引数は使えません",
         ));
     }
-    args.check_webwords_args()?;
-    args.mozc_raw.as_deref().ok_or_else(|| {
-        Failure::new("--source mozc には --mozc-raw <元データのディレクトリ> が要ります")
-    })
+    args.check_webwords_args()
 }
 
 /// 足す語彙と表の元データ。ファイルがなければ、Sudachi の辞書と同じく、知らせて飛ばす
@@ -278,19 +265,27 @@ fn built_executable(messages: &str, name: &str) -> Option<PathBuf> {
 }
 
 pub(super) fn run(args: &Args) -> Result<(), Failure> {
-    let raw = check_args(args)?;
-    let inputs = input_files(raw);
-    let mut info = format!("{BUILD_INFO_FORMAT}\nsource=mozc\n");
-    for input in &inputs {
-        info.push_str(&info_line("input.", input)?);
-    }
-
+    check_args(args)?;
     let root = repo_root();
     let consts = LibConsts::load(&root).map_err(|e| Failure::new(e.to_string()))?;
     let chive_name = get(&consts, "CHIVE_NAME")?;
     let data = args.data.clone().unwrap_or_else(|| root.join("data"));
     if data.as_os_str().is_empty() {
         return Err(Failure::new("--data が空です"));
+    }
+    let default_raw = source::default_dir(&data);
+    let raw = args.mozc_raw.as_deref().unwrap_or(&default_raw);
+    source::verify(raw, &root)?;
+    let mut info = format!(
+        "{BUILD_INFO_FORMAT}\nsource=mozc\nmozc.commit={}\n",
+        source::COMMIT
+    );
+    let inputs = source::DICTIONARY_FILES
+        .iter()
+        .map(|(name, _)| raw.join(name))
+        .chain([source::boundary_def(&root)]);
+    for input in inputs {
+        info.push_str(&info_line("input.", &input)?);
     }
     let build = data.join("build");
     let chive = data
@@ -432,13 +427,13 @@ mod tests {
     #[test]
     fn mismatched_arguments_stop_before_building() {
         let raw = ["--source", "mozc", "--mozc-raw", "raw"];
-        assert_eq!(check_args(&parse(&raw)).unwrap(), Path::new("raw"));
+        assert!(check_args(&parse(&raw)).is_ok());
         assert!(run_command(parse(&["--mozc-raw", "raw"])).is_err());
-        assert!(check_args(&parse(&raw[..2])).is_err());
         for extra in [
             &["--policy", "p"][..],
             &["--webwords-min-df", "9"],
             &["--webwords-cost", "x"],
+            &["--total-overrides", "t"],
         ] {
             assert!(
                 check_args(&parse(&[&raw, extra].concat())).is_err(),
@@ -563,11 +558,20 @@ mod tests {
     }
 
     #[test]
-    fn missing_raw_files_stop_before_building() {
+    fn raw_files_other_than_the_pinned_ones_stop_before_building() {
         let raw = tempfile::tempdir().unwrap();
+        std::fs::write(raw.path().join("dictionary00.txt"), "changed").unwrap();
         let raw = raw.path().to_string_lossy().into_owned();
-        let error = run_command(parse(&["--source", "mozc", "--mozc-raw", &raw])).unwrap_err();
-        assert!(error.message.contains("id.def"), "{error}");
+        // 取得した既定の置き場所も、`--mozc-raw` で渡したディレクトリも照らす
+        let data = tempfile::tempdir().unwrap();
+        let data = data.path().to_string_lossy().into_owned();
+        for extra in [["--mozc-raw", &raw], ["--data", &data]] {
+            let error =
+                run_command(parse(&[&["--source", "mozc"], &extra[..]].concat())).unwrap_err();
+            for name in ["id.def", "dictionary00.txt"] {
+                assert!(error.message.contains(name), "{error}");
+            }
+        }
     }
 
     #[test]

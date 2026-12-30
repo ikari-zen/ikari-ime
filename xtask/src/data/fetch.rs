@@ -14,6 +14,8 @@
 //! - postal: ABR の町字・郵便番号変換表 abr_post_code.csv（zip。ADR 0032 §7）。配布元は月 1 回ほど更新される。同上
 //! - webwords: Wikipedia 日本語版から集めた外来語の一覧（xz。ADR 0055）。GitHub の Release の資産。CC BY-SA 4.0。
 //!   URL と sha256（xz の資産の sha256）は `scripts/lib.sh` の `WEBWORDS_LIST_*`。空の間は何も取得しない（一覧がなくても辞書は作れる）
+//! - mozc: Mozc のオープンソース版の辞書（コミット固定。URL と sha256 は `mozc.rs`。ADR 0093）。`--only mozc` と名指ししたときだけ取り、
+//!   `data/raw/` ではなく `data/build/mozc-raw-<コミット>/` に置く。IPAdic（NAIST、ICOT）、沖縄辞書、BSD 3 条項
 //! - ajimee: AJIMEE-Bench の評価データ（コミット固定）。CC BY-SA 3.0。リポジトリには入れない
 //!
 //! ダウンロードは一時ファイルに書き、sha256 を確かめてから置く。すでに正しいファイルがあれば何もしない。
@@ -23,9 +25,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::consts::{LibConsts, WebwordsList};
-use super::non_empty;
 use super::run::{Failure, log, repo_root, run as exec, succeeds_quietly};
 use super::sha256::sha256_file;
+use super::{mozc, non_empty};
 
 const SUDACHI_RAW_URL: &str =
     "http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw";
@@ -74,8 +76,10 @@ const AJIMEE_LICENSE_FILE: &str = "LICENSE.txt";
 const AJIMEE_REQUIRED_KEYS: [&str; 2] = ["input", "expected_output"];
 
 const CURL_RETRY: &str = "3";
-const GROUPS: [&str; 9] = [
+const MOZC_GROUP: &str = "mozc";
+const GROUPS: [&str; 10] = [
     "sudachi", "chive", "zenz", "reranker", "ajimee", "emoji", "abr", "postal", "webwords",
+    MOZC_GROUP,
 ];
 /// 外来語の一覧の資産（xz）の拡張子。展開後のファイル名の後ろに付けて置く
 const WEBWORDS_ARCHIVE_SUFFIX: &str = ".xz";
@@ -86,7 +90,7 @@ pub struct Args {
     /// 出力先（既定: このリポジトリの data/）。data/raw/ の下に置く
     #[arg(long)]
     data: Option<PathBuf>,
-    /// 指定したものだけ取得する（複数指定できる。既定はすべて）。sudachi / chive / zenz / reranker / ajimee / emoji / abr / postal / webwords
+    /// 指定したものだけ取得する（複数指定できる。既定は mozc を除くすべて）。sudachi / chive / zenz / reranker / ajimee / emoji / abr / postal / webwords / mozc（data/build/ に置く）
     #[arg(long)]
     only: Vec<String>,
     /// 通信せず、あるべきファイルがあり sha256 が合っているかだけを確かめる（足りなければ終了コード 1）
@@ -327,6 +331,10 @@ impl Fetcher<'_> {
         if self.wanted("webwords") {
             self.fetch_webwords()?;
         }
+        // 製品の辞書は Sudachi 版なので、既定の「全部」には含めない
+        if self.only.iter().any(|o| o == MOZC_GROUP) {
+            self.fetch_mozc()?;
+        }
         if self.wanted("ajimee") {
             self.fetch_ajimee()?;
         }
@@ -532,6 +540,14 @@ impl Fetcher<'_> {
             Outcome::Valid => Self::ok(&out),
             Outcome::Done => println!("extracted  {}", out.display()),
             Outcome::Missing => self.report_missing(&out),
+        }
+        Ok(())
+    }
+
+    fn fetch_mozc(&mut self) -> Result<(), Failure> {
+        let dir = mozc::default_dir(self.raw.parent().unwrap_or(Path::new(".")));
+        for (name, sha256) in mozc::DICTIONARY_FILES {
+            self.ensure(&dir.join(name), sha256, &mozc::url(name))?;
         }
         Ok(())
     }
