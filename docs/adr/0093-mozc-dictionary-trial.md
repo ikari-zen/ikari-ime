@@ -1,7 +1,8 @@
 # ADR 0093: 辞書を Mozc のオープンソース版に乗り換える試し
 
-- 状態: 提案（方針は 2026-12-27 ユーザー決定。§0。採用するかは 2026-12-31 の判定で決める。§11 の Q1・Q3・Q5 も決定済み、Q2 は既定で進行中、Q4 は未決）
-- 実装（2026-12-31）: 辞書を作るコードを main に入れた。範囲は §12。**既定の辞書は Sudachi 版のまま**で、配布の切り替えは別に行う
+- 状態: 採用（暫定。正式な合格は 1/4 の封印用）。2026-12-30 ユーザー決定。封印用で決まらなければ、この ADR を改める。§11 の Q1・Q3・Q5 は決定済み、Q2 は既定で進行中、Q4 は未決
+- 追記（2026-12-30 ユーザー決定）: 0.1.0 の辞書は、書き戻しなしの Mozc に §10 の L8（町字マスター、郵便番号変換表、外来語の一覧、絵文字）を足したもの（`--source mozc --require-extra`）。素の Mozc（`--no-extra`）は比較用で、配らない。取得元、版、sha256、加工の内容は [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) と [NOTICE.txt](../dist-notices/NOTICE.txt) に書いた。再配布の条件の確認はユーザーが行う（#879）。§0〜§9 は 2026-12-29 までの記録で、書き換えていない
+- 実装（2026-12-31）: 辞書を作るコードの範囲は §12.1、元データの固定は §12.2、配布の切り替えは §12.3。**`cargo xtask dict` の既定は Sudachi 版のまま**（開発と評価用）
 - 日付: 2026-12-27
 - 対象: `dict-builder`（`src/mozc/`、`--source`）、`dict-format`（`pos_scheme`、`grammar_id`）、`core`（品詞の判定、辺の規則、ユーザー辞書の品詞）、`xtask dict`、ライセンス表示。統合ブランチ `feat/mozc-dict` の上で進めた（main に入れた範囲は §12）。この ADR ではコードを変えない
 - 前提: [ADR 0002](0002-phase1-architecture.md) §23（Mozc の辞書データを取り込んでよい）、[ADR 0019](0019-remaining-conversion-errors.md) §17（か月・か国・か所）、[ADR 0054](0054-matter-ken-connection.md)（件の連接）、[ADR 0087](0087-total-cost-writeback.md)（コストの書き戻し）、[ADR 0089](0089-ikari-reranker-product-model.md)（製品の LM）
@@ -235,8 +236,8 @@ Sudachi 版の値は、尺度が違うのでそのまま使わない。規則ご
   - SUFFIX と、Mozc の文節の区切り（segmenter）は入れていない。SUFFIX が無いので、語幹だけの形（大き、嬉し）は 1 位のまま出る。（試験用の架空の語）形容詞 ぴよしい（ピヨしい）をユーザー辞書に入れると、ぴよし で ピヨし が語幹だけの形として出るのも同じ。大きそう・大きがる に要る形なので、活用規則からは外せない。
   - LM ありでは、評価セットは 1 位 +4/-0 だが、数の誤りはほとんど LM だけでも直っていた。左文脈が記号で終わるときの修正は見送った（§4.6）。上の +4 のうち 3 はこの修正の分で、入れない形では +1/-0。表は [mozc-trial-sweeps.md](../mozc-trial-sweeps.md)「文頭のペナルティ」。
 - **形式の版（§3.2）。** 採用するときに、古いバイナリが Mozc の辞書を黙って開かないように版を上げるか。
-- **ライセンスの欄。** 取得元の URL、版、加工の内容、同梱するファイルの名前と形。試しは google/mozc の `83e3c2bc` で行った。`id.def` と連接表も、LICENSE の示す範囲（`src/data/dictionary*`）に入ることを、上流のパスで確かめて書く。`boundary.def` は `src/data/rules/` にあり、この範囲の外なので、Mozc 本体の BSD 3 条項だけが当たる（ファイルの頭にも同じ条項がある）。
-- **元データの取り方。** 固定したコミットからの取得と sha256 の照合は入れた（§12.2）。リリースの workflow はまだこれを使っていない。
+- **ライセンスの欄（記入済み。2026-12-30。通知文は §12.3）。** 取得元の URL、版、加工の内容、同梱するファイルの名前と形。試しは google/mozc の `83e3c2bc` で行った。`id.def` と連接表も、LICENSE の示す範囲（`src/data/dictionary*`）に入ることを、上流のパスで確かめて書く。`boundary.def` は `src/data/rules/` にあり、この範囲の外なので、Mozc 本体の BSD 3 条項だけが当たる（ファイルの頭にも同じ条項がある）。
+- **元データの取り方。** 固定したコミットからの取得と sha256 の照合は入れた（§12.2）。リリースの workflow もこれを使う（§12.3）。
 
 ## 11. ユーザーの判断が要る点
 
@@ -264,7 +265,6 @@ Sudachi 版の値は、尺度が違うのでそのまま使わない。規則ご
 - **ビルド**: 既定は Sudachi 版のまま。`--require-extra` は、足す語彙・絵文字・郵便番号のほか、chiVe（`vectors.bin`）の元データが無いときも失敗にする。Mozc 版は `cargo xtask dict --source mozc --require-extra` で、`data/build/dict-mozc/` に作る。コストの書き戻し（`--total-overrides`）とは一緒に使えない（§5。エラーになる）。
 - **入れていないもの**
   - 評価セットの変更（`counters.tsv` の 27 件、`verb-chain.tsv`、`segments.tsv` の正解の更新、`REVIEW.md`）。[mozc-trial-sweeps.md](../mozc-trial-sweeps.md) の件数は、これらを含む版で測ったもの。
-  - 配布の切り替え（`release.yml`）と通知文。
 
 実物の Mozc のテスト（`mozc_real`、`mozc_user`）は、`IKARI_MOZC_RAW` か §12.2 の置き場所があるときだけ `scripts/check.sh --real` で流れる。
 
@@ -272,8 +272,15 @@ Sudachi 版の値は、尺度が違うのでそのまま使わない。規則ご
 
 ### 12.2 元データの固定と照合（Q5）
 
-- 取得: `cargo xtask data fetch --only mozc`。google/mozc の `83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb` から、`dictionary00.txt`〜`dictionary09.txt`、`id.def`、`connection_single_column.txt` の 12 ファイルを取り、`data/build/mozc-raw-83e3c2bc/` に置く。`data/raw/` には置かない。名指ししないと取らない（製品の辞書が Sudachi 版の間は、既定の取得に含めない）。
+- 取得: `cargo xtask data fetch --only mozc`。google/mozc の `83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb` から、`dictionary00.txt`〜`dictionary09.txt`、`id.def`、`connection_single_column.txt` の 12 ファイルを取り、`data/build/mozc-raw-83e3c2bc/` に置く。`data/raw/` には置かない。名指ししないと取らない（手元の既定の辞書は Sudachi 版なので、既定の取得に含めない。リリースの workflow は名指しする）。
 - `boundary.def` は取らず、リポジトリの写し（`dict-builder/third_party/mozc/`）を使う。
 - 照合: コミットと 13 ファイルの sha256 は `xtask/src/data/mozc.rs` の表に固定する。取得のときと、辞書を作る前の両方で照らし、1 つでも違えば止める。`--mozc-raw` で渡したディレクトリも同じ。
 - 限界: 照合は `cargo xtask` が行う。`ikari-dict-builder` を直接動かしたときは照らさない（手で作った小さなテスト用のデータも読むため）。
-- 版を上げるときは、表のコミットと sha256、通知文を一緒に直し、評価をやり直す。
+- 版を上げるときは、表のコミットと sha256、通知文を一緒に直し、評価をやり直す。直し忘れは `cargo xtask check` の通知文の検査が止める（§12.3）。
+
+### 12.3 配布の切り替え（0.1.0）
+
+- `release.yml` の `build-dict` は、`cargo xtask data fetch --only mozc`（ほかの入力も名指し）で取り、`cargo xtask dict --source mozc --require-extra` で作る。SudachiDict は取らない。chiVe は `vectors.bin` に要るので取る。
+- **辞書の置き場**: 作る場所は `build/dict-mozc/`、配る成果物（`bundle-data`）の中では `build/dict/` の名前にする。束の中は今までどおり `data/dict/` で、ファイルの名前も同じ。アプリは `grammar.bin` の `pos_scheme` で体系を見分けるので、読む側と、束を作る `build.sh`・`ikari.iss` は変えない。macOS の 3 つの dmg と Windows は、同じ `bundle-data` を受けるので、どれも Mozc 版になる。
+- 手元のビルド（`scripts/setup.sh`、`scripts/build-dict.sh`、`cargo xtask data install`）は Sudachi 版のまま。配る束と同じ中身を手元で作るときは、`build/dict-mozc/` を別の data ディレクトリの `build/dict/` に写して `build.sh --data-dir` に渡す。
+- 通知文: `cargo xtask check` が、`NOTICE.txt` と `THIRD_PARTY_NOTICES.md` に、取得の表のコミットと sha256（Mozc の 13 個、町字マスター、郵便番号変換表、外来語の一覧）があることと、`release.yml` が Mozc 版を作ることを確かめる。
