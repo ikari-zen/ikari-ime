@@ -26,6 +26,8 @@ jobs:
     steps:
       # actions/checkout v7（コミットの SHA で固定）
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: ツールの版を表示する
         run: |
           rustc --version
@@ -76,6 +78,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         id: deny-cache
         with:
@@ -98,6 +102,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: ツールの版を表示する
         run: |
           rustc --version
@@ -180,6 +186,8 @@ jobs:
       CARGO_TARGET_DIR: D:\t
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Vulkan SDK のキャッシュ
         id: vulkan-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -444,6 +452,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: ツールの版を表示する
         run: |
           rustc --version
@@ -471,6 +481,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: ツールの版を表示する
         run: |
           rustc --version
