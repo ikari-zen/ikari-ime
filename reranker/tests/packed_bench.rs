@@ -10,11 +10,13 @@
 //! ```
 //!
 //! 入力は `[{"name","left","reading","candidates"}]`。試験は `load_time`（同じプロセスで 2 回読む）、`call_time`（読みの長さ ×
-//! 候補の数 × 呼び出しの間隔）、`split_and_cancel`（入力ごとの合計と、途中の取り消し）、`memory`（常駐）。
+//! 候補の数 × 呼び出しの間隔。`IKARI_BENCH_RAW` のファイルに 1 回ごとの値を足す。対象を交互に測るときは
+//! `IKARI_BENCH_ROUNDS=1` で何度も流し、値をまとめる）、`split_and_cancel`（入力ごとの合計と、途中の取り消し）、`memory`（常駐）。
 
 #![cfg(all(feature = "coreml", feature = "coreai", target_os = "macos"))]
 
 use std::cell::Cell;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,7 +39,7 @@ const GAPS: [(Duration, usize); 3] = [
     (Duration::from_millis(150), 20),
     (Duration::from_secs(1), 10),
 ];
-/// 同じ測定を繰り返す周の数（ばらつきを見る）
+/// 同じ測定を繰り返す周の数の既定（ばらつきを見る）。`IKARI_BENCH_ROUNDS` で変える
 const ROUNDS: usize = 3;
 /// 読みの長さ（文字）の区分。上限を含む
 const READINGS: [(&str, usize, usize); 3] = [
@@ -186,6 +188,28 @@ fn row(samples: &[&Sample]) -> String {
     )
 }
 
+/// `IKARI_BENCH_RAW` があれば、1 回ごとの値（ms。合計、内訳の 4 つ、推論の回数）を TSV で足す
+fn append_raw(key: &str, samples: &[&Sample]) {
+    let Some(path) = std::env::var_os("IKARI_BENCH_RAW") else {
+        return;
+    };
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    for s in samples {
+        let [build, feeds, predict, read] = s.phases.map(ms);
+        writeln!(
+            f,
+            "{key}\t{:.4}\t{build:.4}\t{feeds:.4}\t{predict:.4}\t{read:.4}\t{}",
+            ms(s.total),
+            s.calls
+        )
+        .unwrap();
+    }
+}
+
 /// 自分の常駐（MB）
 fn rss_mb() -> f64 {
     let out = Command::new("/bin/ps")
@@ -218,6 +242,7 @@ fn load_time() {
 #[ignore = "実物の組と Neural Engine が要る（IKARI_BENCH_ANE=1）"]
 fn call_time() {
     let inputs = inputs();
+    let rounds = std::env::var("IKARI_BENCH_ROUNDS").map_or(ROUNDS, |v| v.parse().unwrap());
     let (mut target, ..) = Target::load();
     // 区分ごとの入力。候補が足りない入力は、その区分に入れない
     let bins: Vec<(&str, usize, Vec<&Input>)> = READINGS
@@ -246,10 +271,10 @@ fn call_time() {
         // [区分][周]
         let mut got: Vec<Vec<Vec<Sample>>> = bins
             .iter()
-            .map(|_| (0..ROUNDS).map(|_| Vec::with_capacity(n)).collect())
+            .map(|_| (0..rounds).map(|_| Vec::with_capacity(n)).collect())
             .collect();
         // 区分を交互に呼ぶ（時間とともに変わる負荷が 1 つの区分に寄らないように）
-        for round in 0..ROUNDS {
+        for round in 0..rounds {
             for k in 0..n {
                 for (b, (_, count, fit)) in bins.iter().enumerate() {
                     std::thread::sleep(gap);
@@ -258,9 +283,9 @@ fn call_time() {
                 }
             }
         }
-        for ((name, count, _), rounds) in bins.iter().zip(&got) {
-            let all: Vec<&Sample> = rounds.iter().flatten().collect();
-            let each: Vec<String> = rounds
+        for ((name, count, _), by_round) in bins.iter().zip(&got) {
+            let all: Vec<&Sample> = by_round.iter().flatten().collect();
+            let each: Vec<String> = by_round
                 .iter()
                 .map(|r| format!("{:.2}", percentile(r.iter().map(|s| s.total), 50)))
                 .collect();
@@ -270,6 +295,7 @@ fn call_time() {
                 row(&all),
                 each.join(" / ")
             );
+            append_raw(&format!("{}\t{name}\t{count}", gap.as_millis()), &all);
         }
     }
 }
