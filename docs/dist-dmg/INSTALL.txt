@@ -4,7 +4,13 @@ ikari 0.1.0（macOS 版）の入れ方
 この手順は、最初から最後まで通して確かめていません。
 【未確認】の印がある所は、公開の前に実機で確かめて直します。
 
-対応する環境: Apple Silicon の Mac、macOS 26.0 以上
+対応する環境: Apple Silicon の Mac
+  macOS 26 以降向け、オフライン版: macOS 26.0 以上
+  macOS 27 向け（ファイル名に macos27 が入っている物）: macOS 27.0 以上
+
+macOS 26 の方は「macOS 26 以降向け」を使ってください。macOS 27 向けは
+macOS 26 では使えません。macOS の版は、アップルメニューの「この Mac に
+ついて」で分かります。
 
 このアプリには、Apple の開発者署名と公証がありません（未署名）。
 公式の配布元は、GitHub の Releases だけです。

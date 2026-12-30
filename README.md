@@ -6,7 +6,7 @@ ikari-ime は、文脈に応じて同音異義語を選び分ける日本語の�
 
 このリポジトリはソースを公開しています。**ビルド済みのアプリは、まだ配っていません。** 使うには、Mac でソースからビルドしてください。
 
-0.x の版から、未署名のビルド済み配布物を GitHub Releases で配る予定です（最初の公開は 0.1.0 の予定。[ロードマップ](docs/roadmap.md)）。[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md) と [ADR 0089](docs/adr/0089-ikari-reranker-product-model.md)（zenz の同梱は 0089 で改めた。zenz は開発用だけで、配る物には入りません）に基づき、辞書と、自作の並べ替えモデル `ikari-reranker` を同梱した**通常版**と、通信の部品を持たない**オフライン版**の 2 種を配ります。対象は Apple Silicon の Mac で、macOS 26.0 以上です。0.1.0 の配布物の名前は `ikari-0.1.0-macos-arm64-adhoc.dmg`（通常版）、`ikari-0.1.0-macos-arm64-adhoc-offline.dmg`（オフライン版）、`SHA256SUMS`、`SHA256SUMS.minisig` の予定です。dmg のショートカットと案内の形、未署名の警告の越え方は、実機確認待ちのため**未定**です（公開のときに、実機で確認した手順を足します）。
+0.x の版から、未署名のビルド済み配布物を GitHub Releases で配る予定です（最初の公開は 0.1.0 の予定。[ロードマップ](docs/roadmap.md)）。[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md) と [ADR 0089](docs/adr/0089-ikari-reranker-product-model.md)（zenz の同梱は 0089 で改めた。zenz は開発用だけで、配る物には入りません）に基づき、辞書と、自作の並べ替えモデル `ikari-reranker` を同梱した**通常版**と、通信の部品を持たない**オフライン版**の 2 種を配ります。通常版は、macOS 26 以降向けと macOS 27 向けに分けます（[ADR 0092](docs/adr/0092-macos-dmg-per-os.md)）。対象は Apple Silicon の Mac で、macOS 26.0 以上です（macOS 27 向けだけは macOS 27.0 以上。macOS 26 の方は「macOS 26 以降向け」を使ってください）。0.1.0 の配布物の名前は `ikari-0.1.0-macos-arm64-adhoc.dmg`（通常版、macOS 26 以降向け）、`ikari-0.1.0-macos27-arm64-adhoc.dmg`（通常版、macOS 27 向け）、`ikari-0.1.0-macos-arm64-adhoc-offline.dmg`（オフライン版）、`SHA256SUMS`、`SHA256SUMS.minisig` の予定です。dmg のショートカットと案内の形、未署名の警告の越え方は、実機確認待ちのため**未定**です（公開のときに、実機で確認した手順を足します）。
 
 **0.x の間は、設定の形式、学習データ、プロセス間の取り決め（パイプの命令）などを、予告なく壊すことがあります。** 互換を約束するのは 1.0.0 からです。
 
