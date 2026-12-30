@@ -16,8 +16,9 @@ use ikari_core::user::{
     check_export, validate_export,
 };
 use ikari_dict_format::{
-    DICT_KIND_SYSTEM, DictEntryInput, DictSpec, GrammarSpec, PosRecord, VectorsSpec, encode_dict,
-    encode_grammar, encode_vectors, parse_dict_layout, parse_grammar_layout, parse_vectors_layout,
+    DICT_KIND_SYSTEM, DictEntryInput, DictSpec, GrammarSpec, PosRecord, PosScheme, VectorsSpec,
+    encode_dict, encode_grammar, encode_vectors, parse_dict_layout, parse_grammar_layout,
+    parse_vectors_layout,
 };
 use ikari_input::RomajiTable;
 use ikari_lm::host::proto::{Reply as LmReply, Request as LmRequest};
@@ -156,6 +157,7 @@ fn dict_format_seeds() -> Vec<Vec<u8>> {
         unk_right_id: 1,
         unk_pos_id: 0,
         unk_cost: 1000,
+        pos_scheme: PosScheme::UniDic,
         matrix: &matrix,
         pos: &pos,
         conj: &[],

@@ -99,8 +99,9 @@ pub use dict::{
     read_raw_entry, read_surface, unpack_index_value, verify_dict_id,
 };
 pub use grammar::{
-    ConjRecord, GrammarLayout, GrammarSpec, PosRecord, compute_grammar_id, encode_grammar,
-    matrix_cost, parse_grammar_layout, read_conj_rules, read_pos_record, verify_grammar_id,
+    ConjRecord, GrammarLayout, GrammarSpec, POS_PAIR_SEPARATOR, PosRecord, PosScheme,
+    compute_grammar_id, encode_grammar, matrix_cost, parse_grammar_layout, pos_pair_name,
+    read_conj_rules, read_pos_record, split_pos_pair_name, verify_grammar_id,
 };
 pub use target_total::{TargetError, penalty_for_target_total};
 pub use util::Fnv1a64;

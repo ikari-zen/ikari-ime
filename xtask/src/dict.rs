@@ -14,6 +14,8 @@ use crate::data::consts::LibConsts;
 use crate::data::run::{Failure, cargo, git, log, repo_root, run as exec};
 use crate::data::sha256::sha256_file;
 
+mod mozc;
+
 const BUILD_INFO_FORMAT: &str = "format=1";
 const OUTPUT_PREFIX: &str = "output.";
 const BUILDER_PACKAGE: &str = "ikari-dict-builder";
@@ -22,12 +24,35 @@ const UNSET_COST: &str = "default";
 const WEBWORDS_PROPER_CLASSES: [&str; 3] = ["proper.person", "proper.place", "proper.general"];
 const WEBWORDS_REPORT_FILE: &str = "webwords-report.md";
 
+/// 辞書の元データの出所（dict-builder の `--source` と同じ名前）
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+enum Source {
+    #[default]
+    Sudachi,
+    Mozc,
+}
+
 /// 辞書（grammar.bin、system.dict、vectors.bin）を data/raw/ から data/build/dict/ に作る（SudachiDict Full: small + core + notcore。ADR 0012 §11.3）
 #[derive(Debug, clap::Args)]
 pub struct Args {
     /// data のディレクトリ（既定はリポジトリの data/）
     #[arg(long)]
     data: Option<PathBuf>,
+    /// 元データの出所。mozc は `--mozc-raw` を読んで data/build/dict-mozc/ に作る（毎回作り直す。下の掃引用の引数は、地名・連なり・外来語のコストと `--no-chain`・`--no-webwords` だけ使える）
+    #[arg(long, value_enum, default_value_t = Source::Sudachi)]
+    source: Source,
+    /// Mozc の元データ（id.def、connection_single_column.txt、dictionary00〜09.txt）のディレクトリ
+    #[arg(long, value_name = "DIR")]
+    mozc_raw: Option<PathBuf>,
+    /// Mozc の辞書だけで作り、町名・住所の連なり・外来語を足さない（`--source mozc` だけ。比較用）
+    #[arg(
+        long,
+        conflicts_with_all = ["town_cost", "chain_cost", "chain_municipality_cost", "no_chain", "no_webwords", "webwords_cost"]
+    )]
+    no_extra: bool,
+    /// 町名・住所の連なり・外来語・絵文字・郵便番号の元データが 1 つでも無ければ、飛ばさずに失敗する（`--source mozc` だけ。判定用と配布用）
+    #[arg(long, conflicts_with_all = ["no_extra", "no_chain", "no_webwords"])]
+    require_extra: bool,
     /// 入力が前回と同じでも作り直す
     #[arg(long)]
     rebuild: bool,
@@ -177,6 +202,17 @@ fn webwords_lex_args(
 }
 
 pub fn run_command(args: Args) -> Result<(), Failure> {
+    if args.source == Source::Mozc {
+        return mozc::run(&args);
+    }
+    if args.mozc_raw.is_some() {
+        return Err(Failure::new("--mozc-raw は --source mozc と一緒に使います"));
+    }
+    if args.no_extra || args.require_extra {
+        return Err(Failure::new(
+            "--no-extra と --require-extra は --source mozc と一緒に使います",
+        ));
+    }
     args.check_webwords_args()?;
     let root = repo_root();
     let consts = LibConsts::load(&root).map_err(|e| Failure::new(e.to_string()))?;
@@ -277,6 +313,21 @@ impl Drop for RemoveOnDrop {
             let _ = std::fs::remove_dir_all(path);
         }
     }
+}
+
+/// ツリーの識別子（コミット済みの内容）。作業ツリーに未コミットの変更があれば +dirty を付ける。
+fn tree_id(root: &Path, dir: &str) -> String {
+    let spec = format!("HEAD:{dir}");
+    let Some(out) = crate::data::run::capture(git(root).args(["rev-parse", &spec])) else {
+        return "unknown".to_owned();
+    };
+    let mut id = out.trim().to_owned();
+    let dirty = crate::data::run::capture(git(root).args(["status", "--porcelain", "--", dir]))
+        .is_some_and(|s| !s.trim().is_empty());
+    if dirty {
+        id.push_str("+dirty");
+    }
+    id
 }
 
 impl<'a> Builder<'a> {
@@ -388,22 +439,6 @@ impl<'a> Builder<'a> {
             .unwrap_or_default()
     }
 
-    /// ツリーの識別子（コミット済みの内容）。作業ツリーに未コミットの変更があれば +dirty を付ける。
-    fn tree_id(&self, dir: &str) -> String {
-        let spec = format!("HEAD:{dir}");
-        let Some(out) = crate::data::run::capture(git(self.root).args(["rev-parse", &spec])) else {
-            return "unknown".to_owned();
-        };
-        let mut id = out.trim().to_owned();
-        let dirty =
-            crate::data::run::capture(git(self.root).args(["status", "--porcelain", "--", dir]))
-                .is_some_and(|s| !s.trim().is_empty());
-        if dirty {
-            id.push_str("+dirty");
-        }
-        id
-    }
-
     /// 入力の部分（BUILD_INFO の output. 以外の行）。
     fn input_info(&self) -> Result<String, Failure> {
         let cost = |value: &Option<String>| value.clone().unwrap_or_else(|| UNSET_COST.to_owned());
@@ -442,11 +477,11 @@ impl<'a> Builder<'a> {
         ));
         lines.push(format!(
             "builder.dict-builder={}",
-            self.tree_id("dict-builder")
+            tree_id(self.root, "dict-builder")
         ));
         lines.push(format!(
             "builder.dict-format={}",
-            self.tree_id("dict-format")
+            tree_id(self.root, "dict-format")
         ));
         Ok(lines.join("\n"))
     }

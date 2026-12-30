@@ -614,6 +614,7 @@ dependencies = [
  "bzip2",
  "clap",
  "flate2",
+ "ikari-core",
  "ikari-dict-format",
  "ikari-textfile",
  "regex",

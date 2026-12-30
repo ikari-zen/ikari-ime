@@ -9,8 +9,8 @@ use std::sync::Arc;
 use super::common::content_segments;
 use super::english_first;
 use super::guard::grammar::{
-    GrammarGuard, GrammarGuardConfig, PARTICLE_AUX_MARK, is_continuing_form,
-    is_particle_plus_auxiliary,
+    GRAMMAR_MARK, GrammarGuard, GrammarGuardConfig, is_continuing_form, is_particle_plus_auxiliary,
+    is_supported_verb_chain,
 };
 use super::guard::learning::{LearningGuard, LearningGuardConfig};
 use super::{RankInput, Ranker, names};
@@ -235,6 +235,7 @@ impl CompositeRanker {
                     .zip(&topic_noise)
                     .map(|((g, c), n)| g.saturating_add(*c).saturating_sub(*n))
                     .collect();
+                let max_diff = self.grammar_guard.config().verb_chain_max_diff;
                 // 連用形などの「続く形」は、左文脈との連接が良くても、その語で終わる単位としては
                 // 文法の根拠にならない（「ボスが」+ ひんし の 瀕し など）。文法候補から外す
                 for (g, c) in grammar.iter_mut().zip(cands.iter()) {
@@ -244,7 +245,13 @@ impl CompositeRanker {
                     // 「助詞 + 非自立の動詞」の候補（に + する など）も文法候補にする。内容語の加点が
                     // 受けられない候補なので、話題が希少な語（に擦る）で覆すのを防ぐ
                     if *g == 0 && is_particle_plus_auxiliary(input.grammar, c) {
-                        *g = PARTICLE_AUX_MARK;
+                        *g = GRAMMAR_MARK;
+                    }
+                    // Mozc の「しよう」は しよ + う の 2 語で、1 語だけを見る left_context の差分が付かない（#902）
+                    if *g == 0
+                        && is_supported_verb_chain(input.grammar, input.analysis, c, max_diff)
+                    {
+                        *g = GRAMMAR_MARK;
                     }
                 }
                 self.grammar_guard.apply(cands, &grammar, &content);
@@ -326,6 +333,7 @@ mod tests {
     use super::*;
     use crate::analysis::AnalyzedContext;
     use crate::context::Context;
+    use crate::pos::PosScheme;
 
     /// score を固定値だけ下げる Ranker（呼ばれた順の確認用）
     struct Shift {
@@ -656,6 +664,44 @@ mod tests {
         rank(&mut cands);
         assert_eq!(cands[0].score, 3001);
         assert_eq!(cands[1].score, 3000);
+    }
+
+    /// Mozc の「しよう」（しよ + う）と 使用。左文脈からの連接は しよ が `from_left`、文頭からは 4293。
+    /// 話題は 使用 を押し上げる。戻り値は (使用, しよう) の score
+    fn shiyou_after_context(scheme: PosScheme, from_left: i16) -> (i32, i32) {
+        const LEFT: u16 = 2;
+        const SHIYO_ID: u16 = 2;
+        let mut env = Env::new();
+        env.grammar.set_pos_scheme(scheme);
+        let verb = env
+            .grammar
+            .add_pos("動詞,自立,*,*,サ変・スル,未然ウ接続,する");
+        let aux = env.grammar.add_pos("助動詞,*,*,*,不変化型,基本形,う");
+        let noun = env.grammar.add_pos("名詞,サ変接続,*,*,*,*,*");
+        env.grammar.set(0, SHIYO_ID, 4293);
+        env.grammar.set(LEFT, SHIYO_ID, from_left);
+        let mut shiyo = env.word("しよ", "する", None, verb);
+        shiyo.left_id = SHIYO_ID;
+        let u = env.word("う", "う", None, aux);
+        let shiyou_noun = env.word("使用", "使用", None, noun);
+        let mut cands = vec![cand(vec![shiyou_noun], 5000), cand(vec![shiyo, u], 4800)];
+        let r = |name, deltas| -> Arc<dyn Ranker> { Arc::new(ByTable { name, deltas }) };
+        let composite =
+            CompositeRanker::new(vec![r("left_context", &[]), r("topic", &[("使用", -4500)])]);
+        let mut analysis = analysis(vec![token("再起動", "再起動", None, true, 0)]);
+        analysis.bos_right_id = LEFT;
+        env.rank(&composite, &Context::new(), &analysis, &mut cands);
+        (cands[0].score, cands[1].score)
+    }
+
+    #[test]
+    fn mozc_two_word_shiyou_is_a_grammar_candidate_after_a_supporting_context() {
+        // サーバーを再起動 + しよう: 話題で上がった 使用 は しよう のすぐ下に戻る
+        assert_eq!(shiyou_after_context(PosScheme::IpaDic, 3262), (4801, 4800));
+        // このソフトの + しよう: 左文脈が支持しないので、話題のとおり 使用
+        assert_eq!(shiyou_after_context(PosScheme::IpaDic, 6891), (500, 4800));
+        // Mozc 以外の品詞体系では働かない
+        assert_eq!(shiyou_after_context(PosScheme::UniDic, 3262), (500, 4800));
     }
 
     #[test]

@@ -27,7 +27,7 @@ use super::{ContextFeatures, RecentChoices, RecentClock, UserDataError};
 use crate::candidate::{CandidateOrigin, Segment};
 use crate::converter::CommitEvent;
 use crate::dict::Grammar;
-use crate::pos::is_content_word;
+use crate::pos::{PosAttr, PosScheme};
 use crate::vectors::WordVectors;
 
 pub const LEARNING_SCHEMA: u32 = 1;
@@ -184,7 +184,14 @@ pub struct LearningRecord {
 impl LearningRecord {
     /// 1 語の確定で作られた `phrase` の行か（内容語 1 つだけの `segments`。ADR 0098 §3.1）。
     /// 1 語の確定は `word` の行を作らないので、語の加点を引くときは `word` の行として読む。
+    ///
+    /// 保存された品詞名を UniDic の名前として読む。ほかの品詞体系の辞書では `is_single_word_phrase_in` を使う。
     pub fn is_single_word_phrase(&self) -> bool {
+        self.is_single_word_phrase_in(PosScheme::UniDic)
+    }
+
+    /// `is_single_word_phrase` の、品詞名を `scheme` の名前として読む版
+    pub(crate) fn is_single_word_phrase_in(&self, scheme: PosScheme) -> bool {
         if self.unit != Unit::Phrase || self.segments.contains(SEGMENT_JOINER) {
             return false;
         }
@@ -194,7 +201,9 @@ impl LearningRecord {
         else {
             return false;
         };
-        surface == self.surface && reading == self.reading && is_content_word(pos)
+        surface == self.surface
+            && reading == self.reading
+            && PosAttr::classify(scheme, pos).is_content()
     }
 }
 
@@ -950,8 +959,8 @@ impl LearningStore {
 
     /// 文法があれば内容語だけ。なければ（品詞が分からないので）未知語でないセグメントを全部。
     fn is_recordable_word(&self, seg: &Segment) -> bool {
-        match self.grammar().and_then(|g| g.pos_name(seg.pos_id)) {
-            Some(name) => is_content_word(name),
+        match self.grammar().and_then(|g| g.known_pos_attr(seg.pos_id)) {
+            Some(attr) => attr.is_content(),
             None => seg.word.is_some(),
         }
     }

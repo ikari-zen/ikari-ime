@@ -11,7 +11,6 @@
 
 use crate::analysis::{AnalyzedContext, ContextToken};
 use crate::dict::Grammar;
-use crate::pos::pos1;
 use crate::vectors::WordVectors;
 
 use super::util::{fnv1a64, fnv1a64_continue};
@@ -156,8 +155,8 @@ pub fn extract_named(
 }
 
 fn pos_label(token: &ContextToken, grammar: Option<&dyn Grammar>) -> String {
-    match grammar.and_then(|g| g.pos_name(token.pos_id)) {
-        Some(name) => pos1(name).to_string(),
+    match grammar.and_then(|g| g.known_pos_attr(token.pos_id)) {
+        Some(attr) => attr.label().to_string(),
         None => format!("{UNKNOWN_POS_PREFIX}{}", token.pos_id),
     }
 }
