@@ -74,8 +74,12 @@ fn score_coreml(inputs: &[Input]) -> Vec<Vec<f32>> {
         inputs_version: spec::inputs_version(KNOWN[0].0).unwrap(),
         load_xl: false,
     };
-    let (mut rr, _) =
-        Reranker::load(&env_path("IKARI_PACKED_MODEL"), &opts, Box::new(|r| r.unwrap())).unwrap();
+    let (mut rr, _) = Reranker::load(
+        &env_path("IKARI_PACKED_MODEL"),
+        &opts,
+        Box::new(|r| r.unwrap()),
+    )
+    .unwrap();
     assert!(rr.wait_background().is_empty());
     for f in FRAMES {
         assert!(rr.stage_state(f.name).is_some(), "{}", f.name);
@@ -130,8 +134,16 @@ fn core_ml_and_core_ai_agree_on_the_same_inputs() {
     let mut bad: Vec<(usize, f32, bool)> = Vec::new();
     for (k, (a, b)) in ml.iter().zip(&ai).enumerate() {
         assert_eq!(a.len(), b.len());
-        let d = a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
-        sum += a.iter().zip(b).map(|(x, y)| f64::from((x - y).abs())).sum::<f64>();
+        let d = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f32::max);
+        sum += a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| f64::from((x - y).abs()))
+            .sum::<f64>();
         n += a.len();
         max_all = max_all.max(d);
         let (oa, ob) = (order(a), order(b));
@@ -150,7 +162,14 @@ fn core_ml_and_core_ai_agree_on_the_same_inputs() {
     println!("| 1 位の不一致 | {top_diff} |");
     println!("| 1 位以外の順位の入れ替わり | {order_diff} |");
     let ok = top_diff == 0 && max_all <= MAX_DIFF_LIMIT;
-    println!("判定: {}", if ok { "ほぼ同じ" } else { "満たさない" });
+    println!(
+        "判定: {}",
+        if ok {
+            "ほぼ同じ"
+        } else {
+            "満たさない"
+        }
+    );
     for &(k, d, top_changed) in bad.iter().take(LIST_LIMIT) {
         let i = &inputs[k];
         println!(
@@ -162,7 +181,11 @@ fn core_ml_and_core_ai_agree_on_the_same_inputs() {
         }
     }
     for (k, i) in inputs.iter().enumerate() {
-        let d = ml[k].iter().zip(&ai[k]).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+        let d = ml[k]
+            .iter()
+            .zip(&ai[k])
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f32::max);
         println!("入力 {} 差の最大 {d:.4}", i.name);
     }
 }
