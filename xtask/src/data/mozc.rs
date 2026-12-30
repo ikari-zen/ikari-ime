@@ -2,7 +2,7 @@
 //!
 //! 取得（`cargo xtask data fetch --only mozc`）と、辞書のビルド（`cargo xtask dict --source mozc`）の両方がこの表で照らす。
 //! 合わないファイルでは辞書を作らない。版を上げるときは、コミットと sha256 を一緒に直し、評価をやり直す。
-//! 通知文（THIRD_PARTY_NOTICES.md、NOTICE.txt）に足すときは、同じ表を使う。
+//! 通知文（THIRD_PARTY_NOTICES.md、NOTICE.txt）も一緒に直す（`xtask/src/check/notices.rs` がこの表と照らす）。
 
 use std::path::{Path, PathBuf};
 
@@ -70,7 +70,7 @@ pub(crate) const DICTIONARY_FILES: [(&str, &str); 12] = [
 
 /// 文頭のペナルティの規則。取得せず、リポジトリの写し（builder に組み込まれる）を使う
 const BOUNDARY_DEF_PATH: &str = "dict-builder/third_party/mozc/boundary.def";
-const BOUNDARY_DEF_SHA256: &str =
+pub(crate) const BOUNDARY_DEF_SHA256: &str =
     "756608fa8359c9a8c0af5661522412db860939f32833a4cb75ff63219d8dbd14";
 
 /// 取得したものの置き場所。`data/raw/` には置かない

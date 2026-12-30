@@ -20,7 +20,7 @@
 #   dispatch はリポジトリに書ける者だけが起こせる。ビルドの job の権限はタグのときと同じ（contents: read）。
 #
 # 同梱のデータ（ADR 0080 §9）: build-dict の job が、元データとモデルを固定の sha256 で照らして取り（cargo xtask data fetch）、
-#   辞書を作り（cargo xtask dict）、1 つの成果物（bundle-data）にする。macOS と Windows の job は、それを受けて同梱する（版と OS の間で同じバイト列）。
+#   辞書を作り（cargo xtask dict。配る辞書は Mozc 版。ADR 0093 §12.3）、1 つの成果物（bundle-data）にする。macOS と Windows の job は、それを受けて同梱する（版と OS の間で同じバイト列）。
 #   元データの取得先が落ちていると、版を出せない（ADR 0080 §9 の 3）。ABR だけは、配信元が GitHub のランナーに 403 を返すので、リポジトリの Release の写しから取る。
 #
 # 未完了（この workflow の中身が、まだ仮の部分）:
@@ -157,7 +157,7 @@ jobs:
   build-dict:
     needs: [verify-tag, source-checks]
     runs-on: ubuntu-latest
-    # 時間とディスクは測っていない（ADR 0080 §9 の 5。元データは合わせて約 2.6GB）。下の「ディスクの空き」を見て決め直す
+    # 時間とディスクは、ランナーでは測っていない（ADR 0080 §9 の 5）。下の「ディスクの空き」を見て決め直す
     timeout-minutes: 120
     permissions:
       contents: read
@@ -180,28 +180,32 @@ jobs:
       # 元データの取得（通信、時間がかかる）の前に分けて出すため（ADR 0069 §4.1）
       - name: 辞書の道具をビルドする（--locked）
         run: cargo build --release --locked -p ikari-dict-builder
-      # 通信はここだけ。照合に落ちた物は捨てて失敗する。AJIMEE（評価のデータ）は取らない
+      # 通信はここだけ。照合に落ちた物は捨てて失敗する。AJIMEE（評価のデータ）と、手元の Sudachi 版にだけ要る SudachiDict は取らない。
+      # chiVe は vectors.bin の元データ
       - name: 元データとモデルを取る（固定の sha256 で照らす）
         timeout-minutes: 60
         run: |
           set -euo pipefail
           cargo run --locked --release --quiet --package xtask -- data fetch --data "$DATA_DIR" \
-            --only sudachi --only chive --only zenz --only reranker --only emoji --only abr --only postal --only webwords
+            --only mozc --only chive --only zenz --only reranker --only emoji --only abr --only postal --only webwords
           df -h "$RUNNER_TEMP"
-      - name: 辞書を作る（cargo xtask dict）
+      # 配る辞書は Mozc 版（既定の Sudachi 版ではない）。--require-extra で、足す語彙・表・chiVe のどれかが無ければ失敗する。
+      # NOTICE.txt の出典と、ここで作る辞書が食い違わないことは、xtask check（xtask/src/check/notices.rs）が見る
+      - name: 辞書を作る（cargo xtask dict。Mozc 版）
         run: |
           set -euo pipefail
-          cargo run --locked --release --quiet --package xtask -- dict --data "$DATA_DIR"
-          cat "$DATA_DIR/build/dict/BUILD_INFO"
+          cargo run --locked --release --quiet --package xtask -- dict --data "$DATA_DIR" --source mozc --require-extra
+          cat "$DATA_DIR/build/dict-mozc/BUILD_INFO"
           df -h "$RUNNER_TEMP"
       # 同梱する物の元（辞書の出力とモデル）だけを並べ直す（元データは渡さない）。どのファイルを束に置くかは
-      # macos/scripts/lib-data.sh（足りなければ build.sh が止まる）と xtask/src/scan/macos.rs の表が決める（ここに一覧を重ねて持たない）
+      # macos/scripts/lib-data.sh（足りなければ build.sh が止まる）と xtask/src/scan/macos.rs の表が決める（ここに一覧を重ねて持たない）。
+      # Mozc 版（build/dict-mozc）は build/dict の名前で渡す。受ける側（build.sh、ikari.iss）とアプリは、辞書の出所を区別しない
       - name: 同梱する物を並べ、sha256 の一覧を作る
         run: |
           set -euo pipefail
           out="$BUNDLE_DIR/data"
           mkdir -p "$out/build" "$out/raw"
-          cp -R "$DATA_DIR/build/dict" "$out/build/dict"
+          cp -R "$DATA_DIR/build/dict-mozc" "$out/build/dict"
           cp -R "$DATA_DIR/raw/zenz" "$out/raw/zenz"
           # 製品の reranker（ikari-reranker。ADR 0089 §5・§7）。取得に失敗していたら、ここまで来ない（--only で名指しした取得は
           # 表の値が暫定、または取得元が無いと失敗する）。無いまま先へ進まず、ここでも止める

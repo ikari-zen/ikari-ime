@@ -136,6 +136,7 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
     docs::leaks(root)?;
     docs::adr_status(root)?;
     notices::cpp_parts(root)?;
+    notices::dist_dictionary(root, &consts)?;
     supply::net_crates(root, supply::Edition::Normal)?;
     supply::net_crates(root, supply::Edition::Offline)?;
     supply::actions_pinned(root)?;
@@ -568,7 +569,7 @@ pub(crate) fn real_inputs(root: &Path, consts: &LibConsts) -> Result<RealInputs,
     Ok(RealInputs { dict, zenz, edge })
 }
 
-/// 実物の Mozc のテストが読む元データの場所。製品の辞書は Sudachi 版なので、無ければ知らせて飛ばす。
+/// 実物の Mozc のテストが読む元データの場所。手元の既定の辞書は Sudachi 版なので、無ければ知らせて飛ばす。
 /// 環境変数で名指しされたときは、中身が足りなくても飛ばさない（テストが失敗する）
 pub(crate) fn mozc_raw(root: &Path) -> Option<PathBuf> {
     let found = find_mozc_raw(std::env::var_os(MOZC_RAW_ENV), &root.join("data"));
