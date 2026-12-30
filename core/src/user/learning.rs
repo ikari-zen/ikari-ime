@@ -27,6 +27,7 @@ use super::{ContextFeatures, RecentChoices, RecentClock, UserDataError};
 use crate::candidate::{CandidateOrigin, Segment};
 use crate::converter::CommitEvent;
 use crate::dict::Grammar;
+use crate::pos::{PosAttr, PosScheme};
 use crate::vectors::WordVectors;
 
 pub const LEARNING_SCHEMA: u32 = 1;
@@ -178,6 +179,32 @@ pub struct LearningRecord {
     pub feature: u64,
     pub count: u32,
     pub last_day: u32,
+}
+
+impl LearningRecord {
+    /// 1 語の確定で作られた `phrase` の行か（内容語 1 つだけの `segments`。ADR 0098 §3.1）。
+    /// 1 語の確定は `word` の行を作らないので、語の加点を引くときは `word` の行として読む。
+    ///
+    /// 保存された品詞名を UniDic の名前として読む。ほかの品詞体系の辞書では `is_single_word_phrase_in` を使う。
+    pub fn is_single_word_phrase(&self) -> bool {
+        self.is_single_word_phrase_in(PosScheme::UniDic)
+    }
+
+    /// `is_single_word_phrase` の、品詞名を `scheme` の名前として読む版
+    pub(crate) fn is_single_word_phrase_in(&self, scheme: PosScheme) -> bool {
+        if self.unit != Unit::Phrase || self.segments.contains(SEGMENT_JOINER) {
+            return false;
+        }
+        let mut fields = self.segments.rsplitn(3, SEGMENT_FIELD_SEPARATOR);
+        let (Some(pos), Some(reading), Some(surface)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return false;
+        };
+        surface == self.surface
+            && reading == self.reading
+            && PosAttr::classify(scheme, pos).is_content()
+    }
 }
 
 /// 並び順は読みが先頭（読みで範囲検索するため）。
@@ -480,7 +507,7 @@ impl LearningStore {
         }
 
         let is_rewriter = matches!(cand.origin, CandidateOrigin::Rewriter { .. });
-        if !is_rewriter && cand.segments.len() > 1 {
+        if !is_rewriter && !ev.phrase_only && cand.segments.len() > 1 {
             for seg in &cand.segments {
                 if !self.is_recordable_word(seg) {
                     continue;
@@ -946,6 +973,11 @@ pub fn rewriter_key(name: &str, format: u16) -> String {
     format!("{REWRITER_KEY_PREFIX}{name}:{format}")
 }
 
+/// 保存された表記が Rewriter の候補のキー（`rewriter_key`）か
+pub(crate) fn is_rewriter_key(surface: &str) -> bool {
+    surface.starts_with(REWRITER_KEY_PREFIX)
+}
+
 fn segment_text(s: &SegmentKey) -> String {
     [s.surface.as_str(), s.reading.as_str(), s.pos_name.as_str()].join(SEGMENT_FIELD_SEPARATOR)
 }
@@ -1255,7 +1287,9 @@ fn new_salt() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::super::features::extract;
-    use super::super::features::test_support::{analysis, token};
+    use super::super::features::test_support::{
+        FakeVectors, X_AXIS, Y_AXIS, analysis, token, x_topic,
+    };
     use super::*;
     use crate::analysis::AnalyzedContext;
     use crate::candidate::Candidate;
@@ -1285,6 +1319,7 @@ mod tests {
             },
             analysis: Arc::new(ctx),
             explicit: true,
+            phrase_only: false,
         }
     }
 
@@ -1299,6 +1334,83 @@ mod tests {
             token("仕様", true, 1, None),
             token("を", false, 2, None),
         ])
+    }
+
+    /// `vectors` で引いたときに当たる、保存済みの特徴量の種類（Bag は 1 つにまとめる）
+    fn matching_kinds(store: &LearningStore, vectors: &FakeVectors) -> Vec<FeatureKind> {
+        let saved: Vec<u64> = store.lookup("ひんし").iter().map(|r| r.feature).collect();
+        let mut kinds: Vec<FeatureKind> = extract(&x_topic(), Some(vectors), store.salt())
+            .features
+            .iter()
+            .filter(|f| saved.contains(&f.hash))
+            .map(|f| f.kind)
+            .collect();
+        kinds.dedup();
+        kinds
+    }
+
+    const ALL_BUT_TOPIC: [FeatureKind; 4] = [
+        FeatureKind::Unconditional,
+        FeatureKind::Prev,
+        FeatureKind::PrevContent,
+        FeatureKind::Bag,
+    ];
+
+    /// 辞書を作り直したあとの学習ファイル（#721）。Topic は中心が同じときだけ当たり、ほかはいつも当たる
+    #[test]
+    fn saved_topic_rows_follow_the_centroid_not_the_number() {
+        let (_dir, store) = open_tmp();
+        let ev = commit("ひんし", vec![seg("品詞", "ひんし", true)], x_topic());
+        store.record(&ev, Some(&FakeVectors::default()), 100);
+        store.save().unwrap();
+        let store = LearningStore::open(store.path()).unwrap();
+
+        let renumbered = FakeVectors {
+            centroids: [Y_AXIS, X_AXIS],
+        };
+        let mut all = ALL_BUT_TOPIC.to_vec();
+        all.push(FeatureKind::Topic);
+        assert_eq!(matching_kinds(&store, &renumbered), all);
+
+        let moved = FakeVectors {
+            centroids: [[126, 13], Y_AXIS],
+        };
+        assert_eq!(matching_kinds(&store, &moved), ALL_BUT_TOPIC);
+    }
+
+    /// 番号をハッシュしていた頃の Topic の行は、当たらないが消さない（ADR 0098 §4.3）
+    #[test]
+    fn topic_rows_hashed_from_the_number_are_kept_but_never_match() {
+        let (_dir, store) = open_tmp();
+        let old = |cluster: u16| {
+            let h = fnv1a64(&store.salt().to_le_bytes());
+            fnv1a64_continue(h, format!("t:{cluster}").as_bytes())
+        };
+        let ev = commit("ひんし", vec![seg("品詞", "ひんし", true)], x_topic());
+        store.record(&ev, None, 100);
+        let text = store.to_text();
+        let zero = store.lookup("ひんし").len();
+        let row = text
+            .lines()
+            .find(|l| l.contains("品詞") && l.contains("0000000000000000"))
+            .unwrap();
+        let mut old_text = text.clone();
+        for cluster in [0, 1] {
+            let hash = format!("{:016x}", old(cluster));
+            old_text.push_str(&row.replace("0000000000000000", &hash));
+            old_text.push('\n');
+        }
+        std::fs::write(store.path(), old_text).unwrap();
+
+        let store = LearningStore::open(store.path()).unwrap();
+        assert_eq!(store.lookup("ひんし").len(), zero + 2);
+        assert_eq!(
+            matching_kinds(&store, &FakeVectors::default()),
+            ALL_BUT_TOPIC
+        );
+        store.save().unwrap();
+        let reopened = LearningStore::open(store.path()).unwrap();
+        assert_eq!(reopened.lookup("ひんし").len(), zero + 2);
     }
 
     #[test]
@@ -1427,6 +1539,24 @@ mod tests {
                 .iter()
                 .all(|h| h.count == w + 1 && h.last_day == 90)
         );
+    }
+
+    #[test]
+    fn phrase_only_event_makes_no_word_rows() {
+        let (_d, store) = open_tmp();
+        let mut ev = commit(
+            "はじめてしった",
+            vec![
+                seg("初めて", "はじめて", true),
+                seg("知った", "しった", true),
+            ],
+            tech(),
+        );
+        ev.phrase_only = true;
+        store.record(&ev, None, 1);
+        assert!(!store.lookup("はじめてしった").is_empty());
+        assert!(store.lookup("はじめて").is_empty());
+        assert!(store.lookup("しった").is_empty());
     }
 
     #[test]

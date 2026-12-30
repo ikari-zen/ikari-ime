@@ -26,6 +26,9 @@ pub(super) const KANA_COST_BASIS_POOL: usize = 30;
 const DEFAULT_KANA_RESCUE_RANK: usize = 30;
 /// 語の予約枠の既定（ADR 0048 §3。0 = 無効。掃引までは今と同じ動き）
 const DEFAULT_WORD_RESERVE: usize = 0;
+/// 前に選んだ表記を最初のプールに足す件数の上限 N の既定（ADR 0098 §2.4。#784）。0 = 足さない。
+/// 2（2026-12-30 ユーザー決定。`eval/reports/learned-reserve-784-20261230.md` の表を見て決めた。ADR 0098 §8 Q2）
+const DEFAULT_LEARNED_RESERVE: usize = 2;
 /// 最初のプールに必ず足す候補の数（ひらがなとカタカナ。ADR 0048 §7）
 const POOL_FIXED_KANA_CANDIDATES: usize = 2;
 /// 最初のプールの件数を `--ranker-config` で指す接頭辞とキー（`convert.pool_size`、`convert.word_reserve`）
@@ -498,6 +501,9 @@ pub struct ConvertOptions {
     pub pool_size: usize,
     /// 語の予約枠の上限（ADR 0048 §3）。0 = 無効
     pub word_reserve: usize,
+    /// この読みで前に選んだ表記が最初のプールにないとき、辞書の経路を探して足す件数の上限（ADR 0098 §2.4）。
+    /// 0 = 足さない。設定キーはない（評価と試験だけが変える）
+    pub learned_reserve: usize,
     /// 読みそのままのかなを、この順位（1 始まり）より後ろなら引き上げる。0 = 無効（ADR 0052 §3）。
     /// `--ranker-config` の `convert.kana_rescue_rank`。設定画面には出さない
     pub kana_rescue_rank: usize,
@@ -586,7 +592,8 @@ impl ConvertOptions {
     }
 
     /// LM が採点すべき最初のプールの件数（`pool_size + word_reserve + 2`。ADR 0048 §7）。
-    /// stack が `lm.max_candidates` の既定に使う
+    /// stack が `lm.max_candidates` の既定に使う。`learned_reserve` は入れない（枠は増やさず、LM が学習した候補を
+    /// 先に採点する。ADR 0098 §2.4-6）
     pub fn first_pool_capacity(&self) -> usize {
         self.pool_size.max(1) + self.word_reserve + POOL_FIXED_KANA_CANDIDATES
     }
@@ -598,6 +605,7 @@ impl Default for ConvertOptions {
             page_size: DEFAULT_PAGE_SIZE,
             pool_size: DEFAULT_POOL_SIZE,
             word_reserve: DEFAULT_WORD_RESERVE,
+            learned_reserve: DEFAULT_LEARNED_RESERVE,
             kana_rescue_rank: DEFAULT_KANA_RESCUE_RANK,
             chunk_size: DEFAULT_PAGE_SIZE,
             max_astar_pops: DEFAULT_MAX_ASTAR_POPS,
