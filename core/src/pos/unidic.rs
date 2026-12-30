@@ -277,14 +277,11 @@ mod tests {
             "{name:?}"
         );
         assert_eq!(
-            attr.clause_word(""),
+            attr.clause_word(),
             ClauseWord {
                 role: by_name::segment_role(name),
                 joins_following_noun: by_name::joins_following_noun(name),
                 closes_phrase: by_name::closes_phrase(name),
-                // 「て」「で」と用言の判定は by_name に無い（Sudachi 版の規則は別の枝）。読みなしでは偽
-                te_conjunction: false,
-                predicate: attr.is_predicate(),
             },
             "{name:?}"
         );

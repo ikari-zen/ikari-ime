@@ -664,7 +664,7 @@ mod tests {
 
     /// 文節ごとの語数
     fn clauses(names: &[&str]) -> Vec<usize> {
-        let words: Vec<_> = names.iter().map(|n| classify(n).clause_word("")).collect();
+        let words: Vec<_> = names.iter().map(|n| classify(n).clause_word()).collect();
         let mut sizes: Vec<usize> = Vec::new();
         for starts in clause_starts(&words) {
             if starts {
@@ -674,87 +674,6 @@ mod tests {
             }
         }
         sizes
-    }
-
-    /// (品詞名, 読み) の並びの、文節ごとの語数
-    fn clauses_r(words: &[(&str, &str)]) -> Vec<usize> {
-        let words: Vec<_> = words
-            .iter()
-            .map(|(n, r)| classify(n).clause_word(r))
-            .collect();
-        let mut sizes: Vec<usize> = Vec::new();
-        for starts in clause_starts(&words) {
-            if starts {
-                sizes.push(1);
-            } else {
-                *sizes.last_mut().unwrap() += 1;
-            }
-        }
-        sizes
-    }
-
-    /// ADR 0096 §3.5。接続助詞（`助詞,接続助詞`）の「て」「で」のあとの補助の用言（`動詞,非自立`、`形容詞,非自立`）は新しい文節
-    #[test]
-    fn auxiliary_predicate_after_te_starts_a_clause() {
-        let hoshii = "形容詞,非自立,*,*,形容詞・アウオ段,基本形,ほしい";
-        let kudasaru = "動詞,非自立,*,*,五段・ラ行特殊,命令ｉ,くださる";
-        // かいて | いる、へんこうして | ほしい、おしえて | ください
-        assert_eq!(
-            clauses_r(&[(VERB_CONTINUATIVE, "かい"), (TE, "て"), (IRU, "いる")]),
-            [2, 1]
-        );
-        assert_eq!(
-            clauses_r(&[(SURU, "し"), (TE, "て"), (hoshii, "ほしい")]),
-            [2, 1]
-        );
-        assert_eq!(
-            clauses_r(&[
-                (VERB_CONTINUATIVE, "おしえ"),
-                (TE, "て"),
-                (kudasaru, "ください")
-            ]),
-            [2, 1]
-        );
-        // ほうこくして | おいて | ください
-        assert_eq!(
-            clauses_r(&[
-                (SURU, "し"),
-                (TE, "て"),
-                (IRU, "おい"),
-                (TE, "て"),
-                (kudasaru, "ください"),
-            ]),
-            [2, 2, 1]
-        );
-        // 「で」（音便）
-        assert_eq!(
-            clauses_r(&[(VERB_CONTINUATIVE, "よん"), (TE, "で"), (IRU, "いる")]),
-            [2, 1]
-        );
-    }
-
-    #[test]
-    fn te_rule_does_not_touch_other_words() {
-        // ば、ながら、ので などの接続助詞は今まで通り（付ける）
-        for reading in ["ば", "ながら", "ので", "たり"] {
-            assert_eq!(
-                clauses_r(&[(VERB_CONTINUATIVE, "よめ"), (TE, reading), (IRU, "いる")]),
-                [3],
-                "{reading}"
-            );
-        }
-        // 名詞（こと）、助動詞（ない）は付けたまま
-        assert_eq!(
-            clauses_r(&[(VERB_CONTINUATIVE, "たべ"), (TE, "て"), (KOTO, "こと")]),
-            [3]
-        );
-        assert_eq!(
-            clauses_r(&[(VERB_CONTINUATIVE, "かえ"), (TE, "て"), (DA, "ない")]),
-            [3]
-        );
-        // 先頭の「て」から始まる読み（てほしい）は、「て」だけの文節にしない
-        let hoshii = "形容詞,非自立,*,*,形容詞・アウオ段,基本形,ほしい";
-        assert_eq!(clauses_r(&[(TE, "て"), (hoshii, "ほしい")]), [2]);
     }
 
     #[test]
@@ -766,7 +685,7 @@ mod tests {
         assert_eq!(clauses(&[SAHEN, SURU]), [2]);
         // 変換を | する
         assert_eq!(clauses(&[SAHEN, WO, SURU]), [2, 1]);
-        // 食べている。読みなしの `clauses` では「て」と判定されないので 1 文節（「て」のあとの規則は別のテスト）
+        // 食べている
         assert_eq!(clauses(&[VERB_CONTINUATIVE, TE, IRU]), [3]);
         // 食べるのだ
         assert_eq!(clauses(&[VERB, NO_NOMINALIZER, DA]), [3]);

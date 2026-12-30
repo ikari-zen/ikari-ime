@@ -109,11 +109,9 @@ pub(super) fn group_words(words: &[Segment], grammar: &dyn Grammar) -> Vec<Range
                     role: SegmentRole::Compound,
                     joins_following_noun: true,
                     closes_phrase: false,
-                    te_conjunction: false,
-                    predicate: false,
                 };
             }
-            grammar.pos_attr(w.pos_id).clause_word(&w.reading)
+            grammar.pos_attr(w.pos_id).clause_word()
         })
         .collect();
     let mut groups: Vec<Range<usize>> = Vec::new();

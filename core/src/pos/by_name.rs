@@ -212,9 +212,6 @@ mod tests {
             role: segment_role(pos),
             joins_following_noun: joins_following_noun(pos),
             closes_phrase: closes_phrase(pos),
-            // 「て」のあとの規則（ADR 0096 §3.5）はこの表では見ない
-            te_conjunction: false,
-            predicate: false,
         }
     }
 

@@ -25,10 +25,6 @@ pub struct ClauseWord {
     pub joins_following_noun: bool,
     /// `closes_phrase`
     pub closes_phrase: bool,
-    /// `PosAttr::is_te_conjunction`（接続助詞の「て」「で」そのもの。ADR 0096 §3.5）
-    pub te_conjunction: bool,
-    /// `PosAttr::is_predicate`（動詞・形容詞。ADR 0096 §3.5）
-    pub predicate: bool,
 }
 
 /// 語の並びを文節にまとめる（ADR 0006 §2.2）。`true` の位置が新しい文節の先頭。最初の語は必ず先頭。
@@ -42,10 +38,7 @@ pub fn clause_starts(words: &[ClauseWord]) -> Vec<bool> {
             (None, _) => true,
             (Some(_), SegmentRole::Dependent) if leading_attached => false,
             (Some(_), SegmentRole::Attach) => false,
-            // 「て」のあとの補助の用言は新しい文節にする（ADR 0096 §3.5）。名詞（こと など）は付けたまま
-            (Some(p), SegmentRole::Dependent) => {
-                p.closes_phrase || (p.te_conjunction && word.predicate)
-            }
+            (Some(p), SegmentRole::Dependent) => p.closes_phrase,
             (Some(_), SegmentRole::Prefix) => true,
             (Some(p), SegmentRole::Start) => p.role != SegmentRole::Prefix,
             (Some(p), SegmentRole::Compound) => !p.joins_following_noun,
