@@ -128,6 +128,8 @@ pub enum ScoreError {
     NonFinite {
         function: String,
     },
+    /// 分けた呼び出しの間で取り消された（詰めた並びだけ。`Reranker::score_until`）
+    Cancelled,
 }
 
 impl fmt::Display for ScoreError {
@@ -143,6 +145,7 @@ impl fmt::Display for ScoreError {
             Self::CoreMl { function, message } => write!(f, "Core ML（{function}）: {message}"),
             Self::CoreAi { function, word } => write!(f, "Core AI（{function}）: {word}"),
             Self::NonFinite { function } => write!(f, "有限でない点（{function}）"),
+            Self::Cancelled => write!(f, "取り消し"),
         }
     }
 }

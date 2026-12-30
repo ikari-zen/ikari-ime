@@ -739,6 +739,7 @@ dependencies = [
  "ikari-testtime",
  "libc",
  "llama-cpp-2",
+ "serde_json",
  "tempfile",
  "windows-sys 0.101.0",
 ]

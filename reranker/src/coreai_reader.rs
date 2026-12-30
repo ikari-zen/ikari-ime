@@ -275,8 +275,8 @@ mod reader {
     use crate::call::{Pending, build_call, check_cands, finish};
     use crate::coreai;
     use crate::reranker::{
-        LOAD_THREAD_NAME, WARM_UP_CANDS, WARM_UP_LEFT, WARM_UP_READING, check_model, sha256_hex,
-        spec_err, str_field,
+        LOAD_THREAD_NAME, WARM_UP_CANDS, WARM_UP_LEFT, WARM_UP_READING, check_model, layout_of,
+        sha256_hex, spec_err, str_field,
     };
 
     /// Core AI の組の読み込みの指定
@@ -400,6 +400,10 @@ mod reader {
             if spec::inputs_version(inputs_spec) != Some(o.inputs_version) {
                 return Err(spec_err(format!("{mo}: inputs_spec version differs")));
             }
+            // 詰めた並びは Core ML の読み手だけ（Core AI の組の形は決まっていない）
+            if layout_of(&model, mo)? != spec::Layout::Stages {
+                return Err(spec_err(format!("{mo}: layout is not supported")));
+            }
             let tokenizer = read(spec::TOKENIZER_FILE)?;
             let (dims, _) = check_model(&model, inputs_spec, stages, &sha256_hex(&tokenizer))?;
             if o.rows != spec::VOCAB_SIZE || o.dim != dims.hidden_size {
@@ -466,7 +470,7 @@ mod reader {
                 let t_build = t0.elapsed();
                 let (scores, [feeds, predict, read]) =
                     f.run(&sh.tables, &sh.table, &b, cands.len())?;
-                finish(&b, &st, scores, [t_build, feeds, predict, read])
+                finish(&b, st.name, scores, [t_build, feeds, predict, read])
             })
         }
     }

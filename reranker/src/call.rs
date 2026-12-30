@@ -137,18 +137,18 @@ pub(crate) fn build_call<E: Encoder + ?Sized>(
 /// 点が全部有限なら、記録を付けて返す
 pub(crate) fn finish(
     b: &Built,
-    stage: &Stage,
+    stage: &'static str,
     scores: Vec<f32>,
     phases: [Duration; 4],
 ) -> Result<Scored, ScoreError> {
     if !all_finite(&scores) {
         return Err(ScoreError::NonFinite {
-            function: stage.name.to_string(),
+            function: stage.to_string(),
         });
     }
     Ok(Scored {
         report: CallReport {
-            stage: stage.name,
+            stage,
             n: scores.len(),
             shared_tokens: b.p(),
             longest_cand_tokens: b.cand_tokens.iter().copied().max().unwrap_or(0),
