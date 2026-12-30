@@ -1,5 +1,8 @@
 /* ikari_candidate.dll の C の ABI（ADR 0062 §7.3。契約。src/abi.rs と同じに保つ）。
- * 受け渡しは数と、proto のバイト列（ikari.candidate.v1.RenderState）だけ。 */
+ * 受け渡しは数と、proto のバイト列（ikari.candidate.v1.RenderState）だけ。
+ * 各関数は Rust 側の panic を境界で止め、呼び出し側へは展開しない（失敗の値を返す: start は NULL、stop は
+ * IKARI_CANDIDATE_ERROR、数を返すものは 0 か入力の座標）。逆に、渡したコールバックは panic や例外を出さないこと
+ * （出すと未定義動作）。 */
 #ifndef IKARI_CANDIDATE_H
 #define IKARI_CANDIDATE_H
 
