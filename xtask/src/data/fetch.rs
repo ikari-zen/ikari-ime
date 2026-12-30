@@ -37,7 +37,7 @@ const EMOJI_URL_BASE: &str = "https://raw.githubusercontent.com/iamcal/emoji-dat
 /// 写しは固定の sha256 の中身そのもの（Release は変更できない設定）。ABR は PDL1.0 で再配布できる。
 /// 更新するときは、新しい zip を測り、`abr-mirror-<日付>` の Release を作り、下の URL と sha256 を直す
 const ABR_MIRROR_BASE: &str =
-    "https://github.com/ikari-zen/ikari-ime/releases/download/abr-mirror-20261025";
+    "https://github.com/ikari-zen/ikari-ime/releases/download/abr-mirror-20261230";
 
 // sha256（ダウンロードしたファイルと、展開したあとのファイル。small / core / notcore は 20261015 を 2026-12-19 に取得して測った。matrix は 2026-10-12 に手元の data/raw/ から取った（20261015 の matrix.def もバイト単位で同一））
 const SHA_SMALL_LEX_ZIP: &str = "e14eb78decd7b059218735738a626c618388da3f1faedb62e5509a1ca1657041";
@@ -54,12 +54,12 @@ const SHA_CHIVE_TAR: &str = "885c7db3b8cd8ad1311ac32eafc874007f45010791b3c1f1e93
 const SHA_CHIVE_TXT: &str = "bd1807016d6bf1813021bc9f12b32e71a2ff1121b1fefe0b1b55ddab345503e0";
 /// 2026-10-18 に取得
 const SHA_EMOJI_JSON: &str = "8736d721991e48c41c57acc46b65e5d32258a45e4bcdebcc6012f420f81e775d";
-/// 2026-10-25 に取得（2026-10-22 の d613bb1c… から更新。辞書は同一: ADR 0030 §14）
-const SHA_ABR_ZIP: &str = "3593307e88b1491cba8dc3b90c224d1c8d4ac54b02bb3532e15ea830ce84d10a";
-const SHA_ABR_CSV: &str = "9238298a7dfb237e22207b89b3a25d63c4437f7d3ded8db3b509068c7f74ca9a";
-/// 2026-10-23 に取得（郵便番号データ版 2609、更新日 2026-09-24）
-const SHA_POSTAL_ZIP: &str = "45e96e61840f070e2185ae5a4f01c7b8a169d82fb6e1c71dfd25cc8f0fe4b8f8";
-const SHA_POSTAL_CSV: &str = "7d9a97984b25110fb6fdcadd5239970f4d038877ec0121252f69770451a6ce92";
+/// 2026-12-30 に取得（配信元の更新日時 2026-12-24。前の版は 2026-10-25 の 3593307e…。差と評価: eval/reports/data-refresh-20261230.md）
+const SHA_ABR_ZIP: &str = "8e851fd4965d0da911323d74da6175b5a221e060fbabb38fa3c1207d34e234f9";
+const SHA_ABR_CSV: &str = "8b5014bc86480ada66a4cb8cb4605f130670dc2938ba75f8c01d3d337a2005b6";
+/// 2026-12-30 に取得（郵便番号データ版 2611、更新日 2026-11-24）
+const SHA_POSTAL_ZIP: &str = "bf8db802dc08c4e93e9284e70af3011fc6a3ab0214059c95386d2ba4858dea71";
+const SHA_POSTAL_CSV: &str = "75659481eaf853ed0a315fe244854bf7e55dabd5a7eaddfc56cd3c9aef87ba3e";
 const SHA_AJIMEE_ITEMS: &str = "e9eb668fd6aa14b1e26436f429b5550108af0a1dfd443b8cea0bcb3ab3028fca";
 
 /// 再現性のため、取得するコミットを固定する（2025-01-13 時点の main）
