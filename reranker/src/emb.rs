@@ -12,7 +12,8 @@ use std::io;
 use std::path::Path;
 
 use crate::feeds::{DType, InputDesc, ModelDims, input_descs};
-use crate::spec::Stage;
+use crate::packed;
+use crate::spec::{Frame, Stage};
 
 /// 表の誤り（固定の語。パスと ID を持たない）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -150,22 +151,36 @@ impl CoreAiSource {
 pub fn core_ai_inputs(stage: &Stage, dims: &ModelDims) -> Vec<CoreAiSource> {
     input_descs(stage, dims)
         .into_iter()
-        .map(|d| match emb_name(d.name) {
-            None => CoreAiSource::Feed(d),
-            Some(name) => {
-                let mut shape = d.shape.clone();
-                shape.push(dims.hidden_size);
-                CoreAiSource::Emb {
-                    ids: d,
-                    emb: InputDesc {
-                        name,
-                        shape,
-                        dtype: DType::F16,
-                    },
-                }
-            }
-        })
+        .map(|d| core_ai_source(d, dims))
         .collect()
+}
+
+/// 詰めた並びの枠の Core AI の入力の一覧。Core ML の [`packed::input_descs`] の `ids` を `emb [1,T,512]` に替えたもの
+/// （余りの列は `<pad>` の行）
+pub fn core_ai_packed_inputs(frame: &Frame, dims: &ModelDims) -> Vec<CoreAiSource> {
+    packed::input_descs(frame, dims)
+        .into_iter()
+        .map(|d| core_ai_source(d, dims))
+        .collect()
+}
+
+/// Core ML の入力 1 つに当たる Core AI の入力
+fn core_ai_source(d: InputDesc, dims: &ModelDims) -> CoreAiSource {
+    match emb_name(d.name) {
+        None => CoreAiSource::Feed(d),
+        Some(name) => {
+            let mut shape = d.shape.clone();
+            shape.push(dims.hidden_size);
+            CoreAiSource::Emb {
+                ids: d,
+                emb: InputDesc {
+                    name,
+                    shape,
+                    dtype: DType::F16,
+                },
+            }
+        }
+    }
 }
 
 #[cfg(test)]

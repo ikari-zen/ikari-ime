@@ -211,7 +211,7 @@ pub(crate) fn layout_of(v: &Value, file: &str) -> Result<Layout, LoadError> {
 }
 
 /// 入出力の記述とモデルの記述の両方にある欄
-fn common_fields() -> [(&'static str, Value); 3] {
+pub(crate) fn common_fields() -> [(&'static str, Value); 3] {
     [
         ("k", json!(spec::K)),
         ("window", json!(spec::WINDOW)),
@@ -399,7 +399,7 @@ fn form_str(f: Form) -> &'static str {
     }
 }
 
-fn dtype_str(d: DType) -> &'static str {
+pub(crate) fn dtype_str(d: DType) -> &'static str {
     match d {
         DType::I32 => "int32",
         DType::F16 => "float16",
