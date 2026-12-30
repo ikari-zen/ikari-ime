@@ -516,3 +516,53 @@ fn changing_secure_drops_the_conversions_and_the_cache() {
         assert_eq!(lock_mutex(&e.inner.cache).len(), 0);
     }
 }
+
+/// 製品の既定の記録の重み（1 位の確定は数えず、`last_day` だけ更新する）にして、確定の記録で保存が要るかを見る
+fn use_product_record_policy(e: &Engine) {
+    let stack = e.inner.stack();
+    stack
+        .learning
+        .as_ref()
+        .unwrap()
+        .set_record_policy(RecordPolicy::default());
+}
+
+fn commit_top(e: &Engine, session: u64, reading: &str) {
+    let conv = convert(e, session, reading, 0);
+    let r = send(
+        e,
+        envelope::Body::Commit(pb::Commit {
+            conversion_id: conv.conversion_id,
+            candidate_index: 0,
+        }),
+    );
+    assert!(matches!(r, envelope::Body::Ack(_)), "{r:?}");
+}
+
+/// 何も変わらない確定（1 位のまま、同じ日）は dirty を立てず、EndSession も書かない。変わる確定では立つ
+#[test]
+fn an_unchanged_top_commit_does_not_mark_dirty_or_save() {
+    let dir = temp_dir("unchanged-top");
+    let path = dir.join("learning.tsv");
+    let e = engine_with(&MockLm::new(Duration::ZERO), Some(&path));
+    use_product_record_policy(&e);
+    begin(&e, 1, false);
+    // 記録のない 1 位の確定は何も作らない
+    commit_top(&e, 1, READING);
+    assert!(!lock_mutex(&e.inner.save).dirty);
+    // 1 位以外の確定は行を作る（dirty）
+    commit_first(&e, 1, READING);
+    assert!(lock_mutex(&e.inner.save).dirty);
+    e.inner.run_save_work(SaveWork::Requested);
+    assert!(path.exists());
+    assert!(!lock_mutex(&e.inner.save).dirty);
+    // 同じ日の 1 位の確定: 行の内容は変わらない
+    std::fs::remove_file(&path).unwrap();
+    commit_top(&e, 1, READING);
+    assert!(!lock_mutex(&e.inner.save).dirty);
+    // EndSession の保存の依頼も、書くものがないので書かない
+    end_session(&e);
+    e.inner.run_save_work(SaveWork::Requested);
+    assert!(!path.exists(), "nothing changed, nothing written");
+    let _ = std::fs::remove_dir_all(dir);
+}
