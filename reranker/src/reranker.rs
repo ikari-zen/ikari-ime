@@ -33,7 +33,7 @@ use crate::api::{
     Units,
 };
 use crate::build::{Built, EncodeError, Encoder, build};
-use crate::call::{Pending, all_finite, build_call, check_cands, finish};
+use crate::call::{Pending, all_finite, build_call, check_cands, finish, run_packed};
 use crate::coreml::{self, Function, PrepareError};
 use crate::feeds::{self, DType, Dst, FeedError, Form, InputDesc, ModelDims, Tables};
 use crate::packed::{self, Packed};
@@ -211,7 +211,7 @@ pub(crate) fn layout_of(v: &Value, file: &str) -> Result<Layout, LoadError> {
 }
 
 /// 入出力の記述とモデルの記述の両方にある欄
-fn common_fields() -> [(&'static str, Value); 3] {
+pub(crate) fn common_fields() -> [(&'static str, Value); 3] {
     [
         ("k", json!(spec::K)),
         ("window", json!(spec::WINDOW)),
@@ -399,7 +399,7 @@ fn form_str(f: Form) -> &'static str {
     }
 }
 
-fn dtype_str(d: DType) -> &'static str {
+pub(crate) fn dtype_str(d: DType) -> &'static str {
     match d {
         DType::I32 => "int32",
         DType::F16 => "float16",
@@ -485,33 +485,6 @@ fn call_packed(
     row: &Packed,
 ) -> Result<(Vec<f32>, [Duration; 3]), ScoreError> {
     call(f, row.used(), |inp, dst| row.write(tables, inp, dst))
-}
-
-/// 組ごとに `predict`（組の番号と列を受け、トークンごとの点を返す）を呼び、候補の順に点を並べる。時間は全部の呼び出しの
-/// 合計。どの呼び出しの前にも `cancelled` を見て、立っていれば残りを呼ばない（途中までの点は返さない）
-fn run_packed(
-    b: &Built,
-    groups: &[packed::Group],
-    cancelled: &dyn Fn() -> bool,
-    mut predict: impl FnMut(usize, &Packed) -> Result<(Vec<f32>, [Duration; 3]), ScoreError>,
-) -> Result<(Vec<f32>, [Duration; 3]), ScoreError> {
-    let feed = |e: FeedError| ScoreError::Input(format!("packed: {e}"));
-    let mut scores = Vec::with_capacity(b.cands.len());
-    let mut times = [Duration::ZERO; 3];
-    for (i, g) in groups.iter().enumerate() {
-        if cancelled() {
-            return Err(ScoreError::Cancelled);
-        }
-        let t = Instant::now();
-        let row = Packed::new(b, g).map_err(feed)?;
-        times[0] += t.elapsed();
-        let (tokens, spent) = predict(i, &row)?;
-        for (total, d) in times.iter_mut().zip(spent) {
-            *total += d;
-        }
-        scores.extend(row.means(&tokens).map_err(feed)?);
-    }
-    Ok((scores, times))
 }
 
 /// 1 回の predict（入力の用意、predict、取り出し）。返す時間は [feeds, predict, 取り出し]。

@@ -164,7 +164,9 @@ impl ChildScorer for CoreAiChild {
         candidates: &[String],
         cancel: &CancelToken,
     ) -> Result<Vec<f32>, ChildScoreError> {
-        score_raw(input, candidates, cancel, |l, r, c| self.rr.score(l, r, c))
+        score_raw(input, candidates, cancel, |l, r, c| {
+            self.rr.score_until(l, r, c, &|| cancel.is_cancelled())
+        })
     }
 }
 

@@ -116,6 +116,12 @@ pub fn core_ai_bundle(stage: &Stage) -> String {
     format!("compiled/{}.aimodelc", stage.name)
 }
 
+/// Core AI の詰めた並びの組の、全部の枠の関数（名前は [`Frame::name`]）が入った `.aimodelc`（組の置き場からの相対）
+pub const CORE_AI_PACKED_BUNDLE: &str = "compiled/packed.aimodelc";
+/// Core AI の詰めた並びの組の記述のファイル名と形式
+pub const CORE_AI_RECORD_FILE: &str = "ikari-reranker-coreai.json";
+pub const CORE_AI_RECORD_FORMAT: &str = "ikari-reranker-coreai/1";
+
 /// `inputs_spec` の段の組。知らない版なら `None`
 pub fn known_stages(inputs_spec: &str) -> Option<&'static [Stage]> {
     KNOWN

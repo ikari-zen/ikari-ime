@@ -1,10 +1,12 @@
 //! Core ML と Core AI の読み手が共に使う、OS に依らない部分: 裏で読む段の受け口と、1 回の採点の前後。
 
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::api::{CallReport, NotReady, ScoreError, Scored};
 use crate::build::{BuildError, Built, Encoder, build};
+use crate::feeds::FeedError;
+use crate::packed::{self, Packed};
 use crate::spec::{self, Stage};
 
 /// 裏で読んでいる段の受け口。どの呼び出しも待たない（`wait` を除く）。Core ML なしで試験できるように型を分ける。
@@ -132,6 +134,33 @@ pub(crate) fn build_call<E: Encoder + ?Sized>(
         .stage
         .ok_or_else(|| ScoreError::Input("no stage from build".into()))?;
     Ok((b, st))
+}
+
+/// 組ごとに `predict`（組の番号と列を受け、トークンごとの点を返す）を呼び、候補の順に点を並べる。時間は全部の呼び出しの
+/// 合計。どの呼び出しの前にも `cancelled` を見て、立っていれば残りを呼ばない（途中までの点は返さない）
+pub(crate) fn run_packed(
+    b: &Built,
+    groups: &[packed::Group],
+    cancelled: &dyn Fn() -> bool,
+    mut predict: impl FnMut(usize, &Packed) -> Result<(Vec<f32>, [Duration; 3]), ScoreError>,
+) -> Result<(Vec<f32>, [Duration; 3]), ScoreError> {
+    let feed = |e: FeedError| ScoreError::Input(format!("packed: {e}"));
+    let mut scores = Vec::with_capacity(b.cands.len());
+    let mut times = [Duration::ZERO; 3];
+    for (i, g) in groups.iter().enumerate() {
+        if cancelled() {
+            return Err(ScoreError::Cancelled);
+        }
+        let t = Instant::now();
+        let row = Packed::new(b, g).map_err(feed)?;
+        times[0] += t.elapsed();
+        let (tokens, spent) = predict(i, &row)?;
+        for (total, d) in times.iter_mut().zip(spent) {
+            *total += d;
+        }
+        scores.extend(row.means(&tokens).map_err(feed)?);
+    }
+    Ok((scores, times))
 }
 
 /// 点が全部有限なら、記録を付けて返す
