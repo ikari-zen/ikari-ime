@@ -6,6 +6,8 @@
 //!   読み手の誤りを §8.2 の 5 の表のとおり返事にする。
 //! - Core AI の形の子（`--form core-ai`。ADR 0091 §3）: [`load_core_ai_child`]。順と採点の約束は同じで、読み込みの失敗に
 //!   理由（golden の点が違う・遅い）が付く。機種の語（`--print-arch`）は [`device_arch`]。
+//! - 詰めた並び（記述の `layout` が `packed`）のモデルも同じ口で読む（分け方、枠の選択、点の平均は `ikari-reranker` の中）。
+//!   短い枠が M、長い枠が L に当たる。1 件の要求で predict を何度か呼ぶことがあるので、その間でも取り消しを見る。
 //! - XL は読まない（0.1.0。§8.2 の 4）。XL が要る長さの入力は「読みが長すぎる」と同じ扱い（`NotReady(TooLong)`）。
 //!
 //! - 同じプロセス（評価と CLI。stack の `lm-reranker`）: [`in_process_loader`] が全部の形（XL を除く）を読み終えてから
@@ -79,6 +81,7 @@ pub fn child_error(e: ScoreError) -> ChildScoreError {
         // 子の失敗に数えると、打った文字だけで子を捨て、3 回で LM なしになるので、数えない返事にする
         // （その変換だけ LM なし。取り決めの語は増やさず、「この入力は採点しない」の `TooLong` に載せる）
         ScoreError::Input(_) => ChildScoreError::NotReady(NotReadyReason::TooLong),
+        ScoreError::Cancelled => ChildScoreError::Cancelled,
         ScoreError::CoreMl { .. } => ChildScoreError::Inference("reranker core ml".to_owned()),
         // 範囲の外の ID もここ（子の誤りに数える。上限で `core-ml`。ADR 0091 §3 の 3）
         ScoreError::CoreAi { .. } => ChildScoreError::Inference("reranker core ai".to_owned()),
@@ -100,7 +103,9 @@ impl ChildScorer for RerankerChild {
         candidates: &[String],
         cancel: &CancelToken,
     ) -> Result<Vec<f32>, ChildScoreError> {
-        score_raw(input, candidates, cancel, |l, r, c| self.rr.score(l, r, c))
+        score_raw(input, candidates, cancel, |l, r, c| {
+            self.rr.score_until(l, r, c, &|| cancel.is_cancelled())
+        })
     }
 }
 
@@ -114,7 +119,7 @@ fn score_raw(
     let ScoreInput::Raw { left, reading } = input else {
         return Err(ChildScoreError::Inference(INPUT_KIND_MISMATCH.to_owned()));
     };
-    // 採点は途中で止まらない（ADR 0089 §8.3）。始める前にだけ印を見る
+    // 1 回の predict は途中で止まらない（ADR 0089 §8.3）。始める前に印を見る（詰めた並びは、分けた呼び出しの間でも見る）
     if cancel.is_cancelled() {
         return Err(ChildScoreError::Cancelled);
     }
@@ -159,7 +164,9 @@ impl ChildScorer for CoreAiChild {
         candidates: &[String],
         cancel: &CancelToken,
     ) -> Result<Vec<f32>, ChildScoreError> {
-        score_raw(input, candidates, cancel, |l, r, c| self.rr.score(l, r, c))
+        score_raw(input, candidates, cancel, |l, r, c| {
+            self.rr.score_until(l, r, c, &|| cancel.is_cancelled())
+        })
     }
 }
 
@@ -262,7 +269,9 @@ impl LmScorer for RerankerScorer {
         }
         let cands: Vec<&str> = candidates.iter().map(String::as_str).collect();
         self.rr
-            .score(&input.left_context, &input.reading, &cands)
+            .score_until(&input.left_context, &input.reading, &cands, &|| {
+                cancel.is_cancelled()
+            })
             .map(|s| s.scores)
             .map_err(|e| match child_error(e) {
                 ChildScoreError::NotReady(reason) => {
@@ -344,6 +353,10 @@ mod tests {
         assert_eq!(
             child_error(ScoreError::Input("empty candidate".into())),
             N(NotReadyReason::TooLong)
+        );
+        assert_eq!(
+            child_error(ScoreError::Cancelled),
+            ChildScoreError::Cancelled
         );
         for e in [
             ScoreError::CoreMl {
