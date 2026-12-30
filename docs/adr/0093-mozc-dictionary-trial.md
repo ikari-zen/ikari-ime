@@ -1,7 +1,7 @@
 # ADR 0093: 辞書を Mozc のオープンソース版に乗り換える試し
 
 - 状態: 採用（暫定。正式な合格は 1/4 の封印用）。2026-12-30 ユーザー決定。封印用で決まらなければ、この ADR を改める。§11 の Q4・Q5 は未決
-- 追記（2026-12-30 ユーザー決定）: 0.1.0 の辞書は、書き戻しなしの Mozc に §10 の L8（町字マスター、郵便番号変換表、外来語の一覧、絵文字）を足したもの（`--source mozc --require-extra`）。素の Mozc（`--no-extra`）は比較用で、配らない。取得元、版、sha256、加工の内容は [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) と [NOTICE.txt](../dist-notices/NOTICE.txt) に書いた（§10 の「ライセンスの欄」。下書きの `docs/mozc-licenses-draft/` は役目を終えた）。再配布の条件の確認はユーザーが行う（#879）。以下の本文は 2026-12-29 までの記録で、書き換えていない
+- 追記（2026-12-30 ユーザー決定）: 0.1.0 の辞書は、書き戻しなしの Mozc に §10 の L8（町字マスター、郵便番号変換表、外来語の一覧、絵文字）を足したもの（`--source mozc --require-extra`）。素の Mozc（`--no-extra`）は比較用で、配らない。取得元、版、sha256、加工の内容は [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) と [NOTICE.txt](../dist-notices/NOTICE.txt) に書いた（§10 の「ライセンスの欄」。下書きの `docs/mozc-licenses-draft/` は役目を終えた）。そこの sha256 は、固定したコミットのファイルを 2026-12-30 に取って測った値。試しの辞書を作った手元の入力（`--mozc-raw`）の sha256 と同じかは**未確認**（`boundary.def` は同じ）。再配布の条件の確認はユーザーが行う（#879）。以下の本文は 2026-12-29 までの記録で、書き換えていない
 - 日付: 2026-12-27
 - 対象: `dict-builder`（`src/mozc/`、`--source`）、`dict-format`（`pos_scheme`、`grammar_id`）、`core`（品詞の判定、辺の規則、ユーザー辞書の品詞）、`xtask dict`、ライセンス表示。統合ブランチ `feat/mozc-dict` の上で進め、main には入れない。この ADR ではコードを変えない
 - 前提: [ADR 0002](0002-phase1-architecture.md) §23（Mozc の辞書データを取り込んでよい）、[ADR 0019](0019-remaining-conversion-errors.md) §17（か月・か国・か所）、[ADR 0054](0054-matter-ken-connection.md)（件の連接）、[ADR 0087](0087-total-cost-writeback.md)（コストの書き戻し）、[ADR 0089](0089-ikari-reranker-product-model.md)（製品の LM）

@@ -106,11 +106,11 @@
 
 1. **`THIRD_PARTY_NOTICES.md`** を、同梱の実態に合わせて書き直す（調査 §6 の 1。zenz の節は調査 §2.2 の文面、辞書の各節の「含めない」「各自が生成」を改める、llama.cpp の節を `ikari-lm-host` に合わせる）。
 2. 配る物の中の置き場所:
-   - macOS: 今の `IkariSettings.app/Contents/Resources/THIRD_PARTY_NOTICES.md`（設定アプリの「このソフトについて」で表示）に加え、同梱の場所に `NOTICE.txt`（どのファイルがどのライセンスか、全文はどこか、の短い案内）と `licenses/`（Apache-2.0 の本文、IPAdic（NAIST、ICOT）・Okinawa Dictionary・Mozc の BSD 3 条項の原文、MIT の本文、推論の C++ の部品の原文。2026-12-30 に、0.1.0 の辞書を Mozc にしたのに合わせて直した。それまでは SudachiDict の `LEGAL`。[ADR 0093](0093-mozc-dictionary-trial.md)。CC BY-SA 4.0 と PDL1.0 は URI で足りる（調査 §2.2・§1）が、確かめやすさのため名前と URI を書く）。
+   - macOS: 今の `IkariSettings.app/Contents/Resources/THIRD_PARTY_NOTICES.md`（設定アプリの「このソフトについて」で表示）に加え、同梱の場所に `NOTICE.txt`（どのファイルがどのライセンスか、全文はどこか、の短い案内）と `licenses/`（Apache-2.0 の本文、IPAdic（NAIST、ICOT）・Okinawa Dictionary・Mozc の BSD 3 条項の原文、Mozc の `boundary.def` の頭の BSD 3 条項の原文、MIT の本文、推論の C++ の部品の原文。2026-12-30 に、0.1.0 の辞書を Mozc にしたのに合わせて直した。それまでは SudachiDict の `LEGAL`。[ADR 0093](0093-mozc-dictionary-trial.md)。CC BY-SA 4.0 と PDL1.0 は URI で足りる（調査 §2.2・§1）が、確かめやすさのため名前と URI を書く）。
    - Windows: `{app}\THIRD_PARTY_NOTICES.md` を `[Files]` に足す（今は無い）。`{app}\data\NOTICE.txt` と `{app}\data\licenses\`。設定画面の「このソフトについて」で表示する。
 3. データのファイルのそばに `NOTICE.txt` を置く理由: 辞書やモデルのファイルだけを写して持ち出す人にも表示が届くようにする（CC BY-SA 4.0 §3(a)(2) の「合理的な方法」の側に倒す）。
 4. Release のノートに、同梱したデータの一覧（名前、版、ライセンス、出典）を載せる（版を出す手順に足す）。
-5. **外来語の一覧を含む `system.dict` は、そのまま同梱し、`system.dict` のファイルを CC BY-SA 4.0（と SudachiDict・chiVe・ABR の各表示）として示す**（2026-11-22 ユーザー決定。§12 の Q2。調査 §3.2 の案 A）。本体（Apache-2.0）とは別のファイルで、本体には及ばない。`THIRD_PARTY_NOTICES.md` と `NOTICE.txt` にそう書く。 0.1.0 の辞書は Mozc から作るので、元の各表示は Mozc（3 つの表示）・ABR になる（2026-12-30 ユーザー決定。ADR 0093）。
+5. **外来語の一覧を含む `system.dict` は、そのまま同梱し、`system.dict` のファイルを CC BY-SA 4.0（と SudachiDict・chiVe・ABR の各表示）として示す**（2026-11-22 ユーザー決定。§12 の Q2。調査 §3.2 の案 A）。本体（Apache-2.0）とは別のファイルで、本体には及ばない。`THIRD_PARTY_NOTICES.md` と `NOTICE.txt` にそう書く。0.1.0 の辞書は Mozc から作るので、元の各表示は Mozc（3 つの表示）・ABR になる。chiVe は `vectors.bin` だけに使う（2026-12-30 ユーザー決定。ADR 0093）。
 
 ## 5. 決定 3: macOS の配布の形は dmg（2026-11-22 ユーザー決定）
 

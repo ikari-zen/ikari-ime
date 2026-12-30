@@ -6,10 +6,11 @@
 
 ### Mozc 辞書（Google。オープンソース版）
 
+- **ライセンス**: IPAdic（NAIST、ICOT Free Software）、Okinawa Dictionary（沖縄辞書。Public Domain Data）、Mozc 本体（BSD 3 条項）の 3 つの表示と、`boundary.def` の頭の BSD 3 条項の表示。全文は下のとおり
 - **説明**: Google の日本語入力 Mozc のオープンソース版の辞書（`dictionary00.txt` 〜 `dictionary09.txt`）、連接表（`connection_single_column.txt`）、品詞の定義（`id.def`）、文節の境界の規則（`boundary.def`）。0.1.0 の配布物の `system.dict` と `grammar.bin` の元データです（ADR 0093）。配布元の `src/data/dictionary_oss/README.txt` によると、語彙は基本的に IPAdic と同じで、そのほか Google が手で足した形容詞・動詞、固有名詞を補う Okinawa Dictionary（沖縄辞書）、カタカナ語（Web のデータの処理で未知語として集めたもの）、複合語（MeCab と IPAdic で Web から集めたもの）を含みます。Google 日本語入力に使われる、Web のコーパスから作った大規模な語彙は含まれず、郵便番号辞書も含まれません。
 - **著作権**: Copyright 2010-2018, Google Inc.（Mozc の LICENSE）。`boundary.def` の頭の表示は Copyright 2010-2021, Google Inc.
 - **表示の範囲**: Mozc の LICENSE は、`Files: src/data/dictionary*` として、次の 2 つ（IPAdic/ICOT と Okinawa Dictionary の表示）を示しています。辞書の各ファイル（`dictionary*.txt`、`id.def`、`connection_single_column.txt`）のうち、どれがどの条件に当たるかは、LICENSE からは読み取れません。そのため、3 つの表示（IPAdic/ICOT、Okinawa Dictionary、Mozc 本体の BSD 3 条項）をすべて付けます。`boundary.def` は `src/data/rules/` にあってこの範囲の外で、ファイルの頭に BSD 3 条項の表示があります。
-- **出典**: https://github.com/google/mozc のコミット `83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb`。取得日 2026-12-30。使うファイルと sha256 は次のとおり
+- **出典**: https://github.com/google/mozc のコミット `83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb`。使うファイルと sha256 は次のとおり（このコミットのファイルと 2026-12-30 に照合。`boundary.def` の取得日は 2026-12-27）
 
 | ファイル | sha256 |
 | --- | --- |
@@ -33,7 +34,7 @@
   - 辞書形（見出し）を、`id.def` の語彙と活用の規則から導いて付ける
   - 連接表は行と列を入れ替え、係助詞以外の助詞と助動詞について、`boundary.def` の `PREFIX` の値の 70% を文頭の行に足す（`SUFFIX` と、ほかの品詞の値は使わない）
   - 品詞表を左右の ID の組ごとに作り、利用者の単語のための活用の規則と品詞の別名を足す
-  - 下の町字マスターの町名・住所と、Wikipedia 日本語版由来の外来語のうち、Mozc に無い語を足す
+  - 下の町字マスターの町名・住所と、Wikipedia 日本語版由来の外来語を足す（町名と外来語は Mozc に無い語だけ）
   - ikari のバイナリ形式（`system.dict`、`grammar.bin`）に変換する
 - **使用方法**: リポジトリには辞書の元データとビルド済み辞書を含めません（`boundary.def` だけは、`dict-builder` が原文のまま持ちます）。ビルド済み配布物では、ビルド済みの `system.dict` と `grammar.bin` をアプリ内に同梱し、そばに `NOTICE.txt` と `licenses/` を置きます（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）。`system.dict` は Wikipedia 日本語版由来の一覧（`webwords`、CC BY-SA 4.0）の語を含むため、`system.dict` ファイル単体は CC BY-SA 4.0（および Mozc・町字マスターの各表示）に従います。ikari-ime 本体（Apache License 2.0）とは別のファイルで、本体には及びません。
 
@@ -159,7 +160,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-`boundary.def` の頭の表示（原文のまま）:
+`boundary.def` の頭の表示（原文のまま。`licenses/MOZC-BOUNDARY-DEF-BSD-3-CLAUSE.txt` と同じ）:
 
 ```text
 # Copyright 2010-2021, Google Inc.
@@ -345,28 +346,28 @@ limitations under the License.
 - **著作権**: Copyright (c) 2024 Works Applications Co., Ltd. All rights reserved.
 - **説明**: Sudachi の単語分割で学習した日本語の単語ベクトル（v1.3 mc90）。話題スコア用の `vectors.bin` の元になる。Sudachi 版の辞書を作るときは、語の頻度順位（ポリシーの `lemma_rank`）にも使う（0.1.0 の Mozc から作る `system.dict` には使わない）
 - **出典**: https://sudachi.s3-ap-northeast-1.amazonaws.com/chive/chive-1.3-mc90.tar.gz（`scripts/fetch-data.sh` が取得）
-- **使用方法**: リポジトリには `chiVe` 本体およびビルド済みファイルを含めません。`dict-builder` が、辞書にある語のベクトルを選んで `vectors.bin`（語ごとの 300 次元ベクトルを量子化したもの）を生成します。ビルド済み配布物（ADR 0080。レーン 4〜6 未実装のため詳細は**未定**）では `vectors.bin` を同梱し（`chiVe` 本体は同梱しない）、ソースからビルドする場合は手元のユーザーデータディレクトリ（macOS: `~/Library/Application Support/ikari-ime/dict/`、Windows: `%LOCALAPPDATA%\ikari-ime\dict\`）に配置します
+- **使用方法**: リポジトリには `chiVe` 本体およびビルド済みファイルを含めません。`dict-builder` が、辞書にある語のベクトルを選んで `vectors.bin`（語ごとの 300 次元ベクトルを量子化したもの）を生成します。ビルド済み配布物（ADR 0080）では `vectors.bin` を同梱し（`chiVe` 本体は同梱しない）、ソースからビルドする場合は手元のユーザーデータディレクトリ（macOS: `~/Library/Application Support/ikari-ime/dict/`、Windows: `%LOCALAPPDATA%\ikari-ime\dict\`）に配置します
 
 ### アドレス・ベース・レジストリ 町字マスター（デジタル庁）
 
 - **ライセンス**: 公共データ利用規約（第1.0版。PDL1.0）。出典の記載と、編集・加工したことおよびその主体の記載が要る
 - **出典**: 「アドレス・ベース・レジストリ 町字マスター」（デジタル庁）（https://data.address-br.digital.go.jp/mt_town/mt_town_all.csv.zip ）。取得日 2026-10-25（zip の sha256 `3593307e88b1491cba8dc3b90c224d1c8d4ac54b02bb3532e15ea830ce84d10a`。同じ中身の写しを ikari-ime の Release `abr-mirror-20261025` に置き、ビルドはそこから取る）。利用規約: アドレス・ベース・レジストリの利用規約（デジタル庁。https://www.digital.go.jp/policies/base_registry_address_tos 、最終更新 2026-05-29。PDL1.0 原文: https://www.digital.go.jp/resources/open_data/public_data_license_v1.0 ）
 - **加工**: 「アドレス・ベース・レジストリ 町字マスター」（デジタル庁）をもとに ikari-ime が加工して作成した。国が作成した未加工のデータではない。町字マスターの大字・町名（丁目の行の大字・町名を含む。小字と京都の通り名は使わない）の表記と読みから、「大字」「字」の接頭辞の除去、読みの小書きの修正（「チヨウ」→「チョウ」など）、数字・括弧・異体字などを含む表記と、読みが表記に対応しない行の除外、元の辞書（0.1.0 は Mozc）にある語の除外を行い、地名の語彙（読みと表記の組）にして変換辞書に加えている。あわせて、同じ町字マスターの都道府県・郡・市区町村・区の名と大字・町名をつないだ住所の表記と読み（「東京都千代田区千代田」など）も、変換辞書に加えている（ADR 0030）
-- **使用方法**: `scripts/fetch-data.sh --only abr` で `data/raw/abr/` に置き、dict-builder の `town` が語彙にして辞書（`system.dict`）に加える。町字マスター本体および元データはリポジトリに含めない。ビルド済み配布物（ADR 0080。レーン 4〜6 未実装のため詳細は**未定**）ではビルド済みの `system.dict`（CC BY-SA 4.0 等として表示）を同梱する
+- **使用方法**: `scripts/fetch-data.sh --only abr` で `data/raw/abr/` に置き、dict-builder の `town` が語彙にして辞書（`system.dict`）に加える。町字マスター本体および元データはリポジトリに含めない。ビルド済み配布物（ADR 0080）ではビルド済みの `system.dict`（CC BY-SA 4.0 等として表示）を同梱する
 
 ### アドレス・ベース・レジストリ 町字・郵便番号変換表（デジタル庁。元は日本郵便の郵便番号データ）
 
 - **ライセンス**: 公共データ利用規約（第1.0版。PDL1.0）。出典の記載と、編集・加工したことおよびその主体の記載が要る。変換表のメタデータ（licenseInfo）はアドレス・ベース・レジストリの利用規約（https://www.digital.go.jp/policies/base_registry_address_tos 、PDL1.0）を指し、説明文は郵便番号について日本郵便株式会社の「郵便番号データの説明」（https://www.post.japanpost.jp/service/search/zipcode/download/readme.html ）を参照している。日本郵便の同説明ページには「郵便番号データに限っては日本郵便株式会社は著作権を主張しません。自由に配布していただいて結構です。」と記載されている（2026-11-22 確認。再配布可能と整理し、参考情報・無保証の前提で扱う）
 - **出典**: 「アドレス・ベース・レジストリ 町字・郵便番号変換表」（デジタル庁）（カタログ https://dataset.address-br.digital.go.jp/ の項目 `1098a4f61dab4f52997839d04245132a`。取得は https://www.arcgis.com/sharing/rest/content/items/1098a4f61dab4f52997839d04245132a/data ）。取得日 2026-10-23（取得時点の郵便番号データの版 2609、更新日 2026-09-24。配信元のメタデータは随時上書き更新されるため、過去の版番号は後から配信元では追認できない。zip の sha256 `45e96e61840f070e2185ae5a4f01c7b8a169d82fb6e1c71dfd25cc8f0fe4b8f8`。写しの置き場は町字マスターと同じ）。利用規約: アドレス・ベース・レジストリの利用規約（デジタル庁。https://www.digital.go.jp/policies/base_registry_address_tos ）
 - **加工**: 「アドレス・ベース・レジストリ 町字・郵便番号変換表」（デジタル庁。元は日本郵便の郵便番号データ）をもとに ikari-ime が加工して作成した。国や日本郵便が作成した未加工のデータではない。変換表の各行を町字マスターと (lg_code, machiaza_id) で結び、大字・町名に畳み（丁目と小字の違いは消える）、上の町字マスターと同じ方法で読みを付け、都道府県つき・郡つき、都道府県や郡を省いた形ごとに住所の表記と読み、郵便番号を並べた表（`postal.tsv`）にしている。廃止された町字の行は使わない。町名に畳めない行（表記に数字を含む町など）は表に入れない（ADR 0032）
-- **使用方法**: `scripts/fetch-data.sh --only postal` で `data/raw/abr/` に置き、dict-builder の `town` が `postal.tsv` を作る。変換表本体はリポジトリにも配布物にも含めない。ビルド済み配布物（ADR 0080。レーン 4〜6 未実装のため詳細は**未定**）ではビルド済みの `postal.tsv` をアプリ内に同梱する
+- **使用方法**: `scripts/fetch-data.sh --only postal` で `data/raw/abr/` に置き、dict-builder の `town` が `postal.tsv` を作る。変換表本体はリポジトリにも配布物にも含めない。ビルド済み配布物（ADR 0080）ではビルド済みの `postal.tsv` をアプリ内に同梱する
 
 ### Wikipedia 日本語版（外来語の語と出現頻度の一覧）
 
 - **ライセンス**: クリエイティブ・コモンズ 表示-継承 4.0 国際（CC BY-SA 4.0）。https://creativecommons.org/licenses/by-sa/4.0/deed.ja
 - **出典**: ウィキペディア日本語版（https://ja.wikipedia.org/ ）の執筆者。データベースダンプ jawiki-20261201（pages-articles、page、redirect、page_props、categorylinks、linktarget。https://dumps.wikimedia.org/jawiki/20261201/ ）。各記事の執筆者は、各記事の履歴を参照
-- **加工**: ikari-ime が、上のダンプの記事の本文から片仮名の連なりを取り出し、語ごとの出現回数と出現した記事の数を数え、記事の有無とカテゴリから普通名詞と固有名詞（人名・地名・一般）の別を付け、辞書にある語と迷う語を除いた一覧（`webwords-<日付>.tsv`）を作成した。一覧が含むのは、語（表記）、出現回数、記事の数、区分だけである。記事の本文、文、記事の名前、カテゴリの名前は含まない
-- **使用方法**: 一覧は ikari-ime の GitHub の Release（0.1.0 は `webwords-20261201`。`webwords-20261201.tsv.xz` の sha256 `76dadd48011aea1a79ff41a11ec256d0629ccb029480ad47de89e25b4f931061`）に、CC BY-SA 4.0 の表示つきで置く。`scripts/fetch-data.sh --only webwords` で `data/raw/webwords/` に置き、dict-builder の `webwords lex` が辞書（`system.dict`）に語を加える。ビルド済み配布物（ADR 0080。レーン 4〜6 未実装のため詳細は**未定**）では、この一覧を組み込んだビルド済み `system.dict` を同梱し、`system.dict` ファイル単体を CC BY-SA 4.0 として表示する（ikari-ime 本体のコードは Apache-2.0 のまま独立）。Wikipedia の本文は含めない
+- **加工**: ikari-ime が、上のダンプの記事の本文から片仮名の連なりを取り出し、語ごとの出現回数と出現した記事の数を数え、記事の有無とカテゴリから普通名詞と固有名詞（人名・地名・一般）の別を付けた一覧（`webwords-<日付>.tsv`）を作成した。作成では、SudachiDict（20261015）にある片仮名だけの表記と、区分を決められない語を除き、固有名詞の判定の手がかりにも SudachiDict の固有名詞の表記を使った。SudachiDict の行は、一覧にも、Mozc から作る `system.dict` にも写していない。一覧が含むのは、語（表記）、出現回数、記事の数、区分だけである。記事の本文、文、記事の名前、カテゴリの名前は含まない
+- **使用方法**: 一覧は ikari-ime の GitHub の Release（0.1.0 は `webwords-20261201`。`webwords-20261201.tsv.xz` の sha256 `76dadd48011aea1a79ff41a11ec256d0629ccb029480ad47de89e25b4f931061`）に、CC BY-SA 4.0 の表示つきで置く。`scripts/fetch-data.sh --only webwords` で `data/raw/webwords/` に置き、dict-builder の `webwords lex` が辞書（`system.dict`）に語を加える。ビルド済み配布物（ADR 0080）では、この一覧を組み込んだビルド済み `system.dict` を同梱し、`system.dict` ファイル単体を CC BY-SA 4.0 として表示する（ikari-ime 本体のコードは Apache-2.0 のまま独立）。Wikipedia の本文は含めない
 
 ### emoji-data（iamcal/emoji-data）
 
@@ -374,7 +375,7 @@ limitations under the License.
 - **著作権**: Copyright (c) 2013 Cal Henderson
 - **説明**: 絵文字の名前（short_names。Slack と同じ名前）と Unicode の対応表。ショートコード（`:eyes:` → 👀）の元になる（ADR 0027）
 - **出典**: https://github.com/iamcal/emoji-data のコミット `13ee711e222ea17fe537bfea953c687866f16411` の `emoji.json`（`scripts/fetch-data.sh --only emoji` が取得。画像は取らない。取得日 2026-10-18、sha256 `8736d721991e48c41c57acc46b65e5d32258a45e4bcdebcc6012f420f81e775d`）
-- **使用方法**: `data/raw/emoji-data/` に置き、dict-builder が名前と絵文字だけを取り出して `emoji.tsv` を作る。emoji-data 本体は同梱しない。ビルド済み配布物（ADR 0080。レーン 4〜6 未実装のため詳細は**未定**）ではビルド済みの `emoji.tsv` をアプリ内に同梱する
+- **使用方法**: `data/raw/emoji-data/` に置き、dict-builder が名前と絵文字だけを取り出して `emoji.tsv` を作る。emoji-data 本体は同梱しない。ビルド済み配布物（ADR 0080）ではビルド済みの `emoji.tsv` をアプリ内に同梱する
 
 ```
 The MIT License (MIT)
@@ -411,7 +412,7 @@ SOFTWARE.
 ### ikari-reranker（macOS 版が同梱する言語モデル。候補の並べ替え専用）
 
 - **適用対象**: `IkariLMCage.xpc/Contents/Resources/models/ikari-reranker-*/` の下のモデルのファイル。この節のライセンス条件はモデルのファイルにのみ適用され、ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません
-- **配布元（公式の置き場）**: https://github.com/ikari-zen/ikari-reranker （Release のアーカイブに `manifest.json`、`README.md`（モデルカード）、`LICENSE.txt`、`NOTICE.txt` が入り、同じ物を `IkariLMCage.xpc/Contents/Resources/models/` の下にも同梱する予定です）
+- **配布元（公式の置き場）**: https://github.com/ikari-zen/ikari-reranker （Release のアーカイブに `manifest.json`、`README.md`（モデルカード）、`LICENSE.txt`、`NOTICE.txt` を入れ、同じ物を `IkariLMCage.xpc/Contents/Resources/models/` の下にも入れます。公開の状態と 4 ファイルの確定した中身は確認中です）
 - **重みのライセンス**: CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/ / 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja ）
 - **元のモデル（初期値）**: `sbintuitions/modernbert-ja-130m`（MIT License。Copyright (c) 2025 SB Intuitions。全文は同梱の `licenses/MIT-MODERNBERT-JA.txt`、元ファイルは [docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt](docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt)）
 - **教師のモデル**: zenz-small（Miwa-Keita 作。zenz の出力で学習した）。重みの出どころとして記します。教師の出力で学んだ重みの扱い（zenz の CC BY-SA 4.0 との関係）は確認中です
