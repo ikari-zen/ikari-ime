@@ -184,13 +184,7 @@ pub struct LearningRecord {
 impl LearningRecord {
     /// 1 語の確定で作られた `phrase` の行か（内容語 1 つだけの `segments`。ADR 0098 §3.1）。
     /// 1 語の確定は `word` の行を作らないので、語の加点を引くときは `word` の行として読む。
-    ///
-    /// 保存された品詞名を UniDic の名前として読む。ほかの品詞体系の辞書では `is_single_word_phrase_in` を使う。
-    pub fn is_single_word_phrase(&self) -> bool {
-        self.is_single_word_phrase_in(PosScheme::UniDic)
-    }
-
-    /// `is_single_word_phrase` の、品詞名を `scheme` の名前として読む版
+    /// 保存された品詞名は `scheme`（使っている辞書の品詞体系）の名前として読む。
     pub(crate) fn is_single_word_phrase_in(&self, scheme: PosScheme) -> bool {
         if self.unit != Unit::Phrase || self.segments.contains(SEGMENT_JOINER) {
             return false;
@@ -1302,6 +1296,40 @@ mod tests {
             left_id: 1,
             right_id: 1,
             pos_id: 0,
+        }
+    }
+
+    /// 1 語の phrase の行か（ADR 0098 §3.1）は、使っている辞書の品詞体系で決まる（#967）
+    #[test]
+    fn single_word_phrase_is_read_in_the_scheme_of_the_dictionary() {
+        let record = |pos: &str| LearningRecord {
+            layer: Layer::Usage,
+            source: None,
+            unit: Unit::Phrase,
+            reading: "きこう".to_string(),
+            surface: "帰校".to_string(),
+            segments: format!("帰校{SEGMENT_FIELD_SEPARATOR}きこう{SEGMENT_FIELD_SEPARATOR}{pos}"),
+            feature: 0,
+            count: 1,
+            last_day: 0,
+        };
+        // 接頭詞は IPAdic だけの品詞名で、右の名詞まで見て内容語になる。代名詞は、IPAdic では名詞の細分類
+        for (pos, ipadic, unidic) in [
+            ("名詞,サ変接続,*,*,*,*,*", true, true),
+            ("接頭詞,名詞接続,*,*,*,*,*>名詞,一般,*,*,*,*,*", true, false),
+            ("名詞,代名詞,一般,*,*,*,私", false, true),
+        ] {
+            let r = record(pos);
+            assert_eq!(
+                r.is_single_word_phrase_in(PosScheme::IpaDic),
+                ipadic,
+                "{pos}"
+            );
+            assert_eq!(
+                r.is_single_word_phrase_in(PosScheme::UniDic),
+                unidic,
+                "{pos}"
+            );
         }
     }
 

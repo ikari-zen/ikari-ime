@@ -11,7 +11,7 @@
 #                 町名・住所の連なり・外来語を足し、emoji.tsv と postal.tsv も同じディレクトリに置く。下の引数のうち使えるのは
 #                 --town-cost、--chain-cost、--chain-municipality-cost、--no-chain、--no-webwords、--webwords-cost（コストの既定は Mozc 用の値）
 #   --no-extra   （--source mozc だけ）町名・住所の連なり・外来語を足さず、Mozc の辞書だけで作る（比較用）
-#   --require-extra （--source mozc だけ）足す語彙・絵文字・郵便番号の元データが 1 つでも無ければ失敗する（判定用と配布用は必ず付ける）
+#   --require-extra （--source mozc だけ）足す語彙・絵文字・郵便番号・chiVe（vectors.bin）の元データが 1 つでも無ければ失敗する（判定用と配布用は必ず付ける）
 #   --rebuild    入力が前回と同じでも作り直す
 #   --town-cost  ABR の地名の行のコスト（掃引用。省略すると dict-builder の既定。ADR 0030 §4）
 #   --chain-cost 住所の連なり（都道府県 + 市区町村 + 町名）の行のコスト（掃引用。ADR 0030 §12）

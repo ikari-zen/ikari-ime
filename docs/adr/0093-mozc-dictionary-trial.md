@@ -259,11 +259,14 @@ Sudachi 版の値は、尺度が違うのでそのまま使わない。規則ご
 ### 12.1 範囲
 
 - **入れたもの**: §3〜§4 の実装（`dict-builder/src/mozc/`、`pos_scheme`、`core` の品詞の属性、Mozc 用の辺の規則、表記の方針、文頭のペナルティ、ユーザー辞書の品詞）、§10 の L8（町名、住所の連なり、外来語、郵便番号、絵文字）、`topic.borrow_kana`（既定は無効。#895）。1 語の確定を語として読む判定（ADR 0098 §3.1）は、辞書の品詞の体系で読む（#967）。
-- **ビルド**: 既定は Sudachi 版のまま。Mozc 版は `cargo xtask dict --source mozc --require-extra` で、`data/build/dict-mozc/` に作る。コストの書き戻し（`--total-overrides`）とは一緒に使えない（§5。エラーになる）。
+- **ユーザー辞書は、展開できない語だけを飛ばす**（§4.7）。**Sudachi 版も同じ**に変わる。前は、展開できない語が 1 語でもあると、ユーザー辞書全体を使わなかった。飛ばした語の数と最初の理由は警告に出す。
+- **「て」のあとの補助の用言で文節を分ける規則**（[ADR 0096](0096-space-converts-first-clause.md) §3.5）は、**Mozc 版にだけ**入れた（2026-12-31 ユーザー決定）。判定に使った版（`1c347970`）と同じ区切りにするため。Sudachi 版の区切りは変えない。
+- **ビルド**: 既定は Sudachi 版のまま。`--require-extra` は、足す語彙・絵文字・郵便番号のほか、chiVe（`vectors.bin`）の元データが無いときも失敗にする。Mozc 版は `cargo xtask dict --source mozc --require-extra` で、`data/build/dict-mozc/` に作る。コストの書き戻し（`--total-overrides`）とは一緒に使えない（§5。エラーになる）。
 - **入れていないもの**
-  - 「て」のあとの補助の用言で文節を分ける規則（[ADR 0096](0096-space-converts-first-clause.md) §3.5）。Sudachi 版の区切りも変えるうえ、同 §7 が、測る道具と Q6 の決定のあとにマージすると決めているため。統合ブランチの版とは、文節の区切りだけが違う。
   - 評価セットの変更（`counters.tsv` の 27 件、`verb-chain.tsv`、`segments.tsv` の正解の更新、`REVIEW.md`）。[mozc-trial-sweeps.md](../mozc-trial-sweeps.md) の件数は、これらを含む版で測ったもの。
   - 配布の切り替え（`release.yml`）と通知文。
+
+実物の Mozc のテスト（`mozc_real`、`mozc_user`）は、`IKARI_MOZC_RAW` か §12.2 の置き場所があるときだけ `scripts/check.sh --real` で流れる。
 
 確かめたこと: Sudachi 版の `grammar.bin`・`system.dict`・`vectors.bin` は、入れる前の main で作ったものとバイト単位で同じで、`eval/scripts/snapshot.sh`（LM なし）の差分は 0。Mozc 版の辞書は、統合ブランチの `1c347970` で作ったものと sha256 が同じ。
 

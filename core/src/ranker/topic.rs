@@ -262,7 +262,9 @@ impl TopicRanker {
 
     /// 借りる加点。仮名だけの表記（surface が読みと同じ）で、借りる先があるときだけ Some
     fn borrowed(&self, seg: &Segment, table: &BorrowTable) -> Option<f32> {
-        if seg.surface != seg.reading {
+        // 既定（Off）では、候補ごとの読みの複製と表引きをしない
+        if self.cfg.borrow_kana == BorrowKana::Off || table.is_empty() || seg.surface != seg.reading
+        {
             return None;
         }
         let stat = table.get(&(seg.reading.clone(), seg.pos_id))?;

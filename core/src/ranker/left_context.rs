@@ -134,8 +134,7 @@ impl LeftContextRanker {
         // 同音異義語の名詞どうしの比較を乱すため。左文脈が文法で決めるのは、動詞、助動詞、副詞などの品詞。
         // 例外（規則 C）: 左文脈の最後の語が数詞なら、助数詞の名詞（時、分、円）も増幅する。
         // 助数詞が接尾辞（次、墳、園）か名詞かという品詞の違いだけで 6000 の差が付くのを消すため
-        let counter_after_numeral = self.is_counter_after_numeral(input, first);
-        if is_noun(input.grammar, first.pos_id) && !counter_after_numeral {
+        if is_noun(input.grammar, first.pos_id) && !self.is_counter_after_numeral(input, first) {
             return 0;
         }
         // 名詞的な接尾辞（海、界、家、化）も名詞と同じく内容を担う語で、同音の名詞（解、会、か）との比較は
@@ -168,7 +167,9 @@ impl LeftContextRanker {
         let delta = (f64::from(weight) * f64::from(excess)).round() as i32;
         // Mozc では、よく使う助数詞（時、回、階）が語彙ごとの ID を持ち、語のコスト（ほぼ 0）の分が連接に入っている。
         // 連接だけを増幅すると、まれな助数詞（字、波）に負けるので、数詞のあとの助数詞は重くしない（#854）
-        let max = if counter_after_numeral && input.grammar.pos_scheme() == PosScheme::IpaDic {
+        let max = if input.grammar.pos_scheme() == PosScheme::IpaDic
+            && self.is_counter_after_numeral(input, first)
+        {
             0
         } else {
             self.cfg.max_total

@@ -2,7 +2,7 @@
 //!
 //! 取得（`cargo xtask data fetch --only mozc`）と、辞書のビルド（`cargo xtask dict --source mozc`）の両方がこの表で照らす。
 //! 合わないファイルでは辞書を作らない。版を上げるときは、コミットと sha256 を一緒に直し、評価をやり直す。
-//! 同じ表が THIRD_PARTY_NOTICES.md と NOTICE.txt の通知文にもあるので、そちらも直す。
+//! 通知文（THIRD_PARTY_NOTICES.md、NOTICE.txt）に足すときは、同じ表を使う。
 
 use std::path::{Path, PathBuf};
 

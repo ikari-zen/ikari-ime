@@ -1841,7 +1841,22 @@ mod tests {
     /// ADR 0098 §3.1 AC-03: 1 語の確定（`word` の行を持たない）が、助詞つきの読みの語の加点に効く
     #[test]
     fn ac03_single_word_commit_reaches_the_reading_with_a_particle() {
-        let f = fixture();
+        ac03(fixture(), true);
+    }
+
+    /// 1 語かどうかは、使っている辞書の品詞体系で読む（#967）。接頭詞つきの名詞は IPAdic だけの品詞名
+    #[test]
+    fn ac03_reads_the_stored_pos_name_in_the_scheme_of_the_dictionary() {
+        for (scheme, reaches) in [(PosScheme::IpaDic, true), (PosScheme::UniDic, false)] {
+            let mut f = fixture();
+            let grammar = Arc::get_mut(&mut f.grammar).unwrap();
+            grammar.set_pos_scheme(scheme);
+            f.noun = grammar.add_pos("接頭詞,名詞接続,*,*,*,*,*>名詞,一般,*,*,*,*,*");
+            ac03(f, reaches);
+        }
+    }
+
+    fn ac03(f: Fixture, reaches: bool) {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(&dir, &f);
         let one = |s: &str| cand(vec![seg(s, "きこう", f.noun)], 1000);
@@ -1882,7 +1897,7 @@ mod tests {
         assert!(same > 0);
         // 「きこうを」の「帰校を」にも付く。覚えていない「機構を」には付かない
         let pool = || vec![with_particle("帰校", 3000), with_particle("機構", 3000)];
-        assert!(bonus("きこうを", pool(), "帰校を") > 0);
+        assert_eq!(bonus("きこうを", pool(), "帰校を") > 0, reaches);
         assert_eq!(bonus("きこうを", pool(), "機構を"), 0);
     }
 }

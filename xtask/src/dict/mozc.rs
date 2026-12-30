@@ -86,13 +86,16 @@ impl ExtraInputs {
         })
     }
 
-    /// 1 つでも無ければ失敗する（`--require-extra`）。無い入力はすべて挙げる
-    fn require_all(&self) -> Result<(), Failure> {
+    /// 1 つでも無ければ失敗する（`--require-extra`）。無い入力はすべて挙げる。
+    /// `chive` は vectors.bin の元データ。無いと vectors.bin のない辞書になるので、一緒に確かめる
+    fn require_all(&self, chive: &Path) -> Result<(), Failure> {
+        let chive = chive.is_file().then(|| chive.to_path_buf());
         let missing: Vec<&str> = [
             ("町字マスター", &self.town_csv),
             ("郵便番号の変換表", &self.postal_csv),
             ("外来語の一覧", &self.webwords_list),
             ("絵文字の元データ", &self.emoji_json),
+            ("chiVe", &chive),
         ]
         .into_iter()
         .filter(|(_, path)| path.is_none())
@@ -102,7 +105,7 @@ impl ExtraInputs {
             return Ok(());
         }
         Err(Failure::new(format!(
-            "--require-extra: 足す語彙の元データがありません（{}）。場所と取得の仕方は上のログ",
+            "--require-extra: 元データがありません（{}）。scripts/fetch-data.sh で取得できます",
             missing.join("、")
         )))
     }
@@ -295,7 +298,7 @@ pub(super) fn run(args: &Args) -> Result<(), Failure> {
 
     let extra = ExtraInputs::find(&data.join("raw"), &consts, args)?;
     if args.require_extra {
-        extra.require_all()?;
+        extra.require_all(&chive)?;
     }
     for input in extra.files() {
         info.push_str(&info_line("input.", input)?);
@@ -532,7 +535,16 @@ mod tests {
         let (raw, consts) = extra_raw();
         let args = parse(&["--require-extra"]);
         let find = || ExtraInputs::find(raw.path(), &consts, &args).unwrap();
-        assert!(find().require_all().is_ok());
+        let chive = raw.path().join("chive.txt");
+        assert!(
+            find()
+                .require_all(&chive)
+                .unwrap_err()
+                .message
+                .contains("chiVe")
+        );
+        std::fs::write(&chive, "").unwrap();
+        assert!(find().require_all(&chive).is_ok());
         for (key, name) in [
             ("EMOJI_DATA_JSON", "絵文字"),
             ("WEBWORDS_LIST_PATH", "外来語"),
@@ -540,7 +552,7 @@ mod tests {
             ("ABR_TOWN_CSV", "町字マスター"),
         ] {
             std::fs::remove_file(raw.path().join(consts.get(key).unwrap())).unwrap();
-            let error = find().require_all().unwrap_err();
+            let error = find().require_all(&chive).unwrap_err();
             // 前に消したものも残って挙がる
             assert!(error.message.contains(name), "{error}");
             assert!(error.message.contains("絵文字"), "{error}");

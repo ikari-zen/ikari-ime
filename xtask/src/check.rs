@@ -522,6 +522,9 @@ fn swift_test(root: &Path) -> Result<(), Failure> {
     }
 }
 
+/// 実物の Mozc のテストが元データの場所を読む環境変数
+pub(crate) const MOZC_RAW_ENV: &str = "IKARI_MOZC_RAW";
+
 fn env_path(name: &str, default: PathBuf) -> PathBuf {
     std::env::var_os(name).map_or(default, PathBuf::from)
 }
@@ -565,12 +568,36 @@ pub(crate) fn real_inputs(root: &Path, consts: &LibConsts) -> Result<RealInputs,
     Ok(RealInputs { dict, zenz, edge })
 }
 
+/// 実物の Mozc のテストが読む元データの場所。製品の辞書は Sudachi 版なので、無ければ知らせて飛ばす。
+/// 環境変数で名指しされたときは、中身が足りなくても飛ばさない（テストが失敗する）
+pub(crate) fn mozc_raw(root: &Path) -> Option<PathBuf> {
+    let found = find_mozc_raw(std::env::var_os(MOZC_RAW_ENV), &root.join("data"));
+    if found.is_none() {
+        log(&format!(
+            "Mozc の元データがないので、実物の Mozc のテストを飛ばします（cargo xtask data fetch --only mozc で取るか、{MOZC_RAW_ENV} で指定する）"
+        ));
+    }
+    found
+}
+
+fn find_mozc_raw(env: Option<std::ffi::OsString>, data: &Path) -> Option<PathBuf> {
+    env.map(PathBuf::from).or_else(|| {
+        let dir = crate::data::mozc::default_dir(data);
+        dir.is_dir().then_some(dir)
+    })
+}
+
 /// 実データのテスト。前提（辞書、モデル）がなければ、黙って成功せずここで失敗させる
 fn real(root: &Path, consts: &LibConsts) -> Result<(), Failure> {
     let RealInputs { dict, zenz, edge } = real_inputs(root, consts)?;
     log("実データのテスト（--ignored）");
-    for test in real_tests() {
+    let mozc_raw = mozc_raw(root);
+    let mozc_tests = mozc_raw.iter().flat_map(|_| mozc_real_tests());
+    for test in real_tests().into_iter().chain(mozc_tests) {
         let mut command = cargo(root);
+        if let Some(raw) = &mozc_raw {
+            command.env(MOZC_RAW_ENV, raw);
+        }
         command
             .args(test)
             .env("IKARI_DICT_DIR", &dict)
@@ -613,6 +640,32 @@ fn count_passed_tests(stdout: &str) -> u64 {
         .filter_map(|line| line.strip_prefix("test result: ok. "))
         .filter_map(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
         .sum()
+}
+
+/// 実物の Mozc の `#[ignore]` テスト（`mozc_raw` があるときだけ流す）
+pub(crate) fn mozc_real_tests() -> [&'static [&'static str]; 2] {
+    [
+        &[
+            "test",
+            "--release",
+            "-p",
+            "ikari-dict-builder",
+            "--test",
+            "mozc_real",
+            "--",
+            "--ignored",
+        ],
+        &[
+            "test",
+            "--release",
+            "-p",
+            "ikari-cli",
+            "--test",
+            "mozc_user",
+            "--",
+            "--ignored",
+        ],
+    ]
 }
 
 /// 実データの `#[ignore]` テスト（cargo の引数。時間の上限を測るテストを含むものは `--release`。`cargo xtask cov --real` も同じものを流す）
@@ -765,7 +818,20 @@ fn perf(root: &Path) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod count_tests {
-    use super::count_passed_tests;
+    use super::{count_passed_tests, find_mozc_raw};
+
+    #[test]
+    fn mozc_tests_run_only_when_the_raw_files_are_there() {
+        let data = tempfile::tempdir().unwrap();
+        assert_eq!(find_mozc_raw(None, data.path()), None);
+        let dir = crate::data::mozc::default_dir(data.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(find_mozc_raw(None, data.path()), Some(dir));
+        assert_eq!(
+            find_mozc_raw(Some("named".into()), data.path()),
+            Some("named".into())
+        );
+    }
 
     #[test]
     fn counts_passed_tests_over_all_binaries() {
