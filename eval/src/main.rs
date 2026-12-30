@@ -422,6 +422,9 @@ fn run_scenario_mode(
     }
     let report = run_scenario(&mut host, &steps, cfg.max_rank);
     print!("{}", render_scenario(&report));
+    if let Some(f) = &setup.lm_timings {
+        eprintln!("{}", f());
+    }
     let failed = report.failures();
     if failed.is_empty() {
         Ok(ExitCode::SUCCESS)

@@ -285,7 +285,9 @@ pub fn build(
     let lm_timings = stack.lm.clone().map(|lm| -> LmTimingReporter {
         let skip = lm.timings().inference.len();
         Arc::new(move || {
-            crate::lm_timing::render_lm_timings(&lm.timings(), skip, lm.devices().as_deref())
+            let timings =
+                crate::lm_timing::render_lm_timings(&lm.timings(), skip, lm.devices().as_deref());
+            format!("{timings}\nlm stats: {:?}", lm.stats())
         })
     });
     let ranker_name = set.as_str();
