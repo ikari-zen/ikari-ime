@@ -24,7 +24,7 @@ pub const ABI_VERSION: u32 = 1;
 pub const IKARI_CANDIDATE_OK: i32 = 0;
 /// まだ実装されていない（スタブ。今は使わない。ヘッダとの互換のために残す）
 pub const IKARI_CANDIDATE_NOT_IMPLEMENTED: i32 = -1;
-/// 止めるときに受け付けのスレッドが誤りで終わっていた
+/// 止める途中の失敗（受け付けのスレッドが誤りで終わっていた、境界で panic を止めた、を含む）。panic 専用のコードは持たない（#969。コードを返せる入口は `stop` だけで、C# は返り値を使わない）
 pub const IKARI_CANDIDATE_ERROR: i32 = -2;
 
 /// `ikari_candidate_vertical_origin` の `side` の値（proto の `PanelSide` と同じ番号）
@@ -60,7 +60,7 @@ impl Callback {
 }
 
 /// 境界で panic を止める（C# へ展開させない。`settings` の `guarded`、`tip` の `guard` と同じ作法）。
-/// panic したら `fallback` を返す。panic の中身は `install_panic_hook_once` のフックが記録する。
+/// panic したら `fallback` を返す。フックが標準エラーに 1 行書くだけで、GUI のアプリでは実機に残らない見込み（記録先を作るのは別の話）。
 fn guarded<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
 }
