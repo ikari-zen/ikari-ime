@@ -49,6 +49,11 @@ impl DictFiles {
             && self.stamps == stamps(dict_dir, vectors_path)
     }
 
+    /// 開いてあるシステム辞書（語彙集とユーザー辞書を重ねる前）
+    pub fn system(&self) -> &Arc<SystemDictionary> {
+        &self.system
+    }
+
     pub(super) fn dict_dir(&self) -> &Path {
         &self.dict_dir
     }

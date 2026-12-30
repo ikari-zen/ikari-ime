@@ -35,12 +35,13 @@ use ikari_core::user::{IT_PACK_ID, UserDictionary, UserDir, builtin_it_pack};
 use ikari_core::{
     CalculatorRewriter, Clock, CompositeRanker, ConvertOptions, Converter, CostRanker, DateOptions,
     DateRewriter, Dictionary, DictionarySet, DocumentCacheConfig, DocumentCacheRanker,
-    EmoticonRewriter, GRAMMAR_FILE_NAME, Grammar, GrammarFile, KanaStyleConfig, KanaStyleRanker, KanaStyleTable,
-    LatticeContextAnalyzer, LearningConfig, LearningRanker, LearningStore, LeftContextConfig,
-    LeftContextRanker, NullAnalyzer, NumberRewriter, POSTAL_TSV_FILE_NAME, PostalOptions,
-    PostalRewriter, PostalTable, Profile, ProfileConfig, ProfileRanker, ProfileWeight, Ranker,
-    Rewriter, SYSTEM_DICT_FILE_NAME, SymbolRewriter, SystemDictionary, TopicConfig, TopicRanker, UnicodeOptions,
-    UnicodeRewriter, VECTORS_FILE_NAME, WeekdayRewriter, WordVectors, open_dir, open_vectors,
+    EmoticonRewriter, GRAMMAR_FILE_NAME, Grammar, GrammarFile, KanaStyleConfig, KanaStyleRanker,
+    KanaStyleTable, LatticeContextAnalyzer, LearningConfig, LearningRanker, LearningStore,
+    LeftContextConfig, LeftContextRanker, NullAnalyzer, NumberRewriter, POSTAL_TSV_FILE_NAME,
+    PostalOptions, PostalRewriter, PostalTable, Profile, ProfileConfig, ProfileRanker,
+    ProfileWeight, Ranker, Rewriter, SYSTEM_DICT_FILE_NAME, SymbolRewriter, SystemDictionary,
+    TopicConfig, TopicRanker, UnicodeOptions, UnicodeRewriter, VECTORS_FILE_NAME, WeekdayRewriter,
+    WordVectors, open_dir, open_vectors,
 };
 
 mod assemble;
@@ -53,9 +54,9 @@ mod load;
 mod tests;
 
 use assemble::assemble_with;
-use load::layer_opened;
 pub use assemble::{StackInputs, assemble};
 pub use dict_files::{DictFiles, FileStamp, file_stamp};
+use load::layer_opened;
 pub use load::{
     Layered, LoadOptions, LoadedSet, layer_dictionaries, load_dictionaries, load_dictionaries_with,
     load_vectors,

@@ -58,7 +58,8 @@ use std::time::{Duration, Instant};
 
 use ikari_core::user::{UserDir, today_unix_day};
 use ikari_core::{
-    CandidateOrigin, Context, ConvertOptions, DateOptions, LmBudget, PostalOptions, PostalTable, UnicodeOptions,
+    CandidateOrigin, Context, ConvertOptions, DateOptions, LmBudget, PostalOptions, PostalTable,
+    UnicodeOptions,
 };
 use ikari_proto::SCHEMA_VERSION;
 use ikari_proto::v1 as pb;
@@ -67,8 +68,7 @@ use ikari_runmark::RunMark;
 use ikari_stack::lm_cage::{CageSlot, ComputeUnits};
 use ikari_stack::{
     DictSetReject, LmIsolation, LmOverrides, ProfileSel, RankerSet, Reuse, Stack, StackError,
-    StackOptions, StackPaths, build_stack_with, check_dictionary_set,
-    lm_host_exe_name,
+    StackOptions, StackPaths, build_stack_with, check_dictionary_set, lm_host_exe_name,
 };
 use prost::Message;
 
@@ -80,8 +80,8 @@ use crate::connection::{ConnectionIds, SessionKey};
 use crate::context_limits::ContextLimits;
 use crate::convert::candidate_kind;
 use crate::data::{
-    DataWatch, JanitorSignal, SaveState, emoji_table_valid, load_emoji_reply,
-    postal_for_rebuild, select_postal_table,
+    DataWatch, JanitorSignal, SaveState, emoji_table_valid, load_emoji_reply, postal_for_rebuild,
+    select_postal_table,
 };
 use crate::data_location::{DataLocations, DataStatus, LocationKind, TableChoice};
 use crate::log::{EngineLog, LOG_DIR_NAME, RUN_MARK_FILE_NAME};
@@ -391,12 +391,12 @@ impl Engine {
             postal: postal_table,
             ..Reuse::default()
         };
-        let stack = build_stack_with(&paths, &opts, &first).map_err(|e| EngineError::Open(e.to_string()))?;
+        let stack = build_stack_with(&paths, &opts, &first)
+            .map_err(|e| EngineError::Open(e.to_string()))?;
         let rebuild_locations = locations.clone();
         let rebuild: StackBuilder = Box::new(move |reuse| {
             let mut opts = opts.clone();
-            let reuse =
-                postal_for_rebuild(&rebuild_locations, &mut opts, reuse, PostalTable::load);
+            let reuse = postal_for_rebuild(&rebuild_locations, &mut opts, reuse, PostalTable::load);
             build_stack_with(&paths, &opts, &reuse)
         });
         let status = DataStatus {

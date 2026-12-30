@@ -987,6 +987,7 @@ mod model_check;
 mod postal;
 mod protocol;
 mod real;
+mod reuse;
 mod rewarm;
 mod segments;
 mod session;
