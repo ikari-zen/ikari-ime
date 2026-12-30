@@ -598,7 +598,7 @@ pub fn build_stack_with(
         dict: set.dict.clone(),
         grammar: set.grammar_dyn(),
         opened_vectors: files.vectors.clone(),
-        default_vectors: Some(default_vectors.clone()),
+        default_vectors: Some(default_vectors),
         has_user_dict: set.has_user_dict,
         open_elapsed: set.open_elapsed,
         dict_label: dict_label(set.system.dict_id()),
