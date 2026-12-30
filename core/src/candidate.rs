@@ -36,7 +36,7 @@ pub struct CandidateMarks(u8);
 
 impl CandidateMarks {
     pub const EMPTY: Self = Self(0);
-    /// ユーザーの学習で加点された（`LearningRanker`。LearningGuard が戻したものは外す）
+    /// ユーザーの学習で加点された（`LearningRanker`。LearningGuard が戻しても残る。#966）
     pub const LEARNED: Self = Self(1 << 0);
     /// 左文脈の複合語の加点が当たった（`LeftContextRanker`）
     pub const LEFT_COMPOUND: Self = Self(1 << 1);
