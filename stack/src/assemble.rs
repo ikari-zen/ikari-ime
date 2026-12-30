@@ -51,6 +51,8 @@ fn build_lm_kv(
 pub struct StackInputs {
     pub dict: Arc<dyn Dictionary>,
     pub grammar: Arc<dyn Grammar>,
+    /// 開いてある vectors.bin（辞書の組を使い回すとき）。None なら `StackPaths::vectors` か `default_vectors` を開く
+    pub opened_vectors: Option<Arc<dyn WordVectors>>,
     /// 明示の vectors がないときに試す vectors.bin（なければ使わない）
     pub default_vectors: Option<PathBuf>,
     pub has_user_dict: bool,
@@ -66,6 +68,7 @@ impl StackInputs {
             dict_label: dict_label(dict.dict_id()),
             dict,
             grammar,
+            opened_vectors: None,
             default_vectors: None,
             has_user_dict: false,
             open_elapsed: Duration::ZERO,
@@ -92,6 +95,7 @@ pub(super) fn assemble_with(
     let StackInputs {
         dict,
         grammar,
+        opened_vectors,
         default_vectors,
         has_user_dict,
         open_elapsed,
@@ -194,6 +198,7 @@ pub(super) fn assemble_with(
             grammar,
             lm_ranker: None,
             postal: None,
+            dict_files: None,
         });
     }
 
@@ -216,13 +221,16 @@ pub(super) fn assemble_with(
         .collect();
 
     let vectors = if full || (eval && !cost) {
-        load_vectors(
-            dict_id,
-            paths.vectors.as_deref(),
-            default_vectors.as_deref(),
-            opts.mode,
-            &mut warnings,
-        )?
+        match opened_vectors {
+            Some(vectors) => Some(vectors),
+            None => load_vectors(
+                dict_id,
+                paths.vectors.as_deref(),
+                default_vectors.as_deref(),
+                opts.mode,
+                &mut warnings,
+            )?,
+        }
     } else {
         None
     };
@@ -439,6 +447,7 @@ pub(super) fn assemble_with(
         grammar,
         lm_ranker,
         postal: Some(postal),
+        dict_files: None,
     })
 }
 

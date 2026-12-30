@@ -39,9 +39,9 @@ pub use converter::{
     AlignReport, AlignStatus, BosReport, EdgeRuleReport, OverrideError, PathReport, WordReport,
 };
 pub use dict::{
-    ConjRule, DenseGrammar, DictError, Dictionary, DictionarySet, Grammar, GrammarFile,
-    IME_EXCLUDED, InMemoryDictionary, Lemma, LoadedDict, PosInfo, SystemDictionary, UnknownParams,
-    VECTORS_FILE_NAME, WordEntry, WordId, open_dir,
+    ConjRule, DenseGrammar, DictError, Dictionary, DictionarySet, GRAMMAR_FILE_NAME, Grammar,
+    GrammarFile, IME_EXCLUDED, InMemoryDictionary, Lemma, LoadedDict, PosInfo,
+    SYSTEM_DICT_FILE_NAME, SystemDictionary, UnknownParams, VECTORS_FILE_NAME, WordEntry, WordId, open_dir,
 };
 #[cfg(feature = "dev-knobs")]
 pub use dict::{

@@ -54,11 +54,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use ikari_core::user::{UserDir, today_unix_day};
 use ikari_core::{
-    CandidateOrigin, Context, ConvertOptions, DateOptions, LmBudget, PostalOptions, UnicodeOptions,
+    CandidateOrigin, Context, ConvertOptions, DateOptions, LmBudget, PostalOptions, PostalTable, UnicodeOptions,
 };
 use ikari_proto::SCHEMA_VERSION;
 use ikari_proto::v1 as pb;
@@ -67,7 +67,7 @@ use ikari_runmark::RunMark;
 use ikari_stack::lm_cage::{CageSlot, ComputeUnits};
 use ikari_stack::{
     DictSetReject, LmIsolation, LmOverrides, ProfileSel, RankerSet, Reuse, Stack, StackError,
-    StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
+    StackOptions, StackPaths, build_stack_with, check_dictionary_set,
     lm_host_exe_name,
 };
 use prost::Message;
@@ -80,7 +80,8 @@ use crate::connection::{ConnectionIds, SessionKey};
 use crate::context_limits::ContextLimits;
 use crate::convert::candidate_kind;
 use crate::data::{
-    DataWatch, JanitorSignal, SaveState, emoji_table_valid, load_emoji_reply, postal_table_valid,
+    DataWatch, JanitorSignal, SaveState, emoji_table_valid, load_emoji_reply,
+    postal_for_rebuild, select_postal_table,
 };
 use crate::data_location::{DataLocations, DataStatus, LocationKind, TableChoice};
 use crate::log::{EngineLog, LOG_DIR_NAME, RUN_MARK_FILE_NAME};
@@ -382,20 +383,21 @@ impl Engine {
         opts.date = DateOptions {
             weekday_dates: settings.date_weekday_dates_or_default(),
         };
-        // 郵便番号の表も、上から順に置かれている最初の場所（§3.2）。組み立て直すたびに選び直す
-        // （利用者が後から置いた・消した表に合わせる）
-        let postal = locations.select_table(ikari_core::POSTAL_TSV_FILE_NAME, postal_table_valid);
+        // 郵便番号の表も、上から順に置かれている最初の場所（§3.2）。組み立て直しでは、表のファイルが
+        // 変わったときだけ選び直す（利用者が後から置いた・消した表に合わせる）
+        let (postal, postal_table) = select_postal_table(&locations, PostalTable::load);
         opts.postal_tsv = Some(postal.path.clone());
-        let stack = build_stack(&paths, &opts).map_err(|e| EngineError::Open(e.to_string()))?;
+        let first = Reuse {
+            postal: postal_table,
+            ..Reuse::default()
+        };
+        let stack = build_stack_with(&paths, &opts, &first).map_err(|e| EngineError::Open(e.to_string()))?;
         let rebuild_locations = locations.clone();
         let rebuild: StackBuilder = Box::new(move |reuse| {
             let mut opts = opts.clone();
-            opts.postal_tsv = Some(
-                rebuild_locations
-                    .select_table(ikari_core::POSTAL_TSV_FILE_NAME, postal_table_valid)
-                    .path,
-            );
-            build_stack_with(&paths, &opts, reuse)
+            let reuse =
+                postal_for_rebuild(&rebuild_locations, &mut opts, reuse, PostalTable::load);
+            build_stack_with(&paths, &opts, &reuse)
         });
         let status = DataStatus {
             dict: dict.kind,
