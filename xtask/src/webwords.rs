@@ -916,6 +916,7 @@ mod tests {
             collected: Path::new("c.tsv"),
             inputs: &inputs,
             lex: &lex,
+            proper_lex: &[],
             date: "20261001",
             sudachi: "20261015",
             articles: 930000,
