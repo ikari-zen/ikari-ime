@@ -416,7 +416,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) learning_max_rows: Option<usize>,
     /// 学習の back-off が終わる重なりの量（ADR 0098 §3.3 の M）を替える（評価専用。製品は固定）。
-    /// 0 なら、文脈の記録が 1 つでもあればすぐ終わる以前の動き。`--ranker full` のときだけ効く
+    /// 0 なら、文脈の記録が 1 つでもあればすぐ終わる以前の動き。既定は 1.0（2026-12-30 決定）。`--ranker full` のときだけ効く
     #[arg(long, value_parser = parse_backoff_m)]
     pub(crate) learning_backoff_m: Option<f32>,
     /// 取り込んだ文章の評価用 2 割から作ったケースを評価する（ユーザーディレクトリ）。--set の代わりになる

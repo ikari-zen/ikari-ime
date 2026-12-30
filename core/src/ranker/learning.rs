@@ -42,7 +42,7 @@ const MILLIS_PER_SEC: u64 = 1000;
 const DEFAULT_BACKOFF_WEIGHT: f32 = 1.0;
 
 /// back-off が終わる（`Unconditional` の重みが通常の値まで下がる）ときの、記録のある文脈の特徴量の重みの合計
-/// （ADR 0098 §3.3 の M）。仮の値。掃引の表を見てユーザーが決める（同 §8 Q4）
+/// （ADR 0098 §3.3 の M）。1.0（2026-12-30 ユーザー決定。根拠: eval/reports/learning-backoff-m-785-20261230.md（LM なし・Sudachi）と eval/reports/learning-backoff-m-mozc-lm-20261230.md（LM あり・Mozc））
 const DEFAULT_BACKOFF_FULL_MATCH_WEIGHT: f32 = 1.0;
 
 /// 役割が違う対抗と競うときの word の係数の既定。1.0 は弱めない（ADR 0044 §16。0.25 から ADR 0057 で 0.1 に下げた）
