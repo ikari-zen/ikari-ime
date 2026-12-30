@@ -13,8 +13,10 @@
 //! 3. 証拠に差がなければ（どちらの候補も文脈が支持しない）、学習が順位を決めてよい。
 //!
 //! 戻すときは、戻す候補どうしの順序を保ったまま平行移動する。
+//! 印（`CandidateMarks::LEARNED`）は残す。印は「学習の加点が付いた」という事実で、戻しても変わらない。
+//! 外すと LM の減点の上限（`lm.marked_max_total`）が効かず、加点の大きい候補ほど大きく下がる（#966）。
 
-use crate::candidate::{Candidate, CandidateMarks};
+use crate::candidate::Candidate;
 
 const DEFAULT_MARGIN: i32 = 1;
 /// 証拠の差がこれ以上あるとき「支持している」とみなす（コスト）
@@ -87,8 +89,6 @@ impl LearningGuard {
             let moved =
                 (i64::from(cands[j].score) + shift).clamp(i64::from(i32::MIN), i64::from(i32::MAX));
             cands[j].score = moved as i32;
-            // 文脈の証拠に負けて戻された学習は、LM の段で減点を免れる理由にならない（ADR 0090 §3.2）
-            cands[j].marks.remove(CandidateMarks::LEARNED);
         }
     }
 }
@@ -96,7 +96,7 @@ impl LearningGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::candidate::CandidateOrigin;
+    use crate::candidate::{CandidateMarks, CandidateOrigin};
 
     fn cand(surface: &str, score: i32) -> Candidate {
         Candidate {
@@ -150,17 +150,14 @@ mod tests {
     }
 
     #[test]
-    fn flipped_back_candidate_loses_the_learned_mark() {
-        // 学習の候補（品詞）は文脈の証拠に負けて戻される。LEARNED は外れる（ADR 0090 §3.2）
+    fn flipped_back_candidate_keeps_the_learned_mark() {
+        // 学習の候補（品詞）は文脈の証拠に負けて戻される。score だけが変わり、LEARNED は残る（#966）
         let mut c = vec![cand("瀕死", 5000), cand("品詞", 4900)];
         c[1].marks.insert(CandidateMarks::LEARNED);
         LearningGuard::default().apply(&mut c, &[-3000, 0], &[0, 600]);
-        assert!(c[1].marks.is_empty());
-        // 戻されなかった候補は印を保つ
-        let mut c = vec![cand("瀕死", 5000), cand("品詞", 4900)];
-        c[1].marks.insert(CandidateMarks::LEARNED);
-        LearningGuard::default().apply(&mut c, &[0, 0], &[0, 600]);
+        assert_eq!(scores(&c), vec![5000, 5001]);
         assert!(c[1].marks.contains(CandidateMarks::LEARNED));
+        assert!(c[0].marks.is_empty());
     }
 
     #[test]
