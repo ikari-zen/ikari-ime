@@ -90,8 +90,14 @@ impl Target {
         let t = Instant::now();
         let target = match env("IKARI_BENCH_KIND").as_str() {
             "coreml" => {
+                let units = match std::env::var("IKARI_BENCH_UNITS").as_deref() {
+                    Ok("cpu") => Units::CpuOnly,
+                    Ok("gpu") => Units::CpuAndGpu,
+                    Ok("ne") | Err(_) => Units::CpuAndNe,
+                    Ok(other) => panic!("知らない IKARI_BENCH_UNITS: {other}"),
+                };
                 let opts = LoadOptions {
-                    units: Units::CpuAndNe,
+                    units,
                     warm_up: true,
                     inputs_version,
                     load_xl: false,
@@ -102,7 +108,7 @@ impl Target {
                 let opts = CoreAiLoadOptions {
                     table_path: "embedding.fp16.bin".to_owned(),
                     rows: spec::VOCAB_SIZE,
-                    dim: 512,
+                    dim: std::env::var("IKARI_BENCH_DIM").map_or(512, |v| v.parse().unwrap()),
                     inputs_version,
                     golden_max_time: None,
                 };
@@ -176,10 +182,11 @@ fn row(samples: &[&Sample]) -> String {
     let phase = |k: usize| percentile(samples.iter().map(|s| s.phases[k]), 50);
     let calls = samples.iter().map(|s| s.calls).sum::<usize>() as f64 / samples.len() as f64;
     format!(
-        "{} | {:.2} | {:.2} | {:.2} | {:.2} / {:.2} / {:.2} / {:.2} | {calls:.2}",
+        "{} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} / {:.2} / {:.2} / {:.2} | {calls:.2}",
         samples.len(),
         total(50),
         total(95),
+        total(99),
         total(100),
         phase(0),
         phase(1),
@@ -264,9 +271,9 @@ fn call_time() {
         target.score(fit[k % fit.len()], *count);
     }
     println!(
-        "| 間隔 | 読み | 候補 | 回数 | p50 ms | p95 ms | 最大 ms | 内訳 p50 ms（組み立て / 入力 / 推論 / 取り出し） | 推論の回数 | 周ごとの p50 ms |"
+        "| 間隔 | 読み | 候補 | 回数 | p50 ms | p95 ms | p99 ms | 最大 ms | 内訳 p50 ms（組み立て / 入力 / 推論 / 取り出し） | 推論の回数 | 周ごとの p50 ms |"
     );
-    println!("|---|---|---|---|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
     for (gap, n) in GAPS {
         // [区分][周]
         let mut got: Vec<Vec<Vec<Sample>>> = bins
