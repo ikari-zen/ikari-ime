@@ -729,6 +729,11 @@ mod tests {
             ]),
             [2, 2, 1]
         );
+        // 「する」（サ変・スル）は 動詞,自立 でも補助的に使われうる語（`is_dependent`）なので、分かれる
+        assert_eq!(
+            clauses_r(&[(VERB_CONTINUATIVE, "み"), (TE, "て"), (SURU, "する")]),
+            [2, 1]
+        );
         // 「で」（音便）
         assert_eq!(
             clauses_r(&[(VERB_CONTINUATIVE, "よん"), (TE, "で"), (IRU, "いる")]),

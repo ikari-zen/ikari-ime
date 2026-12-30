@@ -661,7 +661,11 @@ mod tests {
         ] {
             assert!(args.windows(2).any(|w| w == pair), "{pair:?}");
         }
+        let consts = LibConsts::load(&repo_root()).unwrap();
+        let webwords = consts.webwords_list().unwrap().unwrap().url;
         for url in [
+            &webwords,
+            &mozc::url("id.def"),
             SUDACHI_RAW_URL,
             CHIVE_URL_BASE,
             EMOJI_URL_BASE,
