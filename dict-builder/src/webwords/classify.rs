@@ -393,7 +393,10 @@ fn has_proper_marker(row: &CollectedRow, lexicon: &Lexicon) -> bool {
     } else {
         row.cue as f64 / row.tf as f64
     };
+    // 表記そのものが固有名詞だけの語（`proper_lex` の Sudachi にあり、F1 の照合元の Mozc にない語）も目印。
+    // `proper_lex` がなければ、この語は F1 で既に落ちているので変わらない
     cue_ratio >= CUE_RATIO_THRESHOLD
+        || lexicon.proper_only.contains(&row.surface)
         || segmentable(&row.surface, &lexicon.proper_only, MIN_PROPER_PART_CHARS)
 }
 
@@ -790,6 +793,10 @@ mod tests {
         let (report, lines) = f.run();
         assert!(classes(&lines).is_empty(), "{lines:?}");
         assert_eq!(count(&report, reason::NO_ARTICLE_MARKER), 1);
+        // proper_lex の固有名詞だけの語そのもの（主の lex にない）も目印
+        f.word("ジョンソン", 10, 10, 0);
+        let (report, _) = f.run();
+        assert_eq!(count(&report, reason::NO_ARTICLE_MARKER), 2);
         assert_eq!(count(&report, reason::KNOWN), 1);
     }
 
