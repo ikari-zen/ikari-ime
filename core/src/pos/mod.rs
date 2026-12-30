@@ -199,6 +199,11 @@ impl PosSide {
     }
 }
 
+/// 「て」のあとの規則（ADR 0096 §3.5）を使う品詞の体系。Sudachi 版（UniDic）の区切りは、まだ変えない（同 §7）
+const TE_RULE_SCHEME: PosScheme = PosScheme::IpaDic;
+/// 接続助詞の「て」（音便の「で」を含む）の読み。「ば」「ながら」「ので」などは対象にしない
+const TE_READINGS: [&str; 2] = ["て", "で"];
+
 /// 品詞（pos_id）の属性。
 ///
 /// Mozc の辞書には左右の ID の品詞が違う語（複合語）があるので、両側を分けて持つ。左側とのつながり（文節の先頭か、
@@ -360,12 +365,28 @@ impl PosAttr {
         }
     }
 
-    /// 文節の区切りの規則（`clause_starts`）に渡す情報
-    pub fn clause_word(self) -> ClauseWord {
+    /// 接続助詞の「て」「で」そのものか（ADR 0096 §3.5）。Mozc の `助詞,接続助詞` 行は「て」のほか「ば」「ながら」「ので」
+    /// なども含むので、品詞だけでは決められず、語の読みも見る。複合語（左右の品詞が違う語）は対象にしない
+    pub fn is_te_conjunction(self, reading: &str) -> bool {
+        self.head == self.tail
+            && self.head.class == PosClass::Particle
+            && self.head.has(PosFlags::CONNECTIVE_PARTICLE)
+            && TE_READINGS.contains(&reading)
+    }
+
+    /// 用言（動詞・形容詞）か（ADR 0096 §3.5）。語の左端の品詞で見る
+    pub fn is_predicate(self) -> bool {
+        matches!(self.head.class, PosClass::Verb | PosClass::Adjective)
+    }
+
+    /// 文節の区切りの規則（`clause_starts`）に渡す情報。`scheme` は品詞の体系、`reading` は語の読み
+    pub fn clause_word(self, scheme: PosScheme, reading: &str) -> ClauseWord {
         ClauseWord {
             role: self.segment_role(),
             joins_following_noun: self.joins_following_noun(),
             closes_phrase: self.closes_phrase(),
+            te_conjunction: scheme == TE_RULE_SCHEME && self.is_te_conjunction(reading),
+            predicate: self.is_predicate(),
         }
     }
 }

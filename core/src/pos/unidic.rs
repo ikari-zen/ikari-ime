@@ -277,11 +277,14 @@ mod tests {
             "{name:?}"
         );
         assert_eq!(
-            attr.clause_word(),
+            attr.clause_word(crate::pos::PosScheme::UniDic, "て"),
             ClauseWord {
                 role: by_name::segment_role(name),
                 joins_following_noun: by_name::joins_following_noun(name),
                 closes_phrase: by_name::closes_phrase(name),
+                // 「て」のあとの規則は UniDic では使わない（ADR 0096 §7）。読みが「て」でも偽
+                te_conjunction: false,
+                predicate: attr.is_predicate(),
             },
             "{name:?}"
         );
