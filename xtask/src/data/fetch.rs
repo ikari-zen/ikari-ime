@@ -5,7 +5,7 @@
 //! ライセンスの確認は人が行う（spec）。ここは確認済みの配布元だけを固定する。
 //!
 //! - sudachi: SudachiDict の small_lex / core_lex / notcore_lex / matrix.def（zip）。small + core が Core、notcore を足したものが Full
-//!   （ADR 0012 §11.3）。配布元 sudachi.s3-website-ap-northeast-1.amazonaws.com。Apache License 2.0（WorksApplications）
+//!   （ADR 0012 §11.3）。配布元 sudachi.s3-website-ap-northeast-1.amazonaws.com（同じバケットを chiVe と同じ https の口から取る）。Apache License 2.0（WorksApplications）
 //! - chive: chiVe 1.3 mc90（tar.gz）。Apache License 2.0（Works Applications）
 //! - zenz: zenz-v3.2-small Q5_K_M（GGUF）。CC BY-SA 4.0（2026-11-22 確認）。表示の条件は THIRD_PARTY_NOTICES.md
 //! - emoji: iamcal/emoji-data の emoji.json（コミット固定。画像は取らない。ADR 0027 §5.2）。MIT
@@ -29,8 +29,7 @@ use super::run::{Failure, log, repo_root, run as exec, succeeds_quietly};
 use super::sha256::sha256_file;
 use super::{mozc, non_empty};
 
-const SUDACHI_RAW_URL: &str =
-    "http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw";
+const SUDACHI_RAW_URL: &str = "https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw";
 const CHIVE_URL_BASE: &str = "https://sudachi.s3.ap-northeast-1.amazonaws.com/chive";
 const EMOJI_URL_BASE: &str = "https://raw.githubusercontent.com/iamcal/emoji-data";
 /// ABR の 2 つの zip は、このリポジトリの Release に置いた写しから取る（2026-11-23 ユーザー決定。ADR 0080 §9.3 の更新）。
@@ -76,6 +75,12 @@ const AJIMEE_LICENSE_FILE: &str = "LICENSE.txt";
 const AJIMEE_REQUIRED_KEYS: [&str; 2] = ["input", "expected_output"];
 
 const CURL_RETRY: &str = "3";
+/// 取得とリダイレクトに使ってよいプロトコル（取得の経路の固定）
+const CURL_PROTO: &str = "=https";
+/// 1 ファイルの大きさの上限（バイト）。いちばん大きい chiVe の tar.gz（593,557,443 バイト）の約 3.6 倍
+const CURL_MAX_FILESIZE: &str = "2147483648";
+/// 1 回の取得の時間の上限（秒）。chiVe の tar.gz を約 0.7 Mbps で取り終えられる長さ
+const CURL_MAX_TIME: &str = "7200";
 const MOZC_GROUP: &str = "mozc";
 const GROUPS: [&str; 10] = [
     "sudachi", "chive", "zenz", "reranker", "ajimee", "emoji", "abr", "postal", "webwords",
@@ -193,7 +198,7 @@ pub(crate) fn tmp_path(dest: &Path) -> PathBuf {
     dest.with_file_name(name)
 }
 
-pub(crate) fn curl(url: &str, out: &Path) -> Result<(), Failure> {
+fn curl_command(url: &str, out: &Path) -> Command {
     let mut command = Command::new("curl");
     command
         .args([
@@ -201,13 +206,25 @@ pub(crate) fn curl(url: &str, out: &Path) -> Result<(), Failure> {
             "--silent",
             "--show-error",
             "--location",
+            "--proto",
+            CURL_PROTO,
+            "--proto-redir",
+            CURL_PROTO,
+            "--max-filesize",
+            CURL_MAX_FILESIZE,
+            "--max-time",
+            CURL_MAX_TIME,
             "--retry",
             CURL_RETRY,
             "--output",
         ])
         .arg(out)
         .arg(url);
-    exec(&mut command).map_err(|failure| {
+    command
+}
+
+pub(crate) fn curl(url: &str, out: &Path) -> Result<(), Failure> {
+    exec(&mut curl_command(url, out)).map_err(|failure| {
         Failure::new(format!(
             "ダウンロードに失敗しました: {url}（{}）",
             failure.message
@@ -631,6 +648,29 @@ fn validate_ajimee_items(text: &str) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_use_https_only_and_are_bounded() {
+        let command = curl_command("https://example.com/a", Path::new("out"));
+        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+        for pair in [
+            ["--proto", "=https"],
+            ["--proto-redir", "=https"],
+            ["--max-filesize", CURL_MAX_FILESIZE],
+            ["--max-time", CURL_MAX_TIME],
+        ] {
+            assert!(args.windows(2).any(|w| w == pair), "{pair:?}");
+        }
+        for url in [
+            SUDACHI_RAW_URL,
+            CHIVE_URL_BASE,
+            EMOJI_URL_BASE,
+            ABR_MIRROR_BASE,
+            AJIMEE_RAW_URL,
+        ] {
+            assert!(url.starts_with("https://"), "{url}");
+        }
+    }
 
     #[test]
     fn all_sha256_constants_are_64_hex() {

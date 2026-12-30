@@ -10,7 +10,7 @@
 # 取得物（URL、版、sha256 はこのファイルの表に固定している。ダウンロード後に sha256 を確かめ、合わなければ捨てる）:
 #   sudachi  SudachiDict 20261015 の small_lex / core_lex / notcore_lex / matrix.def（zip）。
 #            small + core が Core、notcore を足したものが Full（ADR 0012 §11.3。notcore は 234MB、125 万行）
-#            配布元: http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw/
+#            配布元: http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw/（同じバケットの https の口から取る）
 #            ライセンス: Apache License 2.0（WorksApplications）
 #   chive    chiVe 1.3 mc90（tar.gz）
 #            配布元: https://sudachi.s3.ap-northeast-1.amazonaws.com/chive/
