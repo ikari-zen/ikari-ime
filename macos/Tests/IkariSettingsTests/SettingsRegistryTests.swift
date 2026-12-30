@@ -48,6 +48,9 @@ private let keymapPrefix = "keymap."
         case "engine.idle_unload_secs": await model.setIdleUnloadSecs(try otherInt(row))
         case "engine.lm_deadline_ms": await model.setLMDeadlineMs(try otherInt(row))
         case "engine.convert_wait_ms": await model.setConvertWaitMs(try otherInt(row))
+        case "engine.lm_compute":
+            let choices = row.kind.dropFirst("enum:".count).components(separatedBy: "|")
+            await model.setLMCompute(choices.first { $0 != row.defaultText } ?? row.defaultText)
         case "emoji.shortcode": await model.setEmojiShortcode(flipped)
         case "emoji.small_letters": await model.setEmojiSmallLetters(flipped)
         case "emoji.shortcode_exclude": await model.addEmojiShortcodeExclude("com.example.registry")

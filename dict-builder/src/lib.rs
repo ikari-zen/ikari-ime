@@ -21,9 +21,13 @@ mod decompose;
 mod emoji;
 mod kun;
 mod lex;
+#[cfg(feature = "dev-knobs")]
+mod mark_list;
 mod matrix;
 mod numeral;
 mod policy;
+#[cfg(feature = "dev-knobs")]
+mod total_overrides;
 mod town;
 mod vectors;
 mod verify;
@@ -33,10 +37,17 @@ pub use conj::{ConjStats, MIN_SUPPORT};
 pub use connection::{ConnectionReport, SideReport};
 pub use emoji::{EmojiError, EmojiReport, build_emoji_file, build_emoji_table};
 pub use kun::{KUN_TABLE_TEXT, KunInfo, KunNotation, KunTable};
+#[cfg(feature = "dev-knobs")]
+pub use mark_list::build_with_mark_list;
 pub use policy::{
     ChiveVocab, ConnectionDeltas, DEFAULT_POLICY_TEXT, HomophoneInfo, NotcoreInfo, PREDICATES,
     Policy, PolicyRow, PolicyStats, Verdict, is_homophone_peer, is_kanji_peer, is_kanji_place_peer,
     is_noun_peer,
+};
+#[cfg(feature = "dev-knobs")]
+pub use total_overrides::{
+    TotalOverrideRow, TotalOverrideTable, TotalOverridesBuild, TotalOverridesReport,
+    build_with_total_overrides,
 };
 pub use town::{
     ChainConfig, DEFAULT_CHAIN_COST, DEFAULT_MUNICIPALITY_CHAIN_COST, DEFAULT_TOWN_COST,
@@ -651,6 +662,61 @@ pub fn build(cfg: &BuildConfig) -> Result<BuildReport, BuildError> {
 }
 
 pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport, BuildError> {
+    build_impl(cfg, opts, NO_TOTAL_OVERRIDES, NO_MARK_LIST).map(|(report, _)| report)
+}
+
+/// 総額の上書きの入力。feature `dev-knobs` がないときは型だけ空にして、`build_impl` の形は変えない（ADR 0087 §3.1）
+#[cfg(feature = "dev-knobs")]
+type TotalOverridesArg<'a> = Option<&'a total_overrides::TotalOverrideTable>;
+#[cfg(not(feature = "dev-knobs"))]
+type TotalOverridesArg<'a> = ();
+/// `build_impl` が返す、上書きの記録（feature がなければ空）
+#[cfg(feature = "dev-knobs")]
+type TotalOverridesOut = Option<total_overrides::TotalOverridesReport>;
+#[cfg(not(feature = "dev-knobs"))]
+type TotalOverridesOut = ();
+
+#[cfg(feature = "dev-knobs")]
+const NO_TOTAL_OVERRIDES: TotalOverridesArg<'static> = None;
+#[cfg(not(feature = "dev-knobs"))]
+const NO_TOTAL_OVERRIDES: TotalOverridesArg<'static> = ();
+
+/// 当たった語の一覧の書き出し先（開発用。feature `dev-knobs` がないときは空の型）
+#[cfg(feature = "dev-knobs")]
+type MarkListArg<'a> = mark_list::MarkListOut<'a>;
+#[cfg(not(feature = "dev-knobs"))]
+type MarkListArg<'a> = ();
+
+#[cfg(feature = "dev-knobs")]
+const NO_MARK_LIST: MarkListArg<'static> = None;
+#[cfg(not(feature = "dev-knobs"))]
+const NO_MARK_LIST: MarkListArg<'static> = ();
+
+/// `lexicon.rows` と `penalties`（同じ並び）から、辞書のエントリを作る
+fn dict_entries<'a>(lexicon: &'a lex::Lexicon, penalties: &[i16]) -> Vec<DictEntryInput<'a>> {
+    lexicon
+        .rows
+        .iter()
+        .zip(penalties)
+        .map(|((row, pos_id), &penalty)| DictEntryInput {
+            reading: &row.reading,
+            surface: &row.surface,
+            left_id: row.left_id,
+            right_id: row.right_id,
+            cost: row.cost,
+            pos_id: *pos_id,
+            ime_penalty: penalty,
+            lemma: &row.lemma,
+        })
+        .collect()
+}
+
+fn build_impl(
+    cfg: &BuildConfig,
+    opts: &BuildOptions,
+    total_overrides: TotalOverridesArg<'_>,
+    #[allow(unused_variables)] mark_list: MarkListArg<'_>,
+) -> Result<(BuildReport, TotalOverridesOut), BuildError> {
     if cfg.lex.is_empty() {
         return Err(BuildError::Config(
             "at least one lex file is required".into(),
@@ -670,12 +736,15 @@ pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport,
     for path in &cfg.lex {
         acc.add_file(path)?;
     }
-    for path in &opts.notcore_lex {
+    for (i, path) in opts.notcore_lex.iter().enumerate() {
+        acc.set_source(u16::try_from(i).ok());
         acc.add_notcore_file(path)?;
     }
-    for path in &opts.chain_lex {
+    for (i, path) in opts.chain_lex.iter().enumerate() {
+        acc.set_source(u16::try_from(opts.notcore_lex.len() + i).ok());
         acc.add_priority_notcore_file(path)?;
     }
+    acc.set_source(None);
     let mut lexicon = acc.finish();
 
     // 未知語のパラメータ: 指定した品詞とその代表左右ID
@@ -754,11 +823,35 @@ pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport,
     } else {
         vec![None; lexicon.rows.len()]
     };
+    #[cfg(feature = "dev-knobs")]
+    let mark_origins = mark_list::source_origins(opts);
+    #[cfg(feature = "dev-knobs")]
+    let mut mark_rows: Vec<mark_list::MarkRow> = Vec::new();
     for (i, (row, pos_id)) in lexicon.rows.iter().enumerate() {
         let pos = &lexicon.pos[usize::from(*pos_id)];
         let policy_row = make_row(i, place_totals[i], homophone_totals[i]);
         let verdict = opts.policy.evaluate(&policy_row, opts.chive_vocab.as_ref());
         policy_stats.record(&policy_row, verdict);
+        #[cfg(feature = "dev-knobs")]
+        if mark_list.is_some() && verdict.excluded.is_none() {
+            let key = |origin| mark_list::MarkRow {
+                reading: row.reading.clone(),
+                surface: row.surface.clone(),
+                left_id: row.left_id,
+                right_id: row.right_id,
+                pos_id: *pos_id,
+                origin,
+            };
+            if let Some(origin) = row
+                .source
+                .and_then(|s| mark_origins.get(usize::from(s)).copied())
+            {
+                mark_rows.push(key(origin));
+            }
+            if verdict.hits(policy::FREQUENT_COMPOUND) {
+                mark_rows.push(key(mark_list::ORIGIN_FREQUENT_COMPOUND));
+            }
+        }
         penalties.push(verdict.penalty);
         // 品詞の統計（user_cost、代表の左右ID）は Core の行だけで数える（ADR 0012 §13 の U1）
         // （優先の行が置き換えた Core の行は、その行のコストで数える）
@@ -833,23 +926,42 @@ pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport,
         conj: &conj_records,
     })?;
     let grammar_id = parse_grammar_layout(&grammar_bytes)?.grammar_id;
+
+    // 総額の上書き（ADR 0087 §3.3）。ポリシーの値がすべて出そろい、件の付け替えが済んだあと、`entries` を作る前に 1 段だけ置く。
+    // 連接表の再計算（件の閾値）に要るので、`matrix` を手放す前に行う
+    #[cfg(feature = "dev-knobs")]
+    let total_report = match total_overrides {
+        Some(table) => {
+            let outcome = total_overrides::apply(
+                table,
+                &lexicon,
+                &matrix,
+                connection.as_ref(),
+                &penalties,
+                // 上書きなしで作ったときの dict_id（ベースの印との照合用。meta は dict_id に入らない）
+                &mut |penalties| {
+                    let entries = dict_entries(&lexicon, penalties);
+                    let bytes = encode_dict(&DictSpec {
+                        grammar_id,
+                        kind: DICT_KIND_SYSTEM,
+                        entries: &entries,
+                        meta: "",
+                    })?;
+                    Ok(ikari_dict_format::parse_dict_layout(&bytes)?.dict_id)
+                },
+            )?;
+            penalties = outcome.penalties;
+            Some(outcome.report)
+        }
+        None => None,
+    };
+    // feature がないときは、どちらも `()`（形をそろえるだけ）
+    #[cfg(not(feature = "dev-knobs"))]
+    #[allow(clippy::let_unit_value)]
+    let total_report = total_overrides;
     drop(matrix);
 
-    let entries: Vec<DictEntryInput<'_>> = lexicon
-        .rows
-        .iter()
-        .zip(&penalties)
-        .map(|((row, pos_id), &penalty)| DictEntryInput {
-            reading: &row.reading,
-            surface: &row.surface,
-            left_id: row.left_id,
-            right_id: row.right_id,
-            cost: row.cost,
-            pos_id: *pos_id,
-            ime_penalty: penalty,
-            lemma: &row.lemma,
-        })
-        .collect();
+    let entries = dict_entries(&lexicon, &penalties);
     // lexicon.rows は読みで整列済み
     let readings = entries
         .iter()
@@ -877,7 +989,12 @@ pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport,
         dict_bytes: 0,
     };
     drop(lemma_set);
-    let meta = make_meta(cfg, opts, &report);
+    #[allow(unused_mut)]
+    let mut meta = make_meta(cfg, opts, &report);
+    #[cfg(feature = "dev-knobs")]
+    if let Some(total) = &total_report {
+        meta.push_str(&format!("total_overrides={}\n", total.meta_value()));
+    }
     let dict_bytes = encode_dict(&DictSpec {
         grammar_id,
         kind: DICT_KIND_SYSTEM,
@@ -894,7 +1011,11 @@ pub fn build_with(cfg: &BuildConfig, opts: &BuildOptions) -> Result<BuildReport,
             (SYSTEM_DICT_FILE_NAME, &dict_bytes),
         ],
     )?;
-    Ok(report)
+    #[cfg(feature = "dev-knobs")]
+    if let Some(path) = mark_list {
+        std::fs::write(path, mark_list::render(mark_rows))?;
+    }
+    Ok((report, total_report))
 }
 
 /// `key=value\n` のメタ情報。日時は入れない（出力を決定的にするため）。

@@ -21,6 +21,10 @@ pub(crate) const KIND_DIAG: &str = "diag";
 const KIND_DIAG_REJECT: &str = "diag_reject";
 const KIND_LM_LOAD: &str = "lm_load";
 const KIND_LM_UNLOAD: &str = "lm_unload";
+/// 表のモデルの子の、全部の形の読み込みの決着（ADR 0089 §8.3 の (2)。所要は子の起動から）
+const KIND_LM_FULL_LOAD: &str = "lm_full_load";
+/// `lm_full_load` の失敗の語（`Failed { id: 0, kind: Load }` か、締め切り）
+const ERR_LM_FULL_LOAD_FAILED: &str = "lm_full_load_failed";
 const KIND_STAT: &str = "stat";
 const KIND_PREV_EXIT: &str = "prev_exit";
 /// 常駐の殻（engine-host）が知らせる出来事（ウィンドウ、ログオフの通知。#372）
@@ -29,11 +33,17 @@ const KIND_PANIC: &str = "panic";
 
 const KIND_LM_REJECT: &str = "lm_reject";
 const KIND_MODEL_IMPORT: &str = "model_import";
+/// 取得した Core AI の組の出し入れの結果（ADR 0091 §5.2。固定の語だけ）
+const KIND_CORE_AI: &str = "core_ai";
 
 /// `lm_load` の失敗の語
 pub(crate) const ERR_LM_LOAD_FAILED: &str = "lm_load_failed";
 /// `lm_reject` の語（読む前の照合に通らなかった）
 const ERR_LM_REJECTED: &str = "lm_model_rejected";
+/// 設定の読み取りの注記（ADR 0089 §8.6）
+const KIND_SETTINGS: &str = "settings";
+const ERR_LM_COMPUTE_IGNORED: &str = "lm_compute_ignored";
+const ERR_SETTINGS_UNREADABLE: &str = "settings_unreadable";
 
 /// `lm_unload` の理由（ADR 0034 §4.3）
 #[derive(Clone, Copy)]
@@ -71,6 +81,8 @@ pub(crate) struct DiagState {
     stat: Mutex<(Instant, u64)>,
     /// LM が読み込まれていると最後に見たか。解放（`lm_unload`）の検出に使う
     lm_loaded: Arc<AtomicBool>,
+    /// 最後に書いた `lm_full_load` の決着の通し番号（Stack を差し替えたら 0 に戻す。子の様子が新しくなる）
+    full_load_seq: AtomicU64,
 }
 
 impl DiagState {
@@ -79,6 +91,7 @@ impl DiagState {
             requests: AtomicU64::new(0),
             stat: Mutex::new((Instant::now(), 0)),
             lm_loaded: Arc::new(AtomicBool::new(false)),
+            full_load_seq: AtomicU64::new(0),
         }
     }
 
@@ -275,6 +288,29 @@ impl Inner {
         );
     }
 
+    /// `settings error=lm_compute_ignored`。`engine.lm_compute` に、このビルドで使えない語があり、既定に倒した
+    /// （ADR 0089 §8.6。書かれた値は書かない）
+    pub(crate) fn record_lm_compute_ignored(&self) {
+        self.log.record_note(
+            KIND_SETTINGS,
+            0,
+            self.lm_state_name(),
+            Some(ERR_LM_COMPUTE_IGNORED),
+            None,
+        );
+    }
+
+    /// `settings err=settings_unreadable reason=<語>`。設定ファイルを読めず、既定値で続けた（ADR 0073 §5）
+    pub(crate) fn record_settings_unreadable(&self, failure: crate::settings::SettingsReadFailure) {
+        self.log.record_note(
+            KIND_SETTINGS,
+            0,
+            self.lm_state_name(),
+            Some(ERR_SETTINGS_UNREADABLE),
+            Some(&format!("reason={}", failure.as_word())),
+        );
+    }
+
     /// `model_import name=<ID か other> result=<語>`。起動のときに inbox のモデルの束を取り込んだ結果（D-4 の条件 1）
     pub(crate) fn record_model_import(&self, outcome: &crate::model_import::ImportOutcome) {
         let note = format!("name={} result={}", outcome.name, outcome.result.as_word());
@@ -287,6 +323,22 @@ impl Inner {
         );
     }
 
+    /// `core_ai op=install|remove`。失敗なら `err` に理由の名前（`CORE_AI_FAILURE_*`）
+    pub(crate) fn record_core_ai(
+        &self,
+        op: &'static str,
+        failure: Option<pb::CoreAiFailure>,
+        elapsed: Duration,
+    ) {
+        self.log.record_note(
+            KIND_CORE_AI,
+            u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX),
+            self.lm_state_name(),
+            failure.map(|f| f.as_str_name()),
+            Some(&format!("op={op}")),
+        );
+    }
+
     pub(crate) fn record_lm_unload(&self, reason: UnloadReason) {
         let note = format!("reason={}", reason.as_word());
         self.log
@@ -296,6 +348,7 @@ impl Inner {
     /// 見回りのスレッドから 1 秒ごとに呼ぶ。アイドル解放の検出と、`stat`
     pub(crate) fn tick_diag(&self, now: Instant) {
         self.detect_idle_unload();
+        self.detect_full_load();
         self.maybe_record_stat(now);
     }
 
@@ -311,6 +364,24 @@ impl Inner {
         if was && !loaded {
             self.record_lm_unload(UnloadReason::Idle);
         }
+    }
+
+    /// 表のモデルの子の、全部の読み込みの決着が新しく出ていたら `lm_full_load`（1 つの決着につき 1 行）
+    fn detect_full_load(&self) {
+        let Some(event) = self.stack().lm.as_ref().and_then(|lm| lm.full_load()) else {
+            return;
+        };
+        if self.diag.full_load_seq.swap(event.seq, Ordering::AcqRel) == event.seq {
+            return;
+        }
+        let loaded = event.outcome == ikari_stack::LmFullLoadOutcome::Loaded;
+        self.log.record_note(
+            KIND_LM_FULL_LOAD,
+            event.micros,
+            event.outcome.word(),
+            (!loaded).then_some(ERR_LM_FULL_LOAD_FAILED),
+            None,
+        );
     }
 
     /// 前回の `stat` から `STAT_INTERVAL` が経ち、要求があったときだけ `stat rss_kb= sessions=`
@@ -344,6 +415,9 @@ impl Inner {
         }
         let loaded = new.lm.as_ref().is_some_and(|lm| lm.is_loaded());
         self.diag.lm_loaded.store(loaded, Ordering::Release);
+        if !same {
+            self.diag.full_load_seq.store(0, Ordering::Release);
+        }
     }
 
     /// 前回の終わり方の行（`Engine::open` のあとの最初の行。ADR 0051 §5.1）。固定の語と数だけ

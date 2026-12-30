@@ -7,7 +7,8 @@ use ikari_proto::v1;
 use crate::menu::EngineLmState;
 use crate::shortcode::{ShortcodeChoosing, ShortcodeTyping};
 use crate::types::{
-    CandidateItem, CandidateKind, LmDeviceInfo, LmReportInfo, LmVerdictInfo, Utf16Range,
+    CandidateItem, CandidateKind, LmDeviceInfo, LmFormFallbackInfo, LmFormInfo, LmReportInfo,
+    LmVerdictInfo, Utf16Range,
 };
 
 /// 変換に入る前の状態。読みに戻る（Esc、BackSpace）ときの行き先（ADR 0006 §8.5、§9.5）。
@@ -42,6 +43,16 @@ pub struct ConversionPage {
     pub lm_report: Option<LmReportInfo>,
 }
 
+/// proto の装置を殻の型に（知らない値は `Unspecified`）
+fn device_info(value: i32) -> LmDeviceInfo {
+    match v1::LmDevice::try_from(value) {
+        Ok(v1::LmDevice::Cpu) => LmDeviceInfo::Cpu,
+        Ok(v1::LmDevice::Gpu) => LmDeviceInfo::Gpu,
+        Ok(v1::LmDevice::NeuralEngine) => LmDeviceInfo::NeuralEngine,
+        Ok(v1::LmDevice::Unspecified) | Err(_) => LmDeviceInfo::Unspecified,
+    }
+}
+
 impl LmReportInfo {
     /// `ConvertReply.lm_report` の写し。範囲外・未知の列挙は `Unspecified`（表示だけに使うので、落とさない）
     pub(crate) fn from_reply(reply: &v1::LmReport) -> Self {
@@ -60,10 +71,21 @@ impl LmReportInfo {
             infer_micros: reply.infer_micros,
             lm_deadline_micros: reply.lm_deadline_micros,
             convert_wait_micros: reply.convert_wait_micros,
-            device: match v1::LmDevice::try_from(reply.device) {
-                Ok(v1::LmDevice::Cpu) => LmDeviceInfo::Cpu,
-                Ok(v1::LmDevice::Gpu) => LmDeviceInfo::Gpu,
-                Ok(v1::LmDevice::Unspecified) | Err(_) => LmDeviceInfo::Unspecified,
+            device: device_info(reply.device),
+            requested_device: device_info(reply.requested_device),
+            form: match v1::LmForm::try_from(reply.lm_form) {
+                Ok(v1::LmForm::CoreMl) => LmFormInfo::CoreMl,
+                Ok(v1::LmForm::CoreAi) => LmFormInfo::CoreAi,
+                Ok(v1::LmForm::Unspecified) | Err(_) => LmFormInfo::Unspecified,
+            },
+            form_fallback: match v1::LmFormFallback::try_from(reply.lm_form_fallback) {
+                Ok(v1::LmFormFallback::Unreadable) => LmFormFallbackInfo::Unreadable,
+                Ok(v1::LmFormFallback::GoldenMismatch) => LmFormFallbackInfo::GoldenMismatch,
+                Ok(v1::LmFormFallback::TooSlow) => LmFormFallbackInfo::TooSlow,
+                Ok(v1::LmFormFallback::ChildExited) => LmFormFallbackInfo::ChildExited,
+                Ok(v1::LmFormFallback::ScoreTimeout) => LmFormFallbackInfo::ScoreTimeout,
+                Ok(v1::LmFormFallback::ScoreFailed) => LmFormFallbackInfo::ScoreFailed,
+                Ok(v1::LmFormFallback::Unspecified) | Err(_) => LmFormFallbackInfo::Unspecified,
             },
             calls: reply.calls,
             timeouts: reply.timeouts,

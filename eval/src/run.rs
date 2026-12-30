@@ -1,5 +1,6 @@
 //! 評価セットの実行（順位と応答時間の計測）。
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,90 @@ pub struct CaseResult {
     pub top1: Option<String>,
     pub cold: Duration,
     pub warm: Vec<Duration>,
+    /// A* の取り出し回数の上限で候補が欠けたか（`Conversion::astar_truncated`）。
+    /// 正解が見つかった順位（最大 `max_rank`）までに起きた分だけ。その先のページ・予約枠・再変換の予算切れは数えない
+    pub astar_truncated: bool,
+    /// 1ページ目を出した直後の、1位と2位の score の差（確信ありの判定に使う。#787）
+    pub top_gap: TopGap,
+    /// 候補の印の集計（ADR 0090 段 2b。ここまでに生成した候補について）
+    pub marks: MarkStats,
+    /// 読みに合わない部品つなぎの候補（#917。ここまでに生成した候補について、順位の順）
+    pub mismatches: Vec<MismatchedCandidate>,
+}
+
+/// 読みに合わない部品つなぎの候補（`Conversion::reading_mismatch`）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MismatchedCandidate {
+    /// 1始まり
+    pub rank: usize,
+    pub surface: String,
+    /// 不一致の部品の範囲（語の分割の添字。0始まり、終わりは含まない）
+    pub span: Range<usize>,
+}
+
+fn mismatches_of(conversion: &ikari_core::Conversion) -> Vec<MismatchedCandidate> {
+    let cands = conversion.generated().iter().enumerate();
+    cands
+        .filter_map(|(i, c)| {
+            Some(MismatchedCandidate {
+                rank: i + 1,
+                surface: c.surface.clone(),
+                span: conversion.reading_mismatch(c)?,
+            })
+        })
+        .collect()
+}
+
+/// 変換が生成した候補（`Conversion::generated`）の印の集計
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MarkStats {
+    /// 生成した候補の数
+    pub generated: usize,
+    /// 印（`CandidateMarks` のどれか）が付いた候補の数
+    pub marked: usize,
+    /// 1位に印が付いているか
+    pub top1_marked: bool,
+}
+
+impl MarkStats {
+    fn of(conversion: &ikari_core::Conversion) -> Self {
+        let cands = conversion.generated();
+        Self {
+            generated: cands.len(),
+            marked: cands.iter().filter(|c| !c.marks.is_empty()).count(),
+            top1_marked: cands.first().is_some_and(|c| !c.marks.is_empty()),
+        }
+    }
+}
+
+/// 1位と2位の score の差の求まり方（エンジンの診断ログの `gap=` と同じ区別）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopGap {
+    Known(i32),
+    /// 候補が 1 件だけ（エンジンは確信ありとして扱う）
+    Single,
+    /// 候補がない（確信なしとして扱う）
+    Unknown,
+}
+
+impl TopGap {
+    /// 確信ありか。`threshold` 以上の差、または候補が 1 件だけ（エンジンの `is_confident` と同じ扱い）
+    pub fn is_confident(self, threshold: i32) -> bool {
+        match self {
+            Self::Known(g) => g >= threshold,
+            Self::Single => true,
+            Self::Unknown => false,
+        }
+    }
+}
+
+/// 変換の 1 ページ目のあとの、1位と2位の差（エンジンの `top_gap` と同じ求め方）
+fn top_gap_of(conversion: &ikari_core::Conversion) -> TopGap {
+    match conversion.generated() {
+        [first, second, ..] => TopGap::Known(second.score.saturating_sub(first.score)),
+        [_] => TopGap::Single,
+        [] => TopGap::Unknown,
+    }
 }
 
 /// profile 列の名前から `Profile` を作る関数（プリセットの実体はユーザーデータ側が持つ）
@@ -150,6 +235,7 @@ pub fn run_with(
             let warm = (0..cfg.repeat)
                 .map(|_| time_first_page(conv, &case.reading, &ctx, opts.lm_deadline).0)
                 .collect();
+            let top_gap = top_gap_of(&conversion);
             let (rank, top1) = find_rank_until(
                 &mut conversion,
                 cfg.max_rank,
@@ -162,6 +248,10 @@ pub fn run_with(
                 top1,
                 cold,
                 warm,
+                astar_truncated: conversion.astar_truncated(),
+                top_gap,
+                marks: MarkStats::of(&conversion),
+                mismatches: mismatches_of(&conversion),
             }
         })
         .collect()

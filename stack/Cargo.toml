@@ -7,15 +7,18 @@ license.workspace = true
 [features]
 default = []
 # zenz（llama.cpp）を使う。cmake が必要（ADR 0002 §13.2）
-lm = ["ikari-lm/llama"]
-lm-metal = ["lm", "ikari-lm/metal"]
+lm-zenz = ["ikari-lm/llama"]
+# ikari-reranker（Core ML）を同じプロセスで読む（macOS だけ。評価と CLI。ADR 0089 §8.7）
+lm-reranker = ["ikari-lm/reranker"]
+lm-metal = ["lm-zenz", "ikari-lm/metal"]
 # Vulkan（Windows）。ビルドに Vulkan SDK が要る（ADR 0059）
-lm-vulkan = ["lm", "ikari-lm/vulkan"]
+lm-vulkan = ["lm-zenz", "ikari-lm/vulkan"]
 
 # 開発用の口（ADR 0067 §6、0073 §4。R5）。名前はこの 1 つに統一する。既定はオフ。製品のビルドは付けない。
 dev-knobs = ["ikari-core/dev-knobs", "ikari-lm/dev-knobs"]
 
 [dependencies]
 ikari-core.workspace = true
-# 計測の型（LmTrace、LmDevice）を使うので常に依存する。llama.cpp は feature `lm` のときだけ入る（ADR 0061）
+# 計測の型（LmTrace、LmDevice）を使うので常に依存する。llama.cpp は feature `lm-zenz` のときだけ入る（ADR 0061）
 ikari-lm.workspace = true
+ikari-resource.workspace = true

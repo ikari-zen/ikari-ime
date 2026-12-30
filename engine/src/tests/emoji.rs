@@ -3,7 +3,10 @@
 use super::*;
 
 fn emoji_reply(e: &Engine) -> pb::EmojiTableReply {
-    match send(e, envelope::Body::EmojiTable(pb::EmojiTableRequest {})) {
+    match send(
+        e,
+        envelope::Body::EmojiTable(pb::EmojiTableRequest::default()),
+    ) {
         envelope::Body::EmojiTableReply(r) => r,
         other => panic!("unexpected reply: {other:?}"),
     }
@@ -89,4 +92,34 @@ fn a_broken_file_gives_an_empty_table() {
     assert_eq!(emoji_reply(t.e()), pb::EmojiTableReply::default());
     // 変換は動き続ける
     begin(t.e(), 1, false);
+}
+
+#[test]
+fn a_request_with_the_current_label_gets_no_entries_and_unchanged() {
+    let mut t = Real::new();
+    std::fs::write(
+        crate::dispatch::emoji_tsv_path_in(&t.dir),
+        "# h\ns\teyes\t👀\n",
+    )
+    .unwrap();
+    t.engine = None;
+    t.open();
+    let full = emoji_reply(t.e());
+    assert!(!full.entries.is_empty() && !full.unchanged);
+
+    let ask = |known: &str| match send(
+        t.e(),
+        envelope::Body::EmojiTable(pb::EmojiTableRequest {
+            known_data_label: known.to_owned(),
+        }),
+    ) {
+        envelope::Body::EmojiTableReply(r) => r,
+        other => panic!("unexpected reply: {other:?}"),
+    };
+    let same = ask(&full.data_label);
+    assert!(same.unchanged && same.entries.is_empty());
+    assert_eq!(same.data_label, full.data_label);
+    // 版が違う、または持っていない（空）ときは全件
+    assert_eq!(ask("old"), full);
+    assert_eq!(ask(""), full);
 }

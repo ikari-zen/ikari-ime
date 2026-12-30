@@ -1,5 +1,6 @@
 //! Ranker（ADR 0001 §4.4, ADR 0002 §6.2, §7）。
 
+use std::collections::HashSet;
 use std::fmt;
 use std::time::Instant;
 
@@ -18,6 +19,8 @@ mod guard;
 mod kana_style;
 mod learning;
 mod left_context;
+#[cfg(feature = "dev-knobs")]
+mod mark_list;
 pub mod names;
 mod profile;
 #[cfg(test)]
@@ -30,6 +33,8 @@ pub use doc_cache::{DocumentCacheConfig, DocumentCacheRanker};
 pub use kana_style::{KanaStyleConfig, KanaStyleParseError, KanaStyleRanker, KanaStyleTable};
 pub use learning::{LearningConfig, LearningRanker};
 pub use left_context::{LeftContextConfig, LeftContextRanker};
+#[cfg(feature = "dev-knobs")]
+pub use mark_list::{MarkList, MarkListError, MarkListRanker, MarkMode};
 pub use profile::{ProfileConfig, ProfileRanker};
 pub use topic::{TopicConfig, TopicRanker};
 
@@ -50,7 +55,8 @@ pub struct RankInput<'a> {
 pub trait Ranker: Send + Sync {
     /// cands の score を調整する。並べ替えは Converter が score の安定ソートで行う。
     /// 呼ばれるのは「まだ表示していない候補の塊」だけ（表示済みのページは固定する。NFR-05）。
-    /// 各 Ranker は score に差分を足すだけにする（負の値が加点）。
+    /// 各 Ranker は `score` に差分を足し、自分の印（`Candidate::marks`。ADR 0090）を付けるだけにする
+    /// （負の値が加点）。印は事実だけを表し、どう扱うかは読む側（LM の設定）が決める。
     fn rank(&self, input: &RankInput<'_>, cands: &mut [Candidate]);
     fn name(&self) -> &str;
 
@@ -61,6 +67,13 @@ pub trait Ranker: Send + Sync {
     /// 該当する部分がない Ranker は `None`。
     fn context_free_bonus(&self, _input: &RankInput<'_>, _cands: &[Candidate]) -> Option<Vec<i32>> {
         None
+    }
+
+    /// この読みで前に選んだ表記のうち、`known`（いまの候補の表記）にないもの。加点の大きい順（ADR 0098 §2.4）。
+    /// Converter は、辞書の経路があるものだけを候補に足す（ここで返した文字列をそのまま候補にはしない）。
+    /// 学習を持たない Ranker は空。
+    fn learned_surfaces(&self, _input: &RankInput<'_>, _known: &HashSet<String>) -> Vec<String> {
+        Vec::new()
     }
 }
 

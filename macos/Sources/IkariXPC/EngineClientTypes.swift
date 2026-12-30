@@ -217,7 +217,7 @@ public enum EngineErrorCode: Sendable, Equatable {
 public enum EngineClientError: Error, Sendable, Equatable {
     /// エンジンにつながらない（落ちた、再起動中、連続して落ちて休止中）
     case unavailable
-    /// `lm_budget(読み) + 40ms` を超えた（返事は捨てる）
+    /// 待ちの上限（`EngineTimeouts.convertTimeout`）を超えた（返事は捨てる）
     case timeout
     /// 返事が壊れている、または候補の数や長さが範囲外
     case invalidReply
@@ -240,6 +240,8 @@ public enum EngineTimeouts {
     public static let maximum: Duration = .milliseconds(300)
     /// 殻が `lm_budget` に足す IPC の余裕
     public static let ipcMargin: Duration = .milliseconds(40)
+    /// エンジンの待ちと、遅い辞書の変換の余裕（`shell-core/src/timeouts.rs` の `DICTIONARY_ALLOWANCE` と同じ。仮置き。#808）
+    public static let dictionaryAllowance: Duration = .milliseconds(430)
 
     /// `min(300ms, max(30ms, 6ms × 読みの文字数))`
     public static func lmBudget(readingCharacterCount: Int) -> Duration {
@@ -252,8 +254,8 @@ public enum EngineTimeouts {
     /// インポートとエクスポートの待ちの上限
     public static let adminTransfer: Duration = .seconds(30)
 
-    /// `Convert` と `Page` を同期で待つ上限 = `lm_budget(読み) + 40ms`
+    /// `Convert` と `Page` を同期で待つ上限 = `lm_budget(読み) + 430ms + 40ms`
     public static func convertTimeout(readingCharacterCount: Int) -> Duration {
-        lmBudget(readingCharacterCount: readingCharacterCount) + ipcMargin
+        lmBudget(readingCharacterCount: readingCharacterCount) + dictionaryAllowance + ipcMargin
     }
 }

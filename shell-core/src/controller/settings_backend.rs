@@ -128,7 +128,13 @@ impl SettingsBackend {
                 .path()
                 .parent()
                 .map(|dir| dir.join(ROMAJI_FILE_NAME))
-                .and_then(|path| ikari_textfile::read_to_string(path).ok())
+                .and_then(|path| {
+                    ikari_textfile::read_to_string_limited_no_follow(
+                        path,
+                        ikari_textfile::MAX_ROMAJI_FILE_BYTES,
+                    )
+                    .ok()
+                })
                 .map_or_else(RomajiSource::builtin, |text| RomajiSource::custom(&text)),
             Self::Inline { .. } => RomajiSource::builtin(),
         }

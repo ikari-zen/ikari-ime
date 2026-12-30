@@ -207,6 +207,10 @@ impl SegConv for PanicOnceSeg {
         self.inner.chunk(seg, index, left, deadline)
     }
 
+    fn discard_list(&mut self, seg: usize) {
+        self.inner.discard_list(seg);
+    }
+
     fn origin(&self) -> SegmentedOrigin {
         self.inner.origin()
     }

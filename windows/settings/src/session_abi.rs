@@ -85,6 +85,7 @@ fn fail(e: &LinkError, msg: *mut IkariSettingsBuf) -> i32 {
 /// `out_status` は null か、書き込める `i32` を指すこと。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ikari_settings_core_open(out_status: *mut i32) -> *mut SettingsSession {
+    ikari_runmark::install_panic_hook_once();
     let opened = catch_unwind(|| connect_installed(env!("CARGO_PKG_VERSION")))
         .unwrap_or(Err(LinkStatus::Unavailable));
     let (session, status) = match opened {
@@ -111,6 +112,7 @@ pub unsafe extern "C" fn ikari_settings_core_open(out_status: *mut i32) -> *mut 
 /// `session` は null か、`ikari_settings_core_open` が返してまだ閉じていないもの。同じ値を 2 回渡さない。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ikari_settings_core_close(session: *mut SettingsSession) {
+    ikari_runmark::install_panic_hook_once();
     if !session.is_null() {
         // SAFETY: `Box::into_raw` で返したもので、1 回だけ渡される（呼び出しの約束）
         drop(unsafe { Box::from_raw(session) });
@@ -126,6 +128,7 @@ pub unsafe extern "C" fn ikari_settings_core_status_text(
     status: i32,
     out: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     if out.is_null() {
         return IKARI_SETTINGS_CORE_ERR_NULL;
     }
@@ -146,6 +149,7 @@ pub unsafe extern "C" fn ikari_settings_core_view(
     out: *mut IkariSettingsBuf,
     msg: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     if out.is_null() {
         return IKARI_SETTINGS_CORE_ERR_NULL;
     }
@@ -187,6 +191,7 @@ pub unsafe extern "C" fn ikari_settings_core_edit(
     choice_len: usize,
     msg: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     // SAFETY: 呼び出しの約束
     let session = unsafe { session.as_ref() };
     // SAFETY: 呼び出しの約束
@@ -227,6 +232,7 @@ pub unsafe extern "C" fn ikari_settings_core_reset(
     key_len: usize,
     msg: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     // SAFETY: 呼び出しの約束
     let session = unsafe { session.as_ref() };
     // SAFETY: 呼び出しの約束
@@ -277,6 +283,7 @@ pub unsafe extern "C" fn ikari_settings_core_export(
     replace: bool,
     msg: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     // SAFETY: 呼び出しの約束
     let session = unsafe { session.as_ref() };
     // SAFETY: 呼び出しの約束
@@ -309,6 +316,7 @@ pub unsafe extern "C" fn ikari_settings_core_import(
     dry_run: bool,
     msg: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     // SAFETY: 呼び出しの約束
     let session = unsafe { session.as_ref() };
     // SAFETY: 呼び出しの約束
@@ -355,6 +363,7 @@ pub unsafe extern "C" fn ikari_settings_core_import_model(
     name_len: usize,
     msg: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     // SAFETY: 呼び出しの約束
     let session = unsafe { session.as_ref() };
     // SAFETY: 呼び出しの約束
@@ -391,6 +400,7 @@ pub unsafe extern "C" fn ikari_settings_core_import_model(
 pub unsafe extern "C" fn ikari_settings_core_custom_model_offered(
     session: *const SettingsSession,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     // SAFETY: 呼び出しの約束
     let _ = unsafe { session.as_ref() };
     0
@@ -407,12 +417,38 @@ pub unsafe extern "C" fn ikari_settings_core_export_file_name(
     day: u32,
     out: *mut IkariSettingsBuf,
 ) -> i32 {
+    ikari_runmark::install_panic_hook_once();
     if out.is_null() {
         return IKARI_SETTINGS_CORE_ERR_NULL;
     }
     // SAFETY: `out` は書き込める
     unsafe { write_text(out, &export_file_name(year, month, day)) };
     IKARI_SETTINGS_CORE_OK
+}
+
+/// 「このソフトについて」欄に出す文（版名・辞書の出どころと日付。ADR 0080 §3.2・§7.2）。
+/// `session` が null、またはエンジンから `HelloReply` を取れないときは、版名だけ（通常版なら空文字）を返す。
+///
+/// # Safety
+/// `session` は null か開いたもの。`out` は null か書き込める `IkariSettingsBuf`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ikari_settings_core_about(
+    session: *const SettingsSession,
+    out: *mut IkariSettingsBuf,
+) -> i32 {
+    ikari_runmark::install_panic_hook_once();
+    if out.is_null() {
+        return IKARI_SETTINGS_CORE_ERR_NULL;
+    }
+    // SAFETY: 呼び出しの約束（null か、開いたもの）
+    let session = unsafe { session.as_ref() };
+    guarded(AssertUnwindSafe(|| {
+        let edition = crate::edition_abi::current().edition;
+        let hello = session.and_then(|s| s.link.engine_hello(env!("CARGO_PKG_VERSION")).ok());
+        // SAFETY: `out` は書き込める
+        unsafe { write_text(out, &text::about_text(edition, hello.as_ref())) };
+        IKARI_SETTINGS_CORE_OK
+    }))
 }
 
 #[cfg(test)]
@@ -490,5 +526,24 @@ mod tests {
         // SAFETY: `out` は書き込める
         unsafe { ikari_settings_core_export_file_name(2026, 11, 16, &mut out) };
         assert_eq!(take(out), "ikari-export-20261116.tsv");
+    }
+
+    #[test]
+    fn about_without_session_returns_edition_only_and_rejects_null_out() {
+        // SAFETY: null の out を渡したときの約束を確かめる
+        assert_eq!(
+            unsafe { ikari_settings_core_about(ptr::null(), ptr::null_mut()) },
+            IKARI_SETTINGS_CORE_ERR_NULL
+        );
+        let mut out = IkariSettingsBuf::EMPTY;
+        // SAFETY: null の session は約束のうち。`out` は書き込める
+        let code = unsafe { ikari_settings_core_about(ptr::null(), &mut out) };
+        assert_eq!(code, IKARI_SETTINGS_CORE_OK);
+        let expected = if cfg!(feature = "online") {
+            ""
+        } else {
+            "版: オフライン版"
+        };
+        assert_eq!(take(out), expected);
     }
 }

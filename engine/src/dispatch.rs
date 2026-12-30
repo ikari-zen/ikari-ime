@@ -9,6 +9,8 @@ pub(crate) struct Processed {
     pub(crate) error: Option<&'static str>,
     /// 文節の数、区切り直しの向き。ユーザーの文字列は入れない
     pub(crate) note: Option<String>,
+    /// true なら、成功しても失敗しても `engine.log` へ行を書かない（secure のセッションの要求。NFR-18）
+    pub(crate) silent: bool,
 }
 
 impl Processed {
@@ -18,8 +20,19 @@ impl Processed {
             kind,
             error: Some(code.as_str_name()),
             note: None,
+            silent: false,
         }
     }
+}
+
+/// 要求のセッションが secure か（ログの行を書くかを決める）
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Secrecy {
+    Normal,
+    /// 行を書かない
+    Secure,
+    /// 変換の番号を引けない。行は書くが、読みから決まる数は書かない
+    Unknown,
 }
 
 pub(crate) fn request_kind(body: &envelope::Body) -> &'static str {
@@ -51,6 +64,8 @@ pub(crate) fn request_kind(body: &envelope::Body) -> &'static str {
         envelope::Body::PostalLookup(_) => "postal_lookup",
         envelope::Body::Diag(_) => diag::KIND_DIAG,
         envelope::Body::RemoveSegments(_) => "remove_segments",
+        envelope::Body::InstallCoreAi(_) => "install_core_ai",
+        envelope::Body::RemoveCoreAi(_) => "remove_core_ai",
         _ => "other",
     }
 }
@@ -121,6 +136,28 @@ fn join_notes(first: Option<String>, second: Option<String>) -> Option<String> {
 }
 
 impl Inner {
+    /// 要求のセッションが secure か（NFR-18）。処理の前に呼ぶ（確定などで、変換が表から消えるため）
+    fn request_secrecy(&self, conn: ConnectionId, body: &envelope::Body) -> Secrecy {
+        let secure = match (body, request_session(body), request_conversion(body)) {
+            (envelope::Body::BeginSession(b), _, _) => b.secure,
+            (_, Some(id), _) => self.session_is_secure(conn, id),
+            // 変換の番号だけで来る要求は、変換の表からセッションを引く
+            (_, None, Some(conv)) => {
+                let found = crate::cache::lock(&self.conversions).get(conn, conv);
+                let Some((_, _, key)) = found else {
+                    return Secrecy::Unknown;
+                };
+                self.session_is_secure(conn, key.id)
+            }
+            (_, None, None) => false,
+        };
+        if secure {
+            Secrecy::Secure
+        } else {
+            Secrecy::Normal
+        }
+    }
+
     /// 要求 1 件を処理して、(返事, 要求の種類, エラーの種類) を返す。セッションは `conn` の名前空間で引く
     pub(crate) fn process(&self, conn: ConnectionId, req: &[u8]) -> Processed {
         if req.len() > MAX_ADMIN_REQUEST_BYTES {
@@ -144,10 +181,33 @@ impl Inner {
                 code,
             );
         };
+        let secrecy = self.request_secrecy(conn, &body);
+        let mut done = self.process_body(
+            conn,
+            req.len(),
+            env.schema_version,
+            request_id,
+            body,
+            secrecy,
+        );
+        done.silent = secrecy == Secrecy::Secure;
+        done
+    }
+
+    /// 読めた要求の中身を処理する（大きさと版の検査、振り分け、注記）
+    fn process_body(
+        &self,
+        conn: ConnectionId,
+        req_len: usize,
+        schema_version: u32,
+        request_id: u64,
+        body: envelope::Body,
+        secrecy: Secrecy,
+    ) -> Processed {
         let kind = request_kind(&body);
         let resize = segments::resize_direction(&body);
         // 上限は 2 段。大きな要求を許すのは ImportData だけ
-        if req.len() > MAX_REQUEST_BYTES && !matches!(body, envelope::Body::ImportData(_)) {
+        if req_len > MAX_REQUEST_BYTES && !matches!(body, envelope::Body::ImportData(_)) {
             let code = ErrorCode::BadRequest;
             return Processed::failed(
                 error_envelope(request_id, code, "request too large"),
@@ -157,7 +217,7 @@ impl Inner {
         }
         // 版が違っても Shutdown だけは受ける（殻が古いエンジンを止めるため）
         let is_shutdown = matches!(body, envelope::Body::Shutdown(_));
-        if env.schema_version != SCHEMA_VERSION && !is_shutdown {
+        if schema_version != SCHEMA_VERSION && !is_shutdown {
             let code = ErrorCode::SchemaMismatch;
             return Processed::failed(
                 error_envelope(request_id, code, "schema version mismatch"),
@@ -171,6 +231,8 @@ impl Inner {
             envelope::Body::Convert(_) | envelope::Body::Reconvert(_)
         );
         let request_conv = request_conversion(&body);
+        // 入力の要求を処理している間は、辞書の温め直しを走らせない（#808）
+        let _input = self.rewarm.begin_input(&body, secrecy == Secrecy::Secure);
         let result = catch_unwind(AssertUnwindSafe(|| self.dispatch(conn, body)))
             .unwrap_or(Err(Fail::new(ErrorCode::Internal, "internal error")));
         match result {
@@ -183,7 +245,11 @@ impl Inner {
                     session.filter(|_| creates_conversion),
                     request_conv.or_else(|| reply_conversion(&reply)),
                 );
-                let note = join_notes(ids, join_notes(segments::log_note(&reply, resize), trace));
+                // secure でないと分かっているときだけ、文節の数を書く（読みの中身から決まる数）
+                let layout_note = (secrecy == Secrecy::Normal)
+                    .then(|| segments::log_note(&reply, resize))
+                    .flatten();
+                let note = join_notes(ids, join_notes(layout_note, trace));
                 Processed {
                     reply: Envelope {
                         schema_version: SCHEMA_VERSION,
@@ -194,6 +260,7 @@ impl Inner {
                     kind,
                     error: issue,
                     note,
+                    silent: false,
                 }
             }
             Err(fail) => {
@@ -271,6 +338,9 @@ impl Inner {
             envelope::Body::EmojiTable(r) => Ok(self.emoji_table(r)),
             // 英語のモードの郵便番号（ADR 0032 §9.1）
             envelope::Body::PostalLookup(r) => self.postal_lookup(r),
+            // 取得した Core AI の組（ADR 0091 §10.2。`core_ai.rs`）。返事は受け付けの Ack
+            envelope::Body::InstallCoreAi(r) => self.install_core_ai(conn, &r),
+            envelope::Body::RemoveCoreAi(r) => self.remove_core_ai(conn, &r),
             // 診断ログ（ADR 0034 §2.2。`diag.rs`）。返事は常に Ack
             envelope::Body::Diag(d) => Ok(self.diag(conn, &d)),
             // 返事の種類や Error を要求として受けたとき
@@ -280,8 +350,16 @@ impl Inner {
 
     /// 絵文字の表の要求（ADR 0027 §9.2、§9.3）。読み込み済みの表（`data.rs` が起動時と見回りで読む）を返す。
     /// ファイルがなければ空の表（エラーにしない）。
-    pub(crate) fn emoji_table(&self, _request: pb::EmojiTableRequest) -> envelope::Body {
+    /// 殻の `known_data_label` が今の版と同じ（で空でない）なら、表を送らず `unchanged` を返す（#796）。
+    pub(crate) fn emoji_table(&self, request: pb::EmojiTableRequest) -> envelope::Body {
         let reply = Arc::clone(&self.emoji.read().unwrap_or_else(|e| e.into_inner()));
+        if !request.known_data_label.is_empty() && request.known_data_label == reply.data_label {
+            return envelope::Body::EmojiTableReply(pb::EmojiTableReply {
+                entries: Vec::new(),
+                data_label: reply.data_label.clone(),
+                unchanged: true,
+            });
+        }
         envelope::Body::EmojiTableReply((*reply).clone())
     }
 

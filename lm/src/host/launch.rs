@@ -33,4 +33,7 @@ pub struct LmIsolation {
     /// 照合済みのモデルのハンドル（エンジンが照合のときに開いたもの。FC-3）。None なら、組み立てがパスで開く
     /// （CLI、評価、テスト。照合しない呼び出し）
     pub model: Option<ModelHandle>,
+    /// 表のモデル（ADR 0089 §8.1）。Some なら gguf のパスとハンドルを使わず、子（檻役）に表の ID と装置だけを送る。
+    /// モデルのファイルは檻役が自分の束から写して照らす（エンジンは開かない）
+    pub preset: Option<&'static ikari_resource::ModelSpec>,
 }

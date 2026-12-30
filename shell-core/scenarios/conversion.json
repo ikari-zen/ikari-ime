@@ -7,7 +7,7 @@
       "from": "InputStateMachineTests.swift ConversionTests.spaceConvertsTheKanaOnlyWithContextAndTheLmBudgetTimeout",
       "steps": [
         {"type_text": "hinsi"},
-        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "品詞", "annotation": "ひんし(品詞)"}, {"surface": "瀕死", "annotation": "ひんし(瀕死)"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "annotation": "ひんし(品詞)", "reserved_rows": 9}], "engine": [{"type": "convert", "reading": "ひんし", "page_size": 9, "timeout_ms": 70, "context": {"left": "ユーザー辞書に単語を登録するときは", "right": "", "available": true}}]}
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "品詞", "highlighted_length": 2}, {"type": "show_candidates", "candidates": [{"surface": "品詞", "annotation": "ひんし(品詞)"}, {"surface": "瀕死", "annotation": "ひんし(瀕死)"}, {"surface": "ひんし", "kind": "hiragana"}], "selected": 0, "annotation": "ひんし(品詞)", "reserved_rows": 9}], "engine": [{"type": "convert", "reading": "ひんし", "page_size": 9, "timeout_ms": 500, "context": {"left": "ユーザー辞書に単語を登録するときは", "right": "", "available": true}}]}
       ]
     },
     {
@@ -79,7 +79,7 @@
         {"press": "space"},
         {"press": "space"},
         {"press": "space"},
-        {"press": "space", "expect": [{"type": "set_marked_text", "text": "ヒンシ", "highlighted_length": 3}, {"type": "show_candidates", "candidates": [{"surface": "ヒンシ", "kind": "katakana"}, {"surface": "貧士"}, {"surface": "品指"}], "selected": 0, "reserved_rows": 9}], "engine": [{"type": "page", "conversion_id": 7, "index": 1, "timeout_ms": 70}]}
+        {"press": "space", "expect": [{"type": "set_marked_text", "text": "ヒンシ", "highlighted_length": 3}, {"type": "show_candidates", "candidates": [{"surface": "ヒンシ", "kind": "katakana"}, {"surface": "貧士"}, {"surface": "品指"}], "selected": 0, "reserved_rows": 9}], "engine": [{"type": "page", "conversion_id": 7, "index": 1, "timeout_ms": 500}]}
       ]
     },
     {

@@ -3,8 +3,9 @@
 #   deny    ubuntu。cargo-deny（脆弱性、取得元、ライセンス、通信の crate の禁止。必須ではない。ADR 0069 §4.2）
 #   windows windows-latest。cargo test --workspace（LM なし。必須ではない。#316）と、候補窓（核の DLL と WinUI 3 の画面。ADR 0062）のビルド
 #   windows-artifact windows-latest。実機（VM）に持ち込む release ビルド（LM は Vulkan。ADR 0059）と、NPU の測定ツール（ADR 0075）を artifact に保存する（必須ではない）
-#   check macOS。XCFramework のビルドと swift test（--swift-only）。Swift は Linux では作れない
-# ブランチ保護の「必要なチェック」に check を入れてある（job の名前を変えない）。rust は必須ではないが、check と同じく通らないものはマージしない。
+#   reranker macOS。製品の LM の子（ikari-reranker。Core ML、SentencePiece の C++）の clippy と test（モデル無し。必須ではない。#745）
+#   check macOS。XCFramework のビルド、鮮度の検査、swift test、ikari-data の entitlement の検査（--swift-only。署名は要らない、plutil だけ。#266）。Swift は Linux では作れない
+# Ruleset「protect main」の必須チェックは check と rust（strict。最新の main の取り込みを要求）。deny、windows、windows-artifact は必須外（2026-11-23 時点の Ruleset の設定。job の名前を変えない）。
 # 公開リポジトリでは GitHub ホストのランナーが無料。macOS は混むので、macOS で流すものを Swift だけに絞る。
 # 依存の脆弱性（cargo audit）は audit.yml が週 1 回流すので、check.sh には入れない（無関係な既存の指摘で PR が止まるのを避ける）。deny job は必須にしない。
 name: CI
@@ -106,8 +107,8 @@ jobs:
       - name: cargo test --workspace
         env:
           IKARI_TEST_TIME_SCALE: "5"
-        # 1 つ落ちても、ほかの crate の結果を見られるようにする
-        run: cargo test --workspace --no-fail-fast
+        # 1 つ落ちても、ほかの crate の結果を見られるようにする。通常版（online。取得の核を持つ。ADR 0080 §7.1）で流す
+        run: cargo test --workspace --no-fail-fast --features ikari-shell-core/online,ikari-shell-ffi/online,ikari-settings-core/online
       # LM は別プロセスだけが持つ（エンジンに llama.cpp は入れない。ADR 0072 §5）。実行はしない（モデルがない）。
       # 実機での時間の測定は docs/windows-real-device-check.md の項目 38
       # LM の推論を担う別プロセス（ADR 0060 Q4）。Job Object と TerminateProcess の経路は、上の cargo test が偽の子で通す
@@ -148,7 +149,7 @@ jobs:
           DOTNET_CLI_TELEMETRY_OPTOUT: "1"
           DOTNET_NOLOGO: "1"
         run: |
-          cargo build --release -p ikari-settings-core
+          cargo build --release -p ikari-settings-core --features online
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location windows/settings-ui
           dotnet build -c Release
@@ -162,7 +163,7 @@ jobs:
   # VM で Rust を入れてビルドしなくて済む（遅い機械での手間を避ける）。配置はリポジトリと同じ（`windows/dev/common.ps1` が
   # `..\..` を根として `target\release\` と `shell-core\resources\keymap` を見る）ので、展開したままスクリプトが動く。
   # LM の子（ikari-lm-host.exe）は Vulkan（ADR 0059。エンジンは llama.cpp を持たない。ADR 0072 §5）。バックエンドの DLL（ggml-vulkan と CPU の各種）は exe の隣の `backends\` に置く
-  # （§2.3）。`-nolm` はエンジンの exe の別名（今は同じ中身）。GPU を使うかは設定 `engine.lm_gpu`（既定はオン。GPU が無い機械では自動で CPU）。
+  # （§2.3）。`-nolm` はエンジンの exe の別名（今は同じ中身）。GPU を使うかは設定 `engine.lm_compute`（既定は `gpu`。`cpu` で CPU だけ。GPU が無い機械では自動で CPU）。
   # 配る人向けのビルドではない（インストーラと署名は W5 の残り）。必須のチェックではない。
   windows-artifact:
     runs-on: windows-latest
@@ -173,8 +174,10 @@ jobs:
       VULKAN_SDK_VERSION: "1.4.363.1"
       VULKAN_SDK_SHA256: "c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a"
       # vulkan-shaders-gen（内側の CMake）のビルドのフォルダは深い。rc.exe が manifest.rc で RC2136 を出して落ちた
-      # （スパイクの 2・3 回目の run）。パスの長さが原因という推測で、target を短くしたら通った
-      CARGO_TARGET_DIR: C:\t
+      # （スパイクの 2・3 回目の run）。パスの長さが原因という推測で、target を短くしたら通った。
+      # Swatinem/rust-cache は workspaces の target を workspace（D:\a\ikari-ime\ikari-ime）からの
+      # 相対パスとして結合するため、同じ 4 文字の D:\t にして下の workspaces と一致させる（#295）
+      CARGO_TARGET_DIR: D:\t
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Vulkan SDK のキャッシュ
@@ -210,7 +213,7 @@ jobs:
           "$sdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          workspaces: ". -> C:\\t"
+          workspaces: ". -> ../../../t"
       # Ninja のとき、vulkan-shaders-gen（内側の CMake）はコンパイラの環境（INCLUDE、LIB）を cmake crate から受け取らず、
       # コンパイラの検査で落ちた（スパイクの 2 回目の run。rc.exe の RC2136）。vcvars64 の環境を job に書き出す
       - name: MSVC の環境を設定する（vcvars64）
@@ -231,7 +234,7 @@ jobs:
       # 動的な C ランタイム（vcruntime など）を取り込んでいないこと。同じ場所に、次の開発用のビルドが上書きする
       - name: 製品のビルド（dev-knobs なし）の検査
         run: |
-          cargo build --release -p ikari-engine-host -p ikari-tip -p ikari-candidate -p ikari-settings-core
+          cargo build --release -p ikari-engine-host -p ikari-tip -p ikari-candidate -p ikari-settings-core --features ikari-settings-core/online
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $rel = Join-Path $env:CARGO_TARGET_DIR 'release'
           cargo xtask scan-product "$rel\ikari_tip.dll" "$rel\ikari-engine-host.exe" "$rel\ikari_candidate.dll" "$rel\ikari_settings_core.dll"
@@ -288,18 +291,18 @@ jobs:
       # `Not a file: …/vulkan-shaders-gen-build/cmake_install.cmake` で落ちた（スパイクの最初の run）。Ninja にする。
       # 評価ツールは項目 38（LM の 1 回の時間）、devices は登録されたデバイスの確認（モデルは要らない）で使う
       # LM の子（ikari-lm-host.exe。ADR 0060 Q4）は、エンジンの exe の隣に置く。エンジンは隣にあれば、推論をそれに頼む（エンジン自身は llama.cpp を持たない）
-      - name: release ビルド（評価ツール、Vulkan の LM の子、devices）
+      - name: release ビルド（評価ツール、Vulkan の LM の子、devices、NPU の測定ツール）
         env:
           CMAKE_GENERATOR: Ninja
         run: |
           ninja --version
-          # エンジンには llama.cpp を入れない（ADR 0072 §5。上の dev-knobs つきのビルドと同じ）。評価ツールは同じプロセスで LM を動かす（計測用）。
-          # 別々に流す（同じ cargo の呼び出しにすると、feature がそろってエンジンにも llama.cpp が入る）
-          cargo build --release -p ikari-eval --features lm-vulkan
-          cargo build --release -p ikari-lm --bin ikari-lm-host --features vulkan,dev-knobs
-          cargo build --release -p ikari-lm --example devices --features vulkan,dev-knobs
+          # エンジンには llama.cpp を入れない（ADR 0072 §5。上の dev-knobs つきのビルドと同じ）。ここで選ぶ crate は、評価ツール、LM の子、
+          # NPU の測定ツールだけで、ikari-engine-host と ikari-tip は含めない（feature がそろっても、エンジンの exe は変わらない）。
+          # 評価ツールは同じプロセスで LM を動かす（計測用）。ikari-lm には dev-knobs が入る（ikari-npu-probe の LM も同じ）。
+          # 1 回の cargo の呼び出しにまとめ、llama-cpp-sys-2（llama.cpp の CMake ビルド）を 1 回で済ませる。
+          cargo build --release -p ikari-eval -p ikari-lm -p ikari-npu-probe --bin ikari-eval --bin ikari-lm-host --example devices --bin ikari-npu-probe --features ikari-eval/lm-vulkan,ikari-lm/vulkan,ikari-lm/dev-knobs,ikari-npu-probe/vulkan
       # NPU の測定ツール（ADR 0075 §4。製品には入らない）。会社 PC に zip で持ち込み、手で動かす。llama.cpp は上と同じ Vulkan の
-      # ビルド（OUT_DIR を共有する）。OpenVINO Runtime は Windows のアーカイブ（版と sha256 を固定。sha256 は配布元の .sha256 と
+      # ビルド（上の 1 回の cargo build に含めてある）。OpenVINO Runtime は Windows のアーカイブ（版と sha256 を固定。sha256 は配布元の .sha256 と
       # 手元で取り直した値が同じ）から、使う DLL だけを exe の隣に置く（runtime-linking なのでビルドに SDK は要らない）。
       # モデル（GGUF・IR）は入れない（zenz は cc-by-sa-4.0。再配布は別途確認。tools/npu-probe/USAGE.md）
       - name: NPU の測定ツールを組み立てる
@@ -312,8 +315,6 @@ jobs:
           OPENVINO_SHA256: 501edf3a46210ded7d78a6d7d630f5ee4def80598b8aa0ef358a6cd435264084
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release -p ikari-npu-probe --features vulkan
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $rel = Join-Path $env:CARGO_TARGET_DIR 'release'
           $out = Join-Path $PWD 'probe-dist\ikari-npu-probe'
           New-Item -ItemType Directory -Force $out, "$out\backends", "$out\models", "$out\licenses\openvino" | Out-Null
@@ -375,7 +376,7 @@ jobs:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          # target は CARGO_TARGET_DIR（C:\t）。配置は windows/dev/build.ps1 -LmVulkan と同じ
+          # target は CARGO_TARGET_DIR（D:\t）。配置は windows/dev/build.ps1 -LmVulkan と同じ
           rel="$(cygpath -u "$CARGO_TARGET_DIR")/release"
           out=dist/target/release
           mkdir -p "$out/backends" dist/windows dist/shell-core/resources dist/eval
@@ -451,9 +452,46 @@ jobs:
           xcodebuild -version
           cmake --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          # llama.cpp の CMake のキャッシュ（target/lm）に、古いイメージの OpenSSL の絶対パスが残って落ちた（2026-12-18）。
+          # macos/scripts/build.sh で OpenSSL を探さないようにしたので、古いキャッシュを捨てる。以後は変えなくてよい
+          prefix-key: v1-macos-no-openssl
       # XCFramework（swift test が使う）だけ作る。アプリの組み立てと署名はしない。
       # check.sh --swift-only は XCFramework の鮮度も検査する（#154）。
       - name: XCFramework をビルドする
         run: macos/scripts/build.sh --signing adhoc --release --frameworks-only
       - name: scripts/check.sh --swift-only
         run: scripts/check.sh --swift-only
+
+  # 製品の LM の子（ikari-reranker。Core ML。SentencePiece の C++。feature ikari-lm/reranker。ADR 0089。#745）の clippy と test。
+  # cargo xtask check の rust_reranker と同じコマンド。実物のモデルが要る試験は環境変数が無いので走らない（モデルは取らない）。
+  # 必須ではない（macOS のランナーが混むため、check と同じ扱い）。必須に戻す条件はユーザーが決める（#745）
+  reranker:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: ツールの版を表示する
+        run: |
+          rustc --version
+          cargo --version
+          cmake --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          prefix-key: v1-macos-reranker
+      # SentencePiece の C++ のソース（固定した archive。sha256 は fetch.sh が照合する）。固定の一覧が変わるまで覚える
+      - name: SentencePiece のソースのキャッシュ
+        id: spm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/ikari-ime-build/spm-0.2.3
+          key: spm-src-${{ runner.os }}-${{ hashFiles('reranker-spm/cpp/sources.tsv', 'reranker-spm/fetch.sh') }}
+      - name: SentencePiece のソースを取る
+        if: steps.spm-cache.outputs.cache-hit != 'true'
+        run: reranker-spm/fetch.sh
+      - name: clippy（ikari-reranker つき）
+        run: cargo clippy -p ikari-lm -p ikari-reranker --features ikari-lm/reranker --all-targets -- -D warnings
+      - name: test（ikari-reranker つき。モデル無し）
+        env:
+          IKARI_TEST_TIME_SCALE: "5"
+        run: cargo test -p ikari-lm -p ikari-reranker --features ikari-lm/reranker

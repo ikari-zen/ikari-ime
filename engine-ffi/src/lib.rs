@@ -65,15 +65,13 @@ pub unsafe extern "C" fn ikari_engine_open(
     err: *mut IkariBuf,
 ) -> *mut IkariEngine {
     let result = catch_unwind(AssertUnwindSafe(|| {
+        // プロセスの入口で 1 回だけ（2 回目以降は何もしない。ADR 0051 §3.4）。開く途中の panic も同じ hook を通す
+        install_crash_handlers();
         let raw = unsafe { bytes(config, len) };
         let cfg = EngineConfig::decode(raw)
             .map_err(|_| error_reply(ErrorCode::BadRequest, "invalid EngineConfig"))?;
         Engine::open(&cfg)
-            .map(|engine| {
-                // プロセスの入口で 1 回だけ（2 回目以降は何もしない。ADR 0051 §3.4）
-                install_crash_handlers();
-                Box::into_raw(Box::new(IkariEngine { engine }))
-            })
+            .map(|engine| Box::into_raw(Box::new(IkariEngine { engine })))
             .map_err(|e| match e {
                 EngineError::Config(_) => {
                     error_reply(ErrorCode::BadRequest, "invalid engine config")

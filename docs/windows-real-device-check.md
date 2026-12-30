@@ -86,7 +86,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 
 | 何 | 既定 | 変えるとき |
 | --- | --- | --- |
-| データのディレクトリ | `%LOCALAPPDATA%\ikari-ime`（`IKARI_USER_DIR` があればそちら。2026-11-12 決定、#333） | エンジンの決め方（`core/src/user/dir.rs`）と同じにする。以前に `%APPDATA%\ikari-ime` に置いた開発用のデータは、手で `%LOCALAPPDATA%\ikari-ime` に移すか、消す |
+| データのディレクトリ | プロファイルのフォルダ（このプロセスのトークンから取る）の `AppData\Local\ikari-ime`。環境変数は読まない（`IKARI_USER_DIR` があればそちら。2026-11-12 決定、#333。#779） | エンジンの決め方（`core/src/user/dir.rs`）と同じにする。以前に `%APPDATA%\ikari-ime` に置いた開発用のデータは、手で `%LOCALAPPDATA%\ikari-ime` に移すか、消す |
 | 導入先 | `%LOCALAPPDATA%\ikari-ime-dev\install`。インストーラの `<インストール先>\ikari-engine-host.exe` と `<インストール先>\tip\<版>\ikari_tip.dll` と同じ形にする（ADR 0063 §3。TIP はこの形のエンジンだけを相手にする。#409） | |
 | エンジンの exe | ビルドの結果 `target\release\ikari-engine-host.exe`（窓なしは `-hidden`）。動かすのは、`start-engine.ps1` が起動の前に写す `<導入先>\ikari-engine-host.exe`（名前は常にこれ） | パッケージ名は `ikari-engine-host` で、ADR などが呼ぶ `ikari-engine.exe` ではありません |
 | TIP の DLL | ビルドの結果 `target\release\ikari_tip.dll`。登録するのは、`register.ps1` が毎回作る `<導入先>\tip\<日時>\ikari_tip.dll`（と隣の `resources\keymap\`）の**コピー**（アプリが読み込んだ DLL を上書きしないため） | |
@@ -113,6 +113,11 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 - **画面（`virsh screenshot`）の注意**: 2026-11-14 の時点で、デスクトップとタスクバーは映りましたが、Run（Win+R）や Notepad の窓は映りませんでした（原因は未確認）。目視の項目（13、14）は、上の道具で代えて確かめました。
 - **読み取りでフォーカスが動くと**: TIP のセッションが切れ、組み立て中の文字が消えることがあります。
 - **TIP の初期モード**: TIP は起動時に日本語のモードで始まります（#349）。直す前は、新しく開いた Notepad で打鍵が英語のモードのまま素通しになりました。
+- **SSH のトークンの権限**: SSH のトークンが管理者の高い権限だと、エンジンは `refused to start (self-elevated)` で起動を断ります。エンジンは標準ユーザーで流してください。
+- **ログオン画面のまま**: ログオン画面のままだと、セッション 1 が使えません。先にログオンしておきます。
+- **`Start-Process -ArgumentList`**: PowerShell の `Start-Process -ArgumentList` に空の配列を渡すと、エラーになります。引数がないときは、指定そのものを外します。
+- **データの場所の確認（#779）**: 環境変数 `USERPROFILE` を別の値にしてエンジンを起こしても、データの場所は動かない（成功）。動いたら失敗。通常の環境では、場所は `C:\Users\<名前>\AppData\Local\ikari-ime` のまま。
+- **候補窓の確認はセッション 1 で**: スケジュールタスク（セッション 0）から動かすと、候補窓の子プロセスが `0xC000027B` で終わります。セッション 0 では WinUI の窓を出せないためで、旧版でも出ます（データの場所（#779）とは無関係）。窓の確認は、ログインしたセッションの実機で行ってください。
 
 ## 2. 導入
 
@@ -123,7 +128,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 | 1 | `.\build.ps1` | `cargo build --release -p ikari-engine-host -p ikari-tip`（LM なし）。窓を出さないエンジンは `-HideConsole`（項目 6 で使う） |
 | 2 | `.\install-data.ps1 -Src <持ち込み先> -DryRun`、次に `-DryRun` なしで | `<データ>\dict\` と `<データ>\models\` にだけ置く。同じファイルは飛ばし、違うファイルを置き換えるときは確認する。学習、ユーザー辞書、プロファイル、`settings.tsv` には触らない。エンジンが動いていると止まる |
 | 3 | `.\start-engine.ps1` | エンジンを `<導入先>\ikari-engine-host.exe` に写してから（同じなら写さない。窓なしの exe も、この名前で写す）、別のコンソールで起動し、パイプができるまで最大 10 秒待つ。`-Foreground` はこのコンソールで動かす（Ctrl+C の確認用） |
-| 4 | `.\register.ps1 -DryRun`、次に**管理者の** PowerShell で `.\register.ps1` | 計画を表示し、確認を取ってから、DLL とキーマップの表を新しいフォルダ `<導入先>\tip\<日時>\` にコピーし、`regsvr32 /s` で登録する（`HKCR\CLSID\{83A140BE-…}`、日本語の入力プロファイル、TIP の分類）。前の版の登録は解除せず、新しいフォルダに向け直す。古い版のフォルダは `.\clean-tip.ps1` で消す（使用中のものは残る） |
+| 4 | `.\register.ps1 -DryRun`、次に**管理者の** PowerShell で `.\register.ps1` | 計画を表示し、確認を取ってから、DLL とキーマップの表を新しいフォルダ `<導入先>\tip\<日時>\` にコピーし、`regsvr32 /s` で登録する（`HKLM\Software\Classes\CLSID\{83A140BE-…}`、日本語の入力プロファイル、TIP の分類）。前の版の登録は解除せず、新しいフォルダに向け直す。古い版のフォルダは `.\clean-tip.ps1` で消す（使用中のものは残る） |
 | 5 | 設定アプリで入力方式を足す | 「設定 > 時刻と言語 > 言語と地域 > 日本語 > 言語のオプション > キーボードを追加する」で「ikari」を足し、入力方式の切り替えで選ぶ（名前と場所は Windows の版で違います） |
 | 往復時間の表 | `.\latency.ps1` | `<データ>\logs\tip-latency.log`（TIP の測定。`latency.on` があるときだけ書かれる。項目 18）を、中央値と p95 の表にする（読むだけ） |
 | 状態 | `.\status.ps1` | エンジンのプロセス、パイプの名前、登録、データのファイル、ログの末尾を表示する（何も変えない） |
@@ -221,6 +226,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 | 71 | アンインストールでの檻のプロファイルの削除 | ADR 0072 §12.8 の 3、#446 | — |
 | 72 | Windows の CI で初めて動く検査 | #446 | — |
 | 73 | 別の利用者が持つパイプにつながない | ADR 0066 P1・P2、ADR 0068 §2 の 2 | S3 |
+| 74 | vc_redist が入っていない素の Windows での起動（TIP・エンジン、候補窓・設定画面、LM の子）と、失敗の見え方 | ADR 0081 §3 の 2、#572 | — |
 
 この文書の範囲に入らないもの: **S6**（ARM。1.0.0 の後）、W6（セキュリティレビュー）。項目 47 以降は、#441 で入ったものと、#446（マージ前）で入るものを含みます。
 
@@ -306,7 +312,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 
 #### 項目 12: 登録と解除（S9）
 
-- やること: 管理者の PowerShell で、`.\register.ps1`（先に `-DryRun`）。`.\status.ps1` で確認。解除は `.\unregister.ps1`（登録中の DLL を registry から読んで解除する。`-RemoveFiles` を付けると `tip\<日時>\` のフォルダも消す。使用中のものは残る。確認が出る）。登録したまま HKCU だけで足りるか、という S9 の問いは、**この手順では試せない**（今の DLL は HKCR にだけ書く。`register.rs` の `TODO(S9)`）。記録だけする。
+- やること: 管理者の PowerShell で、`.\register.ps1`（先に `-DryRun`）。`.\status.ps1` で確認。解除は `.\unregister.ps1`（登録中の DLL を registry から読んで解除する。`-RemoveFiles` を付けると `tip\<日時>\` のフォルダも消す。使用中のものは残る。確認が出る）。登録したまま HKCU だけで足りるか、という S9 の問いは、**この手順では試せない**（今の DLL は HKLM（`Software\Classes`）にだけ書く。`register.rs` の `TODO(S9)`）。記録だけする。
 - 期待する結果: `regsvr32` の終了コードが 0。`status.ps1` の「CLSID registered」に、コピーした DLL のパス（`…\tip\<日時>\ikari_tip.dll`）が出る（`ThreadingModel=Apartment`）。版のフォルダの一覧で、そのフォルダに「registered」が付く。解除のあと、CLSID が消え、入力方式の一覧から「ikari」が消える（開いているアプリは、アプリを開き直すまで残ることがある。**どうなったかを記録する**）。登録が途中で失敗したら、初めての登録なら書いたものを消し、前の版の登録があれば消さずに残す作りになっている（`windows/tip/src/deploy.rs`。ADR 0063 §3 の 2）。
 - うまくいかないとき: 終了コード 3 は DLL が読めない（DLL の依存、x64 の PowerShell かどうか）、5 は `DllRegisterServer` の失敗（`HRESULT` を、DebugView で見る）。登録が半端になったら、`.\unregister.ps1` を試し、だめなら VM のスナップショットに戻す。
 
@@ -381,7 +387,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 #### 項目 35: 英語のモードの切り替えと、打鍵の素通し（#339、S8）
 
 - 準備: `<データ>\settings.tsv`（`IKARI_USER_DIR` を使っているときはその下）に、`keymap.mode.toggle<TAB>ctrl+e`（Ctrl+E で日本語と英語を切り替える）の 1 行を足し、アプリを開き直す。キーの割り当ては `shell-core` の設定に従うので、ほかのキーでもよい。
-- やること: ikari を選んだ Notepad で、(a) Ctrl+E を押し、`abc` と打つ。(b) もう一度 Ctrl+E を押し、`kyou` と打つ。(c) JIS 配列のキーボードがあれば、英数キーを押して `abc`、かなキーを押して `kyou`。(d) Edge、Chrome、VS Code でも (a)(b)。(e) ブラウザのパスワード欄で (a)。
+- やること: ikari を選んだ Notepad で、(a) Ctrl+E を押し、`abc` と打つ。(b) もう一度 Ctrl+E を押し、`kyou` と打つ。(c) JIS 配列のキーボードがあれば、英数キーを押して `abc`、かなキーを押して `kyou`。半角/全角キーを押して `kakiku`、もう一度押して `kakiku`（`kakiku`、「かきく」になる。#371）。(d) Edge、Chrome、VS Code でも (a)(b)。(e) ブラウザのパスワード欄で (a)。
 - 期待する結果: (a) `abc` がそのまま入る（打鍵がアプリに渡る。`OnTestKeyDown` が FALSE を返す）。Ctrl+E 自体は文字にならない。(b) 日本語に戻り、「きょう」と下線つきで出る。合成の途中で Ctrl+E を押すと、今の表示のまま確定してから切り替わる。(c) 英数キーで英語、かなキーで日本語（`mode::requested_by_event`）。(d) どのアプリでも同じ。(e) 英語のモードで `OnTestKeyDown` が FALSE を返せば素通しになるか、という S8 の問いの答え（項目 32）。
 - うまくいかないとき: 英語のモードで文字が 2 重に入る、取りこぼす、切り替わらないキーを、キーの名前（VK、配列）とアプリの名前で記録する。英数・かなキーが TIP に届かず OS が別に処理しているなら、そのことを記録する（JIS 配列の、キーの VK は `OEM_ATTN`（英数）と `OEM_COPY`（かな））。DebugView に、`compartment SetValue failed` などの行が出ていないかを見る。
 
@@ -405,6 +411,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 - やること: エンジンを動かさないまま、サインアウトとサインインをする（自動起動の仕組みは、まだない。W5）。アプリを開いて、ikari で打つ。そのあと、エンジンを起動する。
 - 期待する結果: エンジンがない間は、エンジンなしの候補で動き、固まらない。エンジンを起動すると、変換が戻る（項目 24 と同じ）。
 - うまくいかないとき: サインイン直後に TIP が読み込まれるアプリ（エクスプローラー、スタートメニューなど）で、遅い、固まる、がないかを記録する。
+- 確認済みの結果（2026-11-29、#378、○）: Windows 11（`10.0.26300.0`）VM、CI `windows-artifact`（`4fde933`）、最小テスト辞書（`grammar.bin`・`system.dict`・`vectors.bin`、LM なし）で確認。TIP を登録し、ONLOGON タスク `ikari-engine-dev` に 2 分の起動遅延（`PT2M`）を付けて SSH から `shutdown /r /f /t 1` で再起動（自動ログオン、#375）。エンジン未起動・パイプなしの間（起動後 46〜130 秒）に、`explorer.exe`、`Notepad`、`WindowsTerminal`、WinForms 入力窓×9 の計 12 プロセスへ `ikari_tip.dll` が読み込まれ（`dbgcap` で全プロセス `process kind=normal`）、すべて応答ありでハングなし。未起動中の Notepad で `kyou` + Space + Enter → `きょう`、`kanji` + Space + Enter → `かんじ`（仕様どおりのエンジンなしかな候補フォールバック。2 重入力・取りこぼしなし）。2 分後に ONLOGON タスクで `ikari-engine-host.exe` がセッション 1 に自動起動したあと、アプリを開き直さずに同じ Notepad で `kyou` + Space + Enter → `今日`、同じ WinForms 入力窓で `hare` + Space + Enter → `晴れ` に変換・確定できた（`engine.log` に `fallback_convs=2 resync=1`、`hello` → `begin_session` → `convert` → `commit` を確認）。未確認: 実辞書（約 650MB）での読み込み時間、候補窓ありでの表示、スタートメニューでの直接打鍵、ONLOGON 遅延なしのブート直後数十秒間での手動打鍵。
 
 #### 項目 26: パイプが「ふさがっている」ときの引っかかり
 
@@ -462,6 +469,47 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 - うまくいかないとき: 入力できなくなる、固まる、変換が動いてしまった、のどれかと、アプリの名前、欄の種類を記録する。
 - 英語のモード（ADR 0026）の secure の素通しは、`shell-core` が同じ `secure` の口で扱う（実装は別の issue）。ここでは日本語のモードで確かめる。
 
+**読み取りの結果の種類の測定（2026-11-19。#452）**: main の CI の windows-artifact（コミット cbc9dbd。dev-knobs ビルド）、Windows 11 の VM（日本語）。TIP の診断ログ（`input scope` の行）の読み取りの結果と、欄に入った文字を見た。
+
+| 欄 | 読み取りの結果（ログ） | 打鍵の結果 |
+| --- | --- | --- |
+| Notepad（Win11） | app=failed(GetValue 0x80004005) tip=failed(GetProperty 0x80004005) | 変換できた |
+| Win32 の Edit（WinForms の通常欄、複数行、RichEdit、ComboBox、数値の上下） | app=not-set(vt=0) tip=failed(GetProperty 0x80004005) | 変換できた |
+| 資格情報の入力（`Get-Credential`）のユーザー名 | app=not-set / tip=failed（上と同じ） | 変換できた |
+| WPF の TextBox | app=scopes[0] tip=skipped | 変換できた |
+| Edge: text / textarea / contenteditable | scopes[0] | 変換できた |
+| Edge: number / tel / email / url / search / inputmode=numeric | scopes[29] / [32] / [5] / [1] / [50] / [28]（disabled=0） | 変換できた |
+| 設定アプリの検索欄（XAML） | scopes[52] | 変換できた |
+| Win32 の password 欄、資格情報の password 欄、WPF の PasswordBox | 行が出ない（TSF の文脈がない） | 打鍵がそのまま入る |
+| Edge: password | scopes[61]、disabled=1 | 打鍵がそのまま入る |
+
+- 分かったこと: 上の通常の欄は、いずれも通常として扱われた。`present-unreadable`（値はあるのに読めない）は、測った欄では 1 つも出なかった。読めない結果は `failed(...)` と `not-set` だけで、どちらも通常として扱う分類。
+- 測っていない: Windows Hello の PIN 欄、UWP の `PasswordBox`、UAC、Chrome / Firefox。
+- 実装後（#470）の版での再測定は、下の 2026-12-28 の表。
+
+**再測定（2026-12-28。#452）**: #470 より後の版（VM に入っていた dev-knobs ビルド。コミット f0c70a44。`windows/tip/src/com/field.rs`、`secure.rs`、`log.rs` は main の 4b46752e と差がない）、Windows 11 の VM（日本語）。`ikari` ユーザーのデスクトップのセッションで測った（一時ユーザーは使わず、TIP の登録は替えていない）。TIP の診断ログ（`input scope` の行）を `dbgcap.ps1` で取り、キーは `virsh send-key`（`ka` と Space）。欄に入った文字は、自作のアプリは値のファイル、ブラウザはページの `title`、設定アプリは UI Automation の値で読んだ。
+
+| 欄 | 読み取りの結果（ログ） | 打鍵の結果 |
+| --- | --- | --- |
+| Notepad | app=failed(GetValue 0x80004005) tip=failed(GetProperty 0x80004005) | 変換できた |
+| Win32 の Edit（WinForms の TextBox） | app=not-set(vt=0) tip=failed(GetProperty 0x80004005) | 変換できた |
+| Win32 の Edit（WinForms の TextBox。`UseSystemPasswordChar`） | 行が出ない | 打鍵がそのまま入った（`ka `） |
+| WPF の TextBox | app=scopes[0] tip=skipped | 変換できた |
+| WPF の PasswordBox | 行が出ない | 打鍵がそのまま入った（`ka `） |
+| 資格情報の入力（Win32 の CredUI。ユーザー名） | app=not-set(vt=0) tip=failed(GetProperty 0x80004005) | 欄の中身は読めず、ログのみ（通常の欄と同じ行） |
+| 同じ窓の password 欄 | 行が出ない（Tab の 1 行は、移る前のユーザー名の欄の読み取り） | 欄の中身は読めず、ログのみ（行が出ない） |
+| Edge: text / password | scopes[0] / scopes[61] disabled=1 empty=1 | 変換できた / そのまま入った |
+| Chrome 159: text / password | scopes[0] / scopes[61] disabled=1 empty=1 | 変換できた / そのまま入った |
+| Firefox 162: text / password | scopes[0] / scopes[31] disabled=1 empty=0 | 変換できた / そのまま入った |
+| 設定アプリの検索欄（XAML） | scopes[52] | 変換できた |
+| 設定アプリ「VPN を追加」のユーザー名欄（XAML の TextBox） | scopes[57] | 変換できた |
+| 同じ窓のパスワード欄（XAML の PasswordBox） | 行が出ない | 打鍵がそのまま入った（欄の値は 3 文字のマスク） |
+
+- 分かったこと: `present-unreadable` は、どの欄でも出なかった（読めない結果は `failed(...)` と `not-set` だけ。いずれも通常の欄）。通常の欄で、secure と判定されたものはなかった。ブラウザ 3 種（Edge、Chrome、Firefox）の password 欄は、入力スコープ（61 または 31）と `disabled=1` の両方が出て、打鍵がそのまま入った。Win32、WPF、XAML の PasswordBox は、TIP の読み取りまで来ない（読み取りの行が出ない）ままだった。
+- 資格情報の入力は、`Get-Credential` の窓が、この起動の仕方（スケジュールタスクで起動したプロセス）では「アクセスが拒否されました」で開かなかったので、Win32 の `CredUIPromptForCredentialsW` の窓で測った（11-19 の窓とは別）。
+- Firefox の最初の 1 回は、初回起動の案内の画面（Continue を押すまで続く）のため、欄に打鍵が届かなかった。案内を閉じた 2 回目の結果を載せている。
+- 測っていない: Windows Hello の PIN 欄（`ikari` ユーザーのアカウントのパスワードがなく、一時ユーザーでのログオンも画面なしでは確かめられない）、UAC。UWP の `PasswordBox` は、UWP のアプリそのものではなく、設定アプリの XAML の PasswordBox で代えた。
+
 ### 5.6 スパイク（捨てるコード。main に入れない）
 
 #### 項目 33: 候補窓の方式のスパイク（S10）
@@ -481,13 +529,13 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 #### 項目 37: LM つきのエンジンのビルドと起動
 
 - 前提: cmake が PATH にある（`cmake --version`）。`<データ>\models\zenz-v3.2-small-Q5_K_M.gguf` がある（`install-data.ps1` は、持ち込み先の `raw\zenz\` にあれば置く）。
-- やること: (a) `.\build.ps1 -Lm`（cmake がなければここで止まる）。(b) LM をオンにしないまま `.\start-engine.ps1`、変換する。(c) エンジンを止め、`<データ>\settings.tsv` に `engine.lm` を `true` にする行を足して（書式は既存の行にそろえる）、起動し直す。変換する。(d) モデルを一時的に別の名前に替えて、起動し直す。
-- 期待する結果（**見込み**）: (a) ビルドが通る（CI の `windows` job の最後の step が同じビルド）。(b) LM なしで今までどおり動く。(c) 起動のログに LM を使う旨が出て、同音異義語の並びが LM なしと変わりうる（`cargo run --release -p ikari-cli --features lm` で同じ文を試せる）。(d) 照合に通らず LM なしで動き、理由がログに出る（落ちない）。
+- やること: (a) `.\build.ps1 -Lm`（cmake がなければここで止まる）。(b) LM をオンにしないまま `.\start-engine.ps1`、変換する。(c) エンジンを止め、`<データ>\settings.tsv` に `engine.lm` を `on` にする行を足して（`true` では無効のまま）（書式は既存の行にそろえる）、起動し直す。変換する。(d) モデルを一時的に別の名前に替えて、起動し直す。
+- 期待する結果（**見込み**）: (a) ビルドが通る（CI の `windows` job の最後の step が同じビルド）。(b) LM なしで今までどおり動く。(c) 起動のログに LM を使う旨が出て、同音異義語の並びが LM なしと変わりうる（`cargo run --release -p ikari-cli --features lm-zenz` で同じ文を試せる）。(d) 照合に通らず LM なしで動き、理由がログに出る（落ちない）。
 - うまくいかないとき: (a) の失敗は、cmake の版、Build Tools の C++ と Windows SDK、`libclang`（`bindgen`）の有無、エラーの先頭 30 行を記録する。(c) で変換が遅くなる・固まるなら、項目 38 を先に。
 
 #### 項目 38: LM の 1 回の時間と、先行計算の 300ms の中で効く割合（S4）
 
-- やること: リポジトリの根で `cargo run --release -p ikari-eval --features lm -- --ranker full --set eval\sets\homophones-ext.tsv --lm <データ>\models\zenz-v3.2-small-Q5_K_M.gguf --dict <データ>\dict`。続けて、`--lm-budget-ms 300`（既定）と、`--lm` なしの結果を比べる。出力の LM の時間（1 回の平均と p99）、時間切れの割合、1 位の変化を記録する。
+- やること: リポジトリの根で `cargo run --release -p ikari-eval --features lm-zenz -- --ranker full --set eval\sets\homophones-ext.tsv --lm <データ>\models\zenz-v3.2-small-Q5_K_M.gguf --dict <データ>\dict`。続けて、`--lm-budget-ms 300`（既定）と、`--lm` なしの結果を比べる。出力の LM の時間（1 回の平均と p99）、時間切れの割合、1 位の変化を記録する。
 - 期待する結果: 数字を得ることが目的で、期待値は置かない（[ADR 0040](adr/0040-windows-feasibility.md) §2.6。この数字で、LM の既定をオフのままにするかを決める）。Mac の同じセットの数字（`eval/reports/README.md`）と並べる。
 - うまくいかないとき: CPU の機種（VM の割り当てコア数、AVX2 の有無）を記録する。VM の CPU が実機と大きく違うと、数字が使えない。可能なら実機でも 1 回測る。
 
@@ -585,7 +633,7 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 
 #### 項目 48: 登録、更新、古い版の掃除
 
-- やること: (a) 入れたあと `reg query "HKCR\CLSID" /s /f ikari_tip.dll` で `InprocServer32` が `C:\Program Files\ikari-ime\tip\<版>\ikari_tip.dll` を指すこと。入力方式の一覧に ikari を足して、メモ帳で打つ。(b) 版を上げたインストーラを、メモ帳を開いたまま流す。`tip\` の下と `InprocServer32`、入力方式の一覧と既定の入力方式が変わらないこと。開いていたメモ帳と新しく開いたメモ帳で打つ。(c) 同じ版を、メモ帳を開いたまま入れ直す（使用中の DLL を置き直さず、登録だけし直す）。(d) 再起動のあと、古い版のフォルダが消えていること。
+- やること: (a) 入れたあと `reg query "HKLM\Software\Classes\CLSID" /s /f ikari_tip.dll` で `InprocServer32` が `C:\Program Files\ikari-ime\tip\<版>\ikari_tip.dll` を指すこと。入力方式の一覧に ikari を足して、メモ帳で打つ。(b) 版を上げたインストーラを、メモ帳を開いたまま流す。`tip\` の下と `InprocServer32`、入力方式の一覧と既定の入力方式が変わらないこと。開いていたメモ帳と新しく開いたメモ帳で打つ。(c) 同じ版を、メモ帳を開いたまま入れ直す（使用中の DLL を置き直さず、登録だけし直す）。(d) 再起動のあと、古い版のフォルダが消えていること。
 - 期待する結果（**見込み**）: (a) 指す。打てる。(b) 新しい版のフォルダができ、登録が向き直る。古い版のフォルダは、使用中なら残る。一覧は変わらない。開いていたメモ帳は古い版、新しいメモ帳は新しい版（項目 29 と同じ）。使用中のファイルの画面は出ない。(c) 「ファイルが使用中」の画面が出ずに終わる。(d) 消えている。
 - うまくいかないとき: 画面の文、`tip\` の下の一覧、`Get-Process | ForEach-Object { $_.Modules } | Where-Object FileName -like '*ikari_tip*'` の出力を残す。
 
@@ -609,8 +657,8 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 
 #### 項目 52: Smart App Control の案内（ADR 0069 §3 の 5）
 
-- やること: (a) Smart App Control の状態（Windows セキュリティ → アプリとブラウザーの制御）と、`reg query HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy /v VerifiedAndReputablePolicyState` の値を並べて記録する（オン、評価、オフのそれぞれ。VM で作れる分だけ）。(b) オンのとき、インストーラそのものが起動できるか。起動できれば、案内（署名が付くまで使えない）が出ること。(c) 評価のとき、案内が出ないこと、TIP の DLL が読み込まれるか。
-- 期待する結果（**見込み**）: (a) オン = 1、評価 = 2、オフ = 0。(b) インストーラが止められる見込み（そのときは案内は README だけになる）。起動できれば案内が出る。(c) 出ない。読み込まれる。
+- やること: (a) Smart App Control の状態（Windows セキュリティ → アプリとブラウザーの制御）と、`reg query HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy /v VerifiedAndReputablePolicyState` の値を並べて記録する（オン、評価、オフのそれぞれ。VM で作れる分だけ）。(b) オンのとき、インストーラそのものが起動できるか。起動できれば、案内（署名が付くまで使えない）が出ること。(c) 評価のとき、案内が出ないこと、TIP の DLL が読み込まれるか。(d) UAC を切った使い捨ての VM で、変換が動かないことの知らせが出て、OK で続けられ、キャンセルで終わること。
+- 期待する結果（**見込み**）: (a) オン = 1、評価 = 2、オフ = 0。(b) インストーラが止められる見込み（そのときは案内は README だけになる）。起動できれば案内が出る。(c) 出ない。読み込まれる。(d) そのとおり。
 - うまくいかないとき: 止めたときの画面の文と、イベント ビューアーの CodeIntegrity の記録を残す。
 
 #### 項目 53: OS のエラー報告からの除外（ADR 0073 §4）
@@ -630,6 +678,100 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 - やること: インストーラを管理者で流している間に、Process Monitor で、Setup の書き込み先を記録する（パスに `Temp` を含むもの）。`is-` で始まるフォルダの `icacls` を見る。標準の利用者に昇格の資格情報を入れて流す場合と、管理者の利用者が UAC で流す場合の 2 つ。
 - 期待する結果（**見込み**）: Inno 自身の部品（`setup.tmp` など）は、昇格した利用者の TEMP の、名前を推測できないフォルダに置かれる。ikari のファイル（helper、DLL、exe）は、TEMP には書かれない（`C:\Program Files\ikari-ime.setup` と、インストール先だけ）。
 - うまくいかないとき: Process Monitor の記録（パスと操作の列だけ）を残す。結果でインストーラの道具を本決定にする（ADR 0067 Q3。仮）。
+
+#### 項目 74: vc_redist が入っていない素の Windows での起動と、失敗の見え方（ADR 0081 §3 の 2、#572）
+
+- 状態: **未実施**。ADR 0081 は案 A（`vc_redist.x64.exe` を同梱して導入）で承認済み。素の Windows での実測は、実装前の必須ではなく、この確認項目として行う。
+- 前提: VC++ 2015–2022 の再頒布可能パッケージ（x64）が入っていない素の Windows 10 / 11 の VM（スナップショットを取る）。製品の形の stage 一式（`release.yml` の出力）を入れる。
+- やること: (a) TIP・`ikari-engine-host.exe` が起動するか。(b) 候補窓・設定画面（.NET 10、Windows App SDK 2.6.5 の自己完結発行）が起動するか。(c) `ikari-lm-host.exe`（LM の子）が起動し、モデルで変換できるか。(d) 起動できないとき、どう見えるか（エラーダイアログ、無言の終了、終了コード、イベントビューアの「Application」）。(e) 失敗しても、IME が LM なしで変換を続けること。
+- 期待する結果（**見込み**）: 未確認。(a)〜(c) が起動する想定だが、確かめていない（ADR 0081 §3 の 1・2）。(e) は ADR 0067 §4.5 の 2 と ADR 0072 §5 の仕様どおり。
+- うまくいかないとき: 失敗したときの画面の写真、イベントビューアの該当行、終了コードを残す。`dumpbin /dependents` の出力が取れていれば、それも残す。
+
+#### 項目 75: 検査に落ちたとき、削除の入口と新しい `unins000.*` が残らない（#609 D-06）
+
+- 状態: **確認済み（2026-11-23。VM。stage はリリースの試しのビルド（run 45147748391）の導入物から組み直した版で、設定画面と候補窓を除いたもの。`ISCC` 6.7.4 の警告なし）**。
+- やること: (a) 項目 47 の (c) の方法（`C:\Program Files\ikari-ime` を先に作り、`icacls … /grant *S-1-5-32-545:(OI)(CI)M`）で、空のフォルダに入れる。(b) 項目 47 の (d) の方法（正常に入れた版の `NOTICE` だけに Users の書き込みを足し、版を上げて入れる）。(c) 検査に通る普通の導入では、`reg query "HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{1CE51AC3-4849-442B-BFBE-36FA3EEC855B}_is1" /v DisplayVersion` が出る。いずれも `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` で流し、終了コードと、`reg query` と `dir C:\Program Files\ikari-ime\unins*` を見る。
+- 期待する結果: (a) 終了コード 10。削除の入口（上の `reg query`）が無い。`unins000.exe`・`.dat` が無い。`tip\`、`HKLM\…\Run`、ファイアウォールの規則、エラー報告の除外、作業用の `ikari-ime.setup` も無い。(b) 終了コード 10。前の版の削除の入口と `unins000.*` はそのまま。新しい版は置かれず、登録も向き直らない。(c) 入口が登録される。
+- 結果: (a) 期待どおり（空のフォルダと、別のファイルが残っているフォルダの両方。終了コード 10、入口・`unins000.*` ともに無し）。(b) 期待どおり（終了コード 10。`tip\` は前の版のまま、`InprocServer32` も前の版）。(c) 期待どおり。注意: (a) と (b) の検査は**置く前**の検査で落ちるため、「置いたあとの検査だけが落ちる」道（`RemoveNewUninstaller` が実際に消す道）は、VM では作れず**未確認**。
+- 備考: 確認用の `/LOG=` は、管理者だけが書ける場所（`C:\t609\logs`）へ渡した。
+
+#### 項目 76: 手順の途中の失敗で打ち切る、helper が使えないときの通知（#609 D-08）
+
+- 状態: **直した。確認済み（2026-11-23。VM。直す前は × だった。下の「直す前の結果」）**。直し方は、`StepOk(RunTrusted(…, Code), Code, …)` を `Result := RunTrusted(…, Code); Result := StepOk(Result, Code, …);` の形に分けた（`RegisterTip`、`AddFirewallRules`、`ExcludeFromErrorReporting` の 3 か所）。`cargo xtask check` の静的検査が、この形を禁じる（`xtask/src/check/installer.rs`）。
+- やること: (a) 偽の helper（引数を記録し、`stop` だけ終了コード 3 を返す）を stage に入れた版で、更新を流す。(b) 壊れた `ikari_tip.dll`（11 バイトの文字列。`regsvr32 /s` を直接流すと終了コード 3）を入れた版を、新規と更新で流す。終了コードと、`Run`・ファイアウォールの規則・エラー報告の除外・前の版の `tip\` を見る。
+- 期待する結果: (a) 「動いているエンジンを止めきれませんでした」の通知が出る（`/SUPPRESSMSGBOXES` では、ログに `Defaulting to OK for suppressed message box` が出る）。導入は続く。(b) `DllRegisterServer` の手順で打ち切り、終了コード 11。後ろの手順（規則、`Run`、エラー報告、前の版の掃除）は走らない。
+- 結果: (a) 期待どおり（`stop` の直後に通知。導入は続き、終了コード 0）。**(b) 期待と違う。新規でも更新でも、終了コード 0 で終わり、規則 4 つ、`Run`、エラー報告の除外まで書かれた。更新では、前の版の `tip\` が消され、`InprocServer32` は消えた前の版を指したまま（削除の入口の版は新しい版）**。
+- 直したあとの再確認（2026-11-23）: (a) 壊れた `ikari_tip.dll` を新規で入れる → 終了コード 11。`Run`、ファイアウォールの規則（0 件）、エラー報告の除外は書かれない。`InprocServer32` は空。削除の入口と `unins000.*` は残る（登録の手順まで進んだあとの失敗なので、検査に落ちたときとは違う）。(b) 正常な版の上に、壊れた版を入れる → 終了コード 11。前の版の `tip\0.0.1` は消されず、`InprocServer32` は前の版を指したまま（打ち切りのあとも前の版は使える）。ただし巻き戻しはしない: 削除の入口の `DisplayVersion` は新しい版になり、新しい版の exe や DLL と、壊れた `tip\0.0.4` は置かれたまま（登録はされない）。`Run`、規則、エラー報告の除外は前の版のまま。(c) 項目 75、77、78 と通常の導入・削除は、直したあとも同じ結果。**未確認**: `AddFirewallRules`（`netsh`）と `ExcludeFromErrorReporting`（helper）の失敗は VM で落とせなかった。コードの形が直っていることは、静的検査で確かめる。
+- 直す前の結果の原因（**推測を確かめたもの**）: `RegisterTip` が `StepOk(RunTrusted(…, Code), Code, …)` と書いてあり、`Code`（var 引数）の値が、`RunTrusted` の実行より**前**に渡されて 0 になる（引数の評価の順）。`RegisterTip` だけを `Result := RunTrusted(…, Code); Result := StepOk(Result, Code, …);` に分けたコピーでは、終了コード 11 になり、規則・`Run`・エラー報告は書かれなかった。同じ書き方の `AddFirewallRules`（`netsh`）と `ExcludeFromErrorReporting`（helper）にも当たる見込み（**未確認**。ファイアウォールのサービスは SSH から止められず、`netsh` を落とせなかった）。`AppDirReady` 側の `CheckAppDir`（`and (Code = HelperOk)`）は別の式で、正しく動く（項目 75）。
+- うまくいかないとき: `ikari.iss` の `StepOk(` を検索し、第 1 引数の中に `RunTrusted(` が無いことを見る。
+
+#### 項目 77: 更新で、前の版の LM の部品を置く前に掃除する（#609 D-10 の (a)）
+
+- 状態: **確認済み（2026-11-23。VM）**。
+- やること: 導入済みの状態で、`llama-old.dll`、`ggml-old-extra.dll`（直下）、`backends\ggml-stale-backend.dll`、`backends\sub\deep.dll`、対象外の `other-keep.dll` を置き、同じ版を入れ直す。
+- 期待する結果: `llama*`・`ggml*` の古い物と、`backends\` の中の古い物（部分フォルダを含む）は消え、同梱の物は置き直される。`other-keep.dll` は残る。
+- 結果: 期待どおり。直下は `ggml-base.dll`、`ggml.dll`、`llama-common.dll`、`llama.dll` と `other-keep.dll` だけになり、`backends\` は `ggml-vulkan.dll` などの同梱の物だけ（`sub\` も消えた）。終了コード 0。
+
+#### 項目 78: 更新が「信頼できない」と判定されない（新規、同じ版、新しい版、古い版）
+
+- 状態: **確認済み（2026-11-23。VM）**。
+- やること: 順に `/VERYSILENT` で流す: 0.0.1（新規）→ 0.0.1（同じ版）→ 0.0.2（新しい版）→ 0.0.1（古い版）。そのたびに終了コード、`DisplayVersion`、`tip\` の一覧、`InprocServer32` を見る。
+- 期待する結果: 最初の 3 回は終了コード 0（10 にならない）で、`tip\` と登録が新しい版に向く。古い版は、`/VERYSILENT` では確かめの既定（いいえ）で止まる。
+- 結果: 期待どおり。0、0、0 で、`tip\0.0.1`、`0.0.1`、`0.0.2`（前の版のフォルダは消えた）。古い版は終了コード 1 で、`DisplayVersion`・`tip\`・登録は 0.0.2 のまま。
+- 備考: 通常の導入と削除（項目 48、54 の範囲の最小限）も、このとき通った。試しのビルド（0.0.0）の導入、`unins000.exe /VERYSILENT` での削除（フォルダ、削除の入口、`Run`、規則 4 つ、エラー報告の除外が消え、`InprocServer32` も無くなる）。画面の確認（最後の案内、削除の再起動の画面）は **未確認**（SSH のみ）。
+
+#### 項目 79〜81: インストーラが失敗したときの手動の復旧（[windows-user-guide.md](windows-user-guide.md) の 5.3）
+
+- 状態: **確認済み（2026-11-23。VM。コマンドからの実行 `/VERYSILENT /SUPPRESSMSGBOXES` のみ。画面の表示と、「設定」→「アプリ」からの削除の操作は未確認）**。
+- 前提: ビルド済みの試しのインストーラ（`release.yml` の workflow_dispatch）の導入物から、stage を組み直した（項目 75 と同じ方法）。VM に Inno Setup 6.7.4 を入れ、同じ stage から、版 0.0.1（正常）、0.0.2（正常）、0.0.2（`ikari_tip.dll` を 10 バイトの文字列に替えた壊れた版。`regsvr32` が失敗する）を `ISCC` で作った。状態は、版（`DisplayVersion`）、`unins*`、`tip\`、`InprocServer32`、`Run`、規則の数、エラー報告の除外で見た。
+- **項目 79（新規の導入で終了コード 11 → 復旧）**: (a) 壊れた版を何も無い状態へ入れる。(b) そのまま正常な同じ版（0.0.2）を実行する。(c) 別の回で、壊れた版を入れたあと `unins000.exe /VERYSILENT` で削除し、そのあと正常な版を入れる。
+  - 結果: (a) 終了コード 11。`DisplayVersion` は 0.0.2、`unins000.*` と `tip\0.0.2`（壊れた DLL）は残り、`InprocServer32`・`Run`・規則（0）・エラー報告の除外は書かれない。(b) 終了コード 0。登録が `tip\0.0.2\ikari_tip.dll`（正常な DLL に置き換わった）を指し、`Run`、規則 4、エラー報告の除外 4 つがそろった。(c) 削除は終了コード 0 で、`C:\Program Files\ikari-ime` も消えた。続けて正常な版は終了コード 0 でそろった。期待どおり。
+- **項目 80（更新で終了コード 11 → 前の版が残る → 新しい版へ進む）**: (a) 正常な 0.0.1 を入れ、壊れた 0.0.2 を更新で入れる。(b) 正常な 0.0.2 を実行する。
+  - 結果: (a) 終了コード 11。`DisplayVersion` は 0.0.2、`tip\` は `0.0.1` と `0.0.2`（壊れた DLL）、`InprocServer32` は `tip\0.0.1` を指したまま、`Run`、規則 4、エラー報告の除外は前の版のまま。(b) 終了コード 0。`tip\` は `0.0.2` だけ、登録は `tip\0.0.2`、DLL は正常な大きさ。期待どおり。**未確認**: 前の版のインストーラを上書きして戻す手順、失敗の状態で前の版の ikari で実際に入力できること。
+- **項目 81（終了コード 10 → 復旧、と手順の中の確認コマンド）**: (a) `C:\Program Files\ikari-ime` を先に作り、`icacls … /grant *S-1-5-32-545:(OI)(CI)M` で Users に書き込みを許して入れる。(b) フォルダを削除して、同じインストーラをもう一度実行する。(c) ガイドの確認コマンド 6 本（版、`tip\`、登録、自動起動、規則、エラー報告の除外）の出力を、正常な状態と失敗した状態で見る。
+  - 結果: (a) 終了コード 10。フォルダは空のまま残り、削除の入口は無い。(b) 終了コード 0。(c) 6 本とも、正常な状態では期待どおりの出力（版、`tip\<版>`、登録の行、`Run` の行、規則 4 行、除外の exe 4 つ）、失敗した状態では、登録・自動起動・規則・除外が「出ない」。期待どおり。
+- **未確認**: `netsh`（規則）と helper（エラー報告の除外）の失敗での 11。一般のユーザーでの確認、画面の文言（`FinishedFailed`）、`/LOG=` での調べ方、更新で終了コード 10 になったときの手順そのもの（項目 75 の (b) で、前の版が残ることは確認済み）。
+- 備考: 文書の手順どおりにやって不具合は見つからなかった。
+- **未実施（#860）**: 失敗の画面の文言は、`ikari.iss` の `StepFailed`（手順の名前つき。例: 「ファイアウォールの規則の作成に失敗しました（ikari-ime: block outbound …）。原因を直してから、インストーラをもう一度実行してください。…」）と `FinishedFailed`（「インストールは完了していません。」）に書いた。VM で規則の作成を失敗させ（`netsh` を失敗させる）、**画面（`/VERYSILENT` なし）に出た文言を、ここに文字で記録する**。
+
+#### 項目 82: 同梱のデータ（`data\`）、`/DEdition=normal|offline`、`THIRD_PARTY_NOTICES.md` の導入・更新・削除（ADR 0080 §4・§6・§7.3、#584）
+
+- 状態: **確認済み（2026-11-24。VM。stage はリリースの試しのビルド run 45304091723 の導入物から組み直した版に `docs\dist-notices\` の `NOTICE.txt`・`licenses\` と試験用の小さな `data\dict\`・`data\models\` を足したもの。`ISCC` 6.7.4 の警告なし）**。
+- やること:
+  (a) `ISCC` のコンパイル検査: 不正な `/DEdition=nope` が `#error` で止まること。必須の同梱データ（`data\dict\grammar.bin`・`system.dict`・`vectors.bin`、`data\models\zenz-v3.2-small-Q5_K_M.gguf`、`data\NOTICE.txt`、`data\licenses\*`）または `THIRD_PARTY_NOTICES.md` が欠けた stage で `ISCC` が失敗すること。通常版（既定、および `/DEdition=normal`）が `ikari-ime-<版>-windows-x64-setup.exe` を、オフライン版（`/DEdition=offline`）が `ikari-ime-<版>-windows-x64-setup-offline.exe` を出力すること。
+  (b) 通常版の新規導入（版 0.0.1）: `C:\Program Files\ikari-ime\data\dict\`（辞書一式）、`data\models\zenz-v3.2-small-Q5_K_M.gguf`、`data\NOTICE.txt`、`data\licenses\`（3 ファイル）、`THIRD_PARTY_NOTICES.md`、`ikari-data.exe` がすべて配置され、`ikari-setup-helper.exe check-dir "C:\Program Files\ikari-ime"` が `data\` を含めて終了コード 0 で通ること。`%LOCALAPPDATA%\ikari-ime` にインストーラが何も書かないこと。
+  (c) 更新（上書き、版 0.0.1 → 0.0.2）: `data\` の中身（`BUILD_INFO` の日付）を変えた 0.0.2 を上から流したとき、版ごとのフォルダを作らず `C:\Program Files\ikari-ime\data\` がそのまま上書きされ、`tip\` が 0.0.2 に向き直って 0.0.1 が消え、利用者の `%LOCALAPPDATA%\ikari-ime` のファイルがそのまま残ること。
+  (d) アンインストール: `unins000.exe /VERYSILENT` で削除したとき、`C:\Program Files\ikari-ime\data\` を含むインストール先全体、削除の入口、`Run`、ファイアウォール規則、エラー報告の除外、`InprocServer32` が消え、利用者の `%LOCALAPPDATA%\ikari-ime` のデータが残ること。
+  (e) オフライン版（`/DEdition=offline`）の導入・更新・削除: 導入（0.0.1）および更新（0.0.2）のあと `C:\Program Files\ikari-ime\ikari-data.exe` が存在せず、ファイアウォールの規則が送信ブロックの 4 つの exe（エンジン、LM の子、候補窓、設定画面）だけで `ikari-data.exe` の規則が無いこと。同梱のデータ（`data\`）と `THIRD_PARTY_NOTICES.md` は通常版と同じく配置され、削除で `data\` ごと消えること。
+  (f) 版の乗り換え: 通常版を導入した上にオフライン版を上書きすると（同じ版、新しい版）`C:\Program Files\ikari-ime\ikari-data.exe` が無くなり、ファイアウォールの規則が 4 件のままで、削除でインストール先が消えること。`ikari-data.exe` を削除できない状態（共有なしで開いたまま）でオフライン版を流すと終了コード 11 で失敗し、閉じて流し直すと成功すること。オフライン版の上に通常版を入れると `ikari-data.exe` が置かれること。
+- 結果:
+  - (a) 期待どおり。`/DEdition=nope` は `Error on line 42: /DEdition は normal か offline です.`（終了コード 2）、`data\dict\vectors.bin` 欠落と `THIRD_PARTY_NOTICES.md` 欠落はいずれも `does not exist`（終了コード 2）で停止。0.0.1・0.0.2 の通常版（`ikari-ime-0.0.1-windows-x64-setup.exe`、`ikari-ime-0.0.2-windows-x64-setup.exe`）とオフライン版（`ikari-ime-0.0.1-windows-x64-setup-offline.exe`、`ikari-ime-0.0.2-windows-x64-setup-offline.exe`）の 4 本が終了コード 0 で生成された。
+  - (b) 期待どおり（終了コード 0）。`data\dict\` の 6 ファイル、`data\models\zenz-v3.2-small-Q5_K_M.gguf`、`data\NOTICE.txt`、`data\licenses\` の 3 ファイル（`APACHE-2.0.txt`、`MIT-EMOJI-DATA.txt`、`SUDACHIDICT-LEGAL.txt`）、`THIRD_PARTY_NOTICES.md`、`ikari-data.exe` がすべて配置され、`check-dir` は `checked=1264 problems=0`（終了コード 0）。ファイアウォールの送信ブロック規則は 4 件（`ikari-data.exe` の規則なし）。
+  - (c) 期待どおり（終了コード 0）。`data\dict\BUILD_INFO` が新しい版の値に上書きされ（版ごとのフォルダなし）、`tip\0.0.2` に向き直って `tip\0.0.1` は削除され、`%LOCALAPPDATA%\ikari-ime\dict\` に置いた利用者側のファイルはそのまま残った。
+  - (d) 期待どおり（終了コード 0）。`C:\Program Files\ikari-ime\data\` を含むインストール先全体、削除の入口、`Run`、ファイアウォール規則（0 件）、エラー報告の除外がすべて消え、`%LOCALAPPDATA%\ikari-ime` の利用者データは残った。
+  - (e) 期待どおり（導入・更新・削除とも終了コード 0）。0.0.1 導入・0.0.2 更新のいずれでも `C:\Program Files\ikari-ime\ikari-data.exe` は存在せず（`check-dir` は `checked=1263 problems=0` で通常版より 1 ファイル少ない）、ファイアウォール規則は送信ブロックの 4 件のみ、`data\` と `THIRD_PARTY_NOTICES.md` は通常版と同様に配置・上書きされ、削除でインストール先全体が消えた。確認後に Inno Setup と作業フォルダを撤去し、VM を基準状態に戻した。
+  - (f) 期待どおり（2026-11-26。VM。stage は同じ試しのビルドの導入物から組み直し、`data\` は `release.yml` の `build-windows` と同じ行で、小さな代わりの辞書とモデルを置いた。`ISCC` 6.7.4）。通常版 0.0.1 → オフライン版 0.0.1 は終了コード 0 で `ikari-data.exe` が消えた。通常版 0.0.1 → オフライン版 0.0.2（直前に `ikari-data.exe transfer` を起動。上書きの時点で動いていたかは未確認）も終了コード 0 で消えた。共有なしで開いたままのオフライン版 0.0.2 は終了コード 11 で、`ikari-data.exe` と登録の版（0.0.1）が残り、閉じて流し直すと終了コード 0 で消えて版は 0.0.2 になった。オフライン版 → 通常版は `ikari-data.exe` が置かれた。規則はどの時点も 4 件（`ikari-data.exe` の規則なし）、削除はどれも終了コード 0 でインストール先が消えた。終了コード 11 のときの画面の文言は未確認（`/VERYSILENT`）。確認後に Inno Setup と作業フォルダを撤去した。
+
+- 項目 83（#814。更新で送信ブロックの規則が入らなかったとき、自動起動を残さない。登録だけ失敗したときは、前の版の自動起動を残す）:
+  手順（VM。先にスナップショット）: (a) 版 0.0.1 を導入し、`HKLM\Software\Microsoft\Windows\CurrentVersion\Run` に `ikari-ime` があり、規則が 4 件あることを確かめる。(b) `netsh.exe` の `Image File Execution Options` の `Debugger` に試験用の差し替え役を置き、決めた回の `add rule` だけを終了コード 1 にする（削除とほかの追加は本物の `netsh` に渡す）。(c) 版 0.0.2 を `/VERYSILENT` で上書きする。(d) (b) を外して、0.0.2 を流し直す。
+  手順の追加（登録だけの失敗。どれも別の回で、(a) から始める）: (e) `regsvr32.exe` の `Debugger` に同じ差し替え役を置き、引数に `\tip\0.0.2\` を含む登録だけを終了コード 1 にする。(f) 差し替えをせず、`HKLM\Software\Classes\CLSID\{TIP の CLSID}` に Administrators の `SetValue` と `CreateSubKey` の拒否を付け、本物の `DllRegisterServer` を、クラスを書く前に失敗させる。(g) 同じ拒否を `HKLM\Software\Microsoft\CTF\TIP\{TIP の CLSID}` に付け、クラスを書いたあと（プロファイルの登録）で失敗させる。(e)〜(g) とも 0.0.2 を上書きし、(e) と (g) は、差し替えか拒否を外して流し直す。拒否は `Set-Acl` では外せない。`OpenSubKey` に `ReadPermissions, ChangePermissions` だけを渡して開き、`SetAccessControl` で外す。
+  注意: Windows Defender ファイアウォールのサービス（`mpssvc`）を止める方法は使えない（`NOT_STOPPABLE` で、管理者でも停止を拒まれる）。`netsh.exe` を別名に写して呼ぶ方法も使えない（写しが異常終了する）。
+  期待: (c) は終了コード 11 で終わり、`Run` の `ikari-ime` が無いこと（更新前は有った）。(d) は終了コード 0 で、規則 4 件と `Run` が揃うこと。(e)〜(g) は終了コード 11 で終わり、規則 4 件（作り直されていないこと。`InstanceID` が更新前と同じ）と `Run` が残ること。
+  結果（1 回目。`RemoveAutostart` が登録より前にあった形）: **確認済み（2026-12-28。VM。293b9bca の CI の成果物と、同じコミットからビルドした helper で stage を組み、設定画面と候補窓は除き、データは小さな代わりの物を置いた。`ISCC` 6.7.4。修正の前と後の違いは `ikari.iss` だけ）**。
+  - 修正前（1 件目の規則で失敗）: 終了コード 11。旧規則は消えて 0 件、登録は 0.0.2 を向き、`Run` が残った（#814 を再現）。
+  - 修正後（1 件目で失敗）: 終了コード 11。規則 0 件、登録は 0.0.2 で、`Run` は無い。流し直すと終了コード 0 で、規則 4 件と `Run` が揃った。
+  - 修正後（3 件目で失敗）: 終了コード 11。先に入った規則 2 件が残り、`Run` は無い。流し直しは 1 件目のときと同じ結果。
+  - 修正後（失敗なしの更新）: 終了コード 0。規則 4 件、`Run` あり。
+  - 失敗の文は、`/LOG` の記録で「ファイアウォールの規則の作成に失敗しました（…）。…手順は docs\windows-user-guide.md の「5.3 インストールに失敗したとき」にあります。」を確かめた。確認後、VM をスナップショットに戻した。
+  結果（2 回目。`RemoveAutostart` を登録のあとに動かした形）: **確認済み（2026-12-28。VM。a32949cd の `ikari.iss` と helper、02a537ce の CI の成果物。stage の組み方と `ISCC` は 1 回目と同じ。前の版 0.0.1 は main の `ikari.iss`）**。
+  - 規則で失敗（1 件目、3 件目）: 終了コード 11。規則は 0 件、2 件。登録は 0.0.2 で、`Run` は無い。1 件目の失敗のあとに流し直すと、終了コード 0 で規則 4 件と `Run` が揃った。
+  - 登録だけ失敗（(e)、(f)）: 終了コード 11。登録は 0.0.1 を指したまま、`tip\0.0.1` の DLL は無事、規則 4 件は作り直されず、`Run` は残った。(e) を流し直すと、終了コード 0 で 0.0.2 に揃った。
+  - 登録の途中で失敗（(g)）: 終了コード 11。登録は 0.0.2 を指した。規則 4 件は作り直されず、`Run` は残った。流し直すと、終了コード 0 で揃った。
+  - 失敗なしの更新: 終了コード 0。登録は 0.0.2、`tip\` は 0.0.2 だけ、規則 4 件、`Run` あり。
+  - 比較（1 回目の形で (e)）: 前の版の登録と規則 4 件は残ったが、`Run` は消えた（動かした理由の再現）。
+  - 登録の失敗の文は、`/LOG` の記録で「入力方式の登録に失敗しました（DllRegisterServer）。…」を確かめた。確認後、VM をスナップショットに戻した。
+  - **未確認**: 画面に出したときの見た目と最後の画面（`/VERYSILENT` のため）、失敗のあとのサインアウトとサインイン、登録で失敗した状態での実際の入力。残る点: 失敗した更新のあと、TIP は新版を向いており、入力のときに TIP がエンジンを起動する経路は、この修正では止めていない（失敗の画面で入れ直しを促す。ADR 0083、#859）。
+- **未確認**: 実データ（`bundle-data` 約 750MB）を入れたときの `ISCC`（lzma2）の圧縮時間・成果物の大きさと展開時間、および同梱された実辞書・実モデルを Windows のエンジンと LM の子が実際に読んで変換する通し確認（ADR 0080 §10 の C5・C6）。
 
 ### 5.10 候補窓の本体（W3。ADR 0062、ADR 0068 §5）
 
@@ -655,6 +797,14 @@ scripts/build-dict.sh          # data/build/dict/ に grammar.bin、system.dict�
 - やること: `ikari-candidate-send.exe 300 100 below 1 10 long`（上限より多い行と長い文字を送る）で、窓の見た目を見る。
 - 期待する結果（**見込み**）: 行は 16 に、1 行は 256 文字に切り詰められて出る。窓の幅は作業領域の幅まで（長い行は窓の右端で切れて見える）で、作業領域の中に収まる。候補窓は落ちない（ADR 0068 §10 の推測の確認）。
 - うまくいかないとき: 窓の矩形と、落ちたならイベントビューアのエラーを残す。上限の値は仮置きなので、見た目の印象（長すぎる・短すぎる）も備考に書く。
+
+#### 項目 61b: 見えない文字と向きを変える文字の除去（#450 FP-5）
+
+- 前提: 項目 61 と同じ。**別の候補窓が動いていると、パイプ名（SID とセッション番号で決まり、変えられない）が衝突する**ので、`start-engine.ps1 -Action stop` で engine-host（と、それが起動した窓）を止め、項目 59 の (a) のとおり `ikari-candidate.exe` を手で起動してから流す。終わったら手で起動した窓を止め、engine-host を起動し直す。
+- やること: `ikari-candidate-send.exe 300 100 below auto 15 invisible`（`scale` を省くか `auto` にすると、その画面の表示の倍率（DPI / 96）になる。2026-11-22 以降）。7 行（zero-width、bidi-override、bidi-isolate、line-separator、control、tag、zwj-kept）が出る。送った文字列は、標準出力に `sent <名前>: ab<U+200B>cd…` の形で出る（窓のログはない。確かめるのは画面）。1 行目の候補とモデルには、注釈 `note<U+200B><U+202E>-x` も付く。
+- 1 画面は 5 行で、ページ送りの手段がないので、6〜7 行目（tag、zwj-kept）と注釈は上の「全部」では見えない（2026-11-22 の確認）。**1 行ずつ送る**: 第 6 引数を `invisible:<n>`（n は 1〜7 の行番号。その行を 1 行目の候補として送る）、`invisible:note`（注釈とモデルの注釈を 1 候補だけに付けて送る）にして、`ikari-candidate-send.exe 300 100 below auto 15 invisible:1`（`scale` を画面の倍率と違う値にすると、窓が内容より小さく（大きく）なって文字が切れる。#525）から `invisible:7`、`invisible:note` まで 8 回流す（窓は流すたびに Hide されるので、続けて流してよい）。範囲外の n は `bad row` で止まる。各回の見込みは次のとおり（1: `abcdefgh`、2: `abcdefghi`、3: `abcdef`、4: `abcdef`（1 行）、5: `abcdefg`（1 行）、6: `abcd`、7: 家族の絵文字、note: 候補 `漢字` と注釈 `note-x`）。
+- 期待する結果（**見込み**）: 窓の各行が、zero-width は `abcdefgh`、bidi-override は `abcdefghi`（除かれなければ `def` が逆順に見える）、bidi-isolate は `abcdef`、line-separator と control は 1 行のまま（改行・タブで行が割れたり、豆腐が出たりしない）、tag は `abcd`、zwj-kept は家族の絵文字（ZWJ は残るので 1 つに見える。フォントによっては 3 つに分かれて見える）。注釈は `note-x`（窓が注釈を描く場合）。窓は落ちない。単体テスト（`cargo test -p ikari-candidate --example candidate-send`、CI）は、同じ文字列が `limits::sanitize_text` で上の見込みになることを確かめる。
+- うまくいかないとき: 画面の写真（どの行が見込みと違うか）、送り手の出力、窓が落ちたならイベントビューアのエラーを残す。
 
 #### 項目 62: ビルドと CI（第 2 段。Windows で未ビルド）
 
@@ -786,7 +936,7 @@ ikari のコミット（git rev-parse --short HEAD）:
 
 - 数字（時間）は、単位と、測った回数も書きます。
 - 固まったときは、固まる直前の操作と、DebugView の最後の行を残してから、スナップショットに戻します。
-- すべての項目が閉じる（○、または、直した上で○）まで、1.0.0 には進みません（[ADR 0040](adr/0040-windows-feasibility.md) §2.1）。結果を見て、コードを直す項目は、別の issue にします。
+- すべての項目が閉じる（○、または、直した上で○）まで、Windows 版の配布（0.2.0）には進みません（[ADR 0040](adr/0040-windows-feasibility.md) §2.1）。結果を見て、コードを直す項目は、別の issue にします。
 
 ## 7. 撤去
 
@@ -805,3 +955,28 @@ ikari のコミット（git rev-parse --short HEAD）:
 - issue: #331（この手順書）、#81（Windows 対応）、#128（開発環境）
 - PR（確認待ちの出どころ）: #315（W1-b）、#318（W2-b）、#326（W4-s2）、#329（再接続）、#330（W5-a）
 - スクリプト: [../windows/dev/common.ps1](../windows/dev/common.ps1)、[build.ps1](../windows/dev/build.ps1)、[install-data.ps1](../windows/dev/install-data.ps1)、[register.ps1](../windows/dev/register.ps1)、[unregister.ps1](../windows/dev/unregister.ps1)、[clean-tip.ps1](../windows/dev/clean-tip.ps1)、[start-engine.ps1](../windows/dev/start-engine.ps1)、[status.ps1](../windows/dev/status.ps1)、[latency.ps1](../windows/dev/latency.ps1)
+
+## 9. パイプの同時接続の上限の測定（#771）
+
+エンジンの口（上限 64）と設定の口（上限 4）で、上限での挙動を実機（VM）で測った記録です。測定用のコードは製品に入れず、`pipe/src/os/windows.rs` の `#[ignore]` の試験（`measure_concurrency_*`）に置いています。値（`limits.rs`）は、この測定では変えていません。
+
+手順（Mac でクロスビルドし、VM の一時フォルダで流す。VM に Rust は要らない）:
+
+1. `cargo xwin test -p ikari-pipe --target x86_64-pc-windows-msvc --lib --no-run` で試験の exe を作り、VM の `%TEMP%` の下の一時フォルダに `scp` で送る。
+2. VM で `.\pipe-test.exe --ignored --nocapture --test-threads=1 measure_concurrency` を流す（パイプの名前は試験ごとの一時の名前で、動いているエンジンとぶつからない）。
+3. 一時フォルダを消す。既存のエンジン・候補窓のプロセスと、導入物には触れない。
+
+条件: Windows 11（10.0.26300）の VM、デバッグビルド、エコーのサーバー（変換なし）、クライアントは同じプロセスのスレッド。応答時間はパイプの往復だけで、1 回の測定（再現の回数は 1）。
+
+| 項目 | エンジン（上限 64、インスタンス 65） | 設定（上限 4、インスタンス 5） |
+| --- | --- | --- |
+| 上限までの接続 | 64 本すべて成功 | 4 本すべて成功 |
+| 接続にかかる時間（p50 / p99） | 0.46 ms / 0.71 ms | 0.58 ms / 0.62 ms（4 本） |
+| 順に要求（全接続に 100 回ずつ）の応答 p50 / p99 | 1 本 43 µs / 77 µs、16 本 40 µs / 53 µs、32 本 34 µs / 54 µs、64 本 27 µs / 60 µs | 4 本 26 µs / 59 µs |
+| 全接続から同時に要求（50 回ずつ）の応答 p50 / p99 / 最大 | 30 µs / 67 µs / 251 µs（3200 回） | 29 µs / 169 µs / 429 µs（200 回） |
+| 上限 + 1 本目 | 拒否（接続が `PermissionDenied`、201 µs で失敗）。サーバーの拒否の数 1 | 同じ（133 µs）。拒否の数 1 |
+| 拒否のあとの既存の接続 | 64/64 が使える | 4/4 が使える |
+| 1 本閉じたあとの新しい接続 | 通る（3.0 ms 後、2 回目の試み） | 通る（0.75 ms 後、1 回目） |
+| 全部閉じたあとに上限まで再接続 | 64 本が 39 ms で成功 | 4 本が 2.5 ms で成功 |
+
+実アプリでの TIP の接続数は測っていない（疑似のクライアントによる測定）。残りの確認は #771 に書く。

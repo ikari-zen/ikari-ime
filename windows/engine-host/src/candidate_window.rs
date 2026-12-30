@@ -17,6 +17,7 @@
 //! - ログ（標準エラー）には固定の語と数だけを出す（候補の文字は、このプロセスを通らない）。
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -41,6 +42,16 @@ pub fn candidate_exe(engine_exe: &Path) -> Option<PathBuf> {
     }
     let dir = engine_exe.parent()?;
     Some(dir.join(CANDIDATE_DIR_NAME).join(CANDIDATE_EXE_NAME))
+}
+
+/// .NET の診断の口を切る環境変数（子に必ず渡す）
+const DIAGNOSTICS_OFF: (&str, &str) = ("DOTNET_EnableDiagnostics", "0");
+
+/// 子（候補窓）に渡す環境。一覧は `ikari_sandbox::environment`。
+pub fn child_environment(
+    parent: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    ikari_sandbox::environment::child_environment(parent, |_| false, DIAGNOSTICS_OFF)
 }
 
 /// 起動し直す間隔と回数の上限（純粋。Mac でテストする）。
@@ -265,6 +276,34 @@ fn start_watching(stop: Arc<StopSignal>) -> Option<Arc<os::Job>> {
 mod tests {
     use super::*;
     use std::collections::VecDeque as Queue;
+
+    #[test]
+    fn child_environment_passes_only_the_listed_names_and_turns_diagnostics_off() {
+        let os = |s: &str| OsString::from(s);
+        let env = child_environment(
+            [
+                "windir",
+                "SystemRoot",
+                "Path",
+                "CORECLR_ENABLE_PROFILING",
+                "dotnet_enablediagnostics",
+                "COMPlus_ReadyToRun",
+                "COREHOST_TRACE",
+                "LOCALAPPDATA",
+                "LOCALAPPDATA2",
+                "OTHER",
+            ]
+            .map(|name| (os(name), os("x"))),
+        );
+        let expected = [
+            ("DOTNET_EnableDiagnostics", "0"),
+            ("LOCALAPPDATA", "x"),
+            ("SystemRoot", "x"),
+            ("windir", "x"),
+        ]
+        .map(|(name, value)| (os(name), os(value)));
+        assert_eq!(env, expected);
+    }
 
     #[test]
     fn the_candidate_exe_is_in_the_candidate_folder_next_to_the_engine() {

@@ -8,7 +8,7 @@
 //! ```
 //!
 //! どちらかの環境変数が未設定なら、テストは失敗する（`#[ignore]` を明示して流したときに黙って成功させない）。
-#![cfg(feature = "lm")]
+#![cfg(feature = "lm-zenz")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

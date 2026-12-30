@@ -23,9 +23,10 @@ $ours = @(Get-OurEngineProcesses)
 if ($ours.Count -eq 0) { Write-Note 'Not running (this build).' }
 foreach ($p in $ours) {
     Write-Note ("PID {0}  started {1}  working set {2:N0} MB  {3}" -f $p.Id, $p.StartTime, ($p.WorkingSet64 / 1MB), $p.Path)
-    if ($p.Path -ine $DevEngineExe) { Write-Warn "Not the install copy: the TIP does not talk to it (#409). Run .\start-engine.ps1 -Action restart." }
+    if ((Resolve-LongPath $p.Path) -ine (Resolve-LongPath $DevEngineExe)) { Write-Warn "Not the install copy: the TIP does not talk to it (#409). Run .\start-engine.ps1 -Action restart." }
 }
-$others = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($EngineExeName)), ([IO.Path]::GetFileNameWithoutExtension($EngineHiddenExe)) -ErrorAction SilentlyContinue | Where-Object { $ours.Id -notcontains $_.Id })
+$ourIds = @($ours | ForEach-Object { $_.Id })
+$others = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($EngineExeName)), ([IO.Path]::GetFileNameWithoutExtension($EngineHiddenExe)) -ErrorAction SilentlyContinue | Where-Object { $ourIds -notcontains $_.Id })
 foreach ($p in $others) { Write-Warn "Another $EngineExeName is running: PID $($p.Id) (not touched by these scripts)" }
 
 Write-Step 'Named pipes (name only; not opened)'
@@ -55,7 +56,7 @@ foreach ($d in $versionDirs) {
 }
 if ($versionDirs.Count -gt 1) { Write-Note 'Delete the older ones with .\clean-tip.ps1 (folders still loaded by an app are kept).' }
 if (Test-Path -LiteralPath $LegacyTipDir) {
-    Write-Warn "Old fixed-path copy from before ADR 0063: $LegacyTipDir. When nothing points to it, delete it by hand."
+    Write-Warn "Old fixed-path copy from before ADR 0063: $LegacyTipDir. Delete it with .\clean-tip.ps1."
 }
 
 Write-Step 'Data files'

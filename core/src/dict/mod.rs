@@ -5,14 +5,28 @@ use std::fmt;
 
 mod grammar_file;
 mod memory;
+#[cfg(feature = "dev-knobs")]
+mod overrides;
 mod set;
 mod system;
+#[cfg(feature = "dev-knobs")]
+mod word_key;
 
 pub use grammar_file::GrammarFile;
+#[cfg(feature = "dev-knobs")]
+pub use ikari_dict_format::{TargetError, penalty_for_target_total};
 pub use memory::{DenseGrammar, InMemoryDictionary};
+#[cfg(feature = "dev-knobs")]
+pub(crate) use overrides::OverridingDictionary;
+#[cfg(feature = "dev-knobs")]
+pub use overrides::{NotSystemSlot, PenaltyOverrides};
 pub use set::DictionarySet;
 pub(crate) use set::SYSTEM_SLOT;
 pub use system::{LoadedDict, SystemDictionary, open_dir};
+#[cfg(feature = "dev-knobs")]
+pub use word_key::{HintOutcome, KeyLookup, KeyResolution, WordKey};
+#[cfg(feature = "dev-knobs")]
+pub(crate) use word_key::{resolve_key, resolve_with_hint};
 
 /// `ime_penalty` がこの値のエントリは変換では使わない（解析には使う）。ラティスはノードにしない。
 pub use ikari_dict_format::{IME_EXCLUDED, VECTORS_FILE_NAME};
@@ -91,9 +105,14 @@ pub trait Dictionary: Send + Sync {
     /// 起動のあとに裏で呼び、最初の再変換が表の作成を待たないようにする。
     fn warm_reading_index(&self) {}
 
-    /// mmap した辞書のページを先に読み込む（既定は何もしない）。起動のあとに裏で呼び、最初の変換や再変換が
+    /// mmap した辞書のページを先に読み込む。起動のあとと、入力の途切れ（#808）に裏で呼び、変換や再変換が
     /// ページフォールトで遅れないようにする（ファイルが OS のキャッシュにあっても、初回の参照は 1〜数 ms かかる）。
-    fn prefault(&self) {}
+    /// 塊ごとに `keep_going` を確かめ、false なら止める。返すのは、最後まで読み込んだか。
+    /// 既定（mmap を持たないもの）は何もせず true。
+    fn prefault(&self, keep_going: &dyn Fn() -> bool) -> bool {
+        let _ = keep_going;
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +169,13 @@ pub trait Grammar: Send + Sync {
     /// 活用規則（`base_pos` ごとの目標の活用形）。既定は空。
     fn conj_rules(&self) -> &[ConjRule] {
         &[]
+    }
+
+    /// mmap したファイルのページを先に読み込む。塊ごとに `keep_going` を確かめ、false なら止める。
+    /// 返すのは、最後まで読み込んだか。既定（mmap を持たないもの）は何もせず true。
+    fn prefault(&self, keep_going: &dyn Fn() -> bool) -> bool {
+        let _ = keep_going;
+        true
     }
 }
 

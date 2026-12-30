@@ -3,8 +3,10 @@
 //!
 //! 共有の部品は `config.rs`（`ScopedKv`）と `common.rs`（候補のセグメントの扱い）にある。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use super::common::content_segments;
 use super::english_first;
 use super::guard::grammar::{
     GrammarGuard, GrammarGuardConfig, PARTICLE_AUX_MARK, is_continuing_form,
@@ -13,12 +15,15 @@ use super::guard::grammar::{
 use super::guard::learning::{LearningGuard, LearningGuardConfig};
 use super::{RankInput, Ranker, names};
 use crate::candidate::Candidate;
+use crate::dict::Grammar;
 use crate::lattice::has_noun_suru_edge;
 
 /// 文法の差分を作る Ranker の名前（GrammarGuard が「文法候補」を見つけるのに使う）
 const GRAMMAR_RANKER: &str = names::LEFT_CONTEXT;
 /// 内容語に基づく差分を作る Ranker の名前（GrammarGuard が制限する対象）
 const CONTENT_RANKERS: [&str; 3] = [names::DOC_CACHE, names::PROFILE, names::TOPIC];
+/// 話題の Ranker の名前（LearningGuard の「文脈の証拠」から、かなつなぎの候補の分を除くのに使う）
+const TOPIC_RANKER: &str = names::TOPIC;
 /// 学習の Ranker の名前（LearningGuard が、文脈に依らない加点を取り出すのに使う）
 const LEARNING_RANKER: &str = names::LEARNING;
 /// 文脈・学習・表記の Ranker の名前。これ以外の最初の Ranker（LM）の直前が、B40 の段の「LM の前」
@@ -189,6 +194,8 @@ impl CompositeRanker {
         let mut grammar = vec![0i32; cands.len()];
         let mut content = vec![0i32; cands.len()];
         let mut free = vec![0i32; cands.len()];
+        // 話題の差分のうち、LearningGuard の「文脈の証拠」に数えない分（#786）
+        let mut topic_noise = vec![0i32; cands.len()];
         for (index, ranker) in self.rankers.iter().enumerate().take(guard_after + 1) {
             let name = ranker.name();
             let tracked = name == GRAMMAR_RANKER || CONTENT_RANKERS.contains(&name);
@@ -205,7 +212,11 @@ impl CompositeRanker {
                     &mut content
                 };
                 for (i, (c, b)) in cands.iter().zip(&before).enumerate() {
-                    sink[i] = sink[i].saturating_add(c.score.saturating_sub(*b));
+                    let delta = c.score.saturating_sub(*b);
+                    sink[i] = sink[i].saturating_add(delta);
+                    if name == TOPIC_RANKER && is_kana_joined(input.grammar, c) {
+                        topic_noise[i] = topic_noise[i].saturating_add(delta);
+                    }
                 }
             }
             if name == LEARNING_RANKER
@@ -221,7 +232,8 @@ impl CompositeRanker {
                 let evidence: Vec<i32> = grammar
                     .iter()
                     .zip(&content)
-                    .map(|(g, c)| g.saturating_add(*c))
+                    .zip(&topic_noise)
+                    .map(|((g, c), n)| g.saturating_add(*c).saturating_sub(*n))
                     .collect();
                 // 連用形などの「続く形」は、左文脈との連接が良くても、その語で終わる単位としては
                 // 文法の根拠にならない（「ボスが」+ ひんし の 瀕し など）。文法候補から外す
@@ -248,6 +260,24 @@ impl CompositeRanker {
     }
 }
 
+/// 内容語が「漢字を含む語 + かなだけの語」に分かれた、部品つなぎの候補（木 + こう など）か。
+/// 助詞・助動詞（かなだけでも内容語ではない）は数えない。
+/// この種の候補の話題の加点は、読み全体の話題への一致ではなく、1 つの部品への一致なので、
+/// LearningGuard が「文脈の証拠」として、ユーザーが選んだ候補を戻す根拠にはしない（#786）。
+fn is_kana_joined(grammar: &dyn Grammar, cand: &Candidate) -> bool {
+    let is_kana_only =
+        |s: &str| !s.is_empty() && s.chars().all(|c| ('\u{3041}'..='\u{309F}').contains(&c));
+    let (mut kana, mut other) = (false, false);
+    for seg in content_segments(grammar, cand) {
+        if is_kana_only(&seg.surface) {
+            kana = true;
+        } else {
+            other = true;
+        }
+    }
+    kana && other
+}
+
 impl Ranker for CompositeRanker {
     /// 各 Ranker を順に呼ぶ。各 Ranker は score に差分を足すだけなので、順序は結果に影響しない
     /// （並べると決まった順で呼ばれる、というだけ）。GrammarGuard だけは、ここまでの差分を見て
@@ -272,6 +302,13 @@ impl Ranker for CompositeRanker {
             self.keep_noun_suru_first(input, before, cands);
         }
         self.english_first(input, cands);
+    }
+
+    fn learned_surfaces(&self, input: &RankInput<'_>, known: &HashSet<String>) -> Vec<String> {
+        self.rankers
+            .iter()
+            .flat_map(|r| r.learned_surfaces(input, known))
+            .collect()
     }
 
     fn name(&self) -> &str {
@@ -372,7 +409,7 @@ mod tests {
                 r("learning", &[("仕様", -1000)]),
                 r("topic", &[("使用", -4500), ("仕様", -4500)]),
                 // LM 相当（名前は何でもよい）。ガードの外
-                r("zenz", &[("仕様", 200)]),
+                r("lm", &[("仕様", 200)]),
             ],
             guard,
             LearningGuardConfig::default(),
@@ -424,7 +461,7 @@ mod tests {
         let composite = CompositeRanker::new(vec![
             r("left_context", &[("しよう", -2500)]),
             r("topic", &[("使用", -4500)]),
-            r("zenz", &[("しよう", 9000)]),
+            r("lm", &[("しよう", 9000)]),
         ]);
         let env = Env::new();
         let mut cands = vec![named_cand("使用", 5000), named_cand("しよう", 6500)];
@@ -485,7 +522,7 @@ mod tests {
         let learning: Arc<dyn Ranker> = Arc::new(FakeLearning { bonus, free });
         // 実際の並び: 学習 -> 話題 -> LM
         let lm: Arc<dyn Ranker> = Arc::new(ByTable {
-            name: "zenz",
+            name: "lm",
             deltas: &[],
         });
         let composite = CompositeRanker::new(vec![learning, topic, lm]);
@@ -499,6 +536,36 @@ mod tests {
         );
         cands.sort_by_key(|c| c.score);
         cands.into_iter().map(|c| (c.surface, c.score)).collect()
+    }
+
+    #[test]
+    fn topic_bonus_of_a_kana_joined_candidate_is_not_context_evidence() {
+        // 木こう（木 + こう）は話題で 5000 加点されて 1 位だが、これは部品 1 つへの一致。
+        // 寄港 は学習で 600 加点された（文脈に依らない）。戻されずに 1 位になる（#786）
+        let learning: Arc<dyn Ranker> = Arc::new(FakeLearning {
+            bonus: &[("寄港", 600)],
+            free: &[("寄港", 600)],
+        });
+        let topic: Arc<dyn Ranker> = Arc::new(ByTable {
+            name: "topic",
+            deltas: &[("木こう", -5000)],
+        });
+        let composite = CompositeRanker::new(vec![learning, topic]);
+        let mut env = Env::new();
+        let mut joined = named_cand("木こう", 10890);
+        joined.segments = vec![
+            env.word("木", "木", None, POS_NOUN),
+            env.word("こう", "こう", None, POS_NOUN),
+        ];
+        let mut cands = vec![joined, named_cand("寄港", 6000)];
+        env.rank(
+            &composite,
+            &Context::new(),
+            &AnalyzedContext::default(),
+            &mut cands,
+        );
+        cands.sort_by_key(|c| c.score);
+        assert_eq!(cands[0].surface, "寄港");
     }
 
     #[test]
@@ -601,7 +668,7 @@ mod tests {
         let both = CompositeRanker::new(vec![
             r("left_context", &[]),
             r("doc_cache", &[]),
-            r("zenz", &[]),
+            r("lm", &[]),
             r("topic", &[]),
         ]);
         assert_eq!(both.guard_after, Some(3));
@@ -725,6 +792,7 @@ mod english_first_tests {
             }
         });
         Candidate {
+            marks: Default::default(),
             surface: surface.to_owned(),
             segments: vec![Segment {
                 reading: READING.to_owned(),
@@ -778,14 +846,14 @@ mod english_first_tests {
 
     #[test]
     fn it_overturns_a_language_model_that_prefers_latin() {
-        let c = CompositeRanker::new(vec![ranker("topic", &[]), ranker("zenz", &[(LATIN, 9000)])]);
+        let c = CompositeRanker::new(vec![ranker("topic", &[]), ranker("lm", &[(LATIN, 9000)])]);
         let o = order(&c, false);
         assert_eq!(surfaces(&o), [KATAKANA, LATIN, READING]);
     }
 
     #[test]
     fn nothing_changes_when_the_first_is_not_latin() {
-        let c = CompositeRanker::new(vec![ranker("zenz", &[(KATAKANA, 20000)])]);
+        let c = CompositeRanker::new(vec![ranker("lm", &[(KATAKANA, 20000)])]);
         let o = order(&c, false);
         assert_eq!(surfaces(&o), [KATAKANA, LATIN, READING]);
         // 繰り上げではなく、もともとの1位。スコアは差分だけ
@@ -862,7 +930,7 @@ mod keep_noun_suru_tests {
     const POS_GENERAL_NOUN: &str = "名詞,普通名詞,一般,*,*,*";
     const POS_SURU: &str = "動詞,非自立可能,*,*,サ行変格,終止形-一般";
 
-    /// 表記ごとの差分を足す LM のふり（名前は "zenz"）
+    /// 表記ごとの差分を足す LM のふり（名前は "lm"）
     struct FakeLm(&'static [(&'static str, i32)]);
 
     impl Ranker for FakeLm {
@@ -874,7 +942,7 @@ mod keep_noun_suru_tests {
             }
         }
         fn name(&self) -> &str {
-            "zenz"
+            "lm"
         }
     }
 

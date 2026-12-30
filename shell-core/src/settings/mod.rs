@@ -12,10 +12,15 @@
 //! - `values`: 設定アプリの Model のうち、検証・整形・既定値・変更の組み立て（`@Observable` の状態は持たない）
 //! - `specs`: 画面に出す設定の一覧（キー、種類、既定値、節。ADR 0040 §2.5）
 //! - `admin`: 管理の要求（属性プロファイル）の組み立て
+//! - `fetch`: 取得（`ikari-data`）の OS に依存しない核（ADR 0079 §3.6。Windows の設定画面から移した）。
+//!   通常版だけ（feature `online`。ADR 0080 §7.1）。オフライン版のビルドには入らない
 
 mod admin;
 mod chord;
+mod core_ai_panel;
 mod defaults;
+#[cfg(feature = "online")]
+pub mod fetch;
 mod file;
 mod lm_notice;
 mod parse;
@@ -32,8 +37,15 @@ pub use admin::{
     sort_dictionary_entries,
 };
 pub use chord::KeyChord;
+pub use core_ai_panel::{
+    CORE_AI_FETCH_NOTICE, CoreAiButton, CoreAiFailureInfo, CoreAiInfo, CoreAiOperation,
+    CoreAiPanel, CoreAiPanelInput, core_ai_panel, core_ai_target, should_watch_engine,
+};
 pub use defaults::*;
-pub use lm_notice::{LM_CPU_NOTICE, lm_cpu_notice};
+pub use lm_notice::{
+    LM_CPU_NOTICE, LM_FAILED_NOTICE, LM_LOADING_NOTICE, LM_MODEL_UNAVAILABLE_NOTICE,
+    LM_NEURAL_ENGINE_UNAVAILABLE_NOTICE, lm_cpu_notice, lm_failure_notice,
+};
 pub use parse::{
     effective_entries, engine_settings_differ, is_acceptable, is_known_key, parse_bundle_id_list,
 };

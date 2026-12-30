@@ -1,0 +1,10 @@
+# learning-topic-786: 話題の加点で前に出た部品つなぎの候補（木 + こう）が、ユーザーが選んだ候補（寄港）を後ろに戻さない（#786）。
+# 左文脈は動物の名前の列。学習なしで「きこう」は 木こう が 1 位（話題の加点。これは #930 で扱う）。
+# 文脈なしで「寄港」を選んだあと、この文脈で 寄港 が 1 位になる。直す前は LearningGuard が 木こう の話題の加点を
+# 「文脈の証拠」と数え、寄港 を 木こう の 1 点下に戻していた。
+# 実行: ikari-eval --ranker full --scenario eval/scenarios/learning-topic-786.tsv（LM なしで確かめた値。要 data/build/dict）
+#
+step	context	reading	surface	expect
+probe	犬や猫や兎や馬や牛や羊や鳥や魚の名前を並べた。	きこう	寄港	not-top1
+commit		きこう	寄港
+probe	犬や猫や兎や馬や牛や羊や鳥や魚の名前を並べた。	きこう	寄港	top1

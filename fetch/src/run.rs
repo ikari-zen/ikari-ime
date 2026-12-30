@@ -13,10 +13,32 @@ use ikari_resource::fetch_report::{EXIT_ERROR, EXIT_USAGE, FetchErrorCode, Repor
 
 use crate::args::{Command, TransferArgs, TransferCommand, Usage, parse};
 use crate::error::FetchError;
-use crate::job::{self, Context, DownloadJob, Fetcher, Throttle};
+use crate::job::{self, Context, DownloadJob, FetchEvent, Fetcher, Throttle};
 use crate::transfer::{DownloadRequest, download};
 use crate::url::HttpsUrl;
 use crate::workspace::Dirs;
+
+/// `SetDefaultDllDirectories` に渡す DLL 探索の範囲（ADR 0067 §4.4: system32 と自分の exe のフォルダだけ）。
+/// `LOAD_LIBRARY_SEARCH_APPLICATION_DIR` (0x200) | `LOAD_LIBRARY_SEARCH_SYSTEM32` (0x800)。
+pub const DLL_SEARCH_FLAGS: u32 = 0x0000_0200 | 0x0000_0800;
+
+/// 以後の DLL の読み込みを system32 と自分のフォルダに限る（ADR 0067 §4.4）。
+/// 起動の最初（引数の解釈や他の DLL の読み込みの前）に呼ぶ。Windows 以外では何もしない。
+pub fn restrict_dll_search() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+            SetDefaultDllDirectories,
+        };
+        const _: () = assert!(
+            DLL_SEARCH_FLAGS
+                == (LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
+        );
+        // SAFETY: 引数は定数のフラグの組み合わせ。失敗しても既定の探索のまま続ける
+        unsafe { SetDefaultDllDirectories(DLL_SEARCH_FLAGS) };
+    }
+}
 
 /// `args`（実行ファイルの名前を除く）を実行して、終了コードを返す。行は `out` へ
 pub fn run(args: &[String], out: &mut dyn Write) -> i32 {
@@ -26,7 +48,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> i32 {
     };
     match command {
         Command::Transfer(transfer) => run_transfer(&transfer, out),
-        Command::VersionProbe => run_version_probe(out),
+        Command::VersionProbe(child_box) => run_version_probe(child_box, out),
         Command::ModelFetch(_) | Command::Cleanup | Command::VersionCheck => {
             run_parent(command, out)
         }
@@ -58,10 +80,11 @@ fn run_parent(command: Command, out: &mut dyn Write) -> i32 {
                 dirs: &dirs,
                 fetcher: &ProductFetcher,
                 created,
+                models: ikari_resource::MODELS,
             };
             job::model_fetch(&source, &ctx, out)
         }
-        Command::VersionCheck | Command::VersionProbe | Command::Transfer(_) => EXIT_USAGE,
+        Command::VersionCheck | Command::VersionProbe(_) | Command::Transfer(_) => EXIT_USAGE,
     }
 }
 
@@ -88,11 +111,11 @@ fn now_created() -> Option<Created> {
 }
 
 /// 通信する子の仕事。`url` を、継承した書く先のハンドル（`--out-handle`）に落とし、進み具合を行で出す。
-/// Windows では、低い整合性でなければ `refused` で終わる（人が手で打っても、中の整合性では通信しない）
+/// Windows では、低い整合性でなければ `refused` で終わる（人が手で打っても、中の整合性では通信しない）。AppContainer で
+/// 起こされたはず（`--box appcontainer`）なら、トークンが AppContainer でなければ `refused`
 #[cfg(windows)]
 fn run_transfer(command: &TransferCommand, out: &mut dyn Write) -> i32 {
-    use ikari_pipe::os::windows::current_integrity_rid;
-    if !crate::child::is_low_integrity(current_integrity_rid()) {
+    if !transfer_allowed_here(command.child_box) {
         job::emit(out, &Report::Error(FetchErrorCode::Refused));
         return EXIT_ERROR;
     }
@@ -105,6 +128,17 @@ fn run_transfer(command: &TransferCommand, out: &mut dyn Write) -> i32 {
             EXIT_ERROR
         }
     }
+}
+
+/// 通信する子（`transfer`、`version-probe`）の自己確認を、自分のトークンで行う（ADR 0078 §3.2 の 4）
+#[cfg(windows)]
+pub(crate) fn transfer_allowed_here(expected: ikari_resource::fetch_report::ChildBox) -> bool {
+    use ikari_pipe::os::windows::current_integrity_rid;
+    crate::child::transfer_allowed(
+        expected,
+        current_integrity_rid(),
+        crate::spawn_windows::current_is_appcontainer(),
+    )
 }
 
 /// macOS は子を作らない（自分で通信する）ので、Windows 以外の `transfer` は使わせない
@@ -169,11 +203,14 @@ fn transfer_into(
     Ok(())
 }
 
-/// 版の確認の通信をする子の仕事。`transfer` と同じく、Windows では低い整合性でなければ `refused`
+/// 版の確認の通信をする子の仕事。`transfer` と同じ自己確認をする（Windows では低い整合性でなければ `refused`。
+/// AppContainer で起こされたはず（`--box appcontainer`）なら、トークンが AppContainer でなければ `refused`）
 #[cfg(windows)]
-fn run_version_probe(out: &mut dyn Write) -> i32 {
-    use ikari_pipe::os::windows::current_integrity_rid;
-    if !crate::child::is_low_integrity(current_integrity_rid()) {
+fn run_version_probe(
+    child_box: ikari_resource::fetch_report::ChildBox,
+    out: &mut dyn Write,
+) -> i32 {
+    if !transfer_allowed_here(child_box) {
         job::emit(out, &Report::Error(FetchErrorCode::Refused));
         return EXIT_ERROR;
     }
@@ -182,11 +219,15 @@ fn run_version_probe(out: &mut dyn Write) -> i32 {
 
 /// macOS は子を作らない（`version-check` が自分で通信する）ので、Windows 以外の `version-probe` は使わせない
 #[cfg(not(windows))]
-fn run_version_probe(_out: &mut dyn Write) -> i32 {
+fn run_version_probe(
+    _child_box: ikari_resource::fetch_report::ChildBox,
+    _out: &mut dyn Write,
+) -> i32 {
     EXIT_USAGE
 }
 
-/// 製品の取得の部品。Windows は低い整合性の子、macOS は自分で通信する
+/// 製品の取得の部品。Windows は AppContainer の子（起こせなければ低い整合性の子。ADR 0078 §3.2 の 5）、macOS は自分で
+/// 通信する
 pub struct ProductFetcher;
 
 impl Fetcher for ProductFetcher {
@@ -195,10 +236,10 @@ impl Fetcher for ProductFetcher {
         &self,
         job: &DownloadJob<'_>,
         out: &File,
-        progress: &mut dyn FnMut(u64, Option<u64>),
+        events: &mut dyn FnMut(FetchEvent),
     ) -> Result<(), FetchError> {
-        use crate::child::transfer_args;
-        use crate::spawn_windows::{Confine, spawn_transfer, supervise_transfer};
+        use crate::child::{spawn_preferring_container, transfer_args};
+        use crate::spawn_windows::{Confine, TRANSFER_PROFILE, spawn_transfer, supervise_transfer};
 
         let tool = || FetchError(FetchErrorCode::Tool);
         let exe = std::env::current_exe().map_err(|_| tool())?;
@@ -207,8 +248,17 @@ impl Fetcher for ProductFetcher {
             max_size: job.max_size,
             expect_size: job.expect_size,
         });
-        let (child, stdout) = spawn_transfer(&exe, &args, out, Confine::Low).map_err(|_| tool())?;
-        supervise_transfer(&child, stdout, out, job.max_size, progress)
+        // AppContainer で起こせなければ（プロファイルが作れない、起動が失敗する）、低い整合性に落として続け、`box low` の
+        // 行で知らせる（設定画面に印が出る）
+        let ((child, stdout), child_box) = spawn_preferring_container(
+            || spawn_transfer(&exe, &args, out, Confine::AppContainer(&TRANSFER_PROFILE)),
+            || spawn_transfer(&exe, &args, out, Confine::Low),
+        )
+        .map_err(|_| tool())?;
+        events(FetchEvent::Box(child_box));
+        supervise_transfer(&child, stdout, out, job.max_size, &mut |received, total| {
+            events(FetchEvent::Progress { received, total });
+        })
     }
 
     #[cfg(not(windows))]
@@ -216,7 +266,7 @@ impl Fetcher for ProductFetcher {
         &self,
         job: &DownloadJob<'_>,
         out: &File,
-        progress: &mut dyn FnMut(u64, Option<u64>),
+        events: &mut dyn FnMut(FetchEvent),
     ) -> Result<(), FetchError> {
         let request = DownloadRequest {
             url: job.url,
@@ -224,7 +274,9 @@ impl Fetcher for ProductFetcher {
             expect_size: job.expect_size,
         };
         let mut writer = out;
-        download(&request, &mut writer, progress)?;
+        download(&request, &mut writer, &mut |received, total| {
+            events(FetchEvent::Progress { received, total });
+        })?;
         out.sync_all()
             .map_err(|_| FetchError(FetchErrorCode::Internal))
     }
@@ -257,16 +309,25 @@ mod tests {
     #[test]
     fn version_probe_refuses_unless_low_integrity() {
         // Windows のテストは中の整合性で動くので、通信の前に `refused` で終わる
-        assert_eq!(
-            run_str("version-probe"),
-            (EXIT_ERROR, "error refused\n".to_owned())
-        );
+        for line in [
+            "version-probe",
+            "version-probe --box low",
+            "version-probe --box appcontainer",
+        ] {
+            assert_eq!(
+                run_str(line),
+                (EXIT_ERROR, "error refused\n".to_owned()),
+                "{line}"
+            );
+        }
     }
 
     #[cfg(not(windows))]
     #[test]
     fn version_probe_is_not_for_people_outside_windows() {
-        assert_eq!(run_str("version-probe"), (EXIT_USAGE, String::new()));
+        for line in ["version-probe", "version-probe --box appcontainer"] {
+            assert_eq!(run_str(line), (EXIT_USAGE, String::new()), "{line}");
+        }
     }
 
     #[cfg(not(windows))]
@@ -337,5 +398,13 @@ mod tests {
             FetchErrorCode::Internal
         );
         drop(writer);
+    }
+
+    #[test]
+    fn dll_search_flags_allow_only_application_dir_and_system32() {
+        // LOAD_LIBRARY_SEARCH_APPLICATION_DIR (0x200) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
+        assert_eq!(DLL_SEARCH_FLAGS, 0x0000_0200 | 0x0000_0800);
+        assert_eq!(DLL_SEARCH_FLAGS & !0x0000_0a00, 0);
+        restrict_dll_search();
     }
 }

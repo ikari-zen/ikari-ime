@@ -3,7 +3,7 @@
 //! macOS の `IkariEngineService`（`main.swift`）に相当する。`main` は、ここの関数を呼んで、`cfg(windows)` の
 //! 部分（パイプの受け口、Ctrl+C の受け取り）をつなぐだけ。判断の置き場所: Rust。判断は engine。ここは起動と配線だけ。
 //!
-//! - データのディレクトリ: `--data-dir`（開発用の `dev-knobs` のビルドだけ。ADR 0068 §3）、`IKARI_USER_DIR`、`%LOCALAPPDATA%\ikari-ime` の順（`UserDir::resolve_with`）。
+//! - データのディレクトリ: 製品のビルドは OS の既知のフォルダ（LocalAppData）の下の `ikari-ime` 固定（環境変数は読まない。`--data-dir` も `IKARI_USER_DIR` も読まない）。開発用の `dev-knobs` のビルドだけ、`--data-dir`（ADR 0068 §3）、`IKARI_USER_DIR`、既知のフォルダの下の `ikari-ime` の順（`UserDir::resolve_with`）。
 //!   辞書は `<データ>/dict/`、モデルは `<データ>/models/`、ログは `<データ>/logs/`、設定は `<データ>/settings.tsv`
 //!   （どれも `Engine::open` が決める配置。ここでは別の場所を持たない）。
 //! - 二重起動の防止: 起動の最初に `engine.lock`（`EngineLock`）を試しに取る（`start`。取れたらすぐ放す。ロックは
@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ikari_core::user::{UserDir, create_private_dir_all};
 use ikari_engine::{Engine, EngineConfig, EngineError, EngineLock, LockError, SETTINGS_FILE_NAME};
+use ikari_pipe::peer::NameHolder;
 use ikari_pipe::{Listener, Shutdown};
 use ikari_shell_core::settings::SettingsStore;
 
@@ -55,6 +56,28 @@ pub const START_FAILURE_LOG: &str = "start-failure.log";
 const LOGS_DIR_NAME: &str = "logs";
 /// 非 Windows で出す文
 pub const UNSUPPORTED_MESSAGE: &str = "ikari-engine: Windows 専用です";
+/// `SetDefaultDllDirectories` に渡す DLL 探索の範囲（ADR 0067 §4.4: system32 と自分の exe のフォルダだけ）。
+/// `LOAD_LIBRARY_SEARCH_APPLICATION_DIR` (0x200) | `LOAD_LIBRARY_SEARCH_SYSTEM32` (0x800)。
+pub const DLL_SEARCH_FLAGS: u32 = 0x0000_0200 | 0x0000_0800;
+
+/// 以後の DLL の読み込みを system32 と自分のフォルダに限る（ADR 0067 §4.4）。
+/// 起動の最初（ほかの処理や DLL の読み込みの前）に呼ぶ。Windows 以外では何もしない。
+#[allow(unsafe_code)]
+pub fn restrict_dll_search() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+            SetDefaultDllDirectories,
+        };
+        const _: () = assert!(
+            DLL_SEARCH_FLAGS
+                == (LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
+        );
+        // SAFETY: 引数は定数のフラグの組み合わせ。失敗しても既定の探索のまま続ける
+        unsafe { SetDefaultDllDirectories(DLL_SEARCH_FLAGS) };
+    }
+}
 /// LM のモデルが置かれていれば、使うかは設定の `engine.lm` が決める。Windows の既定は LM なし（ADR 0040 §2.6）
 const ENABLE_LM_DEFAULT: bool = false;
 /// 使われないモデルを手放すまでの秒数（macOS の `IkariEngineService` と同じ）
@@ -121,7 +144,7 @@ pub fn check_launch(own_rid: Option<u32>) -> Result<(), &'static str> {
 /// 起動できなかった理由。
 #[derive(Debug)]
 pub enum StartError {
-    /// データのディレクトリが決まらない（`%LOCALAPPDATA%` がない、など）
+    /// データのディレクトリが決まらない（既知のフォルダが取れない・ローカルの絶対パスでない、など）
     NoDataDir,
     /// 別のエンジンが `engine.lock` を持っている。失敗ではなく、静かに終わる
     AlreadyRunning,
@@ -155,7 +178,7 @@ impl fmt::Display for StartError {
     }
 }
 
-/// データのディレクトリを決める（`UserDir::resolve`。引数、`IKARI_USER_DIR`、`%LOCALAPPDATA%\ikari-ime` の順）。
+/// データのディレクトリを決める（`UserDir::resolve`。引数、`IKARI_USER_DIR`、既知のフォルダの下の `ikari-ime` の順）。
 /// 環境と OS を差し込む `resolve_with` は、`HostOs` が `ikari_core::user` から出ていないので使えない
 /// （各分岐は core のテストが見ている）。
 pub fn resolve_data_dir(explicit: Option<&Path>) -> Result<UserDir, StartError> {
@@ -378,8 +401,119 @@ fn join(thread: JoinHandle<io::Result<()>>) -> io::Result<()> {
         .unwrap_or_else(|_| Err(io::Error::other("an accept thread panicked")))
 }
 
+/// 受け口を作れなかった理由。2 つの名前をいまだれが持っているか（固定の語）を添える（ADR 0068 §7）。
+/// `retrying` は、このあと作り直すとき。
+pub fn bind_failure(
+    retrying: bool,
+    engine: NameHolder,
+    settings: NameHolder,
+    error: &io::Error,
+) -> StartError {
+    let retry = if retrying { " (retrying)" } else { "" };
+    StartError::Failed(format!(
+        "cannot create the pipes{retry} [name holders: engine={}, settings={}]: {error}",
+        engine.as_str(),
+        settings.as_str()
+    ))
+}
+
+/// 受け口を作れなかったときの、作り直しの回数の上限（最初の 1 回を含む）。名前をほかのプロセスが先に使っていても、
+/// すぐには終わらず、空くのを待つ。暫定（計測なしの仮置き）
+pub const BIND_ATTEMPTS: u32 = 30;
+/// 作り直しの間隔（暫定。計測なしの仮置き）
+pub const BIND_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+/// `attempt` を最大 `attempts` 回、`wait` をはさんで試す。成功したらその値を、全部失敗したら最後の失敗を返す。
+/// `on_retry` は失敗のたびに（次の試みの前に）呼ばれる（記録用。回数は 1 から）。
+pub fn retry_bind<T>(
+    attempts: u32,
+    mut wait: impl FnMut(),
+    mut on_retry: impl FnMut(u32, &io::Error),
+    mut attempt: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let attempts = attempts.max(1);
+    let mut tried = 0;
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(e) => {
+                tried += 1;
+                if tried >= attempts {
+                    return Err(e);
+                }
+                on_retry(tried, &e);
+                wait();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bind_failure_names_the_holders_in_fixed_words() {
+        let e = io::Error::from(io::ErrorKind::PermissionDenied);
+        let text = bind_failure(true, NameHolder::OtherUser, NameHolder::Free, &e).to_string();
+        assert!(text.contains("(retrying)"), "{text}");
+        assert!(text.contains("engine=other-user, settings=free"), "{text}");
+        let text = bind_failure(false, NameHolder::Unknown, NameHolder::SameUser, &e).to_string();
+        assert!(!text.contains("retrying"), "{text}");
+        assert!(
+            text.contains("engine=unknown, settings=same-user"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn retry_bind_succeeds_after_failures() {
+        let mut calls = 0;
+        let mut waits = 0;
+        let mut notes = Vec::new();
+        let r = retry_bind(
+            5,
+            || waits += 1,
+            |n, _| notes.push(n),
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                } else {
+                    Ok(calls)
+                }
+            },
+        );
+        assert_eq!(r.unwrap(), 3);
+        assert_eq!((waits, notes), (2, vec![1, 2]));
+    }
+
+    #[test]
+    fn retry_bind_gives_up_at_the_cap() {
+        let mut calls = 0;
+        let r: io::Result<()> = retry_bind(
+            4,
+            || {},
+            |_, _| {},
+            || {
+                calls += 1;
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            },
+        );
+        assert!(r.is_err());
+        assert_eq!(calls, 4);
+        // 0 回と指定されても 1 回は試す
+        let mut calls = 0;
+        let _ = retry_bind(
+            0,
+            || {},
+            |_, _| {},
+            || -> io::Result<()> {
+                calls += 1;
+                Err(io::Error::from(io::ErrorKind::Other))
+            },
+        );
+        assert_eq!(calls, 1);
+    }
+
     use super::*;
 
     fn args(list: &[&str]) -> Vec<String> {
@@ -441,5 +575,14 @@ mod tests {
             StartError::Failed("x".into()).exit_code(),
             EXIT_START_FAILED
         );
+    }
+
+    #[test]
+    fn dll_search_flags_allow_only_application_dir_and_system32() {
+        // LOAD_LIBRARY_SEARCH_APPLICATION_DIR (0x200) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
+        assert_eq!(DLL_SEARCH_FLAGS, 0x0000_0200 | 0x0000_0800);
+        // LOAD_LIBRARY_SEARCH_USER_DIRS (0x400) や DEFAULT_DIRS (0x1000) を含まない
+        assert_eq!(DLL_SEARCH_FLAGS & !0x0000_0a00, 0);
+        restrict_dll_search();
     }
 }

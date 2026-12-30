@@ -106,7 +106,7 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> LocalDateTime {
-        let z = jiff::Zoned::now();
+        let z = jiff::ZonedDateTime::now();
         // jiff の各値は暦の範囲内（月 1..=12 など）なので、u8 への変換は失われない
         LocalDateTime {
             year: i32::from(z.year()),

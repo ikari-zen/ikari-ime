@@ -21,7 +21,10 @@ pub use ikari_lm::cancel as lm_cancel;
 pub use ikari_lm::host::cage as lm_cage;
 /// 別プロセスの LM（`ikari-lm-host`）の実行ファイルの名前（Windows は `.exe` つき）
 pub use ikari_lm::host::host_exe_name as lm_host_exe_name;
-pub use ikari_lm::host::{HostCage, HostLauncher, LmIsolation, ModelHandle as LmModelHandle};
+pub use ikari_lm::host::{
+    FullLoad as LmFullLoad, FullLoadOutcome as LmFullLoadOutcome, HostCage, HostLauncher,
+    LmIsolation, ModelHandle as LmModelHandle,
+};
 /// LM の計測の型と記録（エンジンが `ikari-lm` を直接知らずに使う。ADR 0061）
 pub use ikari_lm::trace as lm_trace;
 pub use ikari_lm::{CancelToken, LmDevice, LmTrace};
@@ -42,6 +45,8 @@ use ikari_core::{
 
 mod assemble;
 mod lm;
+#[cfg(feature = "dev-knobs")]
+pub use lm::parts_from_scorer;
 mod load;
 #[cfg(test)]
 mod tests;
@@ -53,15 +58,60 @@ pub use load::{
     load_vectors,
 };
 
-/// LM 用のキー（`zenz.` で始まる）。他の Ranker の設定には渡さない
-const LM_KEY_PREFIX: &str = "zenz.";
-const KEY_LM_BUDGET_MS: &str = "zenz.budget_ms";
-const KEY_LM_IDLE_UNLOAD_SECS: &str = "zenz.idle_unload_secs";
-const KEY_LM_GPU: &str = "zenz.gpu";
-const KEY_LM_IDLE_UNLOAD_GPU_SECS: &str = "zenz.idle_unload_gpu_secs";
-/// `zenz.gpu` の値（`ZenzConfig::from_kv` の書き方）
-const VALUE_GPU_ON: &str = "on";
-const VALUE_GPU_OFF: &str = "off";
+/// ranker の LM の kv のキーの名前（ADR 0089 §10 の表。契約）。
+///
+/// 組み立てはこの名前を読む（古い `zenz.*` は別名で受けず、「`lm.*` に改めた」と言って止める）。値は
+/// `ikari_lm::LmRankerConfig::from_kv` の読むキーと同じ（試験が照らす）。エンジンの設定ファイル（`settings.tsv` の `lm.model`、`engine.lm_compute`）とは別の入れ物で、
+/// 同じ名前を作らない（エンジンの試験が見る）。
+pub mod lm_keys {
+    /// 前置き（他の Ranker の設定には渡さない）
+    pub const PREFIX: &str = "lm.";
+    pub const ALPHA: &str = "lm.alpha";
+    pub const MAX_CANDIDATES: &str = "lm.max_candidates";
+    pub const MAX_TOTAL: &str = "lm.max_total";
+    pub const BUDGET_MS: &str = "lm.budget_ms";
+    pub const IDLE_UNLOAD_SECS: &str = "lm.idle_unload_secs";
+    /// zenz の GPU だけの値（reranker では使わない）
+    pub const IDLE_UNLOAD_GPU_SECS: &str = "lm.idle_unload_gpu_secs";
+    /// 計算の装置（旧 `zenz.gpu`。値は `ikari_lm::host::cage::ComputeUnits::word` の語。zenz は `gpu`・`cpu`）
+    pub const COMPUTE: &str = "lm.compute";
+    /// モデルの種類（値は [`MODEL_KIND_ZENZ`]・[`MODEL_KIND_RERANKER`]）
+    pub const MODEL_KIND: &str = "lm.model_kind";
+    /// 準備の締め切り（ADR 0089 §8.3）
+    pub const HOST_READY_MS: &str = "lm.host_ready_ms";
+    pub const HOST_REQUEST_MS: &str = "lm.host_request_ms";
+    pub const HOST_MAX_FAILURES: &str = "lm.host_max_failures";
+    /// 開発用（`dev-knobs`。`eval/src/replay.rs`）
+    pub const DEBUG_INFER_SCALE: &str = "lm.debug_infer_scale";
+    pub const DEBUG_INFER_EXTRA_MS: &str = "lm.debug_infer_extra_ms";
+
+    /// [`MODEL_KIND`] の値
+    pub const MODEL_KIND_ZENZ: &str = "zenz";
+    pub const MODEL_KIND_RERANKER: &str = "reranker";
+
+    /// ranker の並びの名前（旧 `"zenz"`。評価の出力の列にも出る）
+    pub const RANKER_NAME: &str = "lm";
+
+    /// 全部のキー（試験が重なりと前置きを見る）
+    pub const ALL: [&str; 13] = [
+        ALPHA,
+        MAX_CANDIDATES,
+        MAX_TOTAL,
+        BUDGET_MS,
+        IDLE_UNLOAD_SECS,
+        IDLE_UNLOAD_GPU_SECS,
+        COMPUTE,
+        MODEL_KIND,
+        HOST_READY_MS,
+        HOST_REQUEST_MS,
+        HOST_MAX_FAILURES,
+        DEBUG_INFER_SCALE,
+        DEBUG_INFER_EXTRA_MS,
+    ];
+}
+
+/// 古い LM のキーの前置き。別名で受けず、「`lm.*` に改めた」と言って止める（ADR 0089 §10）
+const LEGACY_LM_KEY_PREFIX: &str = "zenz.";
 
 /// 組み立てに使うパス。
 #[derive(Clone, Debug, Default)]
@@ -74,7 +124,7 @@ pub struct StackPaths {
     /// zenz の GGUF。None なら LM を使わない
     pub lm_model: Option<PathBuf>,
     /// LM の推論を頼む別プロセス（`ikari-lm-host`）の実行ファイル（ADR 0060 Q4）。絶対パスで渡す。
-    /// None なら同じプロセスで動かす（feature `lm` が要る。CLI、評価、テスト）
+    /// None なら同じプロセスで動かす（feature `lm-zenz` が要る。CLI、評価、テスト）
     pub lm_host: Option<PathBuf>,
     /// 同梱の語彙集（IT）を使わない。既定は使う（ADR 0012 B20-4。設定 `dict.pack_it`）
     pub no_packs: bool,
@@ -166,34 +216,35 @@ pub enum AssemblyMode {
     Eval,
 }
 
-/// 呼び出し側が明示した LM の設定。設定ファイル（`ranker_config` の `zenz.*`）より優先する。
+/// 呼び出し側が明示した LM の設定。設定ファイル（`ranker_config` の `lm.*`）より優先する。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LmOverrides {
-    /// LM の待ち時間の上限（`zenz.budget_ms`）
+    /// LM の待ち時間の上限（`lm.budget_ms`）
     pub budget_ms: Option<u64>,
-    /// 使われなくなってからモデルを解放するまでの秒数（`zenz.idle_unload_secs`）
+    /// 使われなくなってからモデルを解放するまでの秒数（`lm.idle_unload_secs`）
     pub idle_unload_secs: Option<u64>,
-    /// モデルを GPU に載せているときの解放までの秒数（`zenz.idle_unload_gpu_secs`。None なら `idle_unload_secs` と同じ）
+    /// モデルを GPU に載せているときの解放までの秒数（`lm.idle_unload_gpu_secs`。None なら `idle_unload_secs` と同じ）
     pub idle_unload_gpu_secs: Option<u64>,
-    /// GPU を使う（`zenz.gpu`。設定 `engine.lm_gpu`。Vulkan のビルドだけで効く。ADR 0059 §2.5）
-    pub gpu: Option<bool>,
+    /// 計算の装置（設定 `engine.lm_compute`。ADR 0089 §8.6、§19 Q4 で `engine.lm_gpu` を置き換えた）。
+    /// `lm.compute`（[`lm_keys::COMPUTE`]）として渡す。zenz は `Cpu` だけが GPU を使わない（今までの `engine.lm_gpu`
+    /// と同じ意味。GPU は Vulkan のビルドだけで効く。ADR 0059 §2.5）
+    pub compute: Option<lm_cage::ComputeUnits>,
 }
 
 impl LmOverrides {
     /// 設定ファイルの値の上に、明示した値を重ねる。
     fn apply(self, kv: &mut BTreeMap<String, String>) {
         if let Some(ms) = self.budget_ms {
-            kv.insert(KEY_LM_BUDGET_MS.to_owned(), ms.to_string());
+            kv.insert(lm_keys::BUDGET_MS.to_owned(), ms.to_string());
         }
         if let Some(secs) = self.idle_unload_secs {
-            kv.insert(KEY_LM_IDLE_UNLOAD_SECS.to_owned(), secs.to_string());
+            kv.insert(lm_keys::IDLE_UNLOAD_SECS.to_owned(), secs.to_string());
         }
         if let Some(secs) = self.idle_unload_gpu_secs {
-            kv.insert(KEY_LM_IDLE_UNLOAD_GPU_SECS.to_owned(), secs.to_string());
+            kv.insert(lm_keys::IDLE_UNLOAD_GPU_SECS.to_owned(), secs.to_string());
         }
-        if let Some(gpu) = self.gpu {
-            let value = if gpu { VALUE_GPU_ON } else { VALUE_GPU_OFF };
-            kv.insert(KEY_LM_GPU.to_owned(), value.to_owned());
+        if let Some(compute) = self.compute {
+            kv.insert(lm_keys::COMPUTE.to_owned(), compute.word().to_owned());
         }
     }
 }
@@ -201,7 +252,7 @@ impl LmOverrides {
 #[derive(Clone, Default)]
 pub struct StackOptions {
     pub ranker: RankerSet,
-    /// `--ranker-config` の key=value。`zenz.*` は LM にだけ渡す
+    /// `--ranker-config` の key=value。`lm.*` は LM にだけ渡す
     pub ranker_config: BTreeMap<String, String>,
     /// 明示した LM の設定（`ranker_config` より優先）
     pub lm: LmOverrides,
@@ -214,6 +265,9 @@ pub struct StackOptions {
     pub open_learning: bool,
     /// 学習データが空でも `LearningRanker` を入れる（セッションの途中で学習が増えるため。Runtime のみ）
     pub always_learning_ranker: bool,
+    /// `LearningConfig::backoff_full_match_weight` の差し替え（評価の掃引だけ。設定のキーにはしない。ADR 0098 §3.3）。
+    /// None なら既定
+    pub learning_backoff_full_match: Option<f32>,
     /// 学習ファイルが不正なとき、`.bad` へ退避して空で始める（常駐エンジン用。Runtime のみ）。
     /// false なら、不正なファイルはエラーのまま触らない（CLI、eval）
     pub quarantine_learning: bool,
@@ -232,7 +286,7 @@ pub struct StackOptions {
     /// ADR 0072 §4、ADR 0077）
     pub lm_isolation: LmIsolation,
     /// LM のプロンプトの形式（モデルの記述から。自由指定のモデルは利用者が選んだ形式。ADR 0060 §3・§4）。
-    /// None なら `ranker_config` の `zenz.model_kind`、それも無ければ既定（zenz v3）
+    /// None なら `ranker_config` の `lm.model_kind`、それも無ければ既定（zenz v3）
     pub lm_format: Option<PromptFormat>,
 }
 
@@ -248,6 +302,10 @@ impl fmt::Debug for StackOptions {
             .field("no_analyzer", &self.no_analyzer)
             .field("open_learning", &self.open_learning)
             .field("always_learning_ranker", &self.always_learning_ranker)
+            .field(
+                "learning_backoff_full_match",
+                &self.learning_backoff_full_match,
+            )
             .field("quarantine_learning", &self.quarantine_learning)
             .field("clock", &self.clock.is_some())
             .field("postal_tsv", &self.postal_tsv)
@@ -285,11 +343,13 @@ pub struct LmStats {
     pub late_hits: u64,
     pub loads: u64,
     pub load_failures: u64,
+    /// 読み込み中・長すぎで、採点せずに辞書の順で戻った回数（`timeouts` に含まない。LM が使われたとは数えない）
+    pub not_scored: u64,
 }
 
 /// LM への操作の口（`ikari-lm` を知らずにエンジンが使うため）。
 pub trait LmHandle: Send + Sync {
-    /// ダミーの短い採点を1回実行し、Metal の初期化とモデルの読み込みを済ませる（`ZenzRanker::warm_up`）
+    /// ダミーの短い採点を1回実行し、Metal の初期化とモデルの読み込みを済ませる（`LmRanker::warm_up`）
     fn warm_up(&self);
     fn stats(&self) -> LmStats;
     fn is_loaded(&self) -> bool;
@@ -309,6 +369,57 @@ pub trait LmHandle: Send + Sync {
     fn devices(&self) -> Option<String> {
         None
     }
+    /// 檻役が「モデルを用意できない」と断って、子の監督が諦めたか（ADR 0089 §8.1、§8.3。`HostHealth::model_unavailable`）。
+    /// 子を使わない実装は偽
+    fn model_unavailable(&self) -> bool {
+        false
+    }
+    /// 子の監督が諦めたか（`HostHealth::gave_up`。連続失敗、L の読み込みの失敗、モデルを用意できない）。
+    /// 読み込みの失敗の数（`load_failures`）が増える前でも、諦めた直後から真。子を使わない実装は偽
+    fn gave_up(&self) -> bool {
+        false
+    }
+    /// 子の失敗の数えを作り直す（`HostHealth::reset`。ADR 0089 §8.3）。子を使わない実装は何もしない
+    fn reset_health(&self) {}
+    /// 利用者の操作で Core AI の組を置き直せた（`HostHealth::core_ai_replaced`。ADR 0091 §3）。子を使わない実装は何もしない
+    fn core_ai_replaced(&self) {}
+    /// モデルを降ろし、`resume` まで読み込ませない（取得した組を置く・消す間。ADR 0091 §5.2）。`wait` のうちに
+    /// 降ろし終えたら真。モデルを持たない実装は真
+    fn hold(&self, _wait: Duration) -> bool {
+        true
+    }
+    /// `hold` を解く
+    fn resume(&self) {}
+    /// 表のモデルの子の、最後の全部の読み込みの決着（`HostHealth::full_load`。自己診断のログ）。無ければ None
+    fn full_load(&self) -> Option<LmFullLoad> {
+        None
+    }
+    /// 使っているモデルの形（`HostHealth::form`。ADR 0091 §3）。子がいない・表のモデルでなければ None
+    fn form(&self) -> Option<lm_cage::ModelFormKind> {
+        None
+    }
+    /// `core-ai` から `core-ml` に落ちた理由の固定の語（`HostHealth::form_fallback`）。落ちていなければ None
+    fn form_fallback(&self) -> Option<&'static str> {
+        None
+    }
+    /// この機械の機種の語（検査を通ったもの。`HostHealth::arch`）。分からなければ None
+    fn arch(&self) -> Option<String> {
+        None
+    }
+    /// 取得した Core AI の組の様子。分からなければ None
+    fn core_ai(&self) -> Option<LmCoreAi> {
+        None
+    }
+}
+
+/// 取得した Core AI の組の様子（ADR 0091 §5.1）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LmCoreAi {
+    /// 表に、この機種の組が無い
+    NoPackage,
+    /// 表にあるが、置いてない
+    NotFetched,
+    Fetched,
 }
 
 /// 推論と読み込みの所要（`ikari_lm::LmTimings` の写し。評価が `ikari-lm` を知らずに使うため）
@@ -342,7 +453,7 @@ pub enum StackError {
     Config(String),
     /// `RankerSet::Topic` なのに vectors.bin がない
     MissingVectors,
-    /// LM を同じプロセスで動かすよう求められたが、このビルドに `lm` feature がない
+    /// LM を同じプロセスで動かすよう求められたが、このビルドに `lm-zenz` feature がない
     LmNotBuilt,
     /// 指定された LM のモデルのファイルがない
     LmModelNotFound(PathBuf),
@@ -357,7 +468,7 @@ impl StackError {
                 "ranker topic needs vectors.bin (explicit path, or <dict>/vectors.bin)".into()
             }
             StackError::LmNotBuilt => {
-                "LM needs a build with the `lm` feature (cargo build --features lm-metal; requires cmake)"
+                "LM needs a build with the `lm-zenz` feature (cargo build --features lm-metal; requires cmake)"
                     .into()
             }
             StackError::LmModelNotFound(p) => format!("LM model not found: {}", p.display()),
@@ -484,6 +595,82 @@ pub fn build_stack_with(
     assemble_with(inputs, paths, &opts, reuse)
 }
 
+/// 辞書の組（`grammar.bin`、`system.dict`、`vectors.bin`）を使えない理由（ADR 0080 §3.2）。ログに書く固定の語
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DictSetReject {
+    /// 組が置かれていない（`dict/` が無い、または `grammar.bin` か `system.dict` が無い）
+    Missing,
+    /// 開けない、形式が合わない、`grammar_id` が合わない（壊れた辞書、形式の古い辞書）
+    Invalid,
+    /// `vectors.bin` が置かれているのに開けない、または `dict_id` が合わない（別の辞書の物）
+    Vectors,
+}
+
+impl DictSetReject {
+    pub fn as_word(self) -> &'static str {
+        match self {
+            DictSetReject::Missing => "missing",
+            DictSetReject::Invalid => "invalid",
+            DictSetReject::Vectors => "vectors",
+        }
+    }
+}
+
+/// 辞書の組を検査する（ADR 0080 §3.2 の「組の検査」。開くときと同じ magic、形式の版、`grammar_id`・`dict_id` の照合）。
+/// 3 ファイルは組で見る（場所をまたいで混ぜない）。`vectors.bin` は無くてもよい（無ければ話題の手がかりなしで動く。
+/// 今の組み立てと同じ）が、置かれているのに通らなければ組ごと落とす。
+/// 開いた物は捨てる（mmap とヘッダの検査だけ。組み立ては [`build_stack`] がもう一度開く）
+pub fn check_dictionary_set(dict_dir: &Path) -> Result<(), DictSetReject> {
+    if !dict_dir.is_dir() {
+        return Err(DictSetReject::Missing);
+    }
+    let loaded = open_dir(dict_dir).map_err(|e| match e {
+        ikari_core::DictError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
+            DictSetReject::Missing
+        }
+        _ => DictSetReject::Invalid,
+    })?;
+    let vectors = dict_dir.join(VECTORS_FILE_NAME);
+    // 形式 v1 の辞書（`dict_id` が無い）は、組み立てでも vectors.bin を使わない（`load_vectors`）。ここでも見ない
+    // 何かが置かれているのに通常ファイルでなければ（FIFO、ディレクトリ、リンク先なし）、組ごと落とす
+    let vectors_present = match std::fs::symlink_metadata(&vectors) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err(DictSetReject::Vectors),
+    };
+    if let Some(dict_id) = loaded.dict.dict_id()
+        && vectors_present
+    {
+        open_vectors(&vectors, dict_id).map_err(|_| DictSetReject::Vectors)?;
+    }
+    Ok(())
+}
+
 fn dict_label(dict_id: Option<u64>) -> String {
     dict_id.map_or_else(|| "unknown".to_owned(), |id| format!("{id:016x}"))
+}
+
+#[cfg(test)]
+mod dict_set_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_set_and_a_broken_set_are_told_apart() {
+        let root = std::env::temp_dir().join(format!("ikari-stack-dictset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // dict/ が無い、中が空 → 置かれていない
+        assert_eq!(
+            check_dictionary_set(&root.join("dict")),
+            Err(DictSetReject::Missing)
+        );
+        let dict = root.join("dict");
+        std::fs::create_dir_all(&dict).unwrap();
+        assert_eq!(check_dictionary_set(&dict), Err(DictSetReject::Missing));
+        // 置かれているのに開けない → 壊れている
+        std::fs::write(dict.join("grammar.bin"), b"not a grammar").unwrap();
+        std::fs::write(dict.join("system.dict"), b"not a dictionary").unwrap();
+        assert_eq!(check_dictionary_set(&dict), Err(DictSetReject::Invalid));
+        assert_eq!(DictSetReject::Invalid.as_word(), "invalid");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ikari_core::{
-    Clock, ConvertError, Converter, Dictionary, Grammar, LearningStore, POSTAL_TSV_FILE_NAME,
-    Profile, UserDir, VECTORS_FILE_NAME, WordVectors,
+    Clock, ConvertError, ConvertOptions, Converter, Dictionary, Grammar, LearningStore,
+    POSTAL_TSV_FILE_NAME, Profile, UserDir, VECTORS_FILE_NAME, WordVectors,
 };
 use ikari_stack::{
     AssemblyMode, LmOverrides, LoadOptions, RankerSet, StackError, StackInputs, StackOptions,
@@ -51,11 +51,16 @@ pub struct SetupOptions {
     pub default_vectors: Option<PathBuf>,
     /// `key=value` の行の設定
     pub ranker_config: Option<PathBuf>,
-    /// zenz の GGUF（feature `lm` が要る）
+    /// LM のモデル: ikari-reranker のモデルのディレクトリ（feature `lm-reranker`、macOS）か、zenz の GGUF（feature
+    /// `lm-zenz` だけ）。ADR 0089 §8.7
     pub lm: Option<PathBuf>,
+    /// LM の計算の装置（`--compute`）。None なら ikari-reranker は neural-engine、zenz は gpu
+    pub compute: Option<ikari_stack::lm_cage::ComputeUnits>,
     /// LM を別プロセス（`ikari-lm-host`）で動かすときの実行ファイル。None なら同じプロセス
     pub lm_host: Option<PathBuf>,
     pub lm_budget_ms: Option<u64>,
+    /// 学習の back-off が終わる重なりの量（ADR 0098 §3.3 の M）の差し替え。None なら製品の既定
+    pub learning_backoff_full_match: Option<f32>,
     /// 学習ストアの置き場所。None なら一時ディレクトリ（利用者のデータを評価に混ぜない）
     pub user_dir: Option<PathBuf>,
     /// Rewriter の時計。None なら SystemClock
@@ -66,6 +71,14 @@ pub struct SetupOptions {
     /// 住所 ↔ 郵便番号の表（postal.tsv。ADR 0032）。None なら表なし（郵便番号の候補は出ない）。
     /// `ikari-eval` の実行は `--postal` か `<dict>/postal.tsv`
     pub postal_tsv: Option<PathBuf>,
+    /// 前に選んだ表記を最初のプールに足す件数の上限 N（ADR 0098 §2.4）。None なら製品の既定。
+    /// 掃引（`examples/learned_reserve.rs`）だけが使う（設定キーはない）
+    pub learned_reserve: Option<usize>,
+    /// 辞書の語の一覧（dict-builder の `--mark-list-out`）で、候補に `NEW_WORD`・`TOWN`・`FREQUENT_COMPOUND` の印を付ける
+    /// （ADR 0090 段 2b）。None なら印を付けない（結果は今と同じ）
+    pub mark_list: Option<ikari_core::MarkList>,
+    /// 印の付け方（`mark_list` があるときだけ効く）
+    pub mark_mode: ikari_core::MarkMode,
 }
 
 #[derive(Debug)]
@@ -118,6 +131,13 @@ pub type LmReporter = Arc<dyn Fn() -> LmReport + Send + Sync>;
 pub type LmTimingReporter = Arc<dyn Fn() -> String + Send + Sync>;
 
 pub struct Setup {
+    /// 辞書番号（`WordId.dict`）と出どころ（"system" / "packs" / "user"）の対応
+    /// 出どころは "system" / "packs:<語彙集の id>" / "user"（ユーザー辞書は id を持たない）
+    pub dict_sources: Vec<(u8, String)>,
+    /// システム辞書のビルドを見分ける値（`Dictionary::dict_id`。system.dict の dict_id。取れない辞書は None）
+    pub system_dict_id: Option<u64>,
+    /// 文法の識別子（`Grammar::grammar_id`。連接表のビルドを見分ける）
+    pub grammar_id: u64,
     pub converter: Arc<Converter>,
     /// 構成の1行（レポートに出す）
     pub description: String,
@@ -198,19 +218,25 @@ pub fn build(
         lm_host: opts.lm_host.clone(),
         no_packs: !opts.packs,
     };
+    let mut convert = ConvertOptions::default();
+    if let Some(n) = opts.learned_reserve {
+        convert.learned_reserve = n;
+    }
     let stack_opts = StackOptions {
+        convert,
         ranker: set,
         ranker_config: kv,
         // --lm-budget-ms が明示されたときは設定ファイルより優先する。
-        // 省略時は ZenzConfig の既定（上限 300ms）。実際の待ちは変換1回の締め切りで決まる
+        // 省略時は LmRankerConfig の既定（上限 300ms）。実際の待ちは変換1回の締め切りで決まる
         lm: LmOverrides {
             budget_ms: opts.lm_budget_ms,
             idle_unload_secs: None,
             idle_unload_gpu_secs: None,
-            gpu: None,
+            compute: opts.compute,
         },
         mode: AssemblyMode::Eval,
         no_analyzer: opts.no_analyzer,
+        learning_backoff_full_match: opts.learning_backoff_full_match,
         clock: opts.clock.clone(),
         postal_tsv: opts.postal_tsv.clone(),
         ..StackOptions::default()
@@ -218,6 +244,7 @@ pub fn build(
     // 語彙集と、`--user-dir` を明示したときのユーザー辞書を重ねる（一時ディレクトリにはユーザー辞書がない）
     let mut warnings = Vec::new();
     let explicit_user = opts.user_dir.as_ref().map(|p| UserDir::new(p.clone()));
+    let dict_for_ids = Arc::clone(&dict);
     let layered = layer_dictionaries(
         dict,
         &*grammar,
@@ -230,6 +257,10 @@ pub fn build(
     for w in &warnings {
         eprintln!("warning: {w}");
     }
+    let system_dict_id = dict_for_ids.dict_id();
+    let grammar_id = grammar.grammar_id();
+    let layered_packs = layered.packs.clone();
+    let layered_has_user_dict = layered.has_user_dict;
     let mut inputs = StackInputs::new(layered.dict, grammar);
     inputs.has_user_dict = layered.has_user_dict;
     inputs.default_vectors = opts.default_vectors.clone();
@@ -258,8 +289,23 @@ pub fn build(
         })
     });
     let ranker_name = set.as_str();
+    // `layer_dictionaries` の重ね順: システム辞書、語彙集（読めたものだけ）、ユーザー辞書
+    let mut dict_sources = vec![(0u8, "system".to_owned())];
+    for id in &layered_packs {
+        dict_sources.push((dict_sources.len() as u8, format!("packs:{id}")));
+    }
+    if layered_has_user_dict {
+        dict_sources.push((dict_sources.len() as u8, "user".to_owned()));
+    }
+    let converter = match &opts.mark_list {
+        Some(list) => Arc::new(stack.converter.with_mark_list(list.clone(), opts.mark_mode)),
+        None => stack.converter,
+    };
     Ok(Setup {
-        converter: stack.converter,
+        dict_sources,
+        system_dict_id,
+        grammar_id,
+        converter,
         description: stack.meta.description,
         ranker_name: ranker_name.into(),
         store: stack.learning,
@@ -277,7 +323,8 @@ fn map_stack_error(e: StackError) -> SetupError {
             "--ranker topic needs vectors.bin (--vectors, or <dict>/vectors.bin)".into(),
         ),
         StackError::LmNotBuilt => SetupError::Config(
-            "--lm needs a build with the `lm` feature: cargo build -p ikari-eval --features lm-metal (requires cmake)"
+            "--lm with a GGUF needs a build with the `lm-zenz` feature: cargo build -p ikari-eval --features lm-metal (requires cmake). \
+             An ikari-reranker model directory needs --features lm-reranker (macOS)"
                 .into(),
         ),
         StackError::LmModelNotFound(path) => {
@@ -319,6 +366,46 @@ mod tests {
             ProfileChoice::Named("it".into())
         );
         assert_eq!(ProfileChoice::default(), ProfileChoice::PerCase);
+    }
+
+    #[test]
+    fn mark_list_marks_candidates_without_changing_the_order() {
+        use crate::{EvalConfig, mock_cases_for_marks, render_markdown, run, summarize};
+        let cfg = EvalConfig {
+            max_rank: 5,
+            repeat: 0,
+        };
+        let cases = mock_cases_for_marks();
+        let plain = build(mock().0, mock().1, &SetupOptions::default()).unwrap();
+        let plain_results = run(&plain.converter, &cases, &cfg);
+        assert!(plain_results.iter().all(|r| r.marks.marked == 0));
+
+        let opts = SetupOptions {
+            mark_list: Some(
+                ikari_core::MarkList::parse("ひんし\t品詞\t1\t1\t0\tnew_word\n").unwrap(),
+            ),
+            ..Default::default()
+        };
+        let (d, g) = mock();
+        let marked = build(d, g, &opts).unwrap();
+        let results = run(&marked.converter, &cases, &cfg);
+        let ranks = |v: &[crate::CaseResult]| {
+            v.iter()
+                .map(|r| (r.rank, r.top1.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ranks(&results), ranks(&plain_results));
+        // 品詞（1 位）だけが印つき。瀕死・かなは印なし
+        assert!(results[0].marks.generated >= 2);
+        assert_eq!(results[0].marks.marked, 1);
+        assert!(results[0].marks.top1_marked);
+
+        let meta = crate::ReportMeta {
+            mark_list: Some("marks.tsv mode=single".into()),
+            ..Default::default()
+        };
+        let md = render_markdown(&summarize(&results), &results, &meta);
+        assert!(md.contains("## 候補の印（marks.tsv mode=single）"), "{md}");
     }
 
     #[test]
@@ -378,7 +465,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "lm"))]
+    #[cfg(not(feature = "lm-zenz"))]
     #[test]
     fn lm_without_the_feature_explains_how_to_build() {
         let (d, g) = mock();

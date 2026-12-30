@@ -646,6 +646,26 @@ fn deadline_reaches_the_clause_ranker() {
 }
 
 #[test]
+fn a_discarded_list_is_ranked_again_and_the_others_stay() {
+    let rec = recorder();
+    let conv = converter_with(rec.clone(), Vec::new());
+    let mut seg = segmented(&conv, "はじめてしった");
+    let layout = seg.layout().clone();
+    let first = page_surfaces(&mut seg, 0, 0);
+    let second = page_surfaces(&mut seg, 1, 0);
+    rec.seen.lock().unwrap().clear();
+    seg.discard_list(1);
+    // 範囲外は何もしない
+    seg.discard_list(layout.spans.len());
+    assert_eq!(seg.layout(), &layout);
+    assert_eq!(page_surfaces(&mut seg, 0, 0), first);
+    assert_eq!(page_surfaces(&mut seg, 1, 0), second);
+    let seen = rec.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "only the discarded clause is ranked again");
+    assert_eq!(seen[0].0, "しった");
+}
+
+#[test]
 fn page_arguments_are_checked() {
     let conv = converter();
     let mut seg = segmented(&conv, "はじめてしった");
@@ -683,6 +703,7 @@ fn head_is_pinned_even_when_the_pool_does_not_contain_it() {
     // 表示中の表記を、辞書の候補にない語に差し替える（読みは同じ）
     let unk = grammar().unknown();
     seg.heads[1] = Candidate {
+        marks: Default::default(),
         surface: "シッタ?".to_owned(),
         segments: vec![Segment {
             reading: "しった".to_owned(),
@@ -779,6 +800,8 @@ fn commit_without_changes_records_only_the_whole() {
     // 読み全体だけ。変えていない文節は個別に記録しない
     assert_eq!(commit.events.len(), 1);
     let whole = &commit.events[0];
+    // 語は覚えない（ADR 0098 §3.2 AC-11）
+    assert!(whole.phrase_only);
     assert_eq!(whole.reading, "ゆーざーじしょにたんごをとうろくする");
     assert_eq!(whole.candidate.surface, "ユーザー辞書に単語を登録する");
     let words: Vec<&str> = whole
@@ -821,6 +844,9 @@ fn commit_records_changed_clauses_with_the_left_clause_as_context() {
         .unwrap();
     assert_eq!(commit.surface, "ユーザー辞書に単語をとうろくする");
     assert_eq!(commit.events.len(), 2);
+    // 読み全体は phrase だけ。語は変えた文節の事象が覚える（ADR 0098 §3.2 AC-11）
+    assert!(commit.events[0].phrase_only);
+    assert!(!commit.events[1].phrase_only);
     assert_eq!(
         commit.events[0].reading,
         "ゆーざーじしょにたんごをとうろくする"

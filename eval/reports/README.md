@@ -11,9 +11,25 @@ ADR が根拠として参照しているレポートは、リンクを壊さな�
 
 | ファイル | 日付 | 区分 | 何の数値か | 今のコードで再現できるか |
 | --- | --- | --- | --- | --- |
+| [learning-backoff-m-785-20261230.md](learning-backoff-m-785-20261230.md) | 2026-12-30 | 現行の基準 | 左文脈が少し重なったときの学習の効き（#785 AC-06、ADR 0098 §3.3 の M）の掃引。M = 0.8・1.0・1.7・3.3 と以前の動きの、加点・シナリオ・使いながら学習する流し方の比較。LM なし。M は決めていない（仮に 1.0） | はい（`--learning-backoff-m 値`。流し方のスクリプトは使い捨てで、作り方は文書内） |
+| [learning-backoff-m-mozc-lm-20261230.md](learning-backoff-m-mozc-lm-20261230.md) | 2026-12-30 | 現行の基準 | 上の M の掃引を Mozc の辞書（feat/mozc-dict）・LM あり（130m）で流し直したもの。M = 1.0 に決定。LM ありで M を上げると順位が大きく下がる組がある（別 issue） | はい（`--learning-backoff-m 値`） |
+| [learned-reserve-784-20261230.md](learned-reserve-784-20261230.md) | 2026-12-30 | 現行の基準 | 学習した表記を最初のプールに足す件数 N（#784、ADR 0098 §2.4）の表。N = 0・1・2・4・8 の 1 位の数、1 ページ目に出た数、LM の枠からあふれた件数、変換の時間。LM なし、人工の学習。N は決めていない（コードの 2 は仮） | 再現できる（`eval/examples/learned_reserve.rs`。コマンドはレポート） |
+| [topic-multi-exp-sweep-2026-12-29.md](topic-multi-exp-sweep-2026-12-29.md) | 2026-12-29 | 現行の基準 | 話題の加点の `topic.multi_exp`（#930。語をつないだ候補が加点を重ねる問題）の掃引。LM なし。 | はい（`--ranker-config topic.multi_exp=値`） |
+| [808-rewarm-20261228.md](808-rewarm-20261228.md) | 2026-12-28 | 現行の基準 | 辞書の温め直し（#808 の第 1 段、#865）の前後の再生。圧（8 GB の固定）× 6 行 × 3 回と、圧なし各 1 回。遅れは「前」でも再現せず（500 ms 超え 0、Convert の majflt 0）、効果は判定できない。温め直しの所要と、圧ありで約 30 秒のうちにページが捨てられること。値は決めていない | 条件つき（圧の道具は使い捨て。再生のコマンドは文書内） |
+| [small-kana-795-20261226.md](small-kana-795-20261226.md) | 2026-12-26 | 現行の基準 | 読みにない小書き母音かなを足す表記（ねェ・わァ・なァ）の規則（#795）。Sudachi の小書き母音かなを含む項目のうち、外れる 168 件（かなだけ 126、漢字つき 42。漢字つきは main でも外れていた）と代表例。snapshot（LM なし）の前後で 1 位の悪化 0 | 再現できる（`core` の ignore の試験。コマンドはレポート末尾） |
+| [learning-retention-20261226-plan-d.md](learning-retention-20261226-plan-d.md) | 2026-12-26 | 現行の基準 | 案 D（1 位のままの確定では Bag の行を作らない）を、現行・C・C2 と組み合わせた保持の測り直し。長い左文脈（long 1500 字、synth の内容語 0・10・20）、上限 250〜4000 行と 20 万行。1 確定の行数は約 55〜65% 減、上限に達するのは 2〜3 倍以上遅くなるが、文脈つきの組を 1 組崩した。値は決めていない | 再現できる（`ikari-eval retention --fillers long|synth ...`。コマンドはレポート冒頭） |
+| [learning-retention-20261225.md](learning-retention-20261225.md) | 2026-12-25 | 現行の基準 | 学習の上限（20 万行）での刈り込み（`last_day` の古い順）の保持の曲線（先に学習した 40 項目が K 回の確定のあとも 1 位か。上限 250〜4000 行、K = 50〜1600、LM なし）、save の止まり（20・22・40 万行）、1 行の最大バイト（685 バイト、20 万行で 137 MB）。値は決めていない | 再現できる（`ikari-eval retention`、`core` の ignore の試験。コマンドはレポート冒頭） |
+| [learning-prune-blocking-20261225.md](learning-prune-blocking-20261225.md) | 2026-12-25 | 現行の基準 | 上限（20 万行）を超えたあとの保存が、順位付けと確定を待たせる時間の前後（20・22・40 万行）。最大の待ちは 22〜201 ms から 1〜4 ms へ | 再現できる（`cargo test -p ikari-core --release --lib retention_save_blocking -- --ignored --nocapture`） |
+| [learning-weight-20261226.md](learning-weight-20261226.md) | 2026-12-26 | 現行の基準 | 学習ファイルの行数と重さ（1 万〜20 万行の open・save・最大 RSS、総行数 20 万で 1 つの読みの行数 k = 10〜1 万の lookup と convert の p50・p99、読みごとの行数の分布）。人工データ、LM なし。値は決めていない | 再現できる（`eval/examples/learning_weight.rs`、`ikari-eval retention --fillers long`。コマンドはレポート） |
+| [perf-lookahead-2026-12-24.md](perf-lookahead-2026-12-24.md) | 2026-12-24 | 判断の根拠（凍結） | 文節の先読みのロック（#751）と先行計算の Ready（#753）の前後。`ikari-eval replay` の `segments.tsv`（ikari-reranker-130m-r1、同じプロセス、Neural Engine、k = 1、3）。Convert 直後の Shift+← p99 56.4 → 6.3 ms（k = 1）、2 文節以上の Ready p99 52〜54 → 33〜34 ms（k = 1）、2 文節以上の wait_miss 4.7〜31.8% → 0〜1.2%（k = 3。k = 1 は前後とも 0%）。1 ページ目の候補の順は、k = 1 で LM が付いた行は前後で同じ | 再現できる（`--replay-segment-ops-ms`、`--replay-segment-op`。前は main `5a003c5` のエンジンでビルドする） |
+| [perf-qos-baseline-20261225.md](perf-qos-baseline-20261225.md) | 2026-12-25 | 現行の基準 | nice 5 の `yes`（コア数、その 2 倍）を動かしたときの Space の待ち（wait_miss）の基準測定（#776）。ikari-reranker-130m-r1、同じプロセス、225 行 × 3 条件 × 3 回。wait_miss は全回 0 件。ただし負荷は弱く（nice 5）、余裕（約 107 ms）に届いていない。実機の不調は再現できていない | 再現できる（コマンドは文書内） |
+| [lm-cancel-replay-486-2026-11-22.md](lm-cancel-replay-486-2026-11-22.md) | 2026-11-22 | 判断の根拠（凍結） | 取り消し（ADR 0074）の前後の再生の評価（ADR 0065 §3.4）。人工の遅延 k = 1、3、6 で、LM が付く率と 1 位。k = 3 で取り消しにより付く率が約 6〜11 ポイント上がる（72〜78% 対 66〜67%）。X は決めていない | 条件つき（`ikari-eval replay` と、取り消しを無効にした捨てブランチが要る） |
+| [lm-decode-abort-486-2026-11-21.md](lm-decode-abort-486-2026-11-21.md) | 2026-11-21 | 判断の根拠（凍結） | LM の推論 1 回の中の decode の時間（Mac の Metal・CPU、N150 VM の Vulkan・CPU）と、abort callback が呼ばれる回数・止まるか（ADR 0074 §8、#486）。GPU では止まらず、CPU だけ止まる | 条件つき（スパイクのコード `spike/lm-cancel-measure-486` と VM が要る） |
 | [webwords-sweep-2026-11-06.md](webwords-sweep-2026-11-06.md) | 2026-11-06 | 保留（ADR 0055 段 1。値はユーザーの確認待ち） | Wikipedia 日本語版の外来語（普通名詞）の掃引。df の下限 {5, 10, 20} × 基準コスト {9000, 11000〜17000} の 24 点で、全セット + AJIMEE の 1 位の悪化、leave-one-out と guard、ばーじょにんぐ の順位、辞書の大きさ。df5 の 14000〜16000 の LM あり、phr。値は決めていない | 再現できる（§7 の手順。`eval/scripts/webwords_*`。ダンプと一覧は scratch） |
 | [shell-perf/](shell-perf/README.md)（[baseline.json](shell-perf/baseline.json)） | 2026-10-30 | 現行の基準 | Rust 移行の前（Swift 版の殻）の性能の基準値（ADR 0041 §6.3 の P1 キー 1 回、P3 殻の起動、P4 メモリ、P5 エンジンとコアの性能）。各指標は 5 回の中央値と最小・最大、計測した SHA・機械・OS・負荷つき。許す幅は未決 | 再現できる（`cargo xtask perf shell --impl swift`、`perf engine`。手順は README） |
 | [profile/](profile/README.md) | 2026-10-31 | 現行の基準 | プロファイラの導入（#149）のスパイクの結果（samply、dhat、cargo flamegraph）と、殻のキー 1 回の CPU プロファイル・ヒープ確保の最初の記録（道具の動作確認。負荷平均 4〜6.6 の中で測った。基準値ではない） | 再現できる（`cargo xtask perf profile`、`cargo xtask perf alloc`。profile は samply が要る） |
+| [lm-cancel-snapshot-486-2026-11-20.md](lm-cancel-snapshot-486-2026-11-20.md) | 2026-11-20 | 判断の根拠（凍結） | LM 推論の取り消し（ADR 0074、#441）の前後の snapshot（LM なし）。全 34 構成・シナリオ・CLI golden で差分 0、1 位の悪化 0。LM ありは未測定 | 再現できる（基準 `873865b` と先頭で `eval/scripts/snapshot.sh`、`--compare`） |
+| [lm-cancel-eval-486-2026-11-21.md](lm-cancel-eval-486-2026-11-21.md) | 2026-11-21 | 判断の根拠（凍結） | LM 推論の取り消し（ADR 0074）の LM ありの snapshot（差分 0、1 位の悪化 0。LM の 5 構成と全シナリオ・CLI golden）と `check.sh --real --perf`（全部通る）。§9.3 の再生の評価は、ADR 0065 の 1a（遅延の包みと再生のモード）が未実装で未実施 | 再現できる（基準 `873865b` と先頭で `eval/scripts/snapshot.sh --lm`、`--compare`） |
 | [issue185-set-2026-11-04.md](issue185-set-2026-11-04.md) | 2026-11-04 | 現行の基準 | issue185.tsv（17 件）の LM なし（full、学習なし）の順位。ADR 0048 の掃引の基準。LM ありは未測定 | 再現できる（レポート冒頭のコマンド） |
 | [candidate-pool-sweep-2026-11-04.md](candidate-pool-sweep-2026-11-04.md) | 2026-11-04 | 保留（ADR 0048。既定は変えない） | `convert.word_reserve`{0,4,8} と `convert.pool_size`{30,45,60,90} の掃引。LM なしは基準と一致。`word_reserve=4` は悪化 0・改善 5 で #185 の例は直らない。`pool_size` を広げると実機の締め切りで時間切れが増える | 再現できる |
 | [min-deadline-sweep-2026-11-04.md](min-deadline-sweep-2026-11-04.md) | 2026-11-04 | 保留（#185） | 短い読みの待ち時間の下限 {30,50,80}ms × `pool_size`。80ms・45 件で悪化 0〜1・改善 11〜13・時間切れ 0.14%（基準 0.57%）。ただし #185 の長い文は直らず、改善が小さいため見送り。下限を変える入口は使い捨ての変更（環境変数）で、コードにはない | 条件つき（使い捨ての変更が要る） |
@@ -52,6 +68,7 @@ ADR が根拠として参照しているレポートは、リンクを壊さな�
 | [phase1-lm-compare.md](phase1-lm-compare.md) | 2026-10-11 | 判断の根拠（凍結） | kanakanji-edge-33m と zenz-v3.2 の比較。[ADR 0003 §7.1](../../docs/adr/0003-topic-ranker-decision.md)-1 の根拠 | `ikari-eval gen` と `--lm-kind` は削除済み。削除前のコミット 6a58b73 で。edge は `zenz.model_kind` で選べる |
 | [archive/phase1-r1-policy.md](archive/phase1-r1-policy.md) | 2026-10-11 | archive | R1 の部分評価（`--bake-policy` と `dict-r1-baked`。暫定） | できない（つまみを削除した） |
 | [archive/dict-builder-phase1-policy.md](archive/dict-builder-phase1-policy.md) | 2026-10-11 | archive | 辞書ポリシーのレポート（除外 21224 件の時点） | できない（ポリシーを変えた）。今のレポートは `data/build/dict-policy-report.md`（`scripts/build-dict.sh` が毎回出す） |
+| [release-profile-2026-12-25.md](release-profile-2026-12-25.md) | 2026-12-25 | 測定（目安） | release のプロファイル（LTO・strip・codegen-units）の大きさ・ビルド時間・変換の速さ。macOS の CLI のみ。TIP の DLL は未測定（#774） | できる（`CARGO_PROFILE_RELEASE_*` で切り替え） |
 
 評価セットの確認の記録（[REVIEW.md](../sets/REVIEW.md)）は、評価セットと一緒に `eval/sets/` に置いている。
 
@@ -62,3 +79,21 @@ ADR が根拠として参照しているレポートは、リンクを壊さな�
   - 回帰の比較（`snapshot.sh`）: `2000`（時間切れ 0 を確かめる）。
   - エンジンを模す: 「Space を押すまでの間」の p10 = 100ms なら `--lm-budget-ms 100 --lm-deadline-ms 100`。
 - 時間切れはマシンの混み具合で揺れる（ADR 0021 §2.4）。LM ありの数字には、`uptime` の load average を添える。
+
+## 再生の評価（`ikari-eval replay`。ADR 0065 §3.4）
+
+打鍵の間隔と Space までの間を実時間で再生し、製品と同じ `Engine`（先行計算、待ち行列、Space からの待ち）に Prefetch と Convert を送って、`LmReport.verdict` の内訳、LM が付いた率（LM_APPLIED）、1 位、Space から 1 ページ目までの p50 / p99 を出す。
+
+```sh
+# 遅くする指定（検証用。ikari-lm の dev-knobs。製品には入らない）: ranker.conf に
+#   lm.debug_infer_scale = 3      # 実際の時間の k 倍にする（k−1 倍を足す）
+#   lm.debug_infer_extra_ms = 0   # 固定の d ms を足す
+cargo run --release -p ikari-eval --features lm-metal,replay-dev -- replay \
+  --lm data/raw/zenz/<gguf> --ranker-config ranker.conf \
+  --replay-seed 486 --replay-limit 150 --replay-settle-ms 1000
+```
+
+- 分位数の表は `eval/data/replay-quantiles.tsv`（ADR 0065 §1.3 の数字だけ。間は直線、端より外は端の値）。`--replay-quantiles` で替えられる。実機のログや学習は使わない。
+- 行ごとの時刻の計画は「種 + 行 id」だけで決まる。同じ種・同じ `--replay-limit` なら、設定を替えても同じ行が同じ時刻で打たれる。種と設定は結果に出る。
+- 実時間で流れる（1 行 約 2〜3 秒）。負荷で揺れるので、結果に出る負荷平均を記録し、2 回測る。
+- 学習は一時ディレクトリ（利用者のデータは使わない）。確定は送らない。

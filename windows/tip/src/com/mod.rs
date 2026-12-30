@@ -26,7 +26,7 @@
 //! TSF のテキストサービスは、アプリの UI スレッド（STA）で作られ、すべての呼び出しがそのスレッドに来る。
 //! 状態は `RefCell` に置き、ほかのスレッドに渡さない（`Shell` の中のエンジンの読みのスレッドは、
 //! `EngineLink` の `Sync` な口だけを使う）。COM のオブジェクトの参照カウントは `#[implement]` が持つ。
-//! DLL を外してよいか（`DllCanUnloadNow`）は、生きているオブジェクトの数と `LockServer` の数で決める。
+//! DLL を外してよいか（`DllCanUnloadNow`）は常に `S_FALSE` を返す（切り離された背景スレッドが動いている間はアンロードさせない）。
 //!
 //! # `unsafe`
 //! この下にだけ置く（crate の根で `deny(unsafe_code)`）。1 つ 1 つに `SAFETY:` で根拠を書く。

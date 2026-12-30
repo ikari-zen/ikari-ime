@@ -30,11 +30,6 @@ pub(crate) struct Node {
     pub address_counter: bool,
     /// 語（読み ご。`LANGUAGE_SUFFIX`）の辞書のノードか。か国 → これの辺を軽くする（`numeral_counter.language_bonus`。#222）
     pub language_suffix: bool,
-    /// 「だい」の直後から始まる数（数字の並びの各桁と、直後の辞書のノード）か。数詞 → 序数の助数詞の辺を軽くする
-    /// （`numeral_counter.ordinal_bonus`。#240）
-    pub ordinal_numeral: bool,
-    /// 序数に使う助数詞（`ORDINAL_COUNTER_SURFACES`）の辞書のノードか
-    pub ordinal_counter: bool,
     /// BOS からこのノード（自身の単語コストを含む）までの最小コスト
     pub best: i32,
 }
@@ -145,7 +140,7 @@ pub(crate) struct EdgeRules {
     noun_suru: NounSuruRule,
     noun_suffix: NounSuffixRule,
     numeral_cover: NumeralCoverRule,
-    /// pos_id -> 品詞が 名詞,数詞 か（規則 N が止まっていれば空）
+    /// pos_id -> 品詞が 名詞,数詞 か（規則 N と B25 がどちらも止まっていれば空）
     numeral_class: Arc<[bool]>,
     /// pos_id -> `SURU_*`（規則 S が止まっていれば空）
     suru_class: Arc<[u8]>,
@@ -198,28 +193,6 @@ const DAY_KA_READING: &str = "か";
 /// 数詞のあとで `address_bonus` を引く（読み, 表記）。住所・番号の助数詞のうち、同音の別の助数詞に負けるもの。
 /// 番（ばん）は 版・板 に、番地（ばんち）は 版地 に負ける（ADR 0030 §13）。表記は辞書の語を作るときに見て、`Node::address_counter` に持つ
 const ADDRESS_COUNTER_SURFACES: [(&str, &str); 2] = [("ばん", "番"), ("ばんち", "番地")];
-
-/// 「第」+ 数詞のあとで `ordinal_bonus` を引く（読み, 表記）。順番を表す助数詞。階（個数にも使う）、年生（第3年生と言わない）は入れない。
-/// 番・版 は番号の助数詞の規則（`ADDRESS_COUNTER_SURFACES`）と重なるが、第 + 数詞 のあとでは序数として扱う（2026-10-23 ユーザー決定）
-const ORDINAL_COUNTER_SURFACES: [(&str, &str); 15] = [
-    ("かん", "巻"),
-    ("かい", "回"),
-    ("しょう", "章"),
-    ("せつ", "節"),
-    ("わ", "話"),
-    ("じょう", "条"),
-    ("こう", "項"),
-    ("ごう", "号"),
-    ("い", "位"),
-    ("ばん", "番"),
-    ("き", "期"),
-    ("じ", "次"),
-    ("ぶ", "部"),
-    ("か", "課"),
-    ("はん", "版"),
-];
-/// 「第」の読み。この直後の数を序数とみなす
-const ORDINAL_PREFIX_READING: &str = "だい";
 
 /// か国（読み かこく。表記は か国・箇国・カ国 など）のあとの 語（読み, 表記）。3かこくご が 3か国後 になるのを防ぐ（#222）
 const COUNTRY_COUNTER_READING: &str = "かこく";
@@ -286,7 +259,7 @@ impl EdgeRules {
             } else {
                 Arc::from([])
             };
-        let numeral_class: Arc<[bool]> = if numeral_cover.is_enabled() {
+        let numeral_class: Arc<[bool]> = if numeral_cover.is_enabled() || noun_suffix.is_enabled() {
             (0..=u16::MAX)
                 .map_while(|id| grammar.pos_name(id))
                 .map(|name| {
@@ -469,7 +442,7 @@ impl Lattice {
     /// サ変でない名詞＋する（ADR 0016 規則 S）: `prev` がサ変でない名詞、`next` がサ行変格・文語サ行変格の動詞か
     /// 文語下二段-サ行 の助動詞（どちらも辞書のノード）なら `noun_suru.penalty` を加算する。
     ///
-    /// 名詞＋接尾辞（ADR 0008 §13。B25）: `prev` が名詞、`next` が接尾辞（どちらも辞書のノード）で、
+    /// 名詞＋接尾辞（ADR 0008 §13。B25）: `prev` が名詞（名詞,数詞 は除く。§13.4）、`next` が接尾辞（どちらも辞書のノード）で、
     /// `prev` の開始位置から `next` の終了位置までをちょうど覆う名詞（コストが `noun_suffix.cover_max_cost` 以下）があれば
     /// `noun_suffix.penalty` を加算する。
     ///
@@ -492,16 +465,6 @@ impl Lattice {
     /// `名詞,普通名詞,助数詞可能` なら `-bonus`。辞書の数詞（いち・く などの読みから作る 一・九）には当てない
     /// （もういちど → もう一℃ のように、かな読みを数詞＋助数詞に割るのを防ぐ。実測は ADR 0019 §15）。負の値を返す辺の補正（規則 V と同じく、前向きと後ろ向きが同じ関数を使うので
     /// A* のヒューリスティックは正確なまま）。
-    /// 「第」+ 数詞 → 序数の助数詞（#240）。負の値
-    #[inline]
-    fn ordinal_extra(&self, prev: &Node, next: &Node) -> i32 {
-        if prev.ordinal_numeral && next.ordinal_counter {
-            -self.rules.numeral_counter.ordinal_bonus
-        } else {
-            0
-        }
-    }
-
     #[inline]
     fn numeral_counter_extra(&self, prev: &Node, next: &Node) -> i32 {
         let rule = &self.rules.numeral_counter;
@@ -522,16 +485,15 @@ impl Lattice {
             {
                 return -rule.language_bonus;
             }
-            // かな読みから作った辞書の数詞（さん → 三）は、住所・番号の助数詞の表記と、第 + 数詞 のあとの序数にだけ当てる
+            // かな読みから作った辞書の数詞（さん → 三）は、住所・番号の助数詞の表記にだけ当てる
             if class(prev) != COUNTER_NUMERAL {
                 return 0;
             }
-            let address = if next.address_counter {
+            return if next.address_counter {
                 -rule.address_kana_bonus
             } else {
                 0
             };
-            return address + self.ordinal_extra(prev, next);
         }
         if class(prev) != COUNTER_NUMERAL {
             return 0;
@@ -542,7 +504,6 @@ impl Lattice {
             0
         };
         address
-            + self.ordinal_extra(prev, next)
             + match class(next) {
                 COUNTER_NOUN => -rule.bonus,
                 COUNTER_SUFFIX => {
@@ -615,6 +576,8 @@ impl Lattice {
         if !rule.is_enabled()
             || self.rules.class(next) != POS_SUFFIX
             || self.rules.class(prev) != POS_NOUN
+            // 数詞 → 接尾辞（二＋本、一＋人）は数え方で、覆う名詞（日本、一任）に負けさせない（#705）
+            || self.rules.is_numeral(prev)
         {
             return 0;
         }
@@ -656,6 +619,26 @@ impl Lattice {
         } else {
             0
         }
+    }
+
+    /// `edge_extra` の内訳（規則名と値）。和は `edge_extra` と一致する（強制アラインメントの報告用。dev-knobs のときだけ）
+    #[cfg(feature = "dev-knobs")]
+    pub(crate) fn edge_extra_parts(&self, prev: &Node, next: &Node) -> [(&'static str, i32); 6] {
+        [
+            ("adverb_noun", self.adverb_noun_extra(prev, next)),
+            ("noun_suru", self.noun_suru_extra(prev, next)),
+            ("noun_suffix", self.noun_suffix_extra(prev, next)),
+            ("numeral_cover", self.numeral_cover_extra(prev, next)),
+            ("volitional", self.volitional_extra(prev, next)),
+            ("numeral_counter", self.numeral_counter_extra(prev, next)),
+        ]
+    }
+
+    /// 辞書のノードに掛かった複合名詞の補正（引かれた値。dev-knobs のときだけ）
+    #[cfg(feature = "dev-knobs")]
+    pub(crate) fn compound_bonus_of(&self, node: &Node, surface: &str) -> i32 {
+        self.rules
+            .compound_word_bonus(node.pos_id, surface, (node.end - node.start) as usize)
     }
 
     /// このラティスの辺の補正（同じ設定で別の読みのラティスを作るため）
@@ -768,24 +751,6 @@ fn build_inner(
     let counter_address =
         rules.numeral_counter.address_bonus != 0 || rules.numeral_counter.address_kana_bonus != 0;
     let counter_language = rules.numeral_counter.language_bonus != 0;
-    let counter_ordinal = rules.numeral_counter.ordinal_bonus != 0;
-    // 位置 i から始まる数が、「だい」の直後の数か（数字の並びは各桁が同じ）
-    let ordinal_at: Vec<bool> = if counter_ordinal {
-        let chars: Vec<char> = key.chars().collect();
-        let prefix: Vec<char> = ORDINAL_PREFIX_READING.chars().collect();
-        let mut v = vec![false; n];
-        for i in 0..n {
-            v[i] = chars[..i].ends_with(&prefix)
-                || (i > 0
-                    && v[i - 1]
-                    && is_numeral_char(chars[i])
-                    && is_numeral_char(chars[i - 1]));
-        }
-        v
-    } else {
-        Vec::new()
-    };
-    let ordinal_here = |i: usize| ordinal_at.get(i).copied().unwrap_or(false);
     let mut lat = Lattice {
         key: key.to_owned(),
         char_bytes,
@@ -847,11 +812,6 @@ fn build_inner(
                 language_suffix: counter_language
                     && matched == LANGUAGE_SUFFIX.0
                     && e.surface == LANGUAGE_SUFFIX.1,
-                ordinal_numeral: ordinal_here(i),
-                ordinal_counter: counter_ordinal
-                    && ORDINAL_COUNTER_SURFACES
-                        .iter()
-                        .any(|&(reading, surface)| reading == matched && surface == e.surface),
                 best: 0,
             });
         });
@@ -870,8 +830,6 @@ fn build_inner(
             cost: unk.cost_per_char,
             address_counter: false,
             language_suffix: false,
-            ordinal_numeral: ordinal_here(i),
-            ordinal_counter: false,
             best: 0,
         });
 
@@ -1499,6 +1457,47 @@ mod tests {
     }
 
     #[test]
+    fn negative_cost_noun_still_covers_for_every_rule() {
+        // 目的: cost + penalty が負の名詞も「覆う名詞」になる（`cost <= cover_cap` で比べるので、
+        // 負の総額が除外されない）。3 つの規則（副詞→名詞、名詞→接尾辞、数詞「数」）の補正が実際に出る
+        // 副詞 → 名詞
+        let (g, adverb) = grammar_with_adverb();
+        let r = EdgeRules::new(
+            &g,
+            RULE,
+            NounSuruRule::disabled(),
+            NounSuffixRule::disabled(),
+            NumeralCoverRule::disabled(),
+        );
+        let mut d = adverb_dict(&g, adverb, 100, POS_ID_NOUN);
+        d.set_penalty(2, -3000);
+        let lat = build_r("そうじき", &d, &g, &r);
+        let cover = word_node(&lat, 0, 4);
+        assert!(cover.cost < 0);
+        assert_eq!(
+            lat.edge_extra(word_node(&lat, 0, 2), word_node(&lat, 2, 4)),
+            6000
+        );
+        // 名詞 → 接尾辞
+        assert_eq!(
+            suffix_extra(GENERAL_NOUN, SUFFIX_POS, 0, -500, SUFFIX_RULE),
+            SUFFIX_RULE.penalty
+        );
+        // 前の語 → 数詞「数」
+        assert_eq!(
+            numeral_extra(
+                GENERAL_NOUN,
+                NUMERAL_POS,
+                "すう",
+                POS_ID_NOUN,
+                -500,
+                NUMERAL_RULE
+            ),
+            NUMERAL_RULE.penalty
+        );
+    }
+
+    #[test]
     fn covering_word_must_be_a_noun_within_the_cost_cap() {
         let (g, adverb) = grammar_with_adverb();
         let r = EdgeRules::new(
@@ -1883,6 +1882,55 @@ mod tests {
         );
     }
 
+    /// 前が数詞（名詞,数詞）なら、接尾辞の品詞（助数詞・一般）によらず足さない（ADR 0008 §13.4。#705）
+    #[test]
+    fn numeral_then_suffix_is_not_penalized() {
+        let rule = SUFFIX_RULE;
+        // 二＋本（接尾辞,名詞的,助数詞）を 日本 が覆う
+        assert_eq!(
+            suffix_extra(NUMERAL_POS, COUNTER_SUFFIX_POS, 0, 2747, rule),
+            0
+        );
+        // 一＋人（接尾辞,名詞的,一般）を 一任 が覆う
+        assert_eq!(suffix_extra(NUMERAL_POS, SUFFIX_POS, 0, 4000, rule), 0);
+        // 従来どおり当たるもの（ADR 0008 §13.2 の 3 例）: 層＋等 → 相当、会＋等 → 回答、使用＋性 → 脂溶性
+        assert_eq!(
+            suffix_extra(GENERAL_NOUN, SUFFIX_POS, 0, 4000, rule),
+            rule.penalty
+        );
+        assert_eq!(
+            suffix_extra("名詞,普通名詞,サ変可能,*,*,*", SUFFIX_POS, 0, 4000, rule),
+            rule.penalty
+        );
+        // 数詞の表は規則 B25 だけが有効でも作る
+        let mut g = grammar();
+        let numeral = g.add_pos(NUMERAL_POS);
+        let r = suffix_rules(&g, rule);
+        assert!(r.numeral_class[usize::from(numeral)]);
+        assert!(!r.numeral_class[usize::from(POS_ID_NOUN)]);
+    }
+
+    /// にほんめ: 二＋本＋目 が、日本＋目 の覆いで沈まない（#705。コストは辞書の値に近い合成）
+    #[test]
+    fn nihonme_numeral_counter_path_keeps_its_cost() {
+        let mut g = grammar();
+        let numeral = g.add_pos(NUMERAL_POS);
+        let counter = g.add_pos(COUNTER_SUFFIX_POS);
+        let suffix = g.add_pos(SUFFIX_POS);
+        let mut d = TestDict::new(g.grammar_id());
+        d.add("に", "二", ID_NOUN, ID_NOUN, 3000, numeral);
+        d.add("ほん", "本", ID_NOUN, ID_NOUN, 3000, counter);
+        d.add("にほん", "日本", ID_NOUN, ID_NOUN, 2747, POS_ID_NOUN);
+        d.add("め", "目", ID_NOUN, ID_NOUN, 3000, suffix);
+        let r = suffix_rules(&g, SUFFIX_RULE);
+        let lat = build_r("にほんめ", &d, &g, &r);
+        let (ni, hon) = (word_node(&lat, 0, 1), word_node(&lat, 1, 3));
+        assert_eq!(lat.edge_extra(ni, hon), 0);
+        assert_eq!(hon.best, 3000 + 3000);
+        // 本 -> 目 の範囲（ほんめ）を覆う名詞はないので、こちらも足さない
+        assert_eq!(lat.edge_extra(hon, word_node(&lat, 3, 4)), 0);
+    }
+
     #[test]
     fn each_rule_uses_its_own_cover_cap() {
         let (mut g, adverb) = grammar_with_adverb();
@@ -2085,7 +2133,6 @@ mod tests {
         address_bonus: 0,
         address_kana_bonus: 0,
         language_bonus: 0,
-        ordinal_bonus: 0,
     };
 
     #[test]
@@ -2165,7 +2212,6 @@ mod tests {
             address_bonus: 900,
             address_kana_bonus: 0,
             language_bonus: 0,
-            ordinal_bonus: 0,
         };
         let rules = EdgeRules::new_with_volitional(
             &g,
@@ -2189,31 +2235,19 @@ mod tests {
         assert_eq!(edge(7000), 0);
     }
     #[test]
-    fn numeral_counter_ordinal_bonus_applies_after_dai_and_to_ordinal_counters_only() {
+    fn numeral_counter_does_not_boost_kana_numeral_after_dai_ending_word() {
+        // #690: 「もんだいなのか」のように読みが「だい」で終わる語の直後に、かな読みの辞書の数詞（七/なの）と
+        // 助数詞可能の名詞（課/か）が続いても、辺の補正で「問題七課」が「問題なのか」より軽くならない
         let mut g = grammar();
         let numeral = g.add_pos(NUMERAL_POS);
-        g.set_pos_info(
-            numeral,
-            crate::dict::PosInfo {
-                rep_left_id: ID_NOUN,
-                rep_right_id: ID_NOUN,
-                user_cost: 0,
-                rep_share_permille: 1000,
-            },
-        );
         let counter = g.add_pos(COUNTER_NOUN_POS);
         let mut d = TestDict::new(g.grammar_id());
-        d.add("かん", "巻", ID_NOUN, ID_NOUN, 7000, counter);
-        d.add("かん", "缶", ID_NOUN, ID_NOUN, 6000, counter);
-        let rule = NumeralCounterRule {
-            bonus: 0,
-            suffix_bonus: 0,
-            ka_penalty: 0,
-            address_bonus: 0,
-            address_kana_bonus: 0,
-            language_bonus: 0,
-            ordinal_bonus: 700,
-        };
+        d.add("もんだい", "問題", ID_NOUN, ID_NOUN, 7000, POS_ID_NOUN);
+        d.add("なの", "七", ID_NOUN, ID_NOUN, 7800, numeral);
+        d.add("か", "課", ID_NOUN, ID_NOUN, 6000, counter);
+        d.add("な", "な", ID_PARTICLE, ID_PARTICLE, 2200, POS_ID_PARTICLE);
+        d.add("の", "の", ID_PARTICLE, ID_PARTICLE, 2200, POS_ID_PARTICLE);
+        d.add("か", "か", ID_PARTICLE, ID_PARTICLE, 2200, POS_ID_PARTICLE);
         let rules = EdgeRules::new_with_volitional(
             &g,
             AdverbNounRule::disabled(),
@@ -2221,24 +2255,17 @@ mod tests {
             NounSuffixRule::disabled(),
             NumeralCoverRule::disabled(),
             VolitionalRule::disabled(),
-            rule,
+            NumeralCounterRule::default(),
         );
-        // 「だい」の直後の数字の並び（10）は、最後の桁から 巻 へ引く。缶 には当てない
-        let lat = build_r("だい10かん", &d, &g, &rules);
-        let zero = unknown_node(&lat, 3);
-        let edge = |lat: &Lattice, prev: &Node, start: u32, cost: i16| {
-            let n = (0..lat.node_count() as u32)
-                .map(|id| lat.node(id))
-                .find(|n| n.word.is_some() && n.start == start && n.cost == cost)
-                .unwrap();
-            lat.edge_extra(prev, n)
-        };
-        assert_eq!(edge(&lat, zero, 4, 7000), -700);
-        assert_eq!(edge(&lat, zero, 4, 6000), 0);
-        // 「だい」がなければ当てない
-        let lat = build_r("10かん", &d, &g, &rules);
-        let zero = unknown_node(&lat, 1);
-        assert_eq!(edge(&lat, zero, 2, 7000), 0);
+        let lat = build_r("もんだいなのか", &d, &g, &rules);
+        let nano = word_node(&lat, 4, 6);
+        let ka_counter = (0..lat.node_count() as u32)
+            .map(|id| lat.node(id))
+            .find(|n| n.word.is_some() && n.start == 6 && n.end == 7 && n.pos_id == counter)
+            .unwrap();
+        assert_eq!(lat.edge_extra(nano, ka_counter), 0);
+        // 問題(7000) + な(2200) + の(2200) + か(2200) = 13600 < 問題(7000) + 七(7800) + 課(6000) = 20800
+        assert_eq!(eos_best(&lat, &g), Some(13600));
     }
     #[test]
     fn numeral_counter_suffix_rules_pick_words_by_reading() {
@@ -2265,7 +2292,6 @@ mod tests {
             address_bonus: 0,
             address_kana_bonus: 0,
             language_bonus: 0,
-            ordinal_bonus: 0,
         };
         let rules = EdgeRules::new_with_volitional(
             &g,
@@ -2305,7 +2331,6 @@ mod tests {
             address_bonus: 0,
             address_kana_bonus: 0,
             language_bonus: 600,
-            ordinal_bonus: 0,
         };
         let rules = EdgeRules::new_with_volitional(
             &g,

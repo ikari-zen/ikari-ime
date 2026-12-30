@@ -34,6 +34,10 @@ pub(crate) fn result(id: &str, kind: &str, tags: &[&str], rank: Option<usize>) -
         top1: Some("一位".into()),
         cold: d(5),
         warm: vec![d(1), d(2), d(3)],
+        astar_truncated: false,
+        top_gap: crate::TopGap::Unknown,
+        marks: Default::default(),
+        mismatches: Vec::new(),
     }
 }
 

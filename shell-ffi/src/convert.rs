@@ -230,6 +230,7 @@ pub(crate) fn key_from_pb(key: pb::KeyInput) -> Result<KeyInput> {
         is_repeat: key.is_repeat,
         secure: key.secure,
         layout_text,
+        sent_text: false,
     })
 }
 
@@ -265,6 +266,8 @@ fn key_to_pb(key: &KeyInput) -> pb::KeyInput {
         KeyKind::Other => pb::KeyKind::Other,
         KeyKind::Eisu => pb::KeyKind::Eisu,
         KeyKind::Kana => pb::KeyKind::Kana,
+        // Windows だけのキーで、TIP は `shell-core` を直接呼ぶ。この口（macOS）は通らないので、proto には足さない（#371）
+        KeyKind::HankakuZenkaku => pb::KeyKind::Other,
     };
     message.kind = kind.into();
     message
@@ -464,7 +467,7 @@ fn event_from_pb(event: pb::ShellEvent) -> Result<ShellEvent> {
             Event::Key(key) => ShellEvent::Key(key_from_pb(key)?),
             Event::Activate(activate) => ShellEvent::Activate {
                 bundle_id: activate.bundle_id,
-                secure: activate.secure,
+                secure: Some(activate.secure),
             },
             Event::Deactivate(_) => ShellEvent::Deactivate,
             Event::MenuCommand(command) => ShellEvent::MenuCommand {
@@ -480,7 +483,7 @@ fn event_from_pb(event: pb::ShellEvent) -> Result<ShellEvent> {
             },
             Event::InputModeChanged(changed) => ShellEvent::InputModeChanged {
                 mode_id: changed.mode_id,
-                secure: changed.secure,
+                secure: Some(changed.secure),
             },
             Event::CommitComposition(_) => ShellEvent::CommitComposition,
             Event::PanelShown(shown) => ShellEvent::PanelShown {
@@ -501,7 +504,8 @@ fn event_to_pb(event: &ShellEvent) -> pb::ShellEvent {
         ShellEvent::Key(key) => Event::Key(key_to_pb(key)),
         ShellEvent::Activate { bundle_id, secure } => Event::Activate(pb::Activate {
             bundle_id: bundle_id.clone(),
-            secure: *secure,
+            // proto は bool。`None`（分からない）は FFI を通る殻（macOS）では出ない。false に倒す
+            secure: secure.unwrap_or(false),
         }),
         ShellEvent::Deactivate => Event::Deactivate(pb::Empty {}),
         ShellEvent::MenuCommand { command } => Event::MenuCommand(menu_command_to_pb(command)),
@@ -514,7 +518,7 @@ fn event_to_pb(event: &ShellEvent) -> pb::ShellEvent {
         ShellEvent::InputModeChanged { mode_id, secure } => {
             Event::InputModeChanged(pb::InputModeChanged {
                 mode_id: mode_id.clone(),
-                secure: *secure,
+                secure: secure.unwrap_or(false),
             })
         }
         ShellEvent::CommitComposition => Event::CommitComposition(pb::Empty {}),
@@ -700,6 +704,7 @@ fn snapshot_to_pb(snapshot: &SettingsSnapshot) -> pb::SettingsSnapshot {
         engine_idle_unload_secs: snapshot.engine_idle_unload_secs,
         engine_lm_deadline_ms: snapshot.engine_lm_deadline_ms,
         engine_convert_wait_ms: snapshot.engine_convert_wait_ms,
+        engine_lm_compute: snapshot.engine_lm_compute.clone(),
         emoji_shortcode: snapshot.emoji_shortcode,
         emoji_shortcode_exclude: snapshot.emoji_shortcode_exclude.clone(),
         emoji_small_letters: snapshot.emoji_small_letters,
@@ -729,6 +734,12 @@ pub fn snapshot_from_pb(snapshot: pb::SettingsSnapshot) -> Result<SettingsSnapsh
         engine_idle_unload_secs: snapshot.engine_idle_unload_secs,
         engine_lm_deadline_ms: snapshot.engine_lm_deadline_ms,
         engine_convert_wait_ms: snapshot.engine_convert_wait_ms,
+        // 空は未指定（古い殻・古い設定）。既定にする
+        engine_lm_compute: if snapshot.engine_lm_compute.is_empty() {
+            ikari_shell_core::settings::default_lm_compute().to_owned()
+        } else {
+            snapshot.engine_lm_compute
+        },
         emoji_shortcode: snapshot.emoji_shortcode,
         emoji_shortcode_exclude: snapshot.emoji_shortcode_exclude,
         emoji_small_letters: snapshot.emoji_small_letters,
@@ -775,6 +786,7 @@ mod tests {
                     is_repeat: true,
                     secure: false,
                     layout_text: None,
+                    sent_text: false,
                 })
             })
             .collect();
@@ -785,6 +797,7 @@ mod tests {
                 is_repeat: false,
                 secure: true,
                 layout_text: None,
+                sent_text: false,
             }),
             ShellEvent::Key(KeyInput {
                 layout_text: Some("a".into()),
@@ -794,11 +807,11 @@ mod tests {
             ShellEvent::Key(KeyInput::new(KeyKind::Kana)),
             ShellEvent::Activate {
                 bundle_id: "com.apple.TextEdit".into(),
-                secure: true,
+                secure: Some(true),
             },
             ShellEvent::InputModeChanged {
                 mode_id: "io.github.ikari-zen.inputmethod.ikari.English".into(),
-                secure: false,
+                secure: Some(false),
             },
             ShellEvent::CommitComposition,
             ShellEvent::PanelShown {

@@ -1,0 +1,5 @@
+# 名前	版（tag）	コミット	archive の sha256	取得元
+sentencepiece	v0.2.3	eafd99cf3b8bfa5101c2c5f42aab2cc39947938d	e01ebb219b161216aef070785c744d4b98a42f217d9dc6f5dcfee0205cdc9fe0	https://github.com/google/sentencepiece/archive/eafd99cf3b8bfa5101c2c5f42aab2cc39947938d.tar.gz
+abseil-cpp	20260817.0	2065f4ded0558c6f89fee67c8e5228feb4eb960e	7f4240fe135c0b0dcdd2efa664f1393b1da7e25031e17560515f452182aa0c5e	https://github.com/abseil/abseil-cpp/archive/2065f4ded0558c6f89fee67c8e5228feb4eb960e.tar.gz
+protobuf	v36.2	2c74169b34066ceb8ddb6b882fcb3fb32d737a55	ef957adfc3ec0e2794031697e6a94bbc213103cead96c26a1fccb0dbdadd3404	https://github.com/protocolbuffers/protobuf/archive/2c74169b34066ceb8ddb6b882fcb3fb32d737a55.tar.gz
+flatbuffers	v25.12.19-2026-02-06-03fffb2	03fffb25e2d777462b719cb4964249c30b19d58f	dbed32bd1d0b484405778d80c7a5ba223a917c1f8eb5c062e97a915c52f04a06	https://github.com/google/flatbuffers/archive/03fffb25e2d777462b719cb4964249c30b19d58f.tar.gz

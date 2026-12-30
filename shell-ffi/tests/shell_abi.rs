@@ -119,6 +119,7 @@ fn space() -> Vec<u8> {
         is_repeat: false,
         secure: false,
         layout_text: None,
+        sent_text: false,
     }))
 }
 
@@ -132,7 +133,7 @@ fn dispatch_round_trips_protobuf_bytes() {
         space(),
         convert::encode_event(&ShellEvent::Activate {
             bundle_id: "com.apple.TextEdit".into(),
-            secure: false,
+            secure: Some(false),
         }),
         convert::encode_event(&ShellEvent::Deactivate),
         // C 側が proto を直接組み立てた場合も同じ

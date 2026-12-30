@@ -15,4 +15,5 @@ crate-type = ["cdylib", "rlib"]
 ikari-shell-core.workspace = true
 ikari-pipe.workspace = true
 ikari-proto.workspace = true
+ikari-runmark.workspace = true
 prost.workspace = true

@@ -1,9 +1,9 @@
-//! macOS の LM の檻役の受け口（ADR 0077 §3.2、§3.5、§6）。**契約（第 4 弾）。中身はレーン D-3-mac**。
+//! macOS の LM の檻役の受け口（ADR 0077 §3.2、§3.5、§6）。
 //!
 //! - 殻が仲立ちした檻役の口は、FFI（`ikari_engine_attach_lm_cage`）から [`Engine::attach_lm_cage`] で入る。
 //!   エンジンに 1 つの [`CageSlot`] に入れ、子の起動の口（`HostLauncher::Cage`）がそれを引く。
-//! - 製品の macOS は檻役だけを使う（[`product_launcher`]）。今のスタブは、今までどおり自分で起動する。
-//! - `HelloReply.lm_cage` の値（[`hello_lm_cage`]）。今のスタブは `LM_CAGE_UNSPECIFIED`（古いエンジンと同じ）。
+//! - 製品の macOS は檻役だけを使う（[`product_launcher`]）。テストと開発用のビルド、macOS 以外は、自分で起動する。
+//! - `HelloReply.lm_cage` の値（[`hello_lm_cage`]）。檻役を使うビルドは口があれば `LEVEL2`、無ければ `NONE`。使わないビルド（テスト、`dev-knobs`、macOS 以外）は `LM_CAGE_UNSPECIFIED`（古いエンジンと同じ）。
 //!
 //! 判断の置き場所: Rust。Swift は口をエンジンに渡すだけ（XPC サービスを名前で探せるのはアプリ本体だけ。OS の制約）。
 
@@ -102,6 +102,8 @@ impl Engine {
     /// 入ったら、読み込みを始める（口を待つ間は始めない。[`waiting_for_cage`]）
     pub fn attach_lm_cage(&self, client: Arc<dyn CageClient>) -> Result<(), HandshakeError> {
         self.inner.lm_cage.attach_unverified(client)?;
+        // 付け直された口は新しい機会（ADR 0089 §8.3 の作り直し）。前の口で数えた失敗を持ち越さない
+        self.inner.reset_lm_health();
         self.inner.ensure_warm();
         Ok(())
     }
@@ -109,8 +111,10 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::io;
 
+    use ikari_resource::{CoreAiPackage, ModelSpec};
     use ikari_stack::lm_cage::{
         CAGE_PROTOCOL_VERSION, CageChild, CageLaunch, CageReply, HelloAnswer, PeerCheck,
     };
@@ -133,6 +137,15 @@ mod tests {
         fn launch(&self, _launch: CageLaunch) -> io::Result<Box<dyn CageChild>> {
             Err(io::Error::from(io::ErrorKind::Unsupported))
         }
+
+        fn install(
+            &self,
+            _model: &'static ModelSpec,
+            _package: &'static CoreAiPackage,
+            _tar: File,
+        ) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
     }
 
     #[derive(Debug)]
@@ -149,6 +162,15 @@ mod tests {
 
         fn launch(&self, _launch: CageLaunch) -> io::Result<Box<dyn CageChild>> {
             unreachable!("a rejected cage must never get a launch")
+        }
+
+        fn install(
+            &self,
+            _model: &'static ModelSpec,
+            _package: &'static CoreAiPackage,
+            _tar: File,
+        ) -> io::Result<()> {
+            unreachable!("a rejected cage must never get a tar")
         }
     }
 

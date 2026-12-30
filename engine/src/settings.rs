@@ -3,8 +3,11 @@
 //! 形式は `キー<TAB>値`。`#` で始まる行と空行は無視する。未知のキーと不正な値は無視して既定値を使う
 //! （入力を止めない）。ファイルがなければ既定値。
 
+use std::io;
 use std::path::Path;
 use std::time::Duration;
+
+use ikari_stack::lm_cage::ComputeUnits;
 
 use crate::model_select::ModelChoice;
 
@@ -15,7 +18,8 @@ const SEPARATOR: char = '\t';
 const KEY_LM: &str = "engine.lm";
 const KEY_IDLE_UNLOAD_SECS: &str = "engine.idle_unload_secs";
 const KEY_LM_DEADLINE_MS: &str = "engine.lm_deadline_ms";
-const KEY_LM_GPU: &str = "engine.lm_gpu";
+/// 計算の装置（ADR 0089 §8.6、§19 Q4。`engine.lm_gpu` を置き換えた。古いキーは読まない）
+const KEY_LM_COMPUTE: &str = "engine.lm_compute";
 const KEY_CONVERT_WAIT_MS: &str = "engine.convert_wait_ms";
 const KEY_PACK_IT: &str = "dict.pack_it";
 const KEY_POSTAL_JAPANESE: &str = "postal.japanese";
@@ -38,8 +42,29 @@ pub const DEFAULT_UNICODE_NOTATION: bool = false;
 /// `date.weekday_dates` の既定（曜日の読みに直近の日付の候補を足す。#265）
 pub const DEFAULT_DATE_WEEKDAY_DATES: bool = false;
 
-/// `engine.lm_gpu` の既定（GPU があれば使う。なければ CPU。2026-11-14 ユーザー決定。ADR 0059 §2.5）
-pub const DEFAULT_LM_GPU: bool = true;
+/// このビルドで `neural-engine` を使えるか（Neural Engine は macOS の ikari-reranker だけ。zenz（`lm-zenz` のビルド）と
+/// ほかの OS では使えない。ADR 0089 §8.6）
+pub const LM_COMPUTE_NEURAL_ENGINE_AVAILABLE: bool =
+    cfg!(target_vendor = "apple") && !cfg!(feature = "lm-zenz");
+
+/// `engine.lm_compute` の既定（ADR 0089 §8.6）。macOS の製品（reranker）は Neural Engine。Windows と `lm-zenz` の
+/// ビルド（zenz）は GPU（今までの `engine.lm_gpu` の既定のオン。GPU があれば使う。なければ CPU。2026-11-14 ユーザー決定。
+/// ADR 0059 §2.5）
+pub const DEFAULT_LM_COMPUTE: ComputeUnits = if LM_COMPUTE_NEURAL_ENGINE_AVAILABLE {
+    ComputeUnits::NeuralEngine
+} else {
+    ComputeUnits::Gpu
+};
+
+/// `engine.lm_compute` の値を読む。このビルドで使えない語・知らない語は None（呼び出し側は既定に倒し、ログに 1 行書く。
+/// 誤りにはしない。ADR 0089 §8.6）。書ける語の一覧は `ikari_resource::platform::lm_compute_choices`（殻と同じ）
+pub fn parse_lm_compute(value: &str) -> Option<ComputeUnits> {
+    if !ikari_resource::platform::lm_compute_choices().contains(&value) {
+        return None;
+    }
+    ComputeUnits::from_word(value)
+        .filter(|c| *c != ComputeUnits::NeuralEngine || LM_COMPUTE_NEURAL_ENGINE_AVAILABLE)
+}
 
 /// モデルを GPU に載せているとき、`engine.idle_unload_secs` が設定ファイルに無い場合の解放までの秒数（30 分）。
 /// **計測なしの暫定値。ユーザー了承済み（2026-11-14）**（GPU の読み直しは N150 の VM で約 18 秒。ADR 0059）。CPU の既定（300 秒）は変えない
@@ -49,8 +74,9 @@ pub const DEFAULT_IDLE_UNLOAD_GPU_SECS: u32 = 1800;
 pub const DEFAULT_LM_DEADLINE_MS: u32 = 300;
 /// `engine.lm_deadline_ms` の範囲（暫定）。範囲外は丸める
 pub const LM_DEADLINE_MS_RANGE: (u32, u32) = (50, 2000);
-/// `engine.convert_wait_ms` の既定（Space で先行計算を待つ上限）
-pub const DEFAULT_CONVERT_WAIT_MS: u32 = 30;
+/// `engine.convert_wait_ms` の既定（Space で、先行計算の結果だけを待つ長さ。過ぎたら、先行計算とその場の変換の
+/// 先にできたほうを返す）。100 はユーザー決定（2026-12-26。#808）
+pub const DEFAULT_CONVERT_WAIT_MS: u32 = 100;
 /// `engine.convert_wait_ms` の範囲（暫定。0 = 待たない）。範囲外は丸める
 pub const CONVERT_WAIT_MS_RANGE: (u32, u32) = (0, 200);
 
@@ -69,8 +95,10 @@ pub struct Settings {
     pub lm: Option<bool>,
     /// `engine.idle_unload_secs`（0 = 解放しない）
     pub idle_unload_secs: Option<u32>,
-    /// `engine.lm_gpu`（Vulkan のビルドだけで効く。読み取りは `lm_gpu_or_default`）
-    pub lm_gpu: Option<bool>,
+    /// `engine.lm_compute`（読み取りは `lm_compute_or_default`）
+    pub lm_compute: Option<ComputeUnits>,
+    /// `engine.lm_compute` に、このビルドで使えない語が書いてあって無視した（エンジンがログに 1 行書く。ADR 0089 §8.6）
+    pub lm_compute_ignored: bool,
     /// `engine.lm_deadline_ms`（書かれた値のまま。丸めは `lm_deadline_or_default`）
     pub lm_deadline_ms: Option<u32>,
     /// `engine.convert_wait_ms`（書かれた値のまま。丸めは `convert_wait_or_default`）
@@ -101,9 +129,9 @@ impl Settings {
         (secs != 0).then_some(secs)
     }
 
-    /// LM を GPU で動かすか（既定は真。GPU が使えない機械では、真でも CPU に落ちる）
-    pub fn lm_gpu_or_default(&self) -> bool {
-        self.lm_gpu.unwrap_or(DEFAULT_LM_GPU)
+    /// LM の計算の装置（既定は [`DEFAULT_LM_COMPUTE`]。zenz の GPU は、使えない機械では CPU に落ちる）
+    pub fn lm_compute_or_default(&self) -> ComputeUnits {
+        self.lm_compute.unwrap_or(DEFAULT_LM_COMPUTE)
     }
 
     /// 先行計算で LM を待てる締め切り。範囲外は範囲に丸める
@@ -113,7 +141,7 @@ impl Settings {
         Duration::from_millis(u64::from(ms.clamp(lo, hi)))
     }
 
-    /// Space で先行計算を待つ上限。範囲外は範囲に丸める
+    /// Space で先行計算の結果だけを待つ長さ。範囲外は範囲に丸める
     pub fn convert_wait_or_default(&self) -> Duration {
         let (lo, hi) = CONVERT_WAIT_MS_RANGE;
         let ms = self.convert_wait_ms.unwrap_or(DEFAULT_CONVERT_WAIT_MS);
@@ -159,7 +187,10 @@ pub fn parse(text: &str) -> Settings {
                 VALUE_OFF => settings.lm = Some(false),
                 _ => {}
             },
-            KEY_LM_GPU => settings.lm_gpu = parse_switch(value),
+            KEY_LM_COMPUTE => {
+                settings.lm_compute = parse_lm_compute(value);
+                settings.lm_compute_ignored = settings.lm_compute.is_none();
+            }
             KEY_PACK_IT => match value {
                 VALUE_ON => settings.pack_it = Some(true),
                 VALUE_OFF => settings.pack_it = Some(false),
@@ -185,19 +216,89 @@ pub fn parse(text: &str) -> Settings {
     settings
 }
 
-/// 読めなければ既定値。
-pub fn load(data_dir: &Path) -> Settings {
-    ikari_textfile::read_to_string_limited(
+/// この実行物が `lm.model`（モデルの自由指定とプリセットの ID）と、モデルの取り込み（`inbox/`）を読むか
+/// （ADR 0089 §0 の 14）。製品の LM は 1 つなので、macOS の製品は読まない。段 2 つきで自由指定を出す OS
+/// （Windows。`USER_MODELS_OFFERED`）、開発用の feature `lm-zenz`、開発用のビルド（`dev-knobs`）、テストは読む
+pub const fn reads_lm_model() -> bool {
+    reads_lm_model_with(
+        ikari_resource::platform::USER_MODELS_OFFERED,
+        cfg!(any(test, feature = "lm-zenz", feature = "dev-knobs")),
+    )
+}
+
+const fn reads_lm_model_with(user_models_offered: bool, development: bool) -> bool {
+    user_models_offered || development
+}
+
+/// 設定ファイルがあるのに読めなかった理由の種類（ログに書く語。ADR 0073 §5）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsReadFailure {
+    /// 通常のファイルではない
+    NotRegularFile,
+    /// 上限（`MAX_SETTINGS_FILE_BYTES`）を超える
+    TooLarge,
+    NotUtf8,
+    PermissionDenied,
+    /// そのほかの入出力の誤り
+    Io,
+}
+
+impl SettingsReadFailure {
+    pub(crate) fn as_word(self) -> &'static str {
+        match self {
+            SettingsReadFailure::NotRegularFile => "not_regular_file",
+            SettingsReadFailure::TooLarge => "too_large",
+            SettingsReadFailure::NotUtf8 => "not_utf8",
+            SettingsReadFailure::PermissionDenied => "permission_denied",
+            SettingsReadFailure::Io => "io",
+        }
+    }
+
+    /// ファイルがないのはふつうの状態なので None
+    fn from_error(error: &io::Error) -> Option<SettingsReadFailure> {
+        match error.kind() {
+            io::ErrorKind::NotFound => None,
+            io::ErrorKind::InvalidInput => Some(SettingsReadFailure::NotRegularFile),
+            io::ErrorKind::FileTooLarge => Some(SettingsReadFailure::TooLarge),
+            io::ErrorKind::InvalidData => Some(SettingsReadFailure::NotUtf8),
+            io::ErrorKind::PermissionDenied => Some(SettingsReadFailure::PermissionDenied),
+            _ => Some(SettingsReadFailure::Io),
+        }
+    }
+}
+
+/// 読めなければ既定値。ファイルがあるのに読めなかったときは、その理由の種類も返す（呼び出し側がログに 1 行書く）。
+/// 読み方は殻（`shell-core` の `SettingsStore`）と同じ
+pub(crate) fn load(data_dir: &Path) -> (Settings, Option<SettingsReadFailure>) {
+    let text = match ikari_textfile::read_to_string_limited_no_follow(
         data_dir.join(SETTINGS_FILE_NAME),
         ikari_textfile::MAX_SETTINGS_FILE_BYTES,
-    )
-    .map(|text| parse(&text))
-    .unwrap_or_default()
+    ) {
+        Ok(text) => text,
+        Err(error) => {
+            return (Settings::default(), SettingsReadFailure::from_error(&error));
+        }
+    };
+    let mut settings = parse(&text);
+    if !reads_lm_model() {
+        settings.lm_model = None;
+    }
+    (settings, None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 製品（自由指定を出さない OS で、開発用でもない）は `lm.model` を読まない。ほかは読む（ADR 0089 §0 の 14）
+    #[test]
+    fn the_product_does_not_read_lm_model_but_windows_and_development_do() {
+        assert!(!reads_lm_model_with(false, false));
+        assert!(reads_lm_model_with(true, false));
+        assert!(reads_lm_model_with(false, true));
+        // このテストのビルドは開発用に当たる
+        assert!(reads_lm_model());
+    }
 
     #[test]
     fn reads_the_engine_keys() {
@@ -243,11 +344,28 @@ mod tests {
             ikari_textfile::testing::read_variants("engine.lm\toff\nengine.idle_unload_secs\t60\n")
         {
             std::fs::write(dir.join(SETTINGS_FILE_NAME), text).unwrap();
-            let s = load(&dir);
+            let (s, failure) = load(&dir);
+            assert_eq!(failure, None, "{v:?}");
             assert_eq!(s.lm, Some(false), "{v:?}");
             assert_eq!(s.idle_unload_secs, Some(60), "{v:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_failures_map_to_fixed_words() {
+        let word = |kind: io::ErrorKind| {
+            SettingsReadFailure::from_error(&kind.into()).map(SettingsReadFailure::as_word)
+        };
+        assert_eq!(word(io::ErrorKind::NotFound), None);
+        assert_eq!(word(io::ErrorKind::InvalidInput), Some("not_regular_file"));
+        assert_eq!(word(io::ErrorKind::FileTooLarge), Some("too_large"));
+        assert_eq!(word(io::ErrorKind::InvalidData), Some("not_utf8"));
+        assert_eq!(
+            word(io::ErrorKind::PermissionDenied),
+            Some("permission_denied")
+        );
+        assert_eq!(word(io::ErrorKind::Other), Some("io"));
     }
 
     #[test]
@@ -315,14 +433,60 @@ mod tests {
     }
 
     #[test]
-    fn lm_gpu_defaults_on_and_reads_both_values() {
-        assert!(parse("").lm_gpu_or_default());
-        assert!(!parse("engine.lm_gpu\toff\n").lm_gpu_or_default());
-        assert!(parse("engine.lm_gpu\ton\n").lm_gpu_or_default());
-        assert_eq!(parse("engine.lm_gpu\toff\n").lm_gpu, Some(false));
-        // 書き方が違う値は無視して既定（真）
-        assert_eq!(parse("engine.lm_gpu\t0\n"), Settings::default());
-        assert!(parse("engine.lm_gpu\t0\n").lm_gpu_or_default());
+    fn lm_compute_defaults_per_platform_and_reads_the_words() {
+        let default = if LM_COMPUTE_NEURAL_ENGINE_AVAILABLE {
+            ComputeUnits::NeuralEngine
+        } else {
+            ComputeUnits::Gpu
+        };
+        assert_eq!(parse("").lm_compute_or_default(), default);
+        assert_eq!(
+            parse("engine.lm_compute\tcpu\n").lm_compute,
+            Some(ComputeUnits::Cpu)
+        );
+        assert_eq!(
+            parse("engine.lm_compute\tgpu\n").lm_compute_or_default(),
+            ComputeUnits::Gpu
+        );
+        // Neural Engine は macOS の製品だけ。ほかでは無視して既定（無視した印が立つ）
+        let ne = parse("engine.lm_compute\tneural-engine\n");
+        assert_eq!(
+            ne.lm_compute,
+            LM_COMPUTE_NEURAL_ENGINE_AVAILABLE.then_some(ComputeUnits::NeuralEngine)
+        );
+        assert_eq!(ne.lm_compute_ignored, !LM_COMPUTE_NEURAL_ENGINE_AVAILABLE);
+        // 書き方が違う値は無視して既定。誤りにはせず、印だけ立てる
+        let bad = parse("engine.lm_compute\toff\n");
+        assert_eq!(bad.lm_compute, None);
+        assert!(bad.lm_compute_ignored);
+        assert_eq!(bad.lm_compute_or_default(), default);
+        assert!(!parse("engine.lm_compute\tcpu\n").lm_compute_ignored);
+        // 古いキー `engine.lm_gpu` は読まない（互換を持たない。ADR 0089 §19 Q4）
+        assert_eq!(parse("engine.lm_gpu\toff\n"), Settings::default());
+    }
+
+    /// エンジンが読める語と、殻（`shell-core` の `lm_compute_word_is_valid`）が受ける語は、同じ一覧
+    /// （`ikari_resource::platform::lm_compute_choices`）から決まる。エンジンだけが、このビルドで使えない語（`lm-zenz` の
+    /// `neural-engine`）を外す
+    #[test]
+    fn engine_words_follow_the_shared_choices() {
+        for word in ["neural-engine", "gpu", "cpu", "on", "ane", ""] {
+            let offered = ikari_resource::platform::lm_compute_choices().contains(&word);
+            let usable = !(word == "neural-engine" && !LM_COMPUTE_NEURAL_ENGINE_AVAILABLE);
+            assert_eq!(
+                parse_lm_compute(word).is_some(),
+                offered && usable,
+                "{word}"
+            );
+        }
+    }
+
+    /// エンジンの設定のキーと、ranker の kv の改めた後のキー（`lm.*`）は同じ名前を作らない（ADR 0089 §10）
+    #[test]
+    fn engine_keys_do_not_collide_with_ranker_lm_keys() {
+        for key in [KEY_LM_MODEL, KEY_LM_COMPUTE, KEY_LM, KEY_LM_DEADLINE_MS] {
+            assert!(!ikari_stack::lm_keys::ALL.contains(&key), "{key}");
+        }
     }
 
     #[test]
@@ -336,12 +500,25 @@ mod tests {
         assert_eq!(parse("engine.lm\ton\r\n").lm, Some(true));
     }
 
+    /// 検証用の人工の遅延（ADR 0065 §3.4）は、利用者の設定ファイルからは届かない。
+    /// エンジンは `lm.*` を読まず（`Settings` に欄がない）、Stack の `ranker_config` も渡さない
+    #[test]
+    fn debug_infer_keys_in_the_settings_file_are_ignored() {
+        let s = parse("lm.debug_infer_scale\t6\nlm.debug_infer_extra_ms\t500\n");
+        assert_eq!(s, Settings::default());
+        assert!(
+            crate::stack_options(0, ikari_core::LmBudget::default())
+                .ranker_config
+                .is_empty()
+        );
+    }
+
     #[test]
     fn timeout_keys_default_to_the_current_constants() {
         let none = parse("");
         assert_eq!(none.lm_deadline_ms, None);
         assert_eq!(none.lm_deadline_or_default(), Duration::from_millis(300));
-        assert_eq!(none.convert_wait_or_default(), Duration::from_millis(30));
+        assert_eq!(none.convert_wait_or_default(), Duration::from_millis(100));
     }
 
     #[test]
@@ -361,11 +538,14 @@ mod tests {
         let s = parse("engine.lm_deadline_ms\t-1\nengine.convert_wait_ms\tabc\n");
         assert_eq!(s, Settings::default());
         assert_eq!(s.lm_deadline_or_default(), Duration::from_millis(300));
-        assert_eq!(s.convert_wait_or_default(), Duration::from_millis(30));
+        assert_eq!(s.convert_wait_or_default(), Duration::from_millis(100));
     }
 
     #[test]
     fn missing_file_is_the_default() {
-        assert_eq!(load(Path::new("/nonexistent/ikari")), Settings::default());
+        assert_eq!(
+            load(Path::new("/nonexistent/ikari")),
+            (Settings::default(), None)
+        );
     }
 }

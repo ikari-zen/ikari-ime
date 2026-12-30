@@ -5,7 +5,7 @@
 
 use std::sync::Mutex;
 
-/// GPU を使う設定か（`engine.lm_gpu`）の環境変数による上書き（開発用）。`1` でオン、`0` でオフ。
+/// GPU を使う設定か（`engine.lm_compute` が `cpu` でない）の環境変数による上書き（開発用）。`1` でオン、`0` でオフ。
 /// それ以外の値、または未設定なら設定に従う。feature `vulkan` のときだけ効く
 #[cfg(feature = "dev-knobs")]
 pub const GPU_ENV: &str = "IKARI_LM_GPU";
@@ -32,7 +32,7 @@ pub enum GpuState {
     Unknown,
     /// GPU に載せた
     On,
-    /// 設定（`engine.lm_gpu = off`）で CPU だけ
+    /// 設定（`engine.lm_compute = cpu`）で CPU だけ
     OffSetting,
     /// 環境変数（`IKARI_LM_GPU=0`）で CPU だけ
     OffEnv,

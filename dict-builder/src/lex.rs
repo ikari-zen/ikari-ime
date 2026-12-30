@@ -40,6 +40,11 @@ const COL_DICT_FORM: usize = 13;
 /// 品詞2が固有名詞
 const POS2_PROPER_NOUN: &str = "固有名詞";
 const POS_SEPARATOR: char = ',';
+const POS2_NUMERAL: &str = "数詞";
+/// 数詞の旧字の表記（廿・卅・卌）と、その lemma（二十・三十・四十）。
+/// Sudachi の「二十」「三十」の数詞の行は分割専用（左 ID -1）で、ニジュッ・サンジュッ などの読みで使える行は旧字の表記だけ。
+/// そのまま入れると にじゅっぷん → 廿分 が 1 位に出るので、表記を lemma に戻す（#933）
+const OLD_NUMERAL_SURFACES: [(&str, &str); 3] = [("廿", "二十"), ("卅", "三十"), ("卌", "四十")];
 /// d2s: notcore の固有名詞のうち、読みがこの文字数以下のものは入れない（ADR 0012 §3.5）
 const NOTCORE_SHORT_READING_CHARS: usize = 2;
 /// d2s: 表記が ASCII の印字文字だけ（英字の名前）の固有名詞は、読みがこの文字数以下なら入れない
@@ -76,6 +81,10 @@ pub struct RawRow {
     /// 優先の行が置き換えた Core の行のコスト。品詞の統計（`user_cost`、代表の左右ID）は、置き換えられた Core の行を数える
     /// （Core だけのときと同じ grammar.bin にするため。ADR 0012 §13 の U1）
     pub replaced_core_cost: Option<i16>,
+    /// 追加の入力のどれから来た行か（`notcore_lex` の並び、続いて `chain_lex` の並びでの番号。Core の行は `None`）。
+    /// 辞書の出力には影響しない（開発用の「当たった語の一覧」の由来にだけ使う）
+    #[cfg_attr(not(feature = "dev-knobs"), allow(dead_code))]
+    pub source: Option<u16>,
 }
 
 /// 活用する行（活用型が `*` でない行）。活用規則の導出に使う。除外した行も含む。
@@ -132,6 +141,8 @@ pub struct LexAccumulator {
     adding_notcore: bool,
     /// いま読んでいるファイルの行が、重複除去で Core にも勝つか（notcore でもある）
     adding_priority: bool,
+    /// いま読んでいるファイルの番号（`RawRow::source`）
+    adding_source: Option<u16>,
 }
 
 fn input_error(path: &Path, line: usize, message: impl Into<String>) -> BuildError {
@@ -140,6 +151,17 @@ fn input_error(path: &Path, line: usize, message: impl Into<String>) -> BuildErr
         line,
         message: message.into(),
     }
+}
+
+/// 数詞の旧字の表記（廿）を、lemma（二十）に戻した表記。品詞2が数詞で、lemma が対応する新字のときだけ（廿日市、廿日 などは対象外）
+fn modernize_numeral_surface(surface: &str, pos2: &str, lemma: &str) -> Option<&'static str> {
+    if pos2 != POS2_NUMERAL {
+        return None;
+    }
+    OLD_NUMERAL_SURFACES
+        .iter()
+        .find(|(old, modern)| *old == surface && *modern == lemma)
+        .map(|(_, modern)| *modern)
 }
 
 impl LexAccumulator {
@@ -155,6 +177,7 @@ impl LexAccumulator {
             rows: Vec::new(),
             inflect: Vec::new(),
             adding_notcore: false,
+            adding_source: None,
             adding_priority: false,
         }
     }
@@ -180,6 +203,11 @@ impl LexAccumulator {
         self.pos_names.push(name);
         self.pos_pairs.push(HashMap::new());
         id
+    }
+
+    /// 次に読むファイルの番号（`RawRow::source`）を決める。`add_*_file` の前に呼ぶ（呼ばなければ `None`）
+    pub fn set_source(&mut self, source: Option<u16>) {
+        self.adding_source = source;
     }
 
     /// Core（small、core）の lex.csv を読む。
@@ -347,6 +375,8 @@ impl LexAccumulator {
             "" | NO_VALUE => surface.to_string(),
             lemma => unescape_unicode(lemma).into_owned(),
         };
+        let surface = modernize_numeral_surface(&surface, cols[COL_POS_FIRST + 1], &lemma)
+            .map_or(surface, |modern| Cow::Owned(modern.to_string()));
         self.rows.push(RawRow {
             reading,
             surface: surface.into_owned(),
@@ -359,6 +389,7 @@ impl LexAccumulator {
             notcore: self.adding_notcore,
             priority: self.adding_priority,
             replaced_core_cost: None,
+            source: self.adding_source,
         });
         Ok(())
     }
@@ -630,6 +661,26 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("test.csv:7"), "{err}");
+    }
+
+    #[test]
+    fn old_numeral_surfaces_become_their_lemma_only_for_numerals() {
+        let mut a = acc();
+        let line = |surface: &str, pos2: &str, reading: &str, lemma: &str| {
+            format!(
+                "{surface},1,1,9465,{surface},名詞,{pos2},*,*,*,*,{reading},{lemma},*,A,*,*,*,*"
+            )
+        };
+        add(&mut a, &line("廿", "数詞", "ニジュッ", "二十")).unwrap();
+        add(&mut a, &line("卅", "数詞", "サンジュウ", "三十")).unwrap();
+        add(&mut a, &line("廿", "固有名詞", "ハツカ", "廿")).unwrap();
+        add(&mut a, &line("二", "数詞", "ニ", "二")).unwrap();
+        let lex = a.finish();
+        let mut surfaces: Vec<&str> = lex.rows.iter().map(|r| r.0.surface.as_str()).collect();
+        surfaces.sort_unstable();
+        let mut expected = ["二十", "三十", "廿", "二"];
+        expected.sort_unstable();
+        assert_eq!(surfaces, expected);
     }
 
     #[test]

@@ -9,13 +9,19 @@ default = []
 # llama.cpp を使う実装を有効にする。cmake と Xcode のコマンドラインツールが必要。
 # 無効のときは llama.cpp をビルドしない（`cargo build --workspace` を軽く保つ）。
 llama = ["dep:llama-cpp-2"]
+# ikari-reranker（Core ML）による採点（ADR 0089 §8）。macOS だけで効く（ほかの OS では何も足さない）。
+# C++ の SentencePiece をビルドする（ソースは reranker-spm/fetch.sh で取る）。製品の子（ikari-lm-host）はこれだけで作る
+reranker = ["dep:ikari-reranker", "ikari-reranker/coreml"]
+# Core AI の形も読む（ADR 0091 §4、§10.2 の中継）。明示の指定だけで入れる（既定のビルドと製品は、まだ付けない）。
+# `core-ml` に落とせるように `reranker` を含む
+coreai = ["reranker", "ikari-reranker/coreai", "ikari-resource/coreai"]
 metal = ["llama", "llama-cpp-2/metal"]
 # Vulkan（Windows。ADR 0059 §2.2）。バックエンドを別の DLL にして exe の隣の `backends\` から読む。
 # ビルドに Vulkan SDK（`VULKAN_SDK`）が要る。`metal` とは同時に付けない。`llama` だけのビルドは SDK が要らない
 vulkan = ["llama", "llama-cpp-2/vulkan", "llama-cpp-2/dynamic-backends"]
 
 # 開発用の口（ADR 0067 §6、0073 §4。R5）。名前はこの 1 つに統一する。既定はオフ。製品のビルドは付けない。
-# この crate では、GPU の切り替え（`IKARI_LM_GPU`）とログの環境変数
+# この crate では、GPU の切り替え（`IKARI_LM_GPU`）、ログと計測の環境変数、scorer への生の入力の口（ADR 0088）
 dev-knobs = []
 
 # 登録された LM のデバイスを 1 行で出す（モデルは要らない。CI と実機の確認用。ADR 0059 §2.6）。
@@ -24,11 +30,11 @@ dev-knobs = []
 name = "devices"
 required-features = ["llama"]
 
-# LM の推論を担う別プロセス（ADR 0060 Q4）。エンジンが標準入出力のパイプで採点を頼む。llama.cpp が要る
+# LM の推論を担う別プロセス（ADR 0060 Q4）。エンジンが標準入出力のパイプで採点を頼む。gguf（zenz）は feature `llama`、
+# 表のモデル（ikari-reranker）は feature `reranker` で読める。どちらも無いビルドは、読み込みの失敗を返すだけ
 [[bin]]
 name = "ikari-lm-host"
 path = "src/bin/ikari-lm-host.rs"
-required-features = ["llama"]
 
 # macOS の LM の檻役（ADR 0077。`IkariLMCage.xpc` の実行ファイル）。llama.cpp は要らない。macOS 以外では何もしない
 [[bin]]
@@ -45,6 +51,7 @@ test = false
 [dependencies]
 ikari-core.workspace = true
 ikari-resource.workspace = true
+ikari-runmark.workspace = true
 llama-cpp-2 = { workspace = true, optional = true }
 
 # 子の stdin のパイプに SIGPIPE を出させない設定（`src/host/os.rs` だけが使う）
@@ -55,8 +62,14 @@ libc = "0.2"
 [target.'cfg(target_vendor = "apple")'.dependencies]
 block2 = "0.6"
 
+# ikari-reranker（feature `reranker`。`src/reranker.rs` だけが使う。macOS）
+[target.'cfg(target_os = "macos")'.dependencies]
+ikari-reranker = { workspace = true, optional = true }
+
 # Job Object、低い整合性、AppContainer（子の檻。`src/host/os.rs` の下だけが使う）。Win32 の宣言だけ
 [target.'cfg(windows)'.dependencies]
+# AppContainer のプロファイル、SID、読み取りの許可（`src/host/os.rs` の `appcontainer`。ADR 0078 §3.2 の 3）
+ikari-sandbox.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -64,9 +77,12 @@ windows-sys = { workspace = true, features = [
     "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
+# `host/os/cmdline.rs` のテストを Mac でも流す
+ikari-sandbox.workspace = true
 ikari-testtime.workspace = true
 tempfile.workspace = true

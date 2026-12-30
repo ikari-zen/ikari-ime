@@ -15,9 +15,26 @@ use crate::nbest::NBest;
 use crate::ranker::{CostRanker, Ranker};
 use crate::rewriter::{Clock, Rewriter, SystemClock};
 
+#[cfg(feature = "dev-knobs")]
+mod align;
+#[cfg(all(test, feature = "dev-knobs"))]
+mod align_tests;
 mod conversion;
 mod katakana_like;
+#[cfg(feature = "dev-knobs")]
+mod keys;
+#[cfg(all(test, feature = "dev-knobs"))]
+mod keys_tests;
+#[cfg(test)]
+mod learned_tests;
+mod mismatch;
+#[cfg(test)]
+mod mismatch_tests;
 mod options;
+#[cfg(feature = "dev-knobs")]
+mod overrides;
+#[cfg(all(test, feature = "dev-knobs"))]
+mod overrides_tests;
 mod reconvert;
 #[cfg(test)]
 mod reconvert_tests;
@@ -27,12 +44,16 @@ mod segment_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "dev-knobs")]
+pub use align::{AlignReport, AlignStatus, BosReport, EdgeRuleReport, PathReport, WordReport};
 pub use conversion::{CommitEvent, Conversion, Page};
 pub use katakana_like::KatakanaLikeRule;
 pub use options::{
     AdverbNounRule, CompoundWordRule, ConvertOptions, LmBudget, NounSuffixRule, NounSuruRule,
     NumeralCounterRule, NumeralCoverRule, VolitionalRule,
 };
+#[cfg(feature = "dev-knobs")]
+pub use overrides::OverrideError;
 pub use segment::{
     SegmentChoice, SegmentCommit, SegmentError, SegmentLayout, SegmentSpan, Segmented,
     SegmentedOrigin,
@@ -166,6 +187,7 @@ impl Converter {
             page_size: opts.page_size.clamp(1, MAX_PAGE_SIZE),
             pool_size: opts.pool_size.max(1),
             word_reserve: opts.word_reserve,
+            learned_reserve: opts.learned_reserve,
             kana_rescue_rank: opts.kana_rescue_rank,
             chunk_size: opts.chunk_size.max(1),
             max_astar_pops: opts.max_astar_pops,
@@ -246,6 +268,7 @@ impl Converter {
             generated: Vec::new(),
             seen: HashSet::new(),
             exhausted: false,
+            astar_truncated: false,
             deadline,
         };
         if key.is_empty() {

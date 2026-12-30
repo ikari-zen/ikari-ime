@@ -11,22 +11,24 @@ use super::options::KANA_COST_BASIS_POOL;
 use crate::analysis::AnalyzedContext;
 use crate::candidate::{Candidate, CandidateOrigin, Segment};
 use crate::context::Context;
-use crate::dict::{Dictionary, Grammar, WordId};
-use crate::lattice::Lattice;
+use crate::dict::{Dictionary, Grammar, SYSTEM_SLOT, WordId};
+use crate::lattice::{Lattice, Node};
 use crate::nbest::{NBest, Path};
 use crate::pos::pos1;
 use crate::ranker::english_first;
 use crate::ranker::{RankInput, Ranker};
 use crate::rewriter::{Clock, RewriteInput, RewritePosition, Rewriter};
 
-/// 小書きの母音かな（ぁぃぅぇぉ）と、そのカタカナ。辞書の「目ぇ」（読み メ）のような表記を見分けるのに使う
-const SMALL_VOWEL_KANA: [(char, char); 5] = [
-    ('ぁ', 'ァ'),
-    ('ぃ', 'ィ'),
-    ('ぅ', 'ゥ'),
-    ('ぇ', 'ェ'),
-    ('ぉ', 'ォ'),
-];
+/// 小書きの母音かな（ぁぃぅぇぉ。ひらがな）
+const SMALL_VOWEL_KANA: [char; 5] = ['ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ'];
+
+/// カタカナ（ァ〜ヶ。全部）をひらがなにする。半角カタカナは対象外（読みは正規化済み、辞書の表記は全角）
+fn to_hiragana(c: char) -> char {
+    match c {
+        'ァ'..='ヶ' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
+        _ => c,
+    }
+}
 
 /// 語の予約枠の「合成」とみなす最小のセグメント数（ADR 0048 §3-1）
 const MIN_COMPOSITE_SEGMENTS: usize = 2;
@@ -46,18 +48,40 @@ fn segment_spans(cand: &Candidate) -> Vec<(u32, u32)> {
         .collect()
 }
 
-fn is_han(c: char) -> bool {
-    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '々' | '〆')
+/// システム辞書の語の表記が、読みにない小書き母音かなを足しているか（`adds_uninput_small_kana`）。
+/// ユーザー辞書など、システム辞書以外の語はユーザーが登録した表記なので対象にしない（ユーザー決定 2026-12-26。
+/// ユーザー辞書は一級市民。らんうえい → ランウェイ、みこ → ミィコ を登録すれば、そのとおり出る）。
+pub(super) fn excludes_uninput_small_kana(
+    word: Option<WordId>,
+    surface: &str,
+    reading: &str,
+) -> bool {
+    word.is_some_and(|w| w.dict == SYSTEM_SLOT)
+        && (adds_uninput_small_kana(surface, reading)
+            || adds_uninput_prolonged_mark(surface, reading))
 }
 
-/// 漢字を含む表記が、読み（lattice の部分文字列。ひらがなに正規化済み）にない小書き母音かなを足しているか。
-/// 「め」に対する「目ぇ」。入力していない文字を足す候補は出さない（ADR 0027、#217）。
-/// 読みに小書き仮名があれば（「わりぃ」→「悪ぃ」）対象外。「めぇ」は「目」+「ぇ」の経路で出る。
-fn adds_uninput_small_kana(surface: &str, reading: &str) -> bool {
-    surface.chars().any(is_han)
-        && SMALL_VOWEL_KANA.iter().any(|&(hira, kata)| {
-            surface.contains([hira, kata]) && !reading.contains(hira) && !reading.contains(kata)
-        })
+/// 長音記号「ー」（U+30FC）
+const PROLONGED_SOUND_MARK: char = 'ー';
+
+/// 表記の「ー」の数が、読みの「ー」の数より多いか。「下さーい」（読み「ください」）、「だーい好き」（読み「だいすき」）。
+/// 読みに「ー」を打ったとき（「らーめん」→「ラーメン」、「すごーい」）は同数なので影響を受けない。
+/// 入力していない文字を足す候補は出さない。小書き母音かな（#795）と同じで例外はない（#932、ユーザー決定 2026-12-29）。
+/// 半角の長音（ｰ）、ダッシュ、波線は対象外。
+pub(super) fn adds_uninput_prolonged_mark(surface: &str, reading: &str) -> bool {
+    let count = |t: &str| t.chars().filter(|&c| c == PROLONGED_SOUND_MARK).count();
+    count(surface) > count(reading)
+}
+
+/// 表記が、読み（lattice の部分文字列。ひらがなに正規化済み）にない小書き母音かなを足しているか。
+/// 「め」に対する「目ぇ」、「ね」「ねえ」に対する「ねェ」、「らんうえい」に対する「ランウェイ」。
+/// 入力していない文字を足す候補は出さない。例外はない（外来語も、読みの大きい母音の置き換えも）。ADR 0027、#217、#795（ユーザー決定）。
+/// 読みに同じ小書き仮名があるときだけ（「わりぃ」→「悪ぃ」、「らんうぇい」→「ランウェイ」）出す。
+pub(super) fn adds_uninput_small_kana(surface: &str, reading: &str) -> bool {
+    surface.chars().any(|c| {
+        let small = to_hiragana(c);
+        SMALL_VOWEL_KANA.contains(&small) && !reading.chars().any(|r| to_hiragana(r) == small)
+    })
 }
 
 /// Arc の複製を持つ所有型（'static かつ Send）。
@@ -80,6 +104,8 @@ pub struct Conversion {
     pub(super) seen: HashSet<String>,
     /// これ以上候補が増えない
     pub(super) exhausted: bool,
+    /// A* の取り出し回数の上限（`max_astar_pops`）に達して、候補が欠けた（評価の統計用。挙動には使わない）
+    pub(super) astar_truncated: bool,
     /// 現在の呼び出し（`convert_until` / `page_until`）の締め切り。`RankInput.deadline` に渡す
     pub(super) deadline: Option<Instant>,
 }
@@ -122,6 +148,12 @@ impl Conversion {
         })
     }
 
+    /// A* の取り出し回数の上限に達し、探索が残ったまま候補の生成を打ち切ったか。
+    /// 追加生成で打ち切ったとき、既に出した順位は変わらず、後ろの候補が欠けるだけ。計測用で、変換の結果には影響しない。
+    pub fn astar_truncated(&self) -> bool {
+        self.astar_truncated
+    }
+
     pub fn generated(&self) -> &[Candidate] {
         &self.generated
     }
@@ -137,6 +169,7 @@ impl Conversion {
             candidate,
             analysis: Arc::clone(&self.analysis),
             explicit: index != 0,
+            phrase_only: false,
         })
     }
 
@@ -188,6 +221,7 @@ impl Conversion {
             }
         }
         self.add_english_replacements(&mut pool);
+        self.add_learned_candidates(&mut pool);
         self.rank_and_append(pool);
         self.rescue_generated_kana();
     }
@@ -230,7 +264,7 @@ impl Conversion {
             let composable: Vec<bool> = cand
                 .segments
                 .iter()
-                .map(|s| self.is_composable_segment(s))
+                .map(|s| is_composable_segment(&*self.grammar, s))
                 .collect();
             for len in MIN_COMPOSITE_SEGMENTS..=cand.segments.len() {
                 for i in 0..=cand.segments.len() - len {
@@ -258,15 +292,6 @@ impl Conversion {
             }
         }
         out
-    }
-
-    /// 合成の部品になる（辞書の語で、助詞・助動詞でない）セグメントか
-    fn is_composable_segment(&self, seg: &Segment) -> bool {
-        seg.word.is_some()
-            && self
-                .grammar
-                .pos_name(seg.pos_id)
-                .is_some_and(|name| !NON_COMPOSITE_POS1.contains(&pos1(name)))
     }
 
     /// 区間 `[start, end)` をちょうど覆う辞書のノードのうち、ノードのコストが最小のもの（未知語は除く）
@@ -298,6 +323,44 @@ impl Conversion {
             }
         };
         self.seen.insert(path.surface.clone()).then_some(path)
+    }
+
+    /// この読みで前に選んだ表記がプールにないとき、辞書の経路を探して `learned_reserve` 件まで足す（ADR 0098 §2.4）。
+    ///
+    /// 経路のない表記（辞書から消えた語など）は足さない。コストは経路のコストのままで、ほかの候補と一緒に並べる。
+    /// かな・Rewriter の候補のコストの基準を動かさないように、プールの最後に呼ぶ。
+    /// 探索の予算は主の A* とは別に `max_astar_pops` 1 つ分を、全部の表記で分け合う。
+    fn add_learned_candidates(&mut self, pool: &mut Vec<Candidate>) {
+        if self.opts.learned_reserve == 0 {
+            return;
+        }
+        let surfaces = self.ranker.learned_surfaces(&self.rank_input(), &self.seen);
+        let mut pops = self.opts.max_astar_pops;
+        let mut added = 0;
+        for surface in surfaces {
+            if added >= self.opts.learned_reserve || pops == 0 {
+                return;
+            }
+            if let Some(cand) = self.best_candidate_spelled(&surface, &mut pops)
+                && self.seen.insert(surface)
+            {
+                pool.push(cand);
+                added += 1;
+            }
+        }
+    }
+
+    /// 表記が `surface` とちょうど同じになる最良の経路の候補。経路がなければ None。予算は `pops` から引く。
+    fn best_candidate_spelled(&self, surface: &str, pops: &mut usize) -> Option<Candidate> {
+        let mut nbest = NBest::spelling(
+            &self.lattice,
+            &*self.grammar,
+            self.nbest.end_left_id(),
+            surface,
+            |node| self.node_surface(node),
+        );
+        let path = nbest.next(&self.lattice, &*self.grammar, pops)?;
+        self.path_to_candidate(&path)
     }
 
     /// 英字の語を含む候補ごとに、その語を読みのカタカナなどに置き換えた候補を足す（ADR 0020 §3.4）。
@@ -366,6 +429,8 @@ impl Conversion {
     fn extend_chunk(&mut self) {
         let chunk = self.take_dictionary_candidates(self.opts.chunk_size);
         if chunk.is_empty() || self.nbest.is_exhausted() {
+            // 候補が 1 件も取れないのに探索が残っている = 上限（`max_astar_pops`）で打ち切った
+            self.astar_truncated = chunk.is_empty() && !self.nbest.is_exhausted();
             self.exhausted = true;
         }
         self.rank_and_append(chunk);
@@ -390,6 +455,16 @@ impl Conversion {
         out
     }
 
+    /// ノードの表記。辞書側のエントリが引けないか、読みにない小書きのかな・長音を足す語なら None
+    fn node_surface<'a>(&'a self, node: &Node) -> Option<&'a str> {
+        let reading = self.lattice.slice(node);
+        let surface = match node.word {
+            Some(word) => self.dict.entry(word)?.surface,
+            None => reading,
+        };
+        (!excludes_uninput_small_kana(node.word, surface, reading)).then_some(surface)
+    }
+
     /// 辞書から表記を引いて候補にする。辞書側のエントリが引けなければ None（そのパスは捨てる）。
     fn path_to_candidate(&self, path: &Path) -> Option<Candidate> {
         let mut segments = Vec::with_capacity(path.nodes.len());
@@ -397,13 +472,7 @@ impl Conversion {
         for &id in &path.nodes {
             let node = self.lattice.node(id);
             let reading = self.lattice.slice(node);
-            let seg_surface = match node.word {
-                Some(word) => self.dict.entry(word)?.surface,
-                None => reading,
-            };
-            if adds_uninput_small_kana(seg_surface, reading) {
-                return None;
-            }
+            let seg_surface = self.node_surface(node)?;
             surface.push_str(seg_surface);
             segments.push(Segment {
                 reading: reading.to_owned(),
@@ -415,6 +484,7 @@ impl Conversion {
             });
         }
         Some(Candidate {
+            marks: Default::default(),
             surface,
             segments,
             base_cost: path.cost,
@@ -432,6 +502,7 @@ impl Conversion {
     ) -> Candidate {
         let unk = self.grammar.unknown();
         Candidate {
+            marks: Default::default(),
             segments: vec![Segment {
                 reading: self.lattice.key().to_owned(),
                 surface: surface.clone(),
@@ -447,23 +518,34 @@ impl Conversion {
         }
     }
 
-    /// 塊を Ranker に渡し、score の安定ソートをして確定済みの列の末尾に足す。
-    fn rank_and_append(&mut self, mut chunk: Vec<Candidate>) {
-        if chunk.is_empty() {
-            return;
-        }
-        let input = RankInput {
+    fn rank_input(&self) -> RankInput<'_> {
+        RankInput {
             reading: self.lattice.key(),
             context: &self.ctx,
             grammar: &*self.grammar,
             analysis: &self.analysis,
             dict: &*self.dict,
             deadline: self.deadline,
-        };
-        self.ranker.rank(&input, &mut chunk);
+        }
+    }
+
+    /// 塊を Ranker に渡し、score の安定ソートをして確定済みの列の末尾に足す。
+    fn rank_and_append(&mut self, mut chunk: Vec<Candidate>) {
+        if chunk.is_empty() {
+            return;
+        }
+        self.ranker.rank(&self.rank_input(), &mut chunk);
         chunk.sort_by_key(|c| c.score);
         self.generated.append(&mut chunk);
     }
+}
+
+/// 合成の部品になる（辞書の語で、助詞・助動詞でない）セグメントか
+pub(super) fn is_composable_segment(grammar: &dyn Grammar, seg: &Segment) -> bool {
+    seg.word.is_some()
+        && grammar
+            .pos_name(seg.pos_id)
+            .is_some_and(|name| !NON_COMPOSITE_POS1.contains(&pos1(name)))
 }
 
 /// ADR 0052 §3.1: 読みそのままの平仮名・片仮名が `limit` 位（1 始まり）より後ろにあるときだけ、
@@ -521,6 +603,9 @@ pub struct CommitEvent {
     /// 人間が 1 位（0 番）以外を選んだ確定か（ADR 0057）。1 位のまま確定したものは意図が弱い
     /// （慌てて確定したかもしれない）ので、学習の重みを弱める。選んだ候補が 1 位だったときは false
     pub explicit: bool,
+    /// 読み全体の `phrase` の行だけを作り、語（`word`）の行は作らない（ADR 0098 §3.2 AC-11）。
+    /// 文節のモードの「読み全体」の事象。語は、選び直した文節の事象だけが覚える
+    pub phrase_only: bool,
 }
 
 pub struct Page<'a> {

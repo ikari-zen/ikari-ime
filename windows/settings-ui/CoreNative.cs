@@ -19,12 +19,23 @@ internal static unsafe partial class CoreNative
     public const int WidgetBool = 1;
     public const int WidgetInt = 2;
     public const int WidgetChoice = 3;
+    public const int EditionNormal = 0;
+    public const int EditionOffline = 1;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Buf
     {
         public byte* Ptr;
         public nuint Len;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct EditionCapabilities
+    {
+        public int Edition;
+        public byte UrlModelFetch;
+        public byte VersionCheck;
+        public byte FileImport;
     }
 
     [LibraryImport(Dll, EntryPoint = "ikari_settings_core_abi_version")]
@@ -74,6 +85,14 @@ internal static unsafe partial class CoreNative
     [LibraryImport(Dll, EntryPoint = "ikari_settings_core_export_file_name")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial int ExportFileName(uint year, uint month, uint day, Buf* output);
+
+    [LibraryImport(Dll, EntryPoint = "ikari_settings_core_about")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static partial int AboutNative(IntPtr session, Buf* output);
+
+    [LibraryImport(Dll, EntryPoint = "ikari_settings_edition_capabilities")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static partial int EditionCapabilitiesNative(EditionCapabilities* output);
 
     /// <summary>核が返したバイト列を文字列にして返す（null は空）</summary>
     private static string Take(Buf buf)
@@ -159,5 +178,30 @@ internal static unsafe partial class CoreNative
         Buf buf = default;
         ExportFileName((uint)localDate.Year, (uint)localDate.Month, (uint)localDate.Day, &buf);
         return Take(buf);
+    }
+
+    /// <summary>「このソフトについて」欄に出す文（核が組み立てる）。session は IntPtr.Zero でよい。</summary>
+    public static string About(IntPtr session)
+    {
+        Buf buf = default;
+        AboutNative(session, &buf);
+        return Take(buf);
+    }
+
+    /// <summary>版と、画面に出してよい機能（ADR 0080 §7.2）。取得できないときは安全側（通信なし・取り込みのみ）に倒す。</summary>
+    public static EditionCapabilities GetEditionCapabilities()
+    {
+        EditionCapabilities caps = default;
+        if (EditionCapabilitiesNative(&caps) != Ok)
+        {
+            return new EditionCapabilities
+            {
+                Edition = EditionNormal,
+                UrlModelFetch = 0,
+                VersionCheck = 0,
+                FileImport = 1,
+            };
+        }
+        return caps;
     }
 }

@@ -8,17 +8,19 @@
 //! 「最後に選んだものを 1 位にする」学習ではない（ただし同じ読みで直前に選んだ表記だけは、窓の間、
 //! 文脈に依らない加点を受ける。ADR 0045）。`Unconditional` の重みは低い（0.2）ので、別の文脈
 //! （`Prev`、`Bag`、`Topic` が一致しない）での選択はほとんど効かない。ただし、今の文脈の特徴量に
-//! その読みの記録が 1 つもないときだけ、`Unconditional` の重みを 1.0 にする（back-off。ADR 0013）。
+//! その読みの記録が 1 つもないときは、`Unconditional` の重みを 1.0 にする（back-off。ADR 0013）。
+//! 記録のある特徴量があれば、その重みの合計に応じて 1.0 から 0.2 へ直線で下げる（ADR 0098 §3.3）。
 //! 上限（`max_total`）は phrase の加点と word の加点に別々にかける。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
-use crate::candidate::{Candidate, CandidateOrigin};
+use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin};
 use crate::pos::{is_content_word, same_word_role};
 use crate::user::features::UNCONDITIONAL_WEIGHT;
+use crate::user::is_rewriter_key;
 use crate::user::{
     FeatureKind, Layer, LearningRecord, LearningStore, RecordPolicy, Unit, extract_named,
     rewriter_key, today_unix_day,
@@ -39,6 +41,10 @@ const MILLIS_PER_SEC: u64 = 1000;
 /// back-off のときの `Unconditional` の重みの既定（ADR 0013 §9 Q2）
 const DEFAULT_BACKOFF_WEIGHT: f32 = 1.0;
 
+/// back-off が終わる（`Unconditional` の重みが通常の値まで下がる）ときの、記録のある文脈の特徴量の重みの合計
+/// （ADR 0098 §3.3 の M）。1.0（2026-12-30 ユーザー決定。根拠: eval/reports/learning-backoff-m-785-20261230.md（LM なし・Sudachi）と eval/reports/learning-backoff-m-mozc-lm-20261230.md（LM あり・Mozc））
+const DEFAULT_BACKOFF_FULL_MATCH_WEIGHT: f32 = 1.0;
+
 /// 役割が違う対抗と競うときの word の係数の既定。1.0 は弱めない（ADR 0044 §16。0.25 から ADR 0057 で 0.1 に下げた）
 const DEFAULT_WORD_ROLE_MISMATCH_FACTOR: f32 = 0.1;
 
@@ -55,7 +61,8 @@ const DEFAULT_PRIOR_COUNT: f32 = 1.0;
 
 /// 記録の重みの既定（ADR 0057）
 const DEFAULT_EXPLICIT_WEIGHT: u32 = 4;
-const DEFAULT_TOP_WEIGHT: u32 = 1;
+/// 1 位のままの確定は学習しない（2026-12-29 ユーザー決定。#931。ADR 0057 §1 の 2）
+const DEFAULT_TOP_WEIGHT: u32 = 0;
 const DEFAULT_TOP_REFRESH: bool = true;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +85,11 @@ pub struct LearningConfig {
     /// 今の文脈の特徴量に、その読みの記録が 1 つもないときの `Unconditional` の重み（ADR 0013 案 C）。
     /// `unconditional_weight` と同じ値にすると back-off をしない
     pub unconditional_backoff_weight: f32,
+    /// 記録のある文脈の特徴量の重みの合計がこの値に届くまで、`Unconditional` の重みを
+    /// `unconditional_backoff_weight` から `unconditional_weight` へ直線で下げる（ADR 0098 §3.3 の M）。
+    /// 0 なら、記録が 1 つでもあればすぐ `unconditional_weight` にする（ADR 0013 のままの動き。比較用）。
+    /// 設定のキーではない（`from_kv` は見ない）。評価だけが差し替える
+    pub backoff_full_match_weight: f32,
     /// 経過日数の基準日（UNIX 日）。None なら現在の日。テスト用
     pub today: Option<u32>,
     /// `share = n / (N + prior_count)` の平滑化。観測が少ないほど、層の重みと経過日数による減衰が
@@ -108,6 +120,7 @@ impl Default for LearningConfig {
             max_total: DEFAULT_MAX_TOTAL,
             unconditional_weight: UNCONDITIONAL_WEIGHT,
             unconditional_backoff_weight: DEFAULT_BACKOFF_WEIGHT,
+            backoff_full_match_weight: DEFAULT_BACKOFF_FULL_MATCH_WEIGHT,
             today: None,
             prior_count: DEFAULT_PRIOR_COUNT,
             explicit_weight: DEFAULT_EXPLICIT_WEIGHT,
@@ -199,6 +212,19 @@ impl LearningConfig {
         }
     }
 
+    /// 記録のある文脈の特徴量の重みの合計が `matched` のときの、`Unconditional` の重み（ADR 0098 §3.3）
+    fn unconditional_weight_for(&self, matched: f32) -> f32 {
+        if matched <= 0.0 {
+            return self.unconditional_backoff_weight;
+        }
+        if matched >= self.backoff_full_match_weight {
+            return self.unconditional_weight;
+        }
+        let ratio = matched / self.backoff_full_match_weight;
+        self.unconditional_backoff_weight
+            + (self.unconditional_weight - self.unconditional_backoff_weight) * ratio
+    }
+
     /// 層の重み × 経過日数による減衰（半減期）の後の回数。
     fn effective_count(&self, r: &LearningRecord, today: u32) -> f32 {
         let age = today.saturating_sub(r.last_day) as f32;
@@ -255,12 +281,14 @@ impl ShareTable {
         weights: &HashMap<u64, f32>,
         cfg: &LearningConfig,
         today: u32,
+        single_word_phrases: bool,
     ) -> Self {
         let mut t = Self::default();
-        for r in hits
-            .iter()
-            .filter(|r| r.unit == unit && weights.contains_key(&r.feature))
-        {
+        for r in hits.iter().filter(|r| {
+            weights.contains_key(&r.feature)
+                && (r.unit == unit
+                    || (single_word_phrases && unit == Unit::Word && r.is_single_word_phrase()))
+        }) {
             let e = cfg.effective_count(r, today);
             *t.totals.entry(r.feature).or_default() += e;
             *t.by_surface
@@ -270,9 +298,17 @@ impl ShareTable {
         t
     }
 
-    /// 今の文脈の特徴量（`Unconditional` 以外）の記録が 1 つでもあるか
-    fn has_context_record(&self, unconditional: &HashSet<u64>) -> bool {
-        self.totals.keys().any(|f| !unconditional.contains(f))
+    /// 今の文脈の特徴量（`Unconditional` 以外）のうち、記録があるものの重みの合計。どの表記の記録かは問わない
+    fn matched_context_weight(
+        &self,
+        weights: &HashMap<u64, f32>,
+        unconditional: &HashSet<u64>,
+    ) -> f32 {
+        self.totals
+            .keys()
+            .filter(|f| !unconditional.contains(f))
+            .filter_map(|f| weights.get(f))
+            .sum()
     }
 
     /// `Σ_f w_f × n(f, surface) / (N(f) + prior)` を、文脈の特徴量の分と `Unconditional` の分に分けて返す。
@@ -396,6 +432,14 @@ fn word_role_factor(own: Option<&str>, rival: Option<&str>, factor: f32) -> f32 
     }
 }
 
+/// 今の文脈の特徴量
+struct FeatureWeights {
+    /// 特徴量 -> 重み
+    weights: HashMap<u64, f32>,
+    /// `weights` のうち `Unconditional` のもの
+    unconditional: HashSet<u64>,
+}
+
 /// 候補ごとの加点（正の値）
 struct Bonuses {
     /// 全体の加点（`rank` が引く値）
@@ -405,14 +449,8 @@ struct Bonuses {
 }
 
 impl LearningRanker {
-    fn bonuses(&self, input: &RankInput<'_>, cands: &[Candidate]) -> Bonuses {
-        let mut out = Bonuses {
-            total: vec![0; cands.len()],
-            context_only: vec![0; cands.len()],
-        };
-        if input.context.secure || cands.is_empty() || self.store.is_empty() {
-            return out;
-        }
+    /// 今の文脈の特徴量。1 つもなければ None
+    fn feature_weights(&self, input: &RankInput<'_>) -> Option<FeatureWeights> {
         let feats = extract_named(
             input.analysis,
             self.store.grammar(),
@@ -427,26 +465,76 @@ impl LearningRanker {
                 unconditional.insert(f.hash);
             }
         }
-        if weights.is_empty() {
+        (!weights.is_empty()).then_some(FeatureWeights {
+            weights,
+            unconditional,
+        })
+    }
+
+    /// 表ごとの `Unconditional` の重み。今の文脈の記録がなければ back-off の重み、あれば通常の重み
+    fn unconditional_weight_of(
+        &self,
+        table: &ShareTable,
+        weights: &HashMap<u64, f32>,
+        unconditional: &HashSet<u64>,
+    ) -> f32 {
+        // 今の文脈の記録がなければ back-off の重み。記録のある特徴量の重みの合計が増えるほど通常の重みに近づける
+        self.cfg
+            .unconditional_weight_for(table.matched_context_weight(weights, unconditional))
+    }
+
+    /// share -> 加点（四捨五入して 0..=`max_total`）
+    fn capped_bonus(&self, share: f32) -> i64 {
+        let cap = i64::from(self.cfg.max_total.max(0));
+        ((share * self.cfg.base_bonus as f32).round() as i64).clamp(0, cap)
+    }
+
+    /// 同じ読みで直前に選んだ表記（phrase のキー）と、そのときからの経過（ADR 0045 §4）
+    fn recent_choice(&self, reading: &str) -> Option<(String, u64)> {
+        (self.cfg.recent_bonus > 0)
+            .then(|| self.store.recent().latest(reading))
+            .flatten()
+    }
+
+    /// `recent_choice` が `phrase_key` のときの直前ボーナス
+    fn recent_bonus_for(&self, recent: Option<&(String, u64)>, phrase_key: &str) -> i64 {
+        recent
+            .filter(|(surface, _)| surface == phrase_key)
+            .map_or(0, |(_, age_ms)| recent_bonus(&self.cfg, *age_ms))
+    }
+
+    fn bonuses(&self, input: &RankInput<'_>, cands: &[Candidate]) -> Bonuses {
+        let mut out = Bonuses {
+            total: vec![0; cands.len()],
+            context_only: vec![0; cands.len()],
+        };
+        if input.context.secure || cands.is_empty() || self.store.is_empty() {
             return out;
         }
-        let today = self.cfg.today.unwrap_or_else(today_unix_day);
-        // 表ごとに、今の文脈の記録がなければ back-off の重み、あれば通常の重み
-        let uncond_weight_of = |table: &ShareTable| {
-            if table.has_context_record(&unconditional) {
-                self.cfg.unconditional_weight
-            } else {
-                self.cfg.unconditional_backoff_weight
-            }
+        let Some(FeatureWeights {
+            weights,
+            unconditional,
+        }) = self.feature_weights(input)
+        else {
+            return out;
         };
+        let today = self.cfg.today.unwrap_or_else(today_unix_day);
+        let uncond_weight_of =
+            |table: &ShareTable| self.unconditional_weight_of(table, &weights, &unconditional);
 
         let phrase_hits = self.store.lookup(input.reading);
-        let phrase_table =
-            ShareTable::build(&phrase_hits, Unit::Phrase, &weights, &self.cfg, today);
+        let phrase_table = ShareTable::build(
+            &phrase_hits,
+            Unit::Phrase,
+            &weights,
+            &self.cfg,
+            today,
+            false,
+        );
         let phrase_uncond_weight = uncond_weight_of(&phrase_table);
         let mut word_tables: HashMap<String, (ShareTable, f32)> = HashMap::new();
         let input_word_table =
-            ShareTable::build(&phrase_hits, Unit::Word, &weights, &self.cfg, today);
+            ShareTable::build(&phrase_hits, Unit::Word, &weights, &self.cfg, today, false);
         let input_word_weight = uncond_weight_of(&input_word_table);
         word_tables.insert(
             input.reading.to_string(),
@@ -471,15 +559,9 @@ impl LearningRanker {
         // 役割が違う対抗と競うときの係数（1.0 のときは表を作らず、今と同じ動きにする）
         let rivals = (self.cfg.word_role_mismatch_factor < 1.0).then(|| span_rivals(cands));
 
-        // 同じ読みで直前に選んだ表記（phrase のキー）と、そのときからの経過。word には効かせない（ADR 0045 §4）
-        let recent = (self.cfg.recent_bonus > 0)
-            .then(|| self.store.recent().latest(input.reading))
-            .flatten();
-
-        let base = self.cfg.base_bonus as f32;
-        let cap = i64::from(self.cfg.max_total.max(0));
-        // share -> 加点（四捨五入して 0..=cap）
-        let capped = |share: f32| ((share * base).round() as i64).clamp(0, cap);
+        // word には効かせない（ADR 0045 §4）
+        let recent = self.recent_choice(input.reading);
+        let capped = |share: f32| self.capped_bonus(share);
         for (i, cand) in cands.iter().enumerate() {
             let (phrase_key, is_rewriter) = match cand.origin {
                 CandidateOrigin::Rewriter { name, format } => (rewriter_key(name, format), true),
@@ -507,8 +589,15 @@ impl LearningRanker {
                     let (table, uncond_weight) =
                         word_tables.entry(seg.reading.clone()).or_insert_with(|| {
                             let hits = self.store.lookup(&seg.reading);
-                            let table =
-                                ShareTable::build(&hits, Unit::Word, &weights, &self.cfg, today);
+                            // 語の読みが入力の読みと違うときだけ、1 語の phrase の行も word として読む
+                            let table = ShareTable::build(
+                                &hits,
+                                Unit::Word,
+                                &weights,
+                                &self.cfg,
+                                today,
+                                true,
+                            );
                             let w = uncond_weight_of(&table);
                             (table, w)
                         });
@@ -536,10 +625,7 @@ impl LearningRanker {
                     );
                 }
             }
-            let recent_bonus = recent
-                .as_ref()
-                .filter(|(surface, _)| *surface == phrase_key)
-                .map_or(0, |(_, age_ms)| recent_bonus(&self.cfg, *age_ms));
+            let recent_bonus = self.recent_bonus_for(recent.as_ref(), &phrase_key);
             out.total[i] = (capped(phrase.context + phrase.unconditional)
                 + capped(word.context + word.unconditional)
                 + recent_bonus) as i32;
@@ -554,6 +640,9 @@ impl Ranker for LearningRanker {
         let bonuses = self.bonuses(input, cands).total;
         for (cand, bonus) in cands.iter_mut().zip(bonuses) {
             cand.score = cand.score.saturating_sub(bonus);
+            if bonus > 0 {
+                cand.marks.insert(CandidateMarks::LEARNED);
+            }
         }
     }
 
@@ -567,6 +656,58 @@ impl Ranker for LearningRanker {
                 .map(|(all, ctx)| (all - ctx).max(0))
                 .collect(),
         )
+    }
+
+    /// 順は `rank` の phrase の加点（直前ボーナスを含む）の大きい順。加点が 0 の表記は返さない。
+    /// `known` にない表記の記録がなければ、特徴量は作らない（読みの行を引くだけで終わる）
+    fn learned_surfaces(&self, input: &RankInput<'_>, known: &HashSet<String>) -> Vec<String> {
+        if input.context.secure || self.store.is_empty() {
+            return Vec::new();
+        }
+        let hits = self.store.lookup(input.reading);
+        let outside: BTreeSet<&str> = hits
+            .iter()
+            .filter(|r| r.unit == Unit::Phrase)
+            .map(|r| r.surface.as_str())
+            .filter(|s| !is_rewriter_key(s) && !known.contains(*s))
+            .collect();
+        if outside.is_empty() {
+            return Vec::new();
+        }
+        let Some(features) = self.feature_weights(input) else {
+            return Vec::new();
+        };
+        let today = self.cfg.today.unwrap_or_else(today_unix_day);
+        let table = ShareTable::build(
+            &hits,
+            Unit::Phrase,
+            &features.weights,
+            &self.cfg,
+            today,
+            false,
+        );
+        let uncond_weight =
+            self.unconditional_weight_of(&table, &features.weights, &features.unconditional);
+        let recent = self.recent_choice(input.reading);
+        let mut scored: Vec<(i64, &str)> = outside
+            .into_iter()
+            .map(|surface| {
+                let share = table.weighted_share(
+                    surface,
+                    &features.weights,
+                    &features.unconditional,
+                    uncond_weight,
+                    self.cfg.prior_count,
+                );
+                let bonus = self.capped_bonus(share.context + share.unconditional)
+                    + self.recent_bonus_for(recent.as_ref(), surface);
+                (bonus, surface)
+            })
+            .filter(|(bonus, _)| *bonus > 0)
+            .collect();
+        // 同点は表記の順（決定的にするため）
+        scored.sort_by_key(|&(bonus, _)| std::cmp::Reverse(bonus));
+        scored.into_iter().map(|(_, s)| s.to_owned()).collect()
     }
 
     fn name(&self) -> &str {
@@ -637,6 +778,7 @@ mod tests {
 
     fn cand(segs: Vec<Segment>, base: i32) -> Candidate {
         Candidate {
+            marks: Default::default(),
             surface: segs.iter().map(|s| s.surface.as_str()).collect(),
             segments: segs,
             base_cost: base,
@@ -692,6 +834,7 @@ mod tests {
             candidate: c.clone(),
             analysis: Arc::new(ctx),
             explicit: true,
+            phrase_only: false,
         }
     }
 
@@ -796,6 +939,139 @@ mod tests {
             learned_bonus(&store, &f, cfg(), &work),
             learned_bonus(&store, &f, no_backoff_cfg(), &work)
         );
+    }
+
+    /// 記録したときの左文脈の内容語の数（ADR 0098 §3.3 の表と同じ）
+    const OVERLAP_BAG_LEMMAS: usize = 11;
+
+    /// 内容語 `OVERLAP_BAG_LEMMAS` 個と助詞 1 つの左文脈。はじめの `shared` 個は記録した文脈と同じ語で、残りは違う語。
+    /// `same_prev` なら最後の助詞も同じにする
+    fn overlap_context(f: &Fixture, shared: usize, same_prev: bool) -> AnalyzedContext {
+        let mut tokens: Vec<_> = (0..OVERLAP_BAG_LEMMAS)
+            .map(|i| {
+                let side = if i < shared { "共通" } else { "別" };
+                token(&format!("{side}{i}"), true, f.noun, None)
+            })
+            .collect();
+        let last = if same_prev { "を" } else { "は" };
+        tokens.push(token(last, false, f.particle, None));
+        analysis(tokens)
+    }
+
+    /// 重なりなし・1 語・半分・全部の内容語（直前の助詞は違う）・直前の語まで同じ、の順の加点
+    fn overlap_bonuses(store: &Arc<LearningStore>, f: &Fixture, cfg: &LearningConfig) -> Vec<i32> {
+        [
+            (0, false),
+            (1, false),
+            (OVERLAP_BAG_LEMMAS / 2, false),
+            (OVERLAP_BAG_LEMMAS, false),
+            (OVERLAP_BAG_LEMMAS, true),
+        ]
+        .into_iter()
+        .map(|(shared, same_prev)| {
+            learned_bonus(
+                store,
+                f,
+                cfg.clone(),
+                &overlap_context(f, shared, same_prev),
+            )
+        })
+        .collect()
+    }
+
+    fn store_with_overlap_record(f: &Fixture, dir: &tempfile::TempDir) -> Arc<LearningStore> {
+        let store = open_store(dir, f);
+        let ctx = overlap_context(f, OVERLAP_BAG_LEMMAS, true);
+        store.record(&commit(&pool(f)[1], ctx), None, TODAY);
+        store
+    }
+
+    #[test]
+    fn more_shared_context_never_lowers_the_bonus() {
+        // ADR 0098 §3.3 AC-06: 左文脈の語が 1 つ重なっただけで、加点が大きく減らない
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_overlap_record(&f, &dir);
+        let bonuses = overlap_bonuses(&store, &f, &cfg());
+        assert!(bonuses[0] > 0);
+        assert!(bonuses.is_sorted(), "{bonuses:?}");
+        assert!(bonuses[0] < bonuses[bonuses.len() - 1]);
+        // 両端（重なりなしと、直前の語まで同じ）は、これまでの切り替えと同じ
+        let step = LearningConfig {
+            backoff_full_match_weight: 0.0,
+            ..cfg()
+        };
+        let before = overlap_bonuses(&store, &f, &step);
+        assert_eq!(bonuses[0], before[0]);
+        assert_eq!(bonuses.last(), before.last());
+        assert!(before[1] < before[0], "切り替えでは 1 語の重なりで減る");
+    }
+
+    #[test]
+    fn more_shared_context_never_lowers_the_bonus_after_many_other_contexts() {
+        // いろいろな文脈で選んだ読みは、文脈に依らない分の割合（n / (N + 1)）が 1 に近く、1 回だけの文脈の割合（0.8）より高い。
+        // M が 0.8 だとこの差で加点が減る（M = 1.0 なら、今日の記録どうしでは減らない）
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_overlap_record(&f, &dir);
+        for i in 0..5 {
+            let ctx = analysis(vec![token(&format!("無関係{i}"), true, f.noun, None)]);
+            store.record(&commit(&pool(&f)[1], ctx), None, TODAY);
+        }
+        let bonuses = overlap_bonuses(&store, &f, &cfg());
+        assert!(bonuses.is_sorted(), "{bonuses:?}");
+        let narrow = LearningConfig {
+            backoff_full_match_weight: 0.8,
+            ..cfg()
+        };
+        assert!(!overlap_bonuses(&store, &f, &narrow).is_sorted());
+    }
+
+    #[test]
+    fn unconditional_weight_falls_linearly_with_the_matched_context() {
+        let with = |m: f32| LearningConfig {
+            backoff_full_match_weight: m,
+            ..cfg()
+        };
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        let c = with(1.0);
+        assert_eq!(c.unconditional_weight_for(0.0), 1.0);
+        assert!(close(c.unconditional_weight_for(0.5), 0.6));
+        assert_eq!(c.unconditional_weight_for(1.0), 0.2);
+        assert_eq!(c.unconditional_weight_for(3.3), 0.2);
+        assert!(close(
+            with(3.3).unconditional_weight_for(0.4),
+            1.0 - 0.8 * 0.4 / 3.3
+        ));
+        // 0 は、記録が 1 つでもあればすぐ通常の重み
+        assert_eq!(with(0.0).unconditional_weight_for(0.0), 1.0);
+        assert_eq!(with(0.0).unconditional_weight_for(0.01), 0.2);
+    }
+
+    #[test]
+    fn backoff_full_match_weight_is_not_a_config_key() {
+        let kv = BTreeMap::from([(
+            "learning.backoff_full_match_weight".to_string(),
+            "0.8".to_string(),
+        )]);
+        assert!(LearningConfig::from_kv(&kv).is_err());
+    }
+
+    #[test]
+    fn learned_candidates_get_the_learned_mark_and_others_do_not() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_work_commits(&f, &dir, 1);
+        let ranker = LearningRanker::new(Arc::clone(&store), None, cfg());
+        let r = rank(&ranker, &f, &work_context(&f), false, pool(&f));
+        let marks = |s: &str| r.iter().find(|c| c.surface == s).unwrap().marks;
+        assert!(marks("始めて知った").contains(CandidateMarks::LEARNED));
+        assert!(marks("初めて知った").is_empty());
+        // 学習の記録がなければ、だれにも付かない
+        let empty = open_store(&tempfile::tempdir().unwrap(), &f);
+        let ranker = LearningRanker::new(empty, None, cfg());
+        let r = rank(&ranker, &f, &work_context(&f), false, pool(&f));
+        assert!(r.iter().all(|c| c.marks.is_empty()));
     }
 
     #[test]
@@ -1362,6 +1638,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(&dir, &f);
         let mk = |surface: &str, format: u16| Candidate {
+            marks: Default::default(),
             surface: surface.to_string(),
             segments: vec![seg(surface, "きょう", f.noun)],
             base_cost: 1000,
@@ -1556,5 +1833,52 @@ mod tests {
             );
             assert_eq!(LearningConfig::from_kv(&kv).is_ok(), ok, "{value}");
         }
+    }
+    /// ADR 0098 §3.1 AC-03: 1 語の確定（`word` の行を持たない）が、助詞つきの読みの語の加点に効く
+    #[test]
+    fn ac03_single_word_commit_reaches_the_reading_with_a_particle() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir, &f);
+        let one = |s: &str| cand(vec![seg(s, "きこう", f.noun)], 1000);
+        let with_particle = |s: &str, base: i32| {
+            cand(
+                vec![seg(s, "きこう", f.noun), seg("を", "を", f.particle)],
+                base,
+            )
+        };
+        let learned = one("帰校");
+        let event = CommitEvent {
+            reading: "きこう".to_string(),
+            candidate: learned.clone(),
+            analysis: Arc::new(work_context(&f)),
+            explicit: true,
+            phrase_only: false,
+        };
+        store.record(&event, None, TODAY);
+        let ranker = LearningRanker::new(Arc::clone(&store), None, cfg());
+        let bonus = |reading: &str, cands: Vec<Candidate>, surface: &str| {
+            let ctx = Context::new();
+            let analysis = work_context(&f);
+            let input = RankInput {
+                reading,
+                context: &ctx,
+                grammar: &*f.grammar,
+                analysis: &analysis,
+                dict: &f.dict,
+                deadline: None,
+            };
+            let mut cands = cands;
+            let before = score_of(&cands, surface);
+            ranker.rank(&input, &mut cands);
+            before - score_of(&cands, surface)
+        };
+        // 「きこう」での加点は、1 語の phrase の行そのもの
+        let same = bonus("きこう", vec![one("帰校"), one("機構")], "帰校");
+        assert!(same > 0);
+        // 「きこうを」の「帰校を」にも付く。覚えていない「機構を」には付かない
+        let pool = || vec![with_particle("帰校", 3000), with_particle("機構", 3000)];
+        assert!(bonus("きこうを", pool(), "帰校を") > 0);
+        assert_eq!(bonus("きこうを", pool(), "機構を"), 0);
     }
 }

@@ -6,7 +6,6 @@
 //! 不正なエントリは飛ばす。全エントリの走査は builder の `--verify` が担う。
 
 use std::borrow::Cow;
-use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -29,19 +28,12 @@ const POSTING_SIZE: usize = 4;
 /// 索引（fst）のキーの数の上限。実辞書のキー数に十分な余裕をもたせた仮置き。
 /// これに加えて、キー数がエントリ数を超える索引も開かない
 const MAX_INDEX_KEYS: usize = 16_000_000;
-/// `prefault` が読む間隔（バイト）。OS のページ（4 KiB または 16 KiB）より小さければ、全ページに触れる
-const PAGE_STRIDE: usize = 4096;
 
 /// ファイルを読み取り専用で mmap する。
 ///
 /// 空のファイルは mmap できない環境があるので、ここで形式エラー（切り詰め）にする。
 pub(super) fn map_file(path: &Path, what: &'static str) -> Result<Arc<Mmap>, DictError> {
-    let file = File::open(path).map_err(|e| {
-        DictError::Io(std::io::Error::new(
-            e.kind(),
-            format!("cannot open {}: {e}", path.display()),
-        ))
-    })?;
+    let file = crate::regular_file::open_regular_file(path).map_err(DictError::Io)?;
     if file.metadata()?.len() == 0 {
         return Err(FormatError::Truncated {
             what,
@@ -253,17 +245,6 @@ impl SystemDictionary {
         self.reading_index();
     }
 
-    /// mmap 全体のページを 1 度ずつ読んで、OS のページ表に載せる（約 0.1 秒、100 MiB の辞書で）。
-    /// 実体は読み捨てる。最初の参照がページフォールトで 1〜数 ms 遅れるのを避ける
-    pub fn prefault(&self) {
-        let touched = self
-            .mmap
-            .iter()
-            .step_by(PAGE_STRIDE)
-            .fold(0u8, |acc, &b| acc ^ b);
-        std::hint::black_box(touched);
-    }
-
     fn reading_index(&self) -> &ReadingIndex {
         self.reading_index
             .get_or_init(|| ReadingIndex::build(&self.index))
@@ -427,8 +408,8 @@ impl Dictionary for SystemDictionary {
         SystemDictionary::warm_reading_index(self);
     }
 
-    fn prefault(&self) {
-        SystemDictionary::prefault(self);
+    fn prefault(&self, keep_going: &dyn Fn() -> bool) -> bool {
+        crate::mapped::prefault(&self.mmap, keep_going)
     }
 }
 
@@ -467,5 +448,20 @@ mod tests {
         if let Ok(map) = fst::Map::new(bytes) {
             assert!(check_index("index", &map, 3, 3).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod regular_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_directory_is_not_mapped_as_a_dictionary() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = map_file(dir.path(), "system.dict")
+            .err()
+            .unwrap_or_else(|| panic!("must be rejected"));
+        // Windows ではディレクトリを開く段階で PermissionDenied になるので、種類は問わない
+        assert!(matches!(err, DictError::Io(_)));
     }
 }

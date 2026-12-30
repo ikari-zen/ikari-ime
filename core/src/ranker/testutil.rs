@@ -76,6 +76,7 @@ impl Env {
 
 pub fn cand(segments: Vec<Segment>, cost: i32) -> Candidate {
     Candidate {
+        marks: Default::default(),
         surface: segments.iter().map(|s| s.surface.as_str()).collect(),
         segments,
         base_cost: cost,
@@ -153,6 +154,9 @@ impl WordVectors for FakeVectors {
         self.rows.get(&lemma_id).map(Vec::as_slice)
     }
     fn nearest_cluster(&self, _v: &[f32]) -> Option<u16> {
+        None
+    }
+    fn cluster_fingerprint(&self, _cluster: u16) -> Option<u64> {
         None
     }
     fn rank(&self, _lemma_id: u32) -> Option<u32> {

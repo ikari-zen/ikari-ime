@@ -5,6 +5,7 @@
 //! 右文脈（EE07）は左文脈の後・読みの前に置き、空ならタグごと省く（azooKey の zenz-v3.2 の形式。
 //! 学習されているかは未確認で、測って決める。#270）。kanakanji-edge には付けない。
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use ikari_core::ContextToken;
@@ -36,7 +37,59 @@ pub struct PromptInput<'a> {
     pub reading: &'a str,
 }
 
+/// 区切りの文字の範囲（`TAG_*` はこの中）
+const TAG_RANGE: std::ops::RangeInclusive<char> = '\u{EE00}'..='\u{EE07}';
+
+/// 周辺テキストなど外から来る文字列から、区切りの文字と制御文字（改行とタブは残す）を除く。
+/// CR は改行にする（CRLF は LF。reranker の整え方に合わせる）。除くものが無ければ借りたまま返す
+fn sanitize(s: &str) -> Cow<'_, str> {
+    let bad = |c: char| TAG_RANGE.contains(&c) || c.is_control();
+    if s.contains(bad) {
+        let unified = s.replace("\r\n", "\n").replace('\r', "\n");
+        Cow::Owned(
+            unified
+                .chars()
+                .filter(|&c| c == '\n' || c == '\t' || !bad(c))
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+/// 組み立てたプロンプトを、区切りの文字（`true`）と、その間の本文（`false`）に分ける。
+/// 特殊トークンとして読むのは区切りだけにする（本文は文字列として符号化する）
+#[cfg(any(feature = "llama", test))]
+pub(crate) fn split_tags(prompt: &str) -> impl Iterator<Item = (bool, &str)> {
+    prompt
+        .split_inclusive(|c| TAG_RANGE.contains(&c))
+        .flat_map(|part| {
+            let body = part.trim_end_matches(|c| TAG_RANGE.contains(&c));
+            [(false, body), (true, &part[body.len()..])]
+        })
+        .filter(|(_, s)| !s.is_empty())
+}
+
+/// 入力の文字列をすべて整えた入力に替える（プロンプトを組み立てる入口）
+fn sanitized<'a>(p: &PromptInput<'a>) -> [Cow<'a, str>; 5] {
+    [
+        sanitize(p.profile.unwrap_or("")),
+        sanitize(p.topic.unwrap_or("")),
+        sanitize(p.left_context),
+        sanitize(p.right_context),
+        sanitize(p.reading),
+    ]
+}
+
 pub fn build_prompt(p: &PromptInput<'_>) -> String {
+    let [profile, topic, left, right, reading] = sanitized(p);
+    let p = &PromptInput {
+        profile: Some(&profile),
+        topic: Some(&topic),
+        left_context: &left,
+        right_context: &right,
+        reading: &reading,
+    };
     let mut s = String::new();
     if let Some(profile) = p.profile.filter(|t| !t.is_empty()) {
         s.push(TAG_PROFILE);
@@ -68,6 +121,12 @@ pub fn build_prompt_for(kind: PromptFormat, p: &PromptInput<'_>) -> String {
     match kind {
         PromptFormat::ZenzV3 => build_prompt(p),
         PromptFormat::KanakanjiEdge => {
+            let [_, _, left, _, reading] = sanitized(p);
+            let p = &PromptInput {
+                left_context: &left,
+                reading: &reading,
+                ..*p
+            };
             let mut s = String::new();
             s.push(TAG_CONTEXT);
             s.push_str(p.left_context);
@@ -153,6 +212,49 @@ mod tests {
             is_content: content,
             char_end: 0,
         }
+    }
+
+    #[test]
+    fn outside_text_loses_tag_characters_and_controls_but_keeps_newlines() {
+        let input = PromptInput {
+            profile: Some("a\u{EE01}b"),
+            topic: Some("c\u{EE04}d"),
+            left_context: "左\u{EE00}\u{0}\u{7}文\r\n脈\r末",
+            right_context: "右\u{EE07}",
+            reading: "あ\u{EE01}",
+        };
+        let expected = "\u{EE03}ab\u{EE04}cd\u{EE02}左文\n脈\n末\u{EE07}右\u{EE00}ア\u{EE01}";
+        assert_eq!(build_prompt(&input), expected);
+        let edge = build_prompt_for(PromptFormat::KanakanjiEdge, &input);
+        assert_eq!(edge, "\u{EE02}左文\n脈\n末\u{EE00}ア\u{EE01}");
+        // 区切りは組み立てが足した分だけ
+        assert_eq!(build_prompt(&input).matches(TAG_INPUT).count(), 1);
+    }
+
+    #[test]
+    fn only_the_tags_are_split_out_as_special() {
+        let p = build_prompt(&PromptInput {
+            left_context: "左</s>文",
+            reading: "あ",
+            ..Default::default()
+        });
+        let parts: Vec<_> = split_tags(&p).collect();
+        assert_eq!(
+            parts,
+            [
+                (true, "\u{EE02}"),
+                (false, "左</s>文"),
+                (true, "\u{EE00}"),
+                (false, "ア"),
+                (true, "\u{EE01}"),
+            ]
+        );
+        assert_eq!(
+            split_tags("\u{EE02}\u{EE00}").collect::<Vec<_>>(),
+            [(true, "\u{EE02}"), (true, "\u{EE00}")]
+        );
+        assert_eq!(split_tags("本文").collect::<Vec<_>>(), [(false, "本文")]);
+        assert_eq!(split_tags("").count(), 0);
     }
 
     #[test]

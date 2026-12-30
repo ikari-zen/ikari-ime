@@ -17,13 +17,22 @@ jiff.workspace = true
 # この crate では、データの場所の環境変数（`IKARI_USER_DIR`）。CLI と評価は、これを付けて使う
 dev-knobs = []
 
-# Windows のデータのフォルダの ACL（`src/user/acl.rs`）だけが使う。Win32 の関数と型の宣言だけ
+# 通常ファイルの検査で、開くときに止まらない印（O_NONBLOCK）に使う
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Windows のデータのフォルダの ACL（`src/user/acl.rs`）と、辞書のページの先読み（`src/mapped.rs`）が使う。Win32 の関数と型の宣言だけ
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    # PrefetchVirtualMemory（辞書のページの先読み。`src/mapped.rs`）
+    "Win32_System_Memory",
     "Win32_System_Threading",
+    # GetUserProfileDirectoryW（データの場所を環境変数ではなく、トークンのプロファイルのフォルダから取る）
+    "Win32_UI_Shell",
 ] }
 
 [dev-dependencies]

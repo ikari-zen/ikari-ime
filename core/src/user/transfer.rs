@@ -26,7 +26,9 @@ use super::dictionary::{USER_DICT_SECTION_NAME, UserDictionary};
 use super::ingest::{INGEST_SOURCES_SECTION_NAME, IngestSources};
 use super::learning::{LEARNING_SECTION_NAME, LearningStore};
 use super::profile::{PROFILE_SECTION_NAME, Profile};
-use super::util::{check_schema, parse_error, parse_header, prepare_tmp, read_optional};
+use super::util::{
+    MAX_USER_FILE_BYTES, check_schema, parse_error, parse_header, prepare_tmp, read_optional,
+};
 use super::{UserDataError, UserDir};
 
 pub const EXPORT_SCHEMA: u32 = 1;
@@ -58,6 +60,17 @@ fn ensure_newline(mut s: String) -> String {
     s
 }
 
+/// エクスポートのファイルを読む量の上限（バイト）。4 つのセクション（各々 `MAX_USER_FILE_BYTES` まで）の合計
+const MAX_EXPORT_FILE_BYTES: u64 = MAX_USER_FILE_BYTES * 4;
+
+/// エクスポートのファイルを読む。通常のファイルだけ、上限つき（FIFO などは開かない。ADR 0073 §5）
+pub fn read_export_file(path: &std::path::Path) -> Result<String, UserDataError> {
+    Ok(ikari_textfile::read_to_string_limited(
+        path,
+        MAX_EXPORT_FILE_BYTES,
+    )?)
+}
+
 /// ユーザーデータをエクスポート用のテキストにする。ファイルがないものは空のデータとして書く。
 /// 既存のファイルが不正なら、不正なものを書き出さずにエラーにする。
 pub fn export_text(dir: &UserDir) -> Result<String, UserDataError> {
@@ -77,11 +90,9 @@ pub fn export_text(dir: &UserDir) -> Result<String, UserDataError> {
     };
     // 開く時に検証される。なければ空のストア（ソルトは新しく作られる）
     let learning = LearningStore::open(&dir.learning_tsv())?.to_text();
+    // 台帳はファイル名だけの形にして書く（場所の対応表 `ingest_paths.tsv` は含めない）
     let sources = match read_optional(&dir.ingest_sources_tsv())? {
-        Some(t) => {
-            IngestSources::parse(&t)?;
-            t
-        }
+        Some(t) => IngestSources::parse(&t)?.to_text(),
         None => IngestSources::default().to_text(),
     };
 
@@ -164,24 +175,42 @@ fn split_sections(text: &str) -> Result<[String; 4], UserDataError> {
     ])
 }
 
+/// 何のための検証か。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    /// 形式だけを見る（自分で書いたエクスポートやバックアップの確認）
+    Inspect,
+    /// 上書きしてよいかを見る（学習の大きさ、行数、1 行の長さの上限も確かめる）
+    Import,
+}
+
 /// 検証の失敗。どのセクションで起きたか（ヘッダや構造そのものなら None）を添える。
 type Tagged = (Option<&'static str>, UserDataError);
 
-fn validate(text: &str) -> Result<Sections, UserDataError> {
-    validate_tagged(text, None).map_err(|(_, e)| e)
+fn validate(text: &str, purpose: Purpose) -> Result<Sections, UserDataError> {
+    validate_tagged(text, None, purpose).map_err(|(_, e)| e)
 }
 
-fn validate_tagged(text: &str, grammar: Option<&dyn Grammar>) -> Result<Sections, Tagged> {
+fn validate_tagged(
+    text: &str,
+    grammar: Option<&dyn Grammar>,
+    purpose: Purpose,
+) -> Result<Sections, Tagged> {
     let tag = |index: usize| move |e: UserDataError| (Some(SECTION_NAMES[index]), e);
-    let bodies = split_sections(text).map_err(|e| (None, e))?;
+    let mut bodies = split_sections(text).map_err(|e| (None, e))?;
     let profile = Profile::parse_settings(&bodies[0]).map_err(tag(0))?;
     let user_dict = UserDictionary::parse(&bodies[1]).map_err(tag(1))?;
     if let Some(grammar) = grammar {
         // 展開できない辞書を取り込むと、ユーザー辞書全体が使われなくなる（組み立て直しで警告になるだけ）
         user_dict.build(grammar).map_err(tag(1))?;
     }
+    if purpose == Purpose::Import {
+        LearningStore::check_import_limits(&bodies[2]).map_err(tag(2))?;
+    }
     LearningStore::validate_text(&bodies[2]).map_err(tag(2))?;
     let sources = IngestSources::parse(&bodies[3]).map_err(tag(3))?;
+    // 古い形（場所つき）も、ファイル名だけの形にして取り込む
+    bodies[3] = sources.to_text();
     let learning_rows = bodies[2].lines().skip(2).filter(|l| !l.is_empty()).count();
     Ok(Sections {
         summary: ImportSummary {
@@ -194,9 +223,9 @@ fn validate_tagged(text: &str, grammar: Option<&dyn Grammar>) -> Result<Sections
     })
 }
 
-/// エクスポートのテキストを検証だけする（何も書かない）。
+/// エクスポートのテキストの形式を検証だけする（何も書かない）。インポートの上限は見ない（`check_export`）。
 pub fn validate_export(text: &str) -> Result<ImportSummary, UserDataError> {
-    validate(text).map(|s| s.summary)
+    validate(text, Purpose::Inspect).map(|s| s.summary)
 }
 
 /// 検証の失敗の種類（設定画面に理由として出すための分類）
@@ -266,12 +295,12 @@ impl ExportIssue {
 }
 
 /// `validate_export` の、失敗の理由（セクションと分類）を返す版。`grammar` があれば、
-/// ユーザー辞書の品詞が文法で展開できることも確かめる。何も書かない。
+/// ユーザー辞書の品詞が文法で展開できることも確かめる。インポートの前の検証なので、学習の上限も見る。何も書かない。
 pub fn check_export(
     text: &str,
     grammar: Option<&dyn Grammar>,
 ) -> Result<ImportSummary, ExportIssue> {
-    validate_tagged(text, grammar)
+    validate_tagged(text, grammar, Purpose::Import)
         .map(|s| s.summary)
         .map_err(|(section, e)| ExportIssue::from_error(section, &e))
 }
@@ -280,7 +309,7 @@ pub fn check_export(
 /// 検証に失敗したら何も変えない。書き込みは全ファイルを一時ファイルに書いてから rename する。
 /// 取り込み元の登録候補（`ingest_candidates.tsv`）はエクスポートに含まれないので、そのまま残す。
 pub fn import_text(dir: &UserDir, text: &str) -> Result<ImportSummary, UserDataError> {
-    let sections = validate(text)?;
+    let sections = validate(text, Purpose::Import)?;
     let targets = [
         dir.profile_tsv(),
         dir.user_dict_tsv(),
@@ -299,6 +328,17 @@ pub fn import_text(dir: &UserDir, text: &str) -> Result<ImportSummary, UserDataE
             }
         }
     }
+    // 取り込んだ台帳の番号には、この機械の場所の対応表は合わない。ファイルを差し替える前に消す
+    match fs::remove_file(dir.ingest_paths_tsv()) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            for t in &tmps {
+                let _ = fs::remove_file(t);
+            }
+            return Err(e.into());
+        }
+    }
     for (tmp, target) in tmps.iter().zip(&targets) {
         fs::rename(tmp, target)?;
     }
@@ -310,6 +350,16 @@ mod tests {
     use super::super::dictionary::UserDictEntry;
     use super::super::profile::ProfileWeight;
     use super::*;
+
+    #[test]
+    fn read_export_file_rejects_non_regular_and_reads_regular() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(read_export_file(d.path()).is_err());
+        let f = d.path().join("e.txt");
+        fs::write(&f, "ok").unwrap();
+        assert_eq!(read_export_file(&f).unwrap(), "ok");
+        assert!(read_export_file(&d.path().join("none")).is_err());
+    }
 
     fn populated(dir: &UserDir) {
         let mut d = UserDictionary::default();
@@ -339,6 +389,52 @@ mod tests {
         .iter()
         .map(|p| fs::read_to_string(p).ok())
         .collect()
+    }
+
+    fn legacy_sources_text(full: &str) -> String {
+        format!(
+            "#ikari-ingest-sources\tschema=1\nid\tpath\timported_at\tfnv64\tprompt_version\tsentences_ok\tsentences_dropped\n1\t{full}\t5\t00000000000000ff\tv\t1\t0\n"
+        )
+    }
+
+    #[test]
+    fn export_has_file_names_only_and_import_accepts_old_form() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let (da, db) = (UserDir::new(a.path()), UserDir::new(b.path()));
+        populated(&da);
+        for full in ["/home/someone/secret/a.jsonl", r"C:\Users\someone\a.jsonl"] {
+            fs::write(da.ingest_sources_tsv(), legacy_sources_text(full)).unwrap();
+            fs::write(
+                da.ingest_paths_tsv(),
+                format!("#ikari-ingest-paths\tschema=1\nid\tpath\n1\t{full}\n"),
+            )
+            .unwrap();
+            let text = export_text(&da).unwrap();
+            assert!(!text.contains("someone"), "{text}");
+            assert!(text.contains("\t1\ta.jsonl\t") || text.contains("1\ta.jsonl\t"));
+            // 古い形のエクスポート（場所つき）を取り込んでも、場所は残さない
+            let old = text.replace("1\ta.jsonl\t", &format!("1\t{full}\t"));
+            let old = old.replace(
+                "#ikari-ingest-sources\tschema=2",
+                "#ikari-ingest-sources\tschema=1",
+            );
+            fs::write(db.ingest_paths_tsv(), "stale").unwrap();
+            import_text(&db, &old).unwrap();
+            assert!(
+                !fs::read_to_string(db.ingest_sources_tsv())
+                    .unwrap()
+                    .contains("someone")
+            );
+            assert!(!db.ingest_paths_tsv().exists());
+            assert_eq!(
+                IngestSources::open(&db.ingest_sources_tsv())
+                    .unwrap()
+                    .list()[0]
+                    .path,
+                "a.jsonl"
+            );
+        }
     }
 
     #[test]
@@ -437,6 +533,50 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+    }
+
+    #[test]
+    fn learning_over_the_import_limits_is_refused_and_changes_nothing() {
+        use super::super::learning::{
+            MAX_LEARNING_BYTES, MAX_LEARNING_LINE_BYTES, MAX_LEARNING_ROWS,
+        };
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let (da, db) = (UserDir::new(a.path()), UserDir::new(b.path()));
+        populated(&da);
+        populated(&db);
+        let before = snapshot(&db);
+        let good = export_text(&da).unwrap();
+        let with_rows = |rows: &str| {
+            good.replacen(
+                "[ingest_sources]\n",
+                &format!("{rows}[ingest_sources]\n"),
+                1,
+            )
+        };
+        let row = |i: usize, surface: &str| {
+            format!("usage\t-\tword\tよみ\t{surface}\t\t{i:016x}\t1\t1\n")
+        };
+        let base = row(0, "").len() - 1;
+        let longest = "x".repeat(MAX_LEARNING_LINE_BYTES - base);
+        // 上限ちょうどの行は受け取る
+        assert!(check_export(&with_rows(&row(0, &longest)), None).is_ok());
+
+        let long_line = with_rows(&row(0, &format!("{longest}x")));
+        let many_rows: String = (0..=MAX_LEARNING_ROWS).map(|i| row(i, "x")).collect();
+        let large: String = (0..=MAX_LEARNING_BYTES / MAX_LEARNING_LINE_BYTES)
+            .map(|i| row(i, &longest))
+            .collect();
+        for text in [long_line, with_rows(&many_rows), with_rows(&large)] {
+            let issue = check_export(&text, None).unwrap_err();
+            assert_eq!(issue.kind, ExportIssueKind::InvalidEntry);
+            assert_eq!(issue.section, Some(LEARNING_SECTION_NAME));
+            assert!(issue.detail.contains("上限"), "{}", issue.detail);
+            assert!(import_text(&db, &text).is_err());
+            assert_eq!(snapshot(&db), before);
+            // 形式は正しいので、バックアップなどの確認では断らない
+            assert!(validate_export(&text).is_ok());
+        }
     }
 
     #[test]

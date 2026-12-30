@@ -15,7 +15,9 @@ use crate::data::run::{
 mod docs;
 mod frameworks;
 mod installer;
+mod notices;
 mod product;
+mod public_clone;
 mod record;
 mod supply;
 
@@ -111,11 +113,19 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
     }
 }
 
+/// ikari-data の entitlement の検査のテスト（#489）
+const ENTITLEMENTS_TEST: &str = "macos/scripts/test-data-entitlements.sh";
+/// 同梱のデータの封印の検査と build.sh の引数のテスト（#583。codesign が無い OS では飛ばす）
+const PACKAGE_TEST: &str = "macos/scripts/test-package.sh";
+
 fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
     if plan.swift_only {
         // 古い XCFramework のまま swift test が通ったり落ちたりしないよう、先に鮮度を確かめる（#148）
         frameworks::verify(root)?;
         swift_test(root)?;
+        // ikari-data の entitlement の検査（plutil だけで足りる。署名は要らない）。rust の job（Ubuntu）は plutil が無く飛ばすので、macOS の job で流す（#266）
+        docs::run_script(root, ENTITLEMENTS_TEST)?;
+        docs::run_script(root, PACKAGE_TEST)?;
         log("完了（--swift-only）");
         return Ok(());
     }
@@ -125,10 +135,15 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
     docs::identity(root)?;
     docs::leaks(root)?;
     docs::adr_status(root)?;
-    supply::net_crates(root)?;
+    notices::cpp_parts(root)?;
+    supply::net_crates(root, supply::Edition::Normal)?;
+    supply::net_crates(root, supply::Edition::Offline)?;
     supply::actions_pinned(root)?;
+    supply::nuget_locked(root)?;
+    public_clone::run(root)?;
     product::crt_static(root)?;
     product::dev_knobs_wiring(root)?;
+    product::dev_knobs_resolved(root)?;
     product::startup_hook_off(root)?;
     product::dev_strings_gated(root)?;
     product::lm_spawn_single(root)?;
@@ -142,6 +157,12 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
         "scripts/test-diag-report.sh",
         "scripts/test-hooks.sh",
         "scripts/test-clean.sh",
+        "scripts/test-ci-wait.sh",
+        // ANE のタイムアウトを数える道具の数え方（固定のログ。log は呼ばない）
+        "scripts/test-ane-timeouts.sh",
+        // ikari-data の entitlement の検査が外れ方を落とすか（#489。plutil が無い OS では飛ばす）
+        ENTITLEMENTS_TEST,
+        PACKAGE_TEST,
     ] {
         docs::run_script(root, script)?;
     }
@@ -217,19 +238,63 @@ fn rust_licenses(root: &Path) -> Result<(), Failure> {
 fn rust_base(root: &Path) -> Result<(), Failure> {
     log("cargo fmt --check");
     exec(cargo(root).args(["fmt", "--all", "--", "--check"]))?;
-    log("cargo clippy --workspace --all-targets -D warnings");
+    // 通常版（取得の核を持つ。ADR 0080 §7.1）で流す。オフライン版は `offline_edition` が別に見る
+    log("cargo clippy --workspace --all-targets -D warnings（通常版: online）");
     exec(cargo(root).args([
         "clippy",
         "--workspace",
         "--all-targets",
+        "--features",
+        supply::ONLINE_FEATURES,
         "--",
         "-D",
         "warnings",
     ]))?;
-    log("cargo test --workspace");
-    exec(cargo(root).args(["test", "--workspace"]))?;
+    log("cargo test --workspace（通常版: online）");
+    exec(cargo(root).args(["test", "--workspace", "--features", supply::ONLINE_FEATURES]))?;
+    offline_edition(root)?;
     product_build(root)?;
+    dict_builder_plain(root)?;
     windows_check(root)
+}
+
+/// `online` を持つ crate（`supply::ONLINE_FEATURES` の `crate/online` の crate の側）
+fn edition_crates() -> impl Iterator<Item = &'static str> {
+    supply::ONLINE_FEATURES
+        .split(',')
+        .filter_map(|f| f.split_once('/').map(|(krate, _)| krate))
+}
+
+/// オフライン版（`online` なし。ADR 0080 §7.1）でも、版で分けた crate が警告なしに通り、テストが通ること。
+/// Windows 向けの clippy も流す（`windows/settings` の Windows だけの部分が `online` で消えるため）
+fn offline_edition(root: &Path) -> Result<(), Failure> {
+    log("オフライン版（online なし）の cargo clippy と cargo test");
+    let mut clippy = cargo(root);
+    clippy.args(["clippy", "--all-targets"]);
+    for krate in edition_crates() {
+        clippy.args(["-p", krate]);
+    }
+    clippy.args(["--", "-D", "warnings"]);
+    exec(&mut clippy)?;
+    let mut test = cargo(root);
+    test.arg("test");
+    for krate in edition_crates() {
+        test.args(["-p", krate]);
+    }
+    exec(&mut test)?;
+    if cfg!(windows) || !target_installed(WINDOWS_TARGET) {
+        return Ok(());
+    }
+    log(&format!(
+        "オフライン版（online なし）の cargo clippy --target {WINDOWS_TARGET}"
+    ));
+    let mut clippy = cargo(root);
+    clippy.args(["clippy", "--all-targets", "--target", WINDOWS_TARGET]);
+    for krate in edition_crates() {
+        clippy.args(["-p", krate]);
+    }
+    clippy.args(["--", "-D", "warnings"]);
+    exec(&mut clippy)
 }
 
 /// 製品のビルドで開発用の口に頼る crate（`dev-knobs` を付けない）。`--workspace` は feature が統合されて
@@ -267,6 +332,23 @@ fn product_build(root: &Path) -> Result<(), Failure> {
     exec(&mut clippy)
 }
 
+/// dict-builder を `dev-knobs` なしで clippy と test する（ADR 0087 §8 の 4）。`--workspace` では eval の dev-dependency が
+/// dict-builder の `dev-knobs`（総額の書き戻しの口）を有効にするので、製品の辞書を作る形（feature なし）が検査から漏れる。
+/// `-p` で単独に調べる
+fn dict_builder_plain(root: &Path) -> Result<(), Failure> {
+    log("dict-builder（dev-knobs なし）の cargo clippy と cargo test（製品の辞書を作る形）");
+    exec(cargo(root).args([
+        "clippy",
+        "-p",
+        "ikari-dict-builder",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]))?;
+    exec(cargo(root).args(["test", "-p", "ikari-dict-builder"]))
+}
+
 /// `rustup target add` したか（標準ライブラリの置き場所があるか）
 fn target_installed(target: &str) -> bool {
     capture(Command::new("rustc").args(["--print", "target-libdir", "--target", target]))
@@ -294,6 +376,8 @@ fn windows_check(root: &Path) -> Result<(), Failure> {
         "--tests",
         "--target",
         WINDOWS_TARGET,
+        "--features",
+        supply::ONLINE_FEATURES,
     ]);
     for krate in WINDOWS_CHECK_EXCLUDES {
         command.args(["--exclude", krate]);
@@ -306,6 +390,10 @@ fn windows_check(root: &Path) -> Result<(), Failure> {
     }
     exec(&mut command)
 }
+
+/// SentencePiece の C++ のソースの場所（`ikari-reranker-spm` の build.rs と同じ）
+const SPM_SRC_ENV: &str = "IKARI_SPM_SRC";
+const SPM_SRC_UNDER_HOME: &str = "Library/Caches/ikari-ime-build/spm-0.2.3/src";
 
 fn rust_lm(root: &Path) -> Result<(), Failure> {
     log("LM つきの clippy と test（llama.cpp をビルドする。cmake が要る）");
@@ -334,7 +422,45 @@ fn rust_lm(root: &Path) -> Result<(), Failure> {
     for (package, feature) in &clippy[..3] {
         exec(cargo(root).args(["test", "-p", package, "--features", feature]))?;
     }
-    Ok(())
+    rust_reranker(root)
+}
+
+/// 製品の LM の子（ikari-reranker。Core ML。ADR 0089）の clippy と test。SentencePiece の C++ のソースが要る
+/// （`reranker-spm/fetch.sh` で取る。ビルド中は通信しない）。実物のモデルの試験は環境変数があるときだけ走る
+fn rust_reranker(root: &Path) -> Result<(), Failure> {
+    log("ikari-reranker つきの clippy と test（SentencePiece の C++ をビルドする）");
+    let src = std::env::var_os(SPM_SRC_ENV)
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(SPM_SRC_UNDER_HOME))
+        });
+    if !src.as_deref().is_some_and(Path::is_dir) {
+        return Err(Failure::new(
+            "SentencePiece のソースがありません（reranker-spm/fetch.sh で取る。場所は IKARI_SPM_SRC）",
+        ));
+    }
+    exec(cargo(root).args([
+        "clippy",
+        "-p",
+        "ikari-lm",
+        "-p",
+        "ikari-reranker",
+        "--features",
+        "ikari-lm/reranker",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]))?;
+    exec(cargo(root).args([
+        "test",
+        "-p",
+        "ikari-lm",
+        "-p",
+        "ikari-reranker",
+        "--features",
+        "ikari-lm/reranker",
+    ]))
 }
 
 fn swift_timeout() -> u64 {

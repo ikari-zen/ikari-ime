@@ -145,6 +145,7 @@ mod tests {
 
     fn cand(surface: &str, score: i32) -> Candidate {
         Candidate {
+            marks: Default::default(),
             surface: surface.to_owned(),
             segments: Vec::new(),
             base_cost: score,

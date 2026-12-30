@@ -16,7 +16,7 @@
 #   --webwords-proper-offset 外来語の固有名詞の出発点からの差（掃引用。区分は proper.person / proper.place / proper.general。複数指定できる）
 #       --webwords-* は一覧がないときはエラー、--no-webwords とは同時に指定できない。
 #
-# 入力: data/raw/sudachi-20260723/{small_lex.csv,core_lex.csv,notcore_lex.csv,matrix.def}、data/raw/chive/chive-1.3-mc90/chive-1.3-mc90.txt、
+# 入力: data/raw/sudachi-20261015/{small_lex.csv,core_lex.csv,notcore_lex.csv,matrix.def}、data/raw/chive/chive-1.3-mc90/chive-1.3-mc90.txt、
 #       dict-builder/policy/chive.tsv（製品の辞書のポリシー）。足りなければ scripts/fetch-data.sh の案内を出して止まる。
 # 任意の入力: data/raw/abr/mt_town_all.csv（ABR の町字マスター。scripts/fetch-data.sh --only abr）があれば、dict-builder の town で
 #       大字・町名の地名の lex.csv（data/build/town_lex.csv）を作り、notcore と同じ扱いで辞書に足す（ADR 0030）。なければ足さない（ログに出す）。

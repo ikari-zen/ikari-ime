@@ -133,6 +133,7 @@ mod tests {
 
     fn cand(surface: &str, cost: i32, origin: CandidateOrigin, segs: Vec<Segment>) -> Candidate {
         Candidate {
+            marks: Default::default(),
             surface: surface.to_string(),
             segments: segs,
             base_cost: cost,

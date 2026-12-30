@@ -1,0 +1,16 @@
+[package]
+name = "ikari-fuzz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "版を出す前に、利用者が書ける場所の入力を読むパーサへでたらめな入力を流す fuzz ランナー（#673）"
+
+[dependencies]
+ikari-core = { workspace = true }
+ikari-dict-format = { workspace = true }
+ikari-input = { workspace = true }
+ikari-lm = { workspace = true }
+ikari-pipe = { workspace = true }
+ikari-resource = { workspace = true }
+ikari-shell-core = { workspace = true }

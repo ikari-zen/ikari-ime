@@ -99,6 +99,9 @@ pub enum KeyKind {
     Eisu,
     /// JIS のかなキー（L-E で追加）
     Kana,
+    /// JIS の半角/全角キー（Windows。#371）。日本語 ⇄ 英語を切り替える。英数・かなキーと違い、OS は切り替えないので、
+    /// `shell-core` がモードの切り替えを頼む。macOS にはこのキーがなく、proto にも載せない
+    HankakuZenkaku,
 }
 
 /// 1 回のキーの入力。
@@ -119,6 +122,10 @@ pub struct KeyInput {
     /// （`None` なら、JIS の刻印から読む）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_text: Option<String>,
+    /// キーボードの打鍵ではなく、ソフトが送った文字（Windows の `VK_PACKET`。漢直のソフトなど。#891）。漢字だけを読みに
+    /// 入れ、ほかは素通しにする（`sent_text`）。macOS では見分けないので、proto には載せない
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sent_text: bool,
 }
 
 impl KeyInput {
@@ -130,6 +137,7 @@ impl KeyInput {
             is_repeat: false,
             secure: false,
             layout_text: None,
+            sent_text: false,
         }
     }
 }
@@ -297,6 +305,32 @@ pub enum LmDeviceInfo {
     Unspecified,
     Cpu,
     Gpu,
+    /// ikari-reranker の Neural Engine（ADR 0089 §8.2）
+    NeuralEngine,
+}
+
+/// 使っているモデルの形（`engine.proto` の `LmForm`。ADR 0091 §3）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LmFormInfo {
+    #[default]
+    Unspecified,
+    CoreMl,
+    CoreAi,
+}
+
+/// `core-ml` に落ちた理由（`engine.proto` の `LmFormFallback`）。落ちていなければ `Unspecified`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LmFormFallbackInfo {
+    #[default]
+    Unspecified,
+    Unreadable,
+    GoldenMismatch,
+    TooSlow,
+    ChildExited,
+    ScoreTimeout,
+    ScoreFailed,
 }
 
 /// 1 回の変換の LM の様子（`engine.proto` の `LmReport` の写し。ADR 0061 §6.2）。時間は us。
@@ -315,6 +349,15 @@ pub struct LmReportInfo {
     pub convert_wait_micros: u32,
     #[serde(default)]
     pub device: LmDeviceInfo,
+    /// 要求した装置（エンジンの設定値 `engine.lm_compute`。ADR 0089 §0 の 16）。古いエンジンは `Unspecified`
+    #[serde(default)]
+    pub requested_device: LmDeviceInfo,
+    /// 使っているモデルの形（ADR 0091 §3。古いエンジンは `Unspecified`）
+    #[serde(default)]
+    pub form: LmFormInfo,
+    /// `core-ml` に落ちた理由
+    #[serde(default)]
+    pub form_fallback: LmFormFallbackInfo,
     #[serde(default)]
     pub calls: u32,
     #[serde(default)]
@@ -417,7 +460,7 @@ pub struct MenuItem {
     pub kind: MenuItemKind,
     #[serde(default)]
     pub title: String,
-    /// `Separator` では `None`、それ以外では必ずある
+    /// `Separator` では `None`。`Action` で `None` は押せない案内の 1 行（#769）。それ以外では必ずある
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<MenuCommand>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -456,9 +499,9 @@ pub enum ShellEvent {
     Activate {
         /// 入力先のアプリの bundle ID（Windows は実行ファイルの名前など）
         bundle_id: String,
-        /// secure な入力（パスワード欄）。L-E で追加
-        #[serde(default, skip_serializing_if = "is_false")]
-        secure: bool,
+        /// secure な入力（パスワード欄）。`None` は「分からない」で、今の値を保つ（ADR 0073 §2）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secure: Option<bool>,
     },
     Deactivate,
     MenuCommand {
@@ -479,8 +522,9 @@ pub enum ShellEvent {
     /// OS が入力モードを替えた（macOS の `kTextServiceInputModePropertyTag`。値はモードの ID）
     InputModeChanged {
         mode_id: String,
-        #[serde(default, skip_serializing_if = "is_false")]
-        secure: bool,
+        /// `None` は「分からない」で、今の値を保つ（`Activate` と同じ）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secure: Option<bool>,
     },
     /// 外から確定させられた（IMK の `commitComposition`。クリックなど）
     CommitComposition,
@@ -632,6 +676,8 @@ pub struct SettingsSnapshot {
     pub engine_lm_deadline_ms: u32,
     /// `engine.convert_wait_ms`
     pub engine_convert_wait_ms: u32,
+    /// `engine.lm_compute`（語。`neural-engine`・`gpu`・`cpu`。ADR 0089 §8.6。この OS で書けない語は読まずに既定）
+    pub engine_lm_compute: String,
     /// `emoji.shortcode`
     pub emoji_shortcode: bool,
     /// `emoji.shortcode_exclude`

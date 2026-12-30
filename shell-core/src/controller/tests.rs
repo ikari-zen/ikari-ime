@@ -126,6 +126,7 @@ fn key(kind: KeyKind) -> ShellEvent {
         is_repeat: false,
         secure: false,
         layout_text: None,
+        sent_text: false,
     })
 }
 
@@ -133,7 +134,7 @@ fn activate(shell: &mut Shell) -> Vec<ShellAction> {
     shell.dispatch(
         ShellEvent::Activate {
             bundle_id: "com.apple.TextEdit".into(),
-            secure: false,
+            secure: Some(false),
         },
         &mut NoText,
     )
@@ -245,7 +246,7 @@ fn a_new_bundle_gets_a_new_session_and_the_same_bundle_keeps_it() {
     shell.dispatch(
         ShellEvent::Activate {
             bundle_id: "com.apple.Safari".into(),
-            secure: false,
+            secure: Some(false),
         },
         &mut NoText,
     );
@@ -258,7 +259,7 @@ fn activate_app(shell: &mut Shell, bundle_id: &str) -> u64 {
     shell.dispatch(
         ShellEvent::Activate {
             bundle_id: bundle_id.into(),
-            secure: false,
+            secure: Some(false),
         },
         &mut NoText,
     );
@@ -334,6 +335,7 @@ fn mode_requests_are_taken_once_and_a_switch_back_by_the_os_is_recorded() {
             is_repeat: false,
             secure: false,
             layout_text: None,
+            sent_text: false,
         }),
         &mut NoText,
     );
@@ -352,6 +354,35 @@ fn mode_requests_are_taken_once_and_a_switch_back_by_the_os_is_recorded() {
 }
 
 #[test]
+fn mode_switch_keys_pass_through_when_secure() {
+    let mut shell = shell(
+        SettingsSource::Inline("keymap.mode.toggle\tf13\n".into()),
+        resources(),
+    );
+    activate(&mut shell);
+    shell.dispatch(key(KeyKind::Character { text: "a".into() }), &mut NoText);
+    let actions = shell.dispatch(
+        ShellEvent::Key(KeyInput {
+            key: KeyKind::Function { number: 13 },
+            modifiers: Modifiers::NONE,
+            is_repeat: false,
+            secure: true,
+            layout_text: None,
+            sent_text: false,
+        }),
+        &mut NoText,
+    );
+    assert_eq!(
+        actions,
+        vec![
+            ShellAction::Commit { text: "あ".into() },
+            ShellAction::PassThrough,
+        ]
+    );
+    assert_eq!(shell.take_mode_request(), None);
+}
+
+#[test]
 fn english_mode_reads_jis_keys_by_their_ascii_legend() {
     let jis = |code, shift| KeyInput {
         key: KeyKind::Jis { code },
@@ -362,6 +393,7 @@ fn english_mode_reads_jis_keys_by_their_ascii_legend() {
         is_repeat: false,
         secure: false,
         layout_text: None,
+        sent_text: false,
     };
     let text = |input: KeyInput| match english_key(&input).key {
         KeyKind::Character { text } => text,
@@ -768,7 +800,7 @@ mod lane_e {
         let actions = shell.dispatch(
             ShellEvent::InputModeChanged {
                 mode_id: crate::english::input_mode_id::ENGLISH.into(),
-                secure: false,
+                secure: Some(false),
             },
             &mut NoText,
         );
@@ -832,4 +864,156 @@ mod learning_quarantine {
         };
         assert_eq!(count(&shell.accept(stale)), 1);
     }
+}
+
+// ---------------------------------------------------------------- secure のセッション（ADR 0073 §2）
+
+mod secure_session {
+    use super::*;
+    use ikari_proto::v1::{BeginSession, envelope::Body as EngineBody};
+
+    /// 返事を待たずに送った枠（`post`）の本文を記録する輸送
+    #[derive(Clone, Default)]
+    struct PostRecorder(Arc<std::sync::Mutex<Vec<EngineBody>>>);
+
+    impl EngineTransport for PostRecorder {
+        fn connect(&self) -> Result<TransportHandle, TransportError> {
+            Ok(TransportHandle(1))
+        }
+        fn request(
+            &self,
+            _: TransportHandle,
+            _: &[u8],
+            _: Duration,
+        ) -> Result<Vec<u8>, TransportError> {
+            Err(TransportError::Unavailable)
+        }
+        fn post(&self, _: TransportHandle, bytes: &[u8]) {
+            use prost::Message;
+            let env = ikari_proto::v1::Envelope::decode(bytes).unwrap();
+            self.0.lock().unwrap().extend(env.body);
+        }
+        fn close(&self, _: TransportHandle) {}
+        fn pid(&self, _: TransportHandle) -> Option<i32> {
+            None
+        }
+    }
+
+    /// `Activate` で送られた `BeginSession` を集める
+    fn begin_sessions_on_activate(bundle_id: &str, secure: bool) -> Vec<BeginSession> {
+        let transport = PostRecorder::default();
+        let sent = Arc::clone(&transport.0);
+        let mut shell = shell_with(
+            SettingsSource::Inline(String::new()),
+            resources(),
+            true,
+            Box::new(transport),
+        );
+        shell.dispatch(
+            ShellEvent::Activate {
+                bundle_id: bundle_id.into(),
+                secure: Some(secure),
+            },
+            &mut NoText,
+        );
+        let sent = sent.lock().unwrap();
+        sent.iter()
+            .filter_map(|body| match body {
+                EngineBody::BeginSession(b) => Some(b.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_secure_field_sends_one_begin_session_without_the_app_id() {
+        // secure の印だけを送り、アプリの識別子は送らない。二重には送らない
+        let begins = begin_sessions_on_activate("com.example.Bank", true);
+        assert_eq!(begins.len(), 1, "{begins:?}");
+        assert!(begins[0].secure);
+        assert_eq!(begins[0].client_bundle_id, "");
+    }
+
+    #[test]
+    fn a_normal_field_sends_the_app_id() {
+        let begins = begin_sessions_on_activate("com.example.Editor", false);
+        assert_eq!(begins.len(), 1, "{begins:?}");
+        assert!(!begins[0].secure);
+        assert_eq!(begins[0].client_bundle_id, "com.example.Editor");
+    }
+}
+
+// ---------------------------------------------------------------- 絵文字の表（#796）
+
+/// 絵文字の表の要求に答える輸送。要求の `known_data_label` を記録する。版が同じなら表を送らず `unchanged` を返す（エンジンの動き）。
+#[derive(Clone, Default)]
+struct EmojiEngine(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl EngineTransport for EmojiEngine {
+    fn connect(&self) -> Result<TransportHandle, TransportError> {
+        Ok(TransportHandle(1))
+    }
+    fn request(
+        &self,
+        _: TransportHandle,
+        bytes: &[u8],
+        _: Duration,
+    ) -> Result<Vec<u8>, TransportError> {
+        use ikari_proto::v1::{EmojiEntry, EmojiTableReply, Envelope, envelope::Body};
+        use prost::Message;
+        const LABEL: &str = "emoji-v1";
+        let request = Envelope::decode(bytes).unwrap();
+        let body = match request.body {
+            Some(Body::EmojiTable(r)) => {
+                let unchanged = r.known_data_label == LABEL;
+                self.0.lock().unwrap().push(r.known_data_label);
+                Body::EmojiTableReply(EmojiTableReply {
+                    entries: if unchanged {
+                        Vec::new()
+                    } else {
+                        vec![EmojiEntry {
+                            name: "smile".into(),
+                            emoji: "😄".into(),
+                        }]
+                    },
+                    data_label: LABEL.into(),
+                    unchanged,
+                })
+            }
+            Some(Body::Hello(_)) => Body::HelloReply(Default::default()),
+            _ => Body::Ack(Default::default()),
+        };
+        Ok(Envelope {
+            schema_version: request.schema_version,
+            request_id: request.request_id,
+            body: Some(body),
+        }
+        .encode_to_vec())
+    }
+    fn post(&self, _: TransportHandle, _: &[u8]) {}
+    fn close(&self, _: TransportHandle) {}
+    fn pid(&self, _: TransportHandle) -> Option<i32> {
+        None
+    }
+}
+
+#[test]
+fn the_emoji_table_is_asked_with_the_held_version_and_kept_when_unchanged() {
+    let transport = EmojiEngine::default();
+    let asked = transport.0.clone();
+    let mut shell = shell_with(
+        SettingsSource::Inline(String::new()),
+        resources(),
+        true,
+        Box::new(transport),
+    );
+    activate(&mut shell);
+    // 2 回目の activate で、表を持っているので版を伝える
+    activate(&mut shell);
+    // 3 回目: 前回が unchanged でも表は残っていて、版を伝え続ける
+    activate(&mut shell);
+    assert_eq!(*asked.lock().unwrap(), ["", "emoji-v1", "emoji-v1"]);
+    assert!(!shell.emoji.table.is_empty());
+    assert_eq!(shell.emoji.data_label, "emoji-v1");
+    assert_eq!(shell.emoji.version, 1);
 }

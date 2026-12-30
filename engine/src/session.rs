@@ -20,8 +20,28 @@ fn history_chars(history: &[ikari_core::Commit]) -> usize {
 }
 
 impl Inner {
+    /// `HelloReply` の辞書の出どころと日付。`open` で開いていないエンジンは「分からない」（UNSPECIFIED、空）
+    fn hello_dict_source(&self) -> (pb::DictSource, String) {
+        let (Some(status), Some(locations)) = (self.data_status, self.locations.as_ref()) else {
+            return (pb::DictSource::Unspecified, String::new());
+        };
+        let location = match status.dict {
+            LocationKind::User => Some(locations.user()),
+            LocationKind::Bundled => locations.bundled(),
+        };
+        let date = location
+            .and_then(|l| crate::data_location::build_date_in(&l.dict_dir()))
+            .unwrap_or_default();
+        let source = match status.dict {
+            LocationKind::User => pb::DictSource::User,
+            LocationKind::Bundled => pb::DictSource::Bundled,
+        };
+        (source, date)
+    }
+
     pub(crate) fn hello(&self) -> envelope::Body {
         self.ensure_warm();
+        let (dict_source, dict_date) = self.hello_dict_source();
         envelope::Body::HelloReply(pb::HelloReply {
             engine_version: env!("CARGO_PKG_VERSION").to_owned(),
             dict_label: self.stack().meta.dict_label.clone(),
@@ -29,6 +49,18 @@ impl Inner {
             learning_quarantined: self.learning_quarantined.swap(false, Ordering::AcqRel),
             lm_device: convert::proto_device(self.lm_device()) as i32,
             lm_cage: crate::lm_cage::hello_lm_cage(&self.lm_cage) as i32,
+            dict_source: dict_source as i32,
+            dict_date,
+            // 設定値（`engine.lm_compute`）。子の報せではない（ADR 0089 §8.2 の 2）
+            lm_requested_device: convert::proto_requested(self.lm_requested_compute()) as i32,
+            lm_failure: self.lm_failure() as i32,
+            lm_form: self.lm_form() as i32,
+            lm_form_fallback: self.lm_form_fallback() as i32,
+            // `lm.rs` の値（子の監督から）に、置く・消すの様子を重ねる
+            core_ai: self.core_ai_overlay(self.core_ai_state()) as i32,
+            lm_arch: self.lm_arch(),
+            core_ai_failure: self.core_ai.failure() as i32,
+            core_ai_cache_kept: self.lm_cage.notes().cache_kept(),
         })
     }
 
@@ -56,6 +88,7 @@ impl Inner {
         }
         let now = Instant::now();
         let app = diag::session_app(&b);
+        let secure_changed = sessions.get(&key).is_some_and(|s| s.secure != b.secure);
         match sessions.get_mut(&key) {
             // 同じ ID で secure が同じなら、履歴を残して再開する（D1）
             Some(s) if s.secure == b.secure => {
@@ -77,6 +110,11 @@ impl Inner {
                 );
             }
         }
+        drop(sessions);
+        // 変換の表と先行計算もつながない（`sessions` を持ったまま表の錠を取らない。`dispatch` と順が逆になる）
+        if secure_changed {
+            self.drop_session_state(key);
+        }
         Ok(envelope::Body::Ack(pb::Ack {}))
     }
 
@@ -89,7 +127,8 @@ impl Inner {
             s.last_used = now;
         }
         self.drop_session_state(key);
-        self.save_now();
+        // 書くのは保存のスレッド（同じ接続の次の要求を、ファイルの書き込みで待たせない）
+        self.request_save();
         envelope::Body::Ack(pb::Ack {})
     }
 
@@ -129,6 +168,20 @@ impl Inner {
         lock_mutex(&self.sessions)
             .get(&id)
             .and_then(|s| s.app.as_ref().map(|a| format!("app={a}")))
+    }
+
+    /// そのセッションが secure か（知らないセッションは false）
+    pub(crate) fn session_is_secure(&self, conn: ConnectionId, session_id: u64) -> bool {
+        lock_mutex(&self.sessions)
+            .get(&SessionKey::new(conn, session_id))
+            .is_some_and(|s| s.secure)
+    }
+
+    /// 休止していない secure のセッションがあるか（あれば、要求と関係のない行も書かないため。NFR-18）
+    pub(crate) fn has_active_secure_session(&self) -> bool {
+        lock_mutex(&self.sessions)
+            .values()
+            .any(|s| s.secure && s.paused_at.is_none())
     }
 
     /// (secure, 確定履歴)。セッションがなければ `UNKNOWN_SESSION`。

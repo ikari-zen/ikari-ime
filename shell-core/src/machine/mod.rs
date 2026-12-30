@@ -34,6 +34,7 @@ use crate::english::{InputMode, is_printable};
 use crate::host::{Clock, TextAccess};
 use crate::keymap::{KeyChord, Keymap, KeymapAction};
 use crate::panel::{AnchorSource, PanelSide};
+use crate::sent_text::is_kanji_text;
 use crate::settings::ENGINE_PAGE_SIZE;
 use crate::shortcode::{
     CANDIDATE_PAGE_SIZE, ShortcodeAfterCommit, ShortcodeChoosing, ShortcodeCommit,
@@ -122,10 +123,16 @@ pub struct SessionInfo {
 }
 
 impl SessionInfo {
+    /// secure のときは、secure であるという印だけを送り、アプリの識別子は空にする（ADR 0073 §2）
     fn to_proto(&self) -> v1::BeginSession {
+        let client_bundle_id = if self.secure {
+            String::new()
+        } else {
+            self.client_bundle_id.clone()
+        };
         v1::BeginSession {
             session_id: self.session_id,
-            client_bundle_id: self.client_bundle_id.clone(),
+            client_bundle_id,
             secure: self.secure,
         }
     }
@@ -309,8 +316,21 @@ impl InputStateMachine {
 
     /// 打鍵のたびに secure を渡す。変わったときだけエンジンへ知らせる（NFR-18）。
     pub fn set_secure(&mut self, secure: bool) {
+        if self.apply_secure(secure) {
+            self.begin_session();
+        }
+    }
+
+    /// 入力モードが有効になったとき（`activate` と `set_secure` を 1 回の `BeginSession` で行う）。
+    pub fn activate_with_secure(&mut self, secure: bool) {
+        self.apply_secure(secure);
+        self.activate();
+    }
+
+    /// secure を反映して、状態を捨てる。変わったら true（エンジンへ知らせる必要がある）
+    fn apply_secure(&mut self, secure: bool) -> bool {
         if secure == self.session.secure {
-            return;
+            return false;
         }
         self.session.secure = secure;
         if secure {
@@ -319,7 +339,7 @@ impl InputStateMachine {
             self.cached_context = None;
             self.episode = None;
         }
-        self.begin_session();
+        true
     }
 
     /// 英語のモードの文脈のたまりを、確定履歴へ送る（`reading` は空）。空と secure のときは送らない。
@@ -597,9 +617,25 @@ impl InputStateMachine {
         self.episode.as_mut()
     }
 
+    /// ソフトが送った文字を、読みに入れるか（ADR 0095 §3）
+    fn takes_sent_text(&self, input: &KeyInput) -> bool {
+        let KeyKind::Character { text } = &input.key else {
+            return false;
+        };
+        let before = match &self.state {
+            InputState::Composing { .. } => self.composer_display(),
+            _ => String::new(),
+        };
+        is_kanji_text(text, &before)
+    }
+
     fn dispatch(&mut self, input: &KeyInput, text: &mut dyn TextAccess) -> Vec<ShellAction> {
         if self.delete_preview.is_some() {
             return self.handle_delete_preview(input, text);
+        }
+        // ソフトが送った文字は、漢字だけを読みに入れる。ほかは、順序が入れ替わらないように、今の表示を確定してから渡す
+        if input.sent_text && !self.takes_sent_text(input) {
+            return self.commit_display_then_pass();
         }
         if self.is_shortcode_state() {
             // ショートコードの間は、キー割り当てより先に機械へ渡す
@@ -707,7 +743,8 @@ impl InputStateMachine {
             | KeyKind::Function { .. }
             | KeyKind::Other
             | KeyKind::Eisu
-            | KeyKind::Kana => vec![ShellAction::PassThrough],
+            | KeyKind::Kana
+            | KeyKind::HankakuZenkaku => vec![ShellAction::PassThrough],
         }
     }
 
@@ -795,7 +832,8 @@ impl InputStateMachine {
             | KeyKind::Function { .. }
             | KeyKind::Other
             | KeyKind::Eisu
-            | KeyKind::Kana => vec![ShellAction::Consume],
+            | KeyKind::Kana
+            | KeyKind::HankakuZenkaku => vec![ShellAction::Consume],
         }
     }
 
@@ -910,7 +948,8 @@ impl InputStateMachine {
             | KeyKind::Function { .. }
             | KeyKind::Other
             | KeyKind::Eisu
-            | KeyKind::Kana => vec![ShellAction::Consume],
+            | KeyKind::Kana
+            | KeyKind::HankakuZenkaku => vec![ShellAction::Consume],
         }
     }
 
@@ -949,7 +988,7 @@ impl InputStateMachine {
                 if input.modifiers.shift {
                     self.previous_candidate()
                 } else {
-                    self.next_candidate()
+                    self.next_candidate_from_space()
                 }
             }
             KeyKind::Enter => self.commit_display(),
@@ -1003,7 +1042,8 @@ impl InputStateMachine {
             | KeyKind::Function { .. }
             | KeyKind::Other
             | KeyKind::Eisu
-            | KeyKind::Kana => vec![ShellAction::Consume],
+            | KeyKind::Kana
+            | KeyKind::HankakuZenkaku => vec![ShellAction::Consume],
         }
     }
 
@@ -1053,6 +1093,34 @@ impl InputStateMachine {
             current,
             &self.settings,
         ))])
+    }
+
+    /// Space の次候補。一覧を隠している（確信が高い）ときは、一覧を出すと同時に 2 位へ進める。
+    /// 2 位がなければ、一覧だけを出す（1 位のまま）。↓ ↑ や数字キーは `reveal_candidates_if_hidden` のまま動かさない
+    fn next_candidate_from_space(&mut self) -> Vec<ShellAction> {
+        let hidden = self
+            .converting()
+            .is_some_and(|current| current.candidates_hidden);
+        if !hidden {
+            return self.next_candidate();
+        }
+        let has_second = self
+            .converting()
+            .is_some_and(|current| current.visible_count(self.page_size()) > 1);
+        if !has_second {
+            return self.reveal_candidates_if_hidden().unwrap_or_default();
+        }
+        if let InputState::Converting(current) = &mut self.state {
+            current.candidates_hidden = false;
+        }
+        let mut actions = self.select(1);
+        // 窓が閉じていたので、移動ではなく表示として出す
+        for action in &mut actions {
+            if let ShellAction::MoveSelection(model) = action {
+                *action = ShellAction::ShowCandidates(model.clone());
+            }
+        }
+        actions
     }
 
     fn next_candidate(&mut self) -> Vec<ShellAction> {

@@ -32,7 +32,7 @@ use bridge_link::{BridgeLink, BridgeWork};
 use settings_backend::{SettingsBackend, load_keymap};
 
 use crate::diag::DiagEnd;
-use crate::engine::EngineLink;
+use crate::engine::{EngineAvailability, EngineLink};
 use crate::english::{
     EnglishKeyClass, EnglishMode, EnglishShortcodeEnvironment, EnglishTextOutcome, InputMode,
 };
@@ -159,7 +159,7 @@ pub struct Shell {
     pending_lm_poll: Option<(u32, u64)>,
     last_menu: Option<MenuModel>,
     /// 最後にメニューを作ったときの入力（設定の版、LM の状態、分野の版）。同じなら作り直さない（打鍵ごとの手間を減らす）
-    menu_inputs: Option<(u64, Option<EngineLmState>, u64)>,
+    menu_inputs: Option<(u64, Option<EngineLmState>, u64, EngineAvailability)>,
     /// 分野を受け取るたびに進める
     profile_version: u64,
 
@@ -250,6 +250,8 @@ impl Shell {
             ShellEvent::BridgeFrame { conn, frame } => self.bridge_frame(conn, &frame),
             ShellEvent::InputModeChanged { mode_id, secure } => {
                 if let Some(client) = &mut self.client {
+                    // 分からなければ今の値を保つ（ADR 0073 §2。判断は shell-core に置く）
+                    let secure = secure.unwrap_or(client.machine.session().secure);
                     client.machine.set_secure(secure);
                 }
                 self.change_input_mode(&mode_id)
@@ -403,7 +405,7 @@ impl Shell {
         id
     }
 
-    fn activate(&mut self, bundle_id: &str, secure: bool) -> Vec<ShellAction> {
+    fn activate(&mut self, bundle_id: &str, secure: Option<bool>) -> Vec<ShellAction> {
         // 手で編集した settings.tsv に気づく（stat 1 回）。idle のときに反映する
         self.reload_settings();
         let needs_client = self
@@ -415,8 +417,9 @@ impl Shell {
         }
         self.sync_settings();
         if let Some(client) = &mut self.client {
-            client.machine.set_secure(secure);
-            client.machine.activate();
+            // 分からなければ今の値を保つ（同じアプリのクライアントを使い回したときは前の値）
+            let secure = secure.unwrap_or(client.machine.session().secure);
+            client.machine.activate_with_secure(secure);
         }
         // 絵文字の表と、エンジンの起動の前倒し・メニューの状態の取り直し。主スレッドは止めない
         self.refresh_emoji_table();
@@ -496,9 +499,10 @@ impl Shell {
             return self.handle_english(input, text);
         }
         let input = &japanese_key(input, client.machine.settings().input_method);
-        // キー割り当ての `mode.*` は、変換より先に見る（合成中なら今の表示のまま確定してから切り替える）
-        if let Some(target) =
-            EnglishMode::mode_switch_target(input, &self.keymap_for_client(), self.input_mode)
+        // キー割り当ての `mode.*` は、変換より先に見る（合成中なら今の表示のまま確定してから切り替える）。secure では素通し（ADR 0026 D5、ADR 0073 §2）
+        if !input.secure
+            && let Some(target) =
+                EnglishMode::mode_switch_target(input, &self.keymap_for_client(), self.input_mode)
         {
             return consumed(self.select_mode(target));
         }
@@ -537,6 +541,13 @@ impl Shell {
                     Vec::new()
                 };
                 consumed(actions)
+            }
+            // ソフトが送った文字では、ショートコードを始めない・進めない（表示があれば確定してから渡す）
+            EnglishKeyClass::Text if input.sent_text => {
+                let mut actions = self.flush_english_shortcode(DiagEnd::CommitComposition);
+                self.flush_english_pool();
+                actions.push(ShellAction::PassThrough);
+                actions
             }
             EnglishKeyClass::Text => {
                 if let Some(actions) = self.english_clause_key(&input, text) {
@@ -852,7 +863,7 @@ impl Shell {
         Vec::new()
     }
 
-    fn menu_model(&self) -> MenuModel {
+    fn menu_model(&self, availability: EngineAvailability) -> MenuModel {
         let settings = self.settings.snapshot();
         let mut state = InputMenuState::new(
             settings.keymap_preset,
@@ -861,6 +872,7 @@ impl Shell {
         );
         state.lm_state = self.lm_state;
         state.profile = self.profile.clone();
+        state.engine_availability = availability;
         crate::menu::build(&state)
     }
 
@@ -871,7 +883,14 @@ impl Shell {
             return;
         }
         self.emoji.fetching = true;
-        self.background.spawn(&self.engine, Job::EmojiTable);
+        // 表を持っているときは版を伝え、同じなら全件を送り直させない
+        let known_data_label = if self.emoji.table.is_empty() {
+            String::new()
+        } else {
+            self.emoji.data_label.clone()
+        };
+        self.background
+            .spawn(&self.engine, Job::EmojiTable { known_data_label });
     }
 
     fn refresh_engine_info(&mut self) {
@@ -939,10 +958,16 @@ impl Shell {
             self.panel_hidden();
         }
         actions.append(&mut self.pending_bridge);
-        let inputs = (self.settings.version(), self.lm_state, self.profile_version);
+        let availability = self.engine.availability();
+        let inputs = (
+            self.settings.version(),
+            self.lm_state,
+            self.profile_version,
+            availability,
+        );
         if self.menu_inputs != Some(inputs) {
             self.menu_inputs = Some(inputs);
-            let menu = self.menu_model();
+            let menu = self.menu_model(availability);
             if self.last_menu.as_ref() != Some(&menu) {
                 self.last_menu = Some(menu.clone());
                 actions.push(ShellAction::ShowMenu(menu));
@@ -963,6 +988,7 @@ impl Shell {
                 self.emoji.fetching = false;
                 // 取れなかったときは今の表のまま（変換を止めない）
                 if let Some(reply) = reply
+                    && !reply.unchanged
                     && (reply.data_label != self.emoji.data_label || self.emoji.table.is_empty())
                 {
                     let entries = reply

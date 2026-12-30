@@ -6,23 +6,28 @@
 //!   キャッシュに置く。`Convert` はキャッシュに当たればすぐ返し、計算中なら締め切りまで待ち、
 //!   間に合わなければ LM を使わずにその場で変換する。
 //! - 返したページは差し替えない（NFR-05。`Conversion` の性質のまま）。
-//! - 学習はメモリに記録し、5 秒ごとと `EndSession`、`Shutdown`、`Drop` で保存する。
-//! - データのディレクトリは `engine.lock` を flock で持つ（CLI の学習ファイルの書き込みとの排他）。
+//! - 学習はメモリに記録し、5 秒ごとと `Shutdown`、`Drop` で保存する。5 秒ごとの分と `EndSession` の分は、保存だけのスレッドが書く（見回りを止めない）。
+//! - データのディレクトリは `engine.lock` を OS のファイルロック（Unix は flock、Windows は `LockFileExW`）で持つ（CLI の学習ファイルの書き込みとの排他）。
 //! - 管理の要求（ユーザー辞書、学習、エクスポート／インポート、プロファイル。ADR 0005 §8）は `admin.rs`。
 //!
-//! 構成: 入口は `dispatch`、セッションは `session`、変換の要求は `convert`、LM の状態は `lm`、データの監視と
-//! 保存は `data`、裏のスレッドは `workers`、文節は `segments`。このファイルは `Engine`、`Inner`、上限の定数。
+//! 構成: 入口は `dispatch`、接続は `connection`（ADR 0064）、セッションは `session`、変換の要求は `convert`、LM の状態は `lm`、
+//! 檻役とのつなぎは `lm_cage`（ADR 0077）、取得した Core AI の組の出し入れは `core_ai`（ADR 0091）、データの監視と保存は `data`、データの場所は `data_location`（ADR 0080）、
+//! モデルの選択・取り込み・検査は `model_select`・`model_import`・`model_check`（ADR 0058、0060）、設定は `settings`、
+//! 裏のスレッドは `workers`、文節は `segments`。このファイルは `Engine`、`Inner`、上限の定数。
 
 mod admin;
 mod cache;
 mod connection;
 pub mod context_limits;
 mod convert;
+mod core_ai;
 mod ctx_trace;
 mod data;
+pub mod data_location;
 mod diag;
 mod diag_schema;
 mod dispatch;
+mod fallback;
 mod lm;
 mod lm_cage;
 mod lock;
@@ -32,12 +37,14 @@ mod mock_seam;
 mod model_check;
 mod model_import;
 mod model_select;
+mod rewarm;
 mod rss;
 mod segments;
 mod session;
 #[cfg(test)]
 use crate::convert::DEFAULT_CONVERT_WAIT;
 mod settings;
+mod thread_qos;
 mod workers;
 
 use std::collections::HashMap;
@@ -57,10 +64,11 @@ use ikari_proto::SCHEMA_VERSION;
 use ikari_proto::v1 as pb;
 use ikari_proto::v1::{Envelope, ErrorCode, ErrorReply, LmState, envelope};
 use ikari_runmark::RunMark;
-use ikari_stack::lm_cage::CageSlot;
+use ikari_stack::lm_cage::{CageSlot, ComputeUnits};
 use ikari_stack::{
-    LmIsolation, LmOverrides, LmStats, ProfileSel, RankerSet, Reuse, Stack, StackError,
-    StackOptions, StackPaths, build_stack, build_stack_with, lm_host_exe_name,
+    DictSetReject, LmIsolation, LmOverrides, ProfileSel, RankerSet, Reuse, Stack, StackError,
+    StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
+    lm_host_exe_name,
 };
 use prost::Message;
 
@@ -71,12 +79,18 @@ use crate::cache::{
 use crate::connection::{ConnectionIds, SessionKey};
 use crate::context_limits::ContextLimits;
 use crate::convert::candidate_kind;
-use crate::data::{DataWatch, SaveState, load_emoji_reply};
+use crate::data::{
+    DataWatch, JanitorSignal, SaveState, emoji_table_valid, load_emoji_reply, postal_table_valid,
+};
+use crate::data_location::{DataLocations, DataStatus, LocationKind, TableChoice};
 use crate::log::{EngineLog, LOG_DIR_NAME, RUN_MARK_FILE_NAME};
-use crate::segments::{LookJob, LookaheadQueue, RealSeam, SegEntry, SegmentSeam, layout_reply};
+use crate::segments::{
+    AfterRequest, LookJob, LookaheadQueue, RealSeam, SegEntry, SegmentSeam, layout_reply,
+};
 use crate::session::Session;
 
 pub use crate::connection::{Connection, ConnectionId};
+pub use crate::convert::{CONFIDENT_GAP_WITH_LM, CONFIDENT_GAP_WITHOUT_LM};
 pub use crate::diag::install_crash_handlers;
 pub use crate::lock::{EngineLock, LockError};
 pub use crate::settings::{SETTINGS_FILE_NAME, Settings};
@@ -109,8 +123,19 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const JANITOR_TICK: Duration = Duration::from_secs(1);
 /// ユーザー辞書とプロファイルの更新を見る間隔
 const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// 読み直しの失敗が続くときの、再試行の間隔の倍率と上限（暫定。`docs/unmeasured-values.md`。#801）
+const RELOAD_RETRY_FACTOR: u32 = 2;
+const RELOAD_RETRY_MAX: Duration = Duration::from_secs(10);
 /// `idle_unload_secs == 0`（解放しない）を LM の設定に渡すときの値（10 年）
 const NEVER_UNLOAD_SECS: u64 = 315_360_000;
+/// どの場所の辞書とモデルを使っているかの行（`data_location dict=<語> model=<語>`。ADR 0080 §3.2）
+const KIND_DATA_LOCATION: &str = "data_location";
+/// 辞書の組を検査に落とした行（`dict_reject location=<語> reason=<語>`。次の場所を使った）
+const KIND_DICT_REJECT: &str = "dict_reject";
+/// 表（郵便番号・絵文字）を検査に落とした行（`table_reject table=<表の名前> location=<語>`。次の場所を使った）
+const KIND_TABLE_REJECT: &str = "table_reject";
+/// `data_location` の行で、LM を読まないときの語
+const NO_MODEL_WORD: &str = "none";
 
 /// エンジン本体。複数スレッドから `handle` を同時に呼んでよい（`Send + Sync`）。
 pub struct Engine {
@@ -160,7 +185,7 @@ pub struct EngineParts {
     /// LM を使うはずか（使えなければ `LM_FAILED`、使わない設定なら `LM_DISABLED`）
     pub lm_requested: bool,
     pub lm_budget: LmBudget,
-    /// Space で計算中の先行計算を待つ上限（`engine.convert_wait_ms`。既定は `DEFAULT_CONVERT_WAIT`）
+    /// Space で計算中の先行計算の結果だけを待つ時間（`engine.convert_wait_ms`。既定は `DEFAULT_CONVERT_WAIT`）
     pub convert_wait: Duration,
     pub lock: Option<EngineLock>,
 }
@@ -169,12 +194,12 @@ pub struct EngineParts {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LmHostChoice {
     /// エンジンの実行ファイルと同じフォルダの `ikari-lm-host` を、別プロセスとして使う（製品）。
-    /// そこに無ければ、同じプロセスで動かす（feature `lm` のビルドだけ。なければ LM なし）
+    /// そこに無ければ、同じプロセスで動かす（feature `lm-zenz` のビルドだけ。なければ LM なし）
     #[default]
     Beside,
     /// 指定の実行ファイルを、別プロセスとして使う（テスト、計測）
     Exe(PathBuf),
-    /// 同じプロセスで動かす（feature `lm` が要る。テスト、計測）
+    /// 同じプロセスで動かす（feature `lm-zenz` が要る。テスト、計測）
     InProcess,
 }
 
@@ -197,6 +222,16 @@ impl LmHostChoice {
     }
 }
 
+/// 解放までの秒数（0 = 解放しない）。設定ファイルの明示が最優先。無ければ、表のモデル（製品の reranker）は
+/// 解放しない（ADR 0089 §11 の暫定。殻が渡す既定の 300 秒を上書きする）。それ以外は殻の値
+fn effective_idle_unload_secs(explicit: Option<u32>, shell_default: u32, preset: bool) -> u32 {
+    match explicit {
+        Some(secs) => secs,
+        None if preset => 0,
+        None => shell_default,
+    }
+}
+
 /// エンジンの Stack の設定。`idle_unload_secs == 0` は解放しない。
 pub fn stack_options(idle_unload_secs: u32, budget: LmBudget) -> StackOptions {
     let unload = if idle_unload_secs == 0 {
@@ -207,11 +242,11 @@ pub fn stack_options(idle_unload_secs: u32, budget: LmBudget) -> StackOptions {
     StackOptions {
         ranker: RankerSet::Full,
         lm: LmOverrides {
-            // 待ちの長さは変換 1 回ごとの締め切りで決まる。ZenzRanker の `budget` は上限として最大に合わせる
+            // 待ちの長さは変換 1 回ごとの締め切りで決まる。LmRanker の `budget` は上限として最大に合わせる
             budget_ms: Some(budget.max.as_millis() as u64),
             idle_unload_secs: Some(unload),
             idle_unload_gpu_secs: None,
-            gpu: None,
+            compute: None,
         },
         profile: ProfileSel::User,
         convert: ConvertOptions {
@@ -242,6 +277,18 @@ impl Engine {
 
     /// [`Engine::open`] と同じ。LM の推論の場所を選ぶ（テストと計測のため）。
     pub fn open_with(cfg: &EngineConfig, lm_host: &LmHostChoice) -> Result<Engine, EngineError> {
+        Engine::open_in(cfg, lm_host, data_location::bundled_data_dir().as_deref())
+    }
+
+    /// [`Engine::open_with`] の本体。`bundled` は同梱の場所（製品は実行ファイルのパスから決める。テストは渡す）。
+    ///
+    /// 辞書とモデルは、利用者のデータの場所 → 同梱の場所の順に、検査に通った最初のものを使う（ADR 0080 §3.2）。
+    /// 辞書の組は最後の候補だけ検査せずに開き、開けなければ今までどおり起動に失敗する（どちらも無い・落ちるとき）
+    pub(crate) fn open_in(
+        cfg: &EngineConfig,
+        lm_host: &LmHostChoice,
+        bundled: Option<&Path>,
+    ) -> Result<Engine, EngineError> {
         if cfg.data_dir.is_empty() {
             return Err(EngineError::Config("data_dir is empty".into()));
         }
@@ -250,27 +297,37 @@ impl Engine {
             return Err(EngineError::Config("data_dir is not a directory".into()));
         }
         secure_data_dir(&data_dir);
-        let settings = settings::load(&data_dir);
+        let locations = DataLocations::new(&data_dir, bundled);
+        let (settings, settings_failure) = settings::load(&data_dir);
         let lm_requested = settings.lm.unwrap_or(cfg.enable_lm);
-        let idle_unload_secs = settings.idle_unload_secs.unwrap_or(cfg.idle_unload_secs);
 
         let lock = EngineLock::acquire(&data_dir).map_err(|e| EngineError::Open(e.to_string()))?;
         // inbox のモデルの束を取り込む（D-4 の条件 1。モデルのハンドルを開く前に、ここ 1 か所で）
-        let imported = model_import::import_models(&data_dir, &model_select::format_words());
+        // 製品の LM は 1 つなので、macOS の製品は取り込まない（ADR 0089 §0 の 14。Windows と開発用は取り込む）
+        let imported = if settings::reads_lm_model() {
+            model_import::import_models(&data_dir, &model_select::format_words())
+        } else {
+            Vec::new()
+        };
         // 別プロセスの子があれば、このビルドに llama.cpp が無くても LM を使える
         let lm_host = lm_host.resolve();
         // どのモデルを、どの檻の段で読むか（ADR 0060 §7、ADR 0072 §12.8 の 1。`model_select`）。
         // 自由指定は、段 2 のある構成でだけ読む（同じプロセスで動かすときは読まない）
         let resolved = model_select::resolve_model(
             lm_requested,
-            &data_dir,
+            &locations,
             &settings,
             model_select::user_models_offered(lm_host.is_some()),
+        );
+        let idle_unload_secs = effective_idle_unload_secs(
+            settings.idle_unload_secs,
+            cfg.idle_unload_secs,
+            resolved.preset.is_some(),
         );
         // 照合したハンドルは、エンジンの寿命の間持ち、子に渡す（FC-3）。読まないビルドでは持たない
         let lm_handle = resolved
             .model
-            .filter(|_| lm_host.is_some() || cfg!(feature = "lm"));
+            .filter(|_| lm_host.is_some() || cfg!(feature = "lm-zenz"));
         // 読み込みの印は、子を起こす前に書く（D-4 の条件 5。最初に読み込めたら消す）
         let loading_mark = Arc::new(model_select::LoadingMark::default());
         if let Some(id) = resolved.loading.filter(|_| lm_handle.is_some()) {
@@ -283,13 +340,16 @@ impl Engine {
             cage: model_select::cage_for(resolved.origin),
             launcher: lm_cage::product_launcher(&lm_cage_slot),
             model: lm_handle,
+            // 表のモデルは子でだけ動く（同じプロセスの読み込みは無い）。子が無ければ LM なし
+            preset: resolved.preset.filter(|_| lm_host.is_some()),
         };
         // GPU のときだけ解放を遅くする対象か（Vulkan。Metal の挙動は変えない）。別プロセスのときは、
         // このビルドの feature ではなく OS で見る（子が Vulkan のビルドかは、エンジンからは分からない。
         // GPU に載らなければ、遅くする値は使われない）
         let slow_gpu_unload = cfg!(feature = "lm-vulkan") || (cfg!(windows) && lm_host.is_some());
+        let dict = choose_dictionary_set(&locations);
         let paths = StackPaths {
-            dict_dir: UserDir::new(&data_dir).dict_dir(),
+            dict_dir: dict.dir.clone(),
             user_dir: Some(data_dir.clone()),
             vectors: None,
             lm_model,
@@ -301,7 +361,7 @@ impl Engine {
             ..LmBudget::default()
         };
         let mut opts = stack_options(idle_unload_secs, lm_budget);
-        opts.lm.gpu = Some(settings.lm_gpu_or_default());
+        opts.lm.compute = Some(settings.lm_compute_or_default());
         opts.lm_isolation = lm_isolation;
         opts.lm_format = resolved.format;
         if slow_gpu_unload {
@@ -322,8 +382,25 @@ impl Engine {
         opts.date = DateOptions {
             weekday_dates: settings.date_weekday_dates_or_default(),
         };
+        // 郵便番号の表も、上から順に置かれている最初の場所（§3.2）。組み立て直すたびに選び直す
+        // （利用者が後から置いた・消した表に合わせる）
+        let postal = locations.select_table(ikari_core::POSTAL_TSV_FILE_NAME, postal_table_valid);
+        opts.postal_tsv = Some(postal.path.clone());
         let stack = build_stack(&paths, &opts).map_err(|e| EngineError::Open(e.to_string()))?;
-        let rebuild: StackBuilder = Box::new(move |reuse| build_stack_with(&paths, &opts, reuse));
+        let rebuild_locations = locations.clone();
+        let rebuild: StackBuilder = Box::new(move |reuse| {
+            let mut opts = opts.clone();
+            opts.postal_tsv = Some(
+                rebuild_locations
+                    .select_table(ikari_core::POSTAL_TSV_FILE_NAME, postal_table_valid)
+                    .path,
+            );
+            build_stack_with(&paths, &opts, reuse)
+        });
+        let status = DataStatus {
+            dict: dict.kind,
+            model: resolved.location,
+        };
         let engine = Engine::from_parts_with(
             EngineParts {
                 stack,
@@ -337,12 +414,32 @@ impl Engine {
             None,
             lm_cage_slot,
             loading_mark,
+            Some(OpenedData {
+                locations,
+                status,
+                lm_compute: settings.lm_compute_or_default(),
+            }),
         );
+        engine
+            .inner
+            .record_table_rejects(ikari_core::POSTAL_TSV_FILE_NAME, &postal);
+        for (kind, reason) in &dict.rejects {
+            engine.inner.record_dict_reject(*kind, *reason);
+        }
+        engine.inner.note_data_location(status);
         for outcome in &imported {
             engine.inner.record_model_import(outcome);
         }
         for (file_name, reason) in &resolved.rejects {
             engine.inner.record_lm_reject(file_name, *reason);
+        }
+        // 設定ファイルを読めなかったときは既定値で続け、1 行だけ残す（理由の種類だけ。ADR 0073 §5）
+        if let Some(failure) = settings_failure {
+            engine.inner.record_settings_unreadable(failure);
+        }
+        // 使えない `engine.lm_compute` は既定に倒し、1 行だけ残す（値は書かない。ADR 0089 §8.6）
+        if settings.lm_compute_ignored {
+            engine.inner.record_lm_compute_ignored();
         }
         Ok(engine)
     }
@@ -357,16 +454,18 @@ impl Engine {
         parts: EngineParts,
         seam_override: Option<Arc<dyn SegmentSeam>>,
     ) -> Engine {
-        Engine::from_parts_with(parts, seam_override, Arc::default(), Arc::default())
+        Engine::from_parts_with(parts, seam_override, Arc::default(), Arc::default(), None)
     }
 
     /// `from_parts_seam` と同じ。檻役の口を入れる場所（`lm_cage`）を、組み立てに渡したものと同じにする。
-    /// `loading_mark` は、組み立ての前に書いた読み込みの印（D-4 の条件 5）
+    /// `loading_mark` は、組み立ての前に書いた読み込みの印（D-4 の条件 5）。`opened` は `open` が選んだ場所
+    /// （無ければ利用者のデータの場所だけ。`from_parts`）
     fn from_parts_with(
         parts: EngineParts,
         seam_override: Option<Arc<dyn SegmentSeam>>,
         lm_cage: Arc<CageSlot>,
         loading_mark: Arc<model_select::LoadingMark>,
+        opened: Option<OpenedData>,
     ) -> Engine {
         let EngineParts {
             stack,
@@ -391,15 +490,23 @@ impl Engine {
             None => (None, None),
         };
         let watch = data_dir.as_deref().map(DataWatch::new).map(Mutex::new);
-        let emoji = load_emoji_reply(
-            data_dir
-                .as_deref()
-                .map(dispatch::emoji_tsv_path_in)
-                .as_deref(),
-        );
+        let lm_compute = opened.as_ref().map(|o| o.lm_compute);
+        let (locations, data_status) = opened.map(|o| (o.locations, o.status)).unzip();
+        let emoji_choice = match &locations {
+            Some(locations) => {
+                Some(locations.select_table(ikari_core::EMOJI_TSV_FILE_NAME, emoji_table_valid))
+            }
+            None => data_dir.as_deref().map(|dir| TableChoice {
+                path: dispatch::emoji_tsv_path_in(dir),
+                rejects: Vec::new(),
+            }),
+        };
+        let emoji = load_emoji_reply(emoji_choice.as_ref().map(|c| c.path.as_path()));
         let admin_dir = data_dir.clone();
         let learning_quarantined = AtomicBool::new(stack.meta.learning_quarantined.is_some());
-        let inner = Arc::new(Inner {
+        let inner = Arc::new_cyclic(|me| Inner {
+            me: me.clone(),
+            core_ai: core_ai::CoreAiWork::default(),
             stack: RwLock::new(Arc::new(stack)),
             rebuild,
             watch,
@@ -414,34 +521,55 @@ impl Engine {
             save: Mutex::new(SaveState {
                 dirty: false,
                 last_save: Instant::now(),
+                stale: false,
             }),
-            stop: (Mutex::new(false), Condvar::new()),
+            janitor: (Mutex::new(JanitorSignal::default()), Condvar::new()),
             next_conversion: AtomicU64::new(1),
             connections: ConnectionIds::new(),
             lm_requested,
             lm_budget,
             convert_wait,
             warming: Arc::new(AtomicBool::new(false)),
+            rewarm: rewarm::Rewarm::new(),
             log: Arc::new(log),
             diag: diag::DiagState::new(),
             data_dir: admin_dir,
             admin: Mutex::new(()),
             save_io: Mutex::new(()),
+            #[cfg(test)]
+            after_import_backup: Mutex::new(None),
+            #[cfg(test)]
+            after_reset_backup: Mutex::new(None),
+            #[cfg(test)]
+            after_save_write: Mutex::new(None),
+            #[cfg(test)]
+            fail_next_rebuild: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_all_rebuilds: AtomicBool::new(false),
+            #[cfg(test)]
+            rebuild_attempts: std::sync::atomic::AtomicUsize::new(0),
             learning_quarantined,
             seam_override,
             lm_cage,
             loading_mark,
+            locations,
+            data_status,
+            lm_compute,
         });
         diag::set_panic_log(&inner.log);
         // 前回の終わり方は、このエンジンの最初の行にする（ワーカーを起こす前に書く）
         if let Some(prev) = &prev_exit {
             inner.note_prev_exit(prev);
         }
+        if let Some(choice) = &emoji_choice {
+            inner.record_table_rejects(ikari_core::EMOJI_TSV_FILE_NAME, choice);
+        }
         let mut workers = Vec::new();
         for (name, run) in [
             ("ikari-prefetch", Inner::prefetch_loop as fn(&Inner)),
             ("ikari-lookahead", Inner::lookahead_loop as fn(&Inner)),
             ("ikari-janitor", Inner::janitor_loop as fn(&Inner)),
+            ("ikari-saver", Inner::saver_loop as fn(&Inner)),
         ] {
             let inner = Arc::clone(&inner);
             if let Ok(handle) = std::thread::Builder::new()
@@ -465,6 +593,61 @@ impl Engine {
     pub fn handle(&self, req: &[u8]) -> Vec<u8> {
         self.inner.handle_frame(ConnectionId::DEFAULT, req)
     }
+
+    /// どちらの場所の辞書とモデルを使っているか（ADR 0080 §3.2 の状態）。`open` で開いたエンジンだけ Some
+    pub fn data_status(&self) -> Option<DataStatus> {
+        self.inner.data_status
+    }
+}
+
+/// `open` が選んだ場所（`from_parts_with` に渡す）
+struct OpenedData {
+    locations: DataLocations,
+    status: DataStatus,
+    /// 設定 `engine.lm_compute`（使えない値は既定に倒したあと）。画面とエンジンの proto の「要求した装置」に入れる
+    lm_compute: ComputeUnits,
+}
+
+/// 選んだ辞書の組
+struct DictChoice {
+    kind: LocationKind,
+    dir: PathBuf,
+    /// 検査に落とした場所と理由（置かれていないだけの場所は含めない）
+    rejects: Vec<(LocationKind, DictSetReject)>,
+}
+
+/// 辞書の組を、上から順に、検査に通った最初の場所から選ぶ（ADR 0080 §3.2）。最後の候補は検査しない
+/// （組み立てが開いて確かめる。開けなければ今までどおり起動に失敗する。候補が 1 つの開発のビルドは今と同じ）
+fn choose_dictionary_set(locations: &DataLocations) -> DictChoice {
+    let mut rejects = Vec::new();
+    let mut candidates = locations.iter().peekable();
+    while let Some(loc) = candidates.next() {
+        let dir = loc.dict_dir();
+        let is_last = candidates.peek().is_none();
+        let passed = is_last || {
+            match check_dictionary_set(&dir) {
+                Ok(()) => true,
+                Err(DictSetReject::Missing) => false,
+                Err(reason) => {
+                    rejects.push((loc.kind, reason));
+                    false
+                }
+            }
+        };
+        if passed {
+            return DictChoice {
+                kind: loc.kind,
+                dir,
+                rejects,
+            };
+        }
+    }
+    // 利用者のデータの場所はいつも候補にある（ここには来ない）
+    DictChoice {
+        kind: LocationKind::User,
+        dir: locations.user().dict_dir(),
+        rejects,
+    }
 }
 
 impl Inner {
@@ -476,12 +659,12 @@ impl Inner {
         }
         let started = Instant::now();
         let done = self.process(conn, req);
-        let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let micros = micros_u64(started);
         // 成功した `DiagEvent` は、`diag` が事象そのものの行を書く（要求の行は重ねて書かない）
         if done.kind != diag::KIND_DIAG {
             self.diag.count_request();
         }
-        if done.kind != diag::KIND_DIAG || done.error.is_some() {
+        if !done.silent && (done.kind != diag::KIND_DIAG || done.error.is_some()) {
             self.log.record_note(
                 done.kind,
                 micros,
@@ -581,6 +764,10 @@ const UNKNOWN_SESSION: Fail = Fail::new(ErrorCode::UnknownSession, "unknown sess
 const UNKNOWN_CONVERSION: Fail = Fail::new(ErrorCode::UnknownConversion, "unknown conversion");
 
 struct Inner {
+    /// 自分（別スレッドの仕事が、エンジンを生かし続けずに持つ）
+    me: std::sync::Weak<Inner>,
+    /// 取得した Core AI の組の出し入れの様子（ADR 0091 §5.2）
+    core_ai: core_ai::CoreAiWork,
     stack: RwLock<Arc<Stack>>,
     rebuild: Option<StackBuilder>,
     watch: Option<Mutex<DataWatch>>,
@@ -598,15 +785,18 @@ struct Inner {
     /// 文節の先読み（ADR 0006 §3.4）
     lookahead: LookaheadQueue,
     save: Mutex<SaveState>,
-    stop: (Mutex<bool>, Condvar),
+    /// 見回りと保存のスレッドへの合図（停止、保存の依頼）
+    janitor: (Mutex<JanitorSignal>, Condvar),
     next_conversion: AtomicU64,
     /// 接続の番号の払い出し（ADR 0064 §4）
     connections: ConnectionIds,
     lm_requested: bool,
     lm_budget: LmBudget,
-    /// Space で計算中の先行計算を待つ上限
+    /// Space で計算中の先行計算の結果だけを待つ時間
     convert_wait: Duration,
     warming: Arc<AtomicBool>,
+    /// 辞書の温め直し（#808）
+    rewarm: rewarm::Rewarm,
     log: Arc<EngineLog>,
     diag: diag::DiagState,
     /// ユーザーデータの置き場所（管理の要求に要る。なければ管理は `ENGINE_NOT_READY`）
@@ -615,6 +805,24 @@ struct Inner {
     admin: Mutex<()>,
     /// 学習ファイルの書き込みを 1 つずつにする（`save` の状態とは別。書き込みの間、状態を持たない）
     save_io: Mutex<()>,
+    /// テストだけ: インポートのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。保存との重なりを作る（#783）
+    #[cfg(test)]
+    after_import_backup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// テストだけ: リセットのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。Stack の差し替えを作る（#798）
+    #[cfg(test)]
+    after_reset_backup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// テストだけ: `save_now` がファイルを書いた直後（`save_io` を持ち、状態を直す前）に 1 回呼ぶ
+    #[cfg(test)]
+    after_save_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// テストだけ: 次の Stack の組み立て直しを 1 回失敗させる（#799）
+    #[cfg(test)]
+    fail_next_rebuild: AtomicBool,
+    /// テストだけ: 組み立て直しを、外されるまで失敗させ続ける（#801）
+    #[cfg(test)]
+    fail_all_rebuilds: AtomicBool,
+    /// テストだけ: 組み立て直しの試みの回数
+    #[cfg(test)]
+    rebuild_attempts: std::sync::atomic::AtomicUsize,
     /// 起動時に不正な学習ファイルを退避した記録。Hello の返事に入れたら下ろして、1 回だけ伝える（#271）
     learning_quarantined: AtomicBool,
     /// 文節の区切りをコアに頼む口。None なら本番（`RealSeam`）。テストだけがモックを入れる
@@ -623,6 +831,12 @@ struct Inner {
     lm_cage: Arc<CageSlot>,
     /// 自由指定のモデルの読み込みの印（`model_select`。最初に読み込めたら消す）
     loading_mark: Arc<model_select::LoadingMark>,
+    /// 辞書と表を読む場所の候補（`open` のときだけ。ADR 0080 §3.2）。None なら利用者のデータの場所だけ
+    locations: Option<DataLocations>,
+    /// どちらの場所の辞書とモデルを使っているか（`open` のときだけ）
+    data_status: Option<DataStatus>,
+    /// 要求した装置（設定 `engine.lm_compute`。`open` のときだけ。ADR 0089 §0 の 16）。None なら未指定と報せる
+    lm_compute: Option<ComputeUnits>,
 }
 
 /// 起動時にデータ用フォルダ（本体、backups、logs）を 0700、中のファイルを 0600 にする。
@@ -668,6 +882,51 @@ fn head_chars(s: &str, n: usize) -> &str {
 }
 
 impl Inner {
+    /// 絵文字の表を読み直す場所。`watched` は見張っている利用者のデータの場所の `emoji.tsv`（§3.2: 置かれていれば
+    /// それ、無ければ同梱の場所の物）
+    pub(crate) fn emoji_table_path(&self, watched: &Path) -> PathBuf {
+        let Some(locations) = self.locations.as_ref() else {
+            return watched.to_path_buf();
+        };
+        let choice = locations.select_table(ikari_core::EMOJI_TSV_FILE_NAME, emoji_table_valid);
+        self.record_table_rejects(ikari_core::EMOJI_TSV_FILE_NAME, &choice);
+        choice.path
+    }
+
+    /// `table_reject table=<表の名前> location=<語>`（検査に落とした場所ごと。パスは書かない）
+    fn record_table_rejects(&self, file_name: &str, choice: &TableChoice) {
+        for kind in &choice.rejects {
+            let note = format!("table={file_name} location={}", kind.as_word());
+            self.log.record_note(
+                KIND_TABLE_REJECT,
+                0,
+                self.lm_state_name(),
+                None,
+                Some(&note),
+            );
+        }
+    }
+
+    /// `dict_reject location=<語> reason=<語>`（パスは書かない）
+    fn record_dict_reject(&self, kind: LocationKind, reason: DictSetReject) {
+        let note = format!("location={} reason={}", kind.as_word(), reason.as_word());
+        self.log
+            .record_note(KIND_DICT_REJECT, 0, self.lm_state_name(), None, Some(&note));
+    }
+
+    /// `data_location dict=<語> model=<語>`
+    fn note_data_location(&self, status: DataStatus) {
+        let model = status.model.map_or(NO_MODEL_WORD, LocationKind::as_word);
+        let note = format!("dict={} model={model}", status.dict.as_word());
+        self.log.record_note(
+            KIND_DATA_LOCATION,
+            0,
+            self.lm_state_name(),
+            None,
+            Some(&note),
+        );
+    }
+
     fn limits(&self) -> ContextLimits {
         *self.limits.read().unwrap_or_else(|e| e.into_inner())
     }
@@ -677,9 +936,37 @@ impl Inner {
     }
 }
 
+fn micros_u64(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
 fn micros_u32(since: Instant) -> u32 {
     u32::try_from(since.elapsed().as_micros()).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod idle_unload_tests {
+    use super::effective_idle_unload_secs;
+
+    const SHELL_DEFAULT: u32 = 300;
+
+    #[test]
+    fn preset_models_are_not_unloaded_unless_the_settings_say_so() {
+        // 表のモデル: 殻の既定（300）は上書きし、設定ファイルの明示（0 を含む）は尊重する
+        assert_eq!(effective_idle_unload_secs(None, SHELL_DEFAULT, true), 0);
+        assert_eq!(
+            effective_idle_unload_secs(Some(60), SHELL_DEFAULT, true),
+            60
+        );
+        assert_eq!(effective_idle_unload_secs(Some(0), SHELL_DEFAULT, true), 0);
+        // zenz（表のモデルでない）は今までどおり
+        assert_eq!(effective_idle_unload_secs(None, SHELL_DEFAULT, false), 300);
+        assert_eq!(
+            effective_idle_unload_secs(Some(60), SHELL_DEFAULT, false),
+            60
+        );
+    }
+}

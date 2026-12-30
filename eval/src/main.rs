@@ -14,8 +14,10 @@ use std::time::Duration;
 use clap::Parser;
 use ikari_core::user::{RecentClock, today_unix_day};
 use ikari_core::{Grammar, Profile, open_dir};
+use ikari_engine::{CONFIDENT_GAP_WITH_LM, CONFIDENT_GAP_WITHOUT_LM};
 use ikari_eval::ab::{render_profile_ab, run_profile_ab};
 use ikari_eval::ajimee::load_ajimee;
+use ikari_eval::align::{build_overrides, load_align_cases, write_align};
 use ikari_eval::boundary::{evaluate_boundaries, render_boundaries};
 use ikari_eval::compare::{compare_tables, load_table, render_comparison};
 use ikari_eval::gates::{
@@ -25,6 +27,7 @@ use ikari_eval::holdout::{DEFAULT_CONTEXT_CHARS, holdout_cases, read_holdout};
 use ikari_eval::ops::{OpsCase, OpsConfig, evaluate_ops, load_ops_cases, render_ops, worse_cases};
 use ikari_eval::reach::{mark_unreachable, unreachable_ids};
 use ikari_eval::reading::{evaluate_readings, pairs_from_cases, render_readings};
+use ikari_eval::resolve_keys::{load_key_rows, load_keys, write_resolve_keys};
 use ikari_eval::scenario::{ConverterHost, load_scenario, render_scenario, run_scenario};
 use ikari_eval::segment_engine::CoreSegmentEngine;
 use ikari_eval::setup::{
@@ -40,8 +43,8 @@ use ikari_stack::RankerSet;
 mod args;
 
 use args::{
-    Cli, Command, EngineArgs, OpsArgs, ReachArgs, ReadingArgs, RunArgs, SegmentsArgs, SetFormat,
-    SplitArg,
+    AlignArgs, Cli, Command, EngineArgs, OpsArgs, ReachArgs, ReadingArgs, ReplayArgs,
+    ResolveKeysArgs, RetentionArgs, RunArgs, SegmentsArgs, SetFormat, SplitArg,
 };
 
 const DICT_DIR_ENV: &str = "IKARI_DICT_DIR";
@@ -109,6 +112,10 @@ fn run_main() -> Result<ExitCode, Box<dyn Error>> {
         Some(Command::Segments(args)) => run_segments(args),
         Some(Command::Ops(args)) => run_ops(args),
         Some(Command::Reading(args)) => run_reading(args),
+        Some(Command::Align(args)) => run_align(args),
+        Some(Command::ResolveKeys(args)) => run_resolve_keys(args),
+        Some(Command::Replay(args)) => run_replay_mode(args),
+        Some(Command::Retention(args)) => run_retention(*args),
         None => run_eval(cli.run),
     }
 }
@@ -122,7 +129,10 @@ fn open_setup(
         .map_err(|e| format!("cannot open dictionary {}: {e}", dict_dir.display()))?;
     let source = source_of(loaded.dict.meta());
     let grammar_id = loaded.grammar.grammar_id();
+    let (mark_list, mark_mode) = load_mark_list(args)?;
     let opts = SetupOptions {
+        mark_list,
+        mark_mode,
         ranker: Some(args.ranker),
         no_analyzer: args.no_analyzer,
         vectors: args.vectors.clone(),
@@ -130,9 +140,12 @@ fn open_setup(
         ranker_config: args.ranker_config.clone(),
         lm: args.lm.clone(),
         lm_host: args.lm_host.clone(),
+        compute: args.compute,
         lm_budget_ms: args.lm_budget_ms,
+        learning_backoff_full_match: args.learning_backoff_m,
         user_dir: args.user_dir.clone(),
         clock: None,
+        learned_reserve: None,
         packs: !args.no_packs,
         postal_tsv: Some(
             args.postal
@@ -143,6 +156,20 @@ fn open_setup(
     let setup = build(loaded.dict, loaded.grammar, &opts)?;
     description_suffix.push_str(&setup.description);
     Ok((setup, source, grammar_id))
+}
+
+/// `--mark-list` を読む（ADR 0090 段 2b）。付けなければ (None, 既定)
+fn load_mark_list(
+    args: &RunArgs,
+) -> Result<(Option<ikari_core::MarkList>, ikari_core::MarkMode), Box<dyn Error>> {
+    let mode = ikari_core::MarkMode::from_name(&args.mark_mode)
+        .ok_or_else(|| format!("--mark-mode: unknown mode {}", args.mark_mode))?;
+    let Some(path) = &args.mark_list else {
+        return Ok((None, mode));
+    };
+    let list = ikari_core::MarkList::parse(&read_file(path)?)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((Some(list), mode))
 }
 
 fn load_case_set(
@@ -259,6 +286,12 @@ fn run_eval(args: RunArgs) -> Result<ExitCode, Box<dyn Error>> {
     };
     let results = run_with(&setup.converter, &filtered.cases, &cfg, &opts);
     let summary = summarize(&results);
+    // LM を付けた評価はエンジンの LM ありのしきい値、なしは LM なしの値（既定。--confident-gap で上書き）
+    let confident_gap = args.confident_gap.unwrap_or(if setup.lm_report.is_some() {
+        CONFIDENT_GAP_WITH_LM
+    } else {
+        CONFIDENT_GAP_WITHOUT_LM
+    });
     let meta = ReportMeta {
         set_path: set_label,
         dict_source: source,
@@ -272,6 +305,14 @@ fn run_eval(args: RunArgs) -> Result<ExitCode, Box<dyn Error>> {
         excluded_unreachable: filtered.excluded_unreachable,
         max_rss_bytes: rss::max_rss_bytes(),
         lm: setup.lm_report.as_ref().map(|f| f()),
+        confident_gap: Some(confident_gap),
+        mark_list: args.mark_list.as_ref().map(|p| {
+            let name = p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            format!("{name} mode={}", args.mark_mode)
+        }),
     };
     print!("{}", render_markdown(&summary, &results, &meta));
     if let Some(f) = &setup.lm_timings {
@@ -315,7 +356,7 @@ fn run_eval(args: RunArgs) -> Result<ExitCode, Box<dyn Error>> {
     }
 
     if let Some(path) = &args.out_cases {
-        std::fs::write(path, render_cases_tsv(&results))
+        std::fs::write(path, render_cases_tsv(&results, confident_gap))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
 
@@ -351,9 +392,20 @@ fn run_scenario_mode(
         store
             .recent()
             .set_clock(RecentClock::Manual(manual_clock.clone()));
+        if let Some(max) = args.learning_max_rows {
+            store.set_max_rows_for_eval(max);
+        }
     }
+    let save_store = setup.store.clone();
     let mut host = ConverterHost {
         manual_clock: Some(manual_clock),
+        on_save: Some(Box::new(move || {
+            if let Some(store) = &save_store
+                && let Err(e) = store.save()
+            {
+                eprintln!("warning: save failed: {e}");
+            }
+        })),
         converter: &setup.converter,
         lm_deadline: args.lm_deadline_ms.map(std::time::Duration::from_millis),
         carry: Some(args.carry_params()),
@@ -387,12 +439,106 @@ fn run_scenario_mode(
     }
 }
 
+/// 再生の評価（ADR 0065 §3.4）。製品と同じ `Engine` に、本物の時間で Prefetch と Convert を送る
+fn run_replay_mode(args: ReplayArgs) -> Result<ExitCode, Box<dyn Error>> {
+    use ikari_eval::replay::{
+        DEFAULT_QUANTILES, EngineSetup, ReplayEngine, ReplayMeta, ReplayOptions, debug_infer_keys,
+        file_name_of, load_average, parse_log_times, parse_quantiles,
+        render_cases_tsv as render_replay_cases, render_markdown as render_replay,
+        render_segments_markdown, run_replay, summarize as summarize_replay, summarize_segments,
+    };
+
+    if !cfg!(feature = "replay-dev") {
+        return Err(
+            "replay needs a build with the `replay-dev` feature: cargo build --release -p ikari-eval --features lm-metal,replay-dev \
+             (on macOS the product engine only uses the LM cage and waits for its port, so without it the LM never becomes ready)"
+                .into(),
+        );
+    }
+    let quantiles = match &args.replay_quantiles {
+        Some(path) => {
+            parse_quantiles(&read_file(path)?).map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        None => parse_quantiles(DEFAULT_QUANTILES)?,
+    };
+    let loaded =
+        load_cases(&read_file(&args.set)?).map_err(|e| format!("{}: {e}", args.set.display()))?;
+    let cases = filter_cases(loaded, split_sel(args.split), false).cases;
+    if cases.is_empty() {
+        return Err("no cases to replay".into());
+    }
+    let ranker_config = match &args.ranker_config {
+        Some(path) => ikari_stack::read_ranker_config(path).map_err(|e| e.detail())?,
+        None => Default::default(),
+    };
+    let setup = EngineSetup {
+        dict_dir: dict_dir(args.dict.clone()),
+        lm_model: Some(args.lm.clone()),
+        lm_host: args.lm_host.clone(),
+        ranker_config: ranker_config.clone(),
+        lm_deadline: args.lm_deadline_ms.map(Duration::from_millis),
+        engine_log: args.replay_segment_ops_ms.is_some() || args.replay_engine_log.is_some(),
+    };
+    let segment_ops = args
+        .replay_segment_ops_ms
+        .map(|ms| (Duration::from_millis(ms), args.replay_segment_op));
+    let mut engine = ReplayEngine::open(&setup)?;
+    let opts = ReplayOptions {
+        seed: args.replay_seed,
+        settle: Duration::from_millis(args.replay_settle_ms),
+        limit: args.replay_limit,
+        segment_ops,
+    };
+    let load_before = load_average();
+    let started = std::time::Instant::now();
+    let outcomes = run_replay(&mut engine, &cases, &quantiles, &opts, |done, total| {
+        if done % 25 == 0 || done == total {
+            eprintln!("replay: {done}/{total}");
+        }
+    })?;
+    let meta = ReplayMeta {
+        set_name: file_name_of(&args.set),
+        rows_in_set: cases.len(),
+        seed: opts.seed,
+        settle: opts.settle,
+        limit: opts.limit,
+        lm_deadline: engine.lm_deadline,
+        convert_wait: engine.convert_wait,
+        debug_infer: debug_infer_keys(&ranker_config),
+        model_name: file_name_of(&args.lm),
+        load_before,
+        load_after: load_average(),
+        elapsed: started.elapsed(),
+    };
+    print!("{}", render_replay(&meta, &summarize_replay(&outcomes)));
+    let log = setup.engine_log.then(|| engine.finish()).flatten();
+    if let Some(path) = &args.replay_engine_log {
+        let log = log.as_deref().ok_or("the engine wrote no engine.log")?;
+        std::fs::write(path, log).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    if segment_ops.is_some() {
+        let log = log.unwrap_or_default();
+        let times = parse_log_times(&log);
+        print!(
+            "{}",
+            render_segments_markdown(&summarize_segments(&outcomes, &times), segment_ops)
+        );
+    }
+    if let Some(path) = &args.out_cases {
+        std::fs::write(path, render_replay_cases(&outcomes))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 /// 文節の評価の subcommand が使う構成を作る（辞書を開いて Converter を組む）
 fn open_engine_setup(args: &EngineArgs) -> Result<Setup, Box<dyn Error>> {
     let dir = dict_dir(args.dict.clone());
     let loaded =
         open_dir(&dir).map_err(|e| format!("cannot open dictionary {}: {e}", dir.display()))?;
     let opts = SetupOptions {
+        mark_list: None,
+        mark_mode: Default::default(),
         ranker: Some(args.ranker),
         no_analyzer: args.no_analyzer,
         vectors: args.vectors.clone(),
@@ -400,9 +546,12 @@ fn open_engine_setup(args: &EngineArgs) -> Result<Setup, Box<dyn Error>> {
         ranker_config: args.ranker_config.clone(),
         lm: args.lm.clone(),
         lm_host: args.lm_host.clone(),
+        compute: args.compute,
         lm_budget_ms: args.lm_budget_ms,
+        learning_backoff_full_match: None,
         user_dir: args.user_dir.clone(),
         clock: None,
+        learned_reserve: None,
         packs: !args.no_packs,
         postal_tsv: Some(
             args.postal
@@ -411,6 +560,187 @@ fn open_engine_setup(args: &EngineArgs) -> Result<Setup, Box<dyn Error>> {
         ),
     };
     Ok(build(loaded.dict, loaded.grammar, &opts)?)
+}
+
+fn run_retention(mut args: RetentionArgs) -> Result<ExitCode, Box<dyn Error>> {
+    use ikari_core::user::{
+        PruneOrderFn, default_prune_order, prune_order_unconditional_last,
+        prune_order_unconditional_last_by_count,
+    };
+    use ikari_eval::retention::{
+        Retention, RetentionConfig, check_days, items_from_cases, manual_clock, pick_pairs, render,
+        render_cost, render_pair_regressions,
+    };
+    use ikari_eval::retention_synth::{Fillers, SynthSpec, long_context_fillers};
+    args.engine.ranker = RankerSet::Full;
+    let mut cases = Vec::new();
+    for p in &args.sets {
+        cases.extend(load_cases(&read_file(p)?).map_err(|e| format!("{}: {e}", p.display()))?);
+    }
+    let items = items_from_cases(&cases);
+    let setup = open_engine_setup(&args.engine)?;
+    let store = setup
+        .store
+        .clone()
+        .ok_or("the full ranker has no learning store")?;
+    let clock = manual_clock(&store);
+    let caps = args
+        .caps
+        .iter()
+        .map(|c| {
+            if c == "max" {
+                Ok(usize::MAX)
+            } else {
+                c.parse::<usize>().map_err(|e| format!("--caps {c}: {e}"))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let orders: Vec<(String, PruneOrderFn, bool)> = args
+        .orders
+        .iter()
+        .map(|o| {
+            let (base, skip_bag) = match o.strip_suffix("+d") {
+                Some(base) => (base, true),
+                None => (o.as_str(), false),
+            };
+            match base {
+                "current" => Ok((o.clone(), default_prune_order as PruneOrderFn, skip_bag)),
+                "c" => Ok((
+                    o.clone(),
+                    prune_order_unconditional_last as PruneOrderFn,
+                    skip_bag,
+                )),
+                "c2" => Ok((
+                    o.clone(),
+                    prune_order_unconditional_last_by_count as PruneOrderFn,
+                    skip_bag,
+                )),
+                other => Err(format!(
+                    "--orders {other}: expected current, c or c2 (optionally with +d)"
+                )),
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    let cfg = RetentionConfig {
+        targets: args.targets,
+        caps,
+        ks: args.ks.clone(),
+        commits_per_day: args.commits_per_day,
+        save_every: args.save_every,
+        max_rank: args.max_rank,
+        pairs: args.pairs,
+        floor_percent: 0,
+        max_bytes: args.max_bytes,
+    };
+    check_days(
+        cfg.ks.iter().copied().max().unwrap_or(0),
+        cfg.commits_per_day,
+    )?;
+    let runner = Retention {
+        converter: &setup.converter,
+        store: &store,
+        vectors: setup.vectors.as_deref(),
+        clock,
+    };
+    let candidate_pairs = pick_pairs(&items, cfg.pairs.saturating_mul(2));
+    let pair_readings: HashSet<String> = candidate_pairs
+        .iter()
+        .map(|p| p.0.reading.clone())
+        .collect();
+    let targets = runner.pick_targets(&items, cfg.targets, cfg.max_rank, &pair_readings);
+    let mut pairs = runner.learnable_pairs(&targets, candidate_pairs, cfg.max_rank);
+    pairs.truncate(cfg.pairs);
+    let mut used: HashSet<String> = targets
+        .iter()
+        .map(|t| t.reading.clone())
+        .chain(pairs.iter().map(|p| p.0.reading.clone()))
+        .collect();
+    let probes = runner.pick_probes(&items, args.probes, cfg.max_rank, &used);
+    used.extend(probes.iter().map(|p| p.reading.clone()));
+    let real_fillers: Vec<_> = items
+        .iter()
+        .filter(|i| !used.contains(i.reading.as_str()))
+        .cloned()
+        .collect();
+    eprintln!(
+        "targets={} pairs={} probes={} fillers={} ({})",
+        targets.len(),
+        pairs.len(),
+        probes.len(),
+        real_fillers.len(),
+        args.fillers
+    );
+    // 詰め物の元の組（`synth` だけ内容語の数で掃引する）
+    let sources: Vec<(String, Fillers)> = match args.fillers.as_str() {
+        "synth" => args
+            .content_words
+            .iter()
+            .map(|&cw| {
+                (
+                    format!("synth 内容語 {cw}"),
+                    Fillers::Synth(SynthSpec {
+                        content_words: cw,
+                        noctx_percent: args.synth_noctx_percent,
+                        words: args.synth_words,
+                        readings: args.synth_readings,
+                        vocab: args.synth_vocab,
+                        explicit_percent: args.synth_explicit_percent,
+                        seed: args.synth_seed,
+                    }),
+                )
+            })
+            .collect(),
+        "long" => vec![(
+            format!("long {} 字", args.long_context_chars),
+            Fillers::Items(long_context_fillers(&real_fillers, args.long_context_chars)),
+        )],
+        _ => vec![("real".to_owned(), Fillers::Items(real_fillers))],
+    };
+    for (source_name, fillers) in &sources {
+        let by_order: Vec<_> = orders
+            .iter()
+            .flat_map(|(name, order, skip_bag)| {
+                args.floor_percent
+                    .iter()
+                    .map(move |&f| (name, *order, *skip_bag, f))
+            })
+            .map(|(name, order, skip_bag, floor)| {
+                let cfg = RetentionConfig {
+                    floor_percent: floor,
+                    ..cfg.clone()
+                };
+                let results: Vec<_> = cfg
+                    .caps
+                    .iter()
+                    .map(|&cap| {
+                        eprintln!("source={source_name} order={name} floor={floor} cap={cap}");
+                        runner.run_cap(
+                            cap, &targets, &pairs, &probes, fillers, &cfg, order, skip_bag,
+                        )
+                    })
+                    .collect();
+                (format!("{name}@{floor}%"), results)
+            })
+            .collect();
+        let label = format!(
+            "ranker=full・LM なし、{}、詰め物 {source_name}",
+            setup.description
+        );
+        print!(
+            "{}",
+            render(&by_order, &cfg, targets.len(), pairs.len(), &label)
+        );
+        print!("{}", render_cost(&by_order, &cfg));
+        print!(
+            "{}",
+            ikari_eval::reading_rows::render_reading_rows(&by_order)
+        );
+        print!(
+            "{}",
+            render_pair_regressions(&by_order, &pairs, args.list_limit)
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn split_sel(arg: SplitArg) -> SplitSel {
@@ -523,6 +853,64 @@ fn run_reading(args: ReadingArgs) -> Result<ExitCode, Box<dyn Error>> {
     );
     let results = evaluate_readings(&engine, &pairs);
     print!("{}", render_readings(&results, args.list));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// 強制アラインメント。学習なし・ユーザー辞書なしの構成（`--user-dir` の扱いは他の評価と同じ）で、
+/// 1 件 1 行の JSON を標準出力に出す
+fn run_align(args: AlignArgs) -> Result<ExitCode, Box<dyn Error>> {
+    let input = load_align_cases(&read_file(&args.tsv)?)
+        .map_err(|e| format!("{}: {e}", args.tsv.display()))?;
+    if input.skipped_comments > 0 {
+        eprintln!(
+            "note: skipped {} line(s) starting with `#` (ids must not start with `#`)",
+            input.skipped_comments
+        );
+    }
+    let setup = open_engine_setup(&args.engine)?;
+    let overridden = match &args.overrides {
+        None => None,
+        Some(path) => {
+            let content = read_file(path)?;
+            let rows =
+                load_key_rows(&content, true).map_err(|e| format!("{}: {e}", path.display()))?;
+            let (overrides, summary) = build_overrides(&setup.converter, &rows, path, &content)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            Some((setup.converter.with_penalty_overrides(overrides), summary))
+        }
+    };
+    let (converter, summary) = match &overridden {
+        Some((c, s)) => (c, Some(s)),
+        None => (&*setup.converter, None),
+    };
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    write_align(
+        converter,
+        &setup.dict_sources,
+        setup.system_dict_id,
+        setup.grammar_id,
+        &input.cases,
+        summary,
+        args.timing,
+        &mut out,
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// 書き戻しのキーの解決。`align` と同じ構成で辞書を開き、1 行 1 件の JSON を標準出力に出す
+fn run_resolve_keys(args: ResolveKeysArgs) -> Result<ExitCode, Box<dyn Error>> {
+    let rows =
+        load_keys(&read_file(&args.tsv)?).map_err(|e| format!("{}: {e}", args.tsv.display()))?;
+    let setup = open_engine_setup(&args.engine)?;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    write_resolve_keys(
+        &setup.converter,
+        &setup.dict_sources,
+        setup.system_dict_id,
+        setup.grammar_id,
+        &rows,
+        &mut out,
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 

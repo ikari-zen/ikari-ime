@@ -66,7 +66,7 @@ ikari-ime が今できること、まだできないこと、それぞれを決�
 | --- | --- | --- | --- |
 | zenz（GGUF、llama.cpp。Metal で動かす）による並べ替え | 実装済み | [0003](adr/0003-topic-ranker-decision.md) | LM は並べ替えにだけ使い、候補は増やさない |
 | 規則で守った 1 位を、LM が覆さない | 実装済み | [0024](adr/0024-lm-keeps-rule-s.md) | 規則 S（名詞＋する など）の判定を最後の段で戻す |
-| 待ち時間の上限（Space から最大 30 ms。間に合わなければ LM なしで出す） | 実装済み | [0021](adr/0021-lm-lookahead.md) | 先行計算もある。間に合った割合は測定で確かめている |
+| 待ち時間（Space から 100 ms までは LM の結果を待つ。過ぎたら、LM つきと辞書だけの、先にできたほうを出す） | 実装済み | [0021](adr/0021-lm-lookahead.md) | 先行計算もある。間に合った割合は測定で確かめている |
 | 設定 `engine.lm`（既定 on）で LM を止める | 実装済み | [0003](adr/0003-topic-ranker-decision.md) | 止めると辞書とコストだけで並べる。LM がないときも変換は続く |
 | 次の語を予測して並べ替える、LM で先読みの文を作る | 検討中（停止） | [0023](adr/0023-speculative-cache-stage1-2.md)、[0025](adr/0025-pregen-prototype.md) | 0025 の試作は、結果から停止した（§13） |
 | LM の事前の好みを差し引く | 検討中（停止） | [0028](adr/0028-lm-prior-subtraction.md) | 評価で悪化したため停止（§11） |
@@ -79,8 +79,8 @@ ikari-ime が今できること、まだできないこと、それぞれを決�
 | ローマ字入力（既定の表は [romaji.tsv](../input/assets/romaji.tsv)） | 実装済み | [0004](adr/0004-phase2-macos.md) §3.3 | 表はファイルで編集できる。利用者の表は既定の表を丸ごと置き換える |
 | JIS かな入力 | 実装済み | [0004](adr/0004-phase2-macos.md) §3.3 | かなキーの位置で打つ |
 | z＋キーで記号（zh → ←、zj → ↓、zk → ↑、zl → →、z. → … など） | 実装済み | [0002](adr/0002-phase1-architecture.md) §12 | 記号の表は [symbols.tsv](../core/assets/symbols.tsv)。かな入力では使えない |
-| 大西配列、薙刀式などのキーの入れ替え・同時打鍵 | 予定 | [0031](adr/0031-keymap-engine.md) | 第 1 段階（キーの入れ替え）は hidutil。第 2 段階以降は常駐のエンジンが要る。OS のレベルで効かせる |
-| キーボードごとに配列を切り替える | 検討中 | [0031](adr/0031-keymap-engine.md) §2（D6） | 第 1 段階で、キーボードごとの指定が効くかを確かめる |
+
+配列とキーの機能（キーの入れ替え、キーマップエンジン、薙刀式、キーボードごとの配列）は、ikari-ime では作らない（2026-11-26 ユーザー決定。扱うなら別のリポジトリ。検討の記録は [ADR 0031](adr/0031-keymap-engine.md)）。
 
 ### ショートカット
 
@@ -88,8 +88,8 @@ ikari-ime が今できること、まだできないこと、それぞれを決�
 | --- | --- | --- | --- |
 | キー割り当てのプリセット（`keymap.preset`：`macos`、`ms-ime`、`atok`） | 実装済み | [0004](adr/0004-phase2-macos.md) §6.3、[契約](phase2-contract.md) §4 | 操作ごとに上書きできる（`keymap.<操作>`）。プリセットは [macos.tsv](../shell-core/resources/keymap/macos.tsv)、[ms-ime.tsv](../shell-core/resources/keymap/ms-ime.tsv)、[atok.tsv](../shell-core/resources/keymap/atok.tsv)（ATOK 風。#62。MS-IME 風を土台に、半角英数が Ctrl+@、再変換が Ctrl+Shift+Y。ATOK だけの操作は含めない） |
 | 字種変換（F6 ひらがな、F7 全角カタカナ、F8 半角カタカナ、F9 全角英数、F10 半角英数） | 実装済み | [0004](adr/0004-phase2-macos.md) §6.3 | 割り当てはプリセットで変えられる。F6〜F10 のないキーボードには別のキーを割り当てる |
-| 入力モードの切り替え（`mode.toggle`、`mode.english`、`mode.japanese`） | 実装済み | [0026](adr/0026-english-mode-and-key-stats.md) §5.3 | 既定では割り当てなし。英数キー・かなキーは macOS の切り替えに任せる |
-| 定型文（テンプレート） | 予定 | spec「基本原則」（柱 3） | ADR はまだない |
+| 入力モードの切り替え（`mode.toggle`、`mode.english`、`mode.japanese`） | 実装済み | [0026](adr/0026-english-mode-and-key-stats.md) §5.3 | 既定では割り当てなし。英数キー・かなキーは macOS の切り替えに任せる。Windows の半角/全角キーは、割り当てによらず日本語と英語を切り替える（#371） |
+| 定型文（テンプレート） | 予定 | — | ADR はまだない |
 
 ### 英語のモード
 
@@ -155,7 +155,7 @@ ikari-ime は次の機能を作らない（[要件定義書](ikari-ime_spec.md) 
 | 機能 | 状態 | ADR | 補足 |
 | --- | --- | --- | --- |
 | 変換と入力の部分は外部と通信しない | 実装済み | [0004](adr/0004-phase2-macos.md)、spec NFR-17 | 殻とエンジンは App Sandbox で動き、ネットワークの権限を持たない（ビルド時に確かめる）。通信は `fetch-data.sh` を利用者が実行したときと、初回の SwiftPM の取得だけ |
-| パスワード欄（secure input）では、文脈も学習も確定履歴も使わない | 実装済み | [0004](adr/0004-phase2-macos.md)、[0026](adr/0026-english-mode-and-key-stats.md) §3 | 英語のモードでも素通しにし、何も記録しない（spec NFR-18） |
+| パスワード欄（secure input）では、文脈も学習も確定履歴も使わない | 実装済み | [0004](adr/0004-phase2-macos.md)、[0026](adr/0026-english-mode-and-key-stats.md) §3 | 英語のモードでも素通しにし、何も記録しない。エンジンには secure の印だけを送る（アプリの識別子は送らない。spec NFR-18） |
 | 学習データに文章の生テキストを残さない | 実装済み | spec NFR-19、[0013](adr/0013-learning-without-context.md) | 保存するのは、（読み、表記、文脈の特徴量のハッシュ）ごとの回数。左の文脈の生テキストは持たない。確定した候補（読みが一定の長さ以下）の文は残りうる |
 | 診断ログ（エンジンのログ。文字は書かない。secure では何も書かない） | 実装済み | [0034](adr/0034-diagnostic-log.md) | 保持は 180 日または 100 MB のどちらか先まで。古いものから消す。場所はユーザーデータの `logs/` |
 | 入力の統計（打鍵と確定した文字の回数） | 予定 | [0026](adr/0026-english-mode-and-key-stats.md) §6 | 既定はオフで、オンにするには 2 つのスイッチがいる。まだ作られていない |
@@ -291,7 +291,6 @@ scripts/check.sh --eval <基準のディレクトリ>   # 振る舞いの一致�
 
 | 項目 | 参照する ADR |
 | --- | --- |
-| キーマップ（大西配列、薙刀式）の第 1 段階と、それ以降 | [0031](adr/0031-keymap-engine.md) |
 | 絵文字パレット、読みからの絵文字 | [0027](adr/0027-emoji-input.md) |
 | 英語のモードの統計 | [0026](adr/0026-english-mode-and-key-stats.md) |
 | 地名データの配布 | [0033](adr/0033-place-data-distribution.md) |

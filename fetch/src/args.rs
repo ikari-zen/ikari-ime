@@ -3,14 +3,19 @@
 //! ```text
 //! ikari-data model fetch --preset <id>
 //! ikari-data model fetch --url <https の URL> --format <形式> [--sha256 <64 桁の 16 進>] [--name <表示名>]
+//! ikari-data model fetch --core-ai <id> --arch <機種の語>                    （URL は表から引く。ADR 0091 §10.2）
 //! ikari-data version-check
 //! ikari-data cleanup
-//! ikari-data transfer --url <URL> --max-size <バイト> [--expect-size <バイト>] --out-handle <十進>   （内部。Windows の子）
+//! ikari-data transfer --url <URL> --max-size <バイト> [--expect-size <バイト>] [--box appcontainer|low] --out-handle <十進>
+//!                                                                         （内部。Windows の子）
+//! ikari-data version-probe [--box appcontainer|low]                       （内部。Windows の子）
 //! ```
 //!
 //! 知らない引数、重なった引数、足りない引数は `Usage`（何もしない）。データの場所を変える引数は持たない（ADR 0067）。
 //! `transfer` は書く先の場所を受けない。親が開いて継承させたハンドルの値を受ける（ADR 0078 §3.1 の 4）。
+//! `--box` は、親がどの檻で起こしたか（子の自己確認に使う。ADR 0078 §3.2 の 4）。無ければ `low`。
 
+use ikari_resource::fetch_report::ChildBox;
 use ikari_resource::sha256::is_sha256_hex;
 
 /// 表示名の長さの上限（文字数）
@@ -25,8 +30,9 @@ pub enum Command {
     Cleanup,
     /// 通信する子の仕事（`ikari-data` が自分の子にだけ使う。使い方の表示には出さない）
     Transfer(TransferCommand),
-    /// 版の確認の通信をする子の仕事（`transfer` と同じく、自分の子にだけ使う。引数なし）
-    VersionProbe,
+    /// 版の確認の通信をする子の仕事（`transfer` と同じく、自分の子にだけ使う）。値は親が起こした檻（`--box`。無ければ
+    /// `Low`）。子は、自分のトークンがこれに合わなければ `refused`
+    VersionProbe(ChildBox),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +46,11 @@ pub enum ModelSource {
         /// 小文字の 16 進 64 文字
         sha256: Option<String>,
         name: Option<String>,
+    },
+    /// 機種ごとの Core AI の組（ADR 0091 §10.2）。取得元は表の `CoreAiPackage::source` だけ
+    CoreAi {
+        id: String,
+        arch: String,
     },
 }
 
@@ -57,6 +68,8 @@ pub struct TransferCommand {
     pub args: TransferArgs,
     /// 書く先の、継承したハンドルの値（`--out-handle`。十進）。開いているか、ディスクのファイルかは、子が確かめる
     pub out_handle: u64,
+    /// 親が起こした檻（`--box`。無ければ `Low`）。子は、自分のトークンがこれに合わなければ `refused`
+    pub child_box: ChildBox,
 }
 
 /// 引数が読めない
@@ -75,7 +88,7 @@ pub fn parse(args: &[String]) -> Result<Command, Usage> {
             parse_model_fetch(rest)
         }
         "version-check" if rest.is_empty() => Ok(Command::VersionCheck),
-        "version-probe" if rest.is_empty() => Ok(Command::VersionProbe),
+        "version-probe" => parse_version_probe(rest),
         "cleanup" if rest.is_empty() => Ok(Command::Cleanup),
         "transfer" => parse_transfer(rest),
         _ => Err(Usage),
@@ -103,7 +116,25 @@ fn get<'a>(pairs: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
 }
 
 fn parse_model_fetch(args: &[String]) -> Result<Command, Usage> {
-    let p = pairs(args, &["preset", "url", "format", "sha256", "name"])?;
+    let p = pairs(
+        args,
+        &[
+            "preset", "url", "format", "sha256", "name", "core-ai", "arch",
+        ],
+    )?;
+    if let Some(id) = get(&p, "core-ai") {
+        // 機種の語のほかは付けない（表が決める）
+        return match (get(&p, "arch"), p.len()) {
+            (Some(arch), 2) => Ok(Command::ModelFetch(ModelSource::CoreAi {
+                id: id.to_owned(),
+                arch: arch.to_owned(),
+            })),
+            _ => Err(Usage),
+        };
+    }
+    if get(&p, "arch").is_some() {
+        return Err(Usage);
+    }
     let preset = get(&p, "preset");
     let url = get(&p, "url");
     match (preset, url) {
@@ -141,8 +172,24 @@ fn parse_model_fetch(args: &[String]) -> Result<Command, Usage> {
     }
 }
 
+fn parse_version_probe(args: &[String]) -> Result<Command, Usage> {
+    let p = pairs(args, &["box"])?;
+    Ok(Command::VersionProbe(parse_box(get(&p, "box"))?))
+}
+
+/// `--box` の値。無ければ `Low`
+fn parse_box(word: Option<&str>) -> Result<ChildBox, Usage> {
+    match word {
+        None => Ok(ChildBox::Low),
+        Some(word) => ChildBox::from_word(word).ok_or(Usage),
+    }
+}
+
 fn parse_transfer(args: &[String]) -> Result<Command, Usage> {
-    let p = pairs(args, &["url", "max-size", "expect-size", "out-handle"])?;
+    let p = pairs(
+        args,
+        &["url", "max-size", "expect-size", "box", "out-handle"],
+    )?;
     let number = |key: &str| -> Result<Option<u64>, Usage> {
         get(&p, key)
             .map(|v| {
@@ -160,6 +207,7 @@ fn parse_transfer(args: &[String]) -> Result<Command, Usage> {
             expect_size: number("expect-size")?,
         },
         out_handle: number("out-handle")?.ok_or(Usage)?,
+        child_box: parse_box(get(&p, "box"))?,
     }))
 }
 
@@ -195,9 +243,26 @@ mod tests {
                 id: "zenz-small".into()
             }))
         );
+        assert_eq!(
+            parse_str("model fetch --core-ai m --arch h16g"),
+            Ok(Command::ModelFetch(ModelSource::CoreAi {
+                id: "m".into(),
+                arch: "h16g".into(),
+            }))
+        );
         assert_eq!(parse_str("version-check"), Ok(Command::VersionCheck));
-        assert_eq!(parse_str("version-probe"), Ok(Command::VersionProbe));
-        assert_eq!(parse_str("version-probe --x 1"), Err(Usage));
+        assert_eq!(
+            parse_str("version-probe"),
+            Ok(Command::VersionProbe(ChildBox::Low))
+        );
+        assert_eq!(
+            parse_str("version-probe --box low"),
+            Ok(Command::VersionProbe(ChildBox::Low))
+        );
+        assert_eq!(
+            parse_str("version-probe --box appcontainer"),
+            Ok(Command::VersionProbe(ChildBox::AppContainer))
+        );
         assert_eq!(parse_str("cleanup"), Ok(Command::Cleanup));
         assert_eq!(
             parse_str(&format!(
@@ -222,6 +287,21 @@ mod tests {
                     expect_size: Some(7),
                 },
                 out_handle: 452,
+                child_box: ChildBox::Low,
+            }))
+        );
+        assert_eq!(
+            parse_str(
+                "transfer --url https://e.com/x --max-size 10 --box appcontainer --out-handle 4"
+            ),
+            Ok(Command::Transfer(TransferCommand {
+                args: TransferArgs {
+                    url: "https://e.com/x".into(),
+                    max_size: 10,
+                    expect_size: None,
+                },
+                out_handle: 4,
+                child_box: ChildBox::AppContainer,
             }))
         );
     }
@@ -243,6 +323,12 @@ mod tests {
             "model fetch --url https://e.com/ --format zenz --sha256 abc",
             "model fetch --url https://e.com/ --format zenz --url https://e.com/b",
             "model fetch preset zenz-small",
+            "model fetch --core-ai m",
+            "model fetch --arch h16g",
+            "model fetch --core-ai m --arch h16g --url https://e.com/",
+            "model fetch --core-ai m --preset a",
+            "model fetch --preset a --arch h16g",
+            "model fetch --url https://e.com/ --format zenz --arch h16g",
             "version-check --now",
             "cleanup extra",
             "transfer --url https://e.com/ --out-handle 4",
@@ -255,6 +341,14 @@ mod tests {
             "transfer --url https://e.com/ --max-size 1 --out-handle",
             "transfer --url https://e.com/ --max-size 1 --out-handle 0x10",
             "transfer --url https://e.com/ --max-size 1 --out-handle -4",
+            "transfer --url https://e.com/ --max-size 1 --out-handle 4 --box none",
+            "transfer --url https://e.com/ --max-size 1 --out-handle 4 --box",
+            "transfer --url https://e.com/ --max-size 1 --out-handle 4 --box low --box low",
+            "version-probe --x 1",
+            "version-probe --box",
+            "version-probe --box none",
+            "version-probe --box low --box low",
+            "version-probe --box low extra",
             "unknown",
         ] {
             assert_eq!(parse_str(line), Err(Usage), "{line:?}");

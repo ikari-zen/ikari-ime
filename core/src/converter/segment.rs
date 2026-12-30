@@ -134,6 +134,7 @@ pub(super) fn group_words(words: &[Segment], grammar: &dyn Grammar) -> Vec<Range
 /// 語の並びを 0 番の候補にする。`score` は 0（先頭に固定した候補は最も小さい）
 pub(super) fn head_of(words: &[Segment], origin: CandidateOrigin) -> Candidate {
     Candidate {
+        marks: Default::default(),
         surface: words.iter().map(|w| w.surface.as_str()).collect(),
         segments: words.to_vec(),
         base_cost: 0,
@@ -146,6 +147,7 @@ pub(super) fn head_of(words: &[Segment], origin: CandidateOrigin) -> Candidate {
 pub(super) fn literal_candidate(text: &str, grammar: &dyn Grammar) -> Candidate {
     let unk = grammar.unknown();
     Candidate {
+        marks: Default::default(),
         surface: text.to_owned(),
         segments: vec![Segment {
             reading: String::new(),
@@ -267,6 +269,7 @@ impl Conversion {
             generated: Vec::new(),
             seen: HashSet::new(),
             exhausted: false,
+            astar_truncated: false,
             deadline,
         };
         if key.is_empty() {
@@ -372,6 +375,14 @@ impl Segmented {
         }
         let list = self.lists[seg].as_mut().ok_or(SegmentError::OutOfRange)?;
         Ok(list.page_until(index, deadline))
+    }
+
+    /// 文節 `seg` の候補の列を捨てる（次に開くときに作り直す）。LM を取り消された先読みが作った、まだ
+    /// 誰にも返していない列のためのもの。**一度返した列には使わない**（返したページは変えない。NFR-05）
+    pub fn discard_list(&mut self, seg: usize) {
+        if let Some(list) = self.lists.get_mut(seg) {
+            *list = None;
+        }
     }
 
     /// 文節 `seg` の候補の列を新しく作る（0 番は `heads[seg]`）
@@ -494,6 +505,7 @@ impl Segmented {
                     candidate: chosen[0].clone(),
                     analysis: Arc::clone(&self.whole.analysis),
                     explicit: any_changed,
+                    phrase_only: false,
                 });
             }
             return events;
@@ -513,6 +525,8 @@ impl Segmented {
                 candidate,
                 analysis: Arc::clone(&self.whole.analysis),
                 explicit: any_changed,
+                // 語は、変えた文節の事象だけが覚える（ADR 0098 §3.2 AC-11）
+                phrase_only: true,
             });
         }
         // 変えた文節。左文脈は、確定する左の文節の語
@@ -527,6 +541,7 @@ impl Segmented {
                     candidate: candidate.clone(),
                     analysis,
                     explicit: true,
+                    phrase_only: false,
                 });
             }
             left_words.extend(candidate.segments.iter().cloned());

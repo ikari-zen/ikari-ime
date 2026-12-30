@@ -1,8 +1,6 @@
 //! 設定アプリ（別のプロセス）用の口（ADR 0041 §2.3、§4.4。ヘッダの `ikari_settings_*`）。
 //! 状態を持たないので、どのスレッドからでも呼べる。
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use ikari_shell_core::SettingsError;
 use ikari_shell_core::settings;
 
@@ -10,7 +8,7 @@ use crate::shell::{
     IKARI_SHELL_ERR_DECODE, IKARI_SHELL_ERR_NULL, IKARI_SHELL_ERR_PANIC,
     IKARI_SHELL_ERR_UNIMPLEMENTED, IKARI_SHELL_OK,
 };
-use crate::{IkariShellBuf, IkariStr, bytes, convert};
+use crate::{IkariShellBuf, IkariStr, bytes, catch, convert};
 
 /// 出力を書き、状態を返す。`OK` 以外では空を書く。
 fn finish(out: *mut IkariShellBuf, result: std::thread::Result<Result<Vec<u8>, i32>>) -> i32 {
@@ -46,10 +44,10 @@ pub unsafe extern "C" fn ikari_settings_validate(text: IkariStr, out: *mut Ikari
     }
     // SAFETY: 借用の文字列（ヘッダの約束）
     let raw = unsafe { bytes(text.ptr, text.len) };
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = catch(|| {
         let validation = settings::validate(utf8(raw)?).map_err(|e| status_of(&e))?;
         Ok(convert::encode_settings_validation(&validation))
-    }));
+    });
     finish(out, result)
 }
 
@@ -66,7 +64,7 @@ pub unsafe extern "C" fn ikari_settings_rewrite(
     }
     // SAFETY: 借用の文字列（ヘッダの約束）
     let (file, changes) = unsafe { (bytes(file.ptr, file.len), bytes(changes.ptr, changes.len)) };
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = catch(|| {
         let file = utf8(file)?;
         let changes =
             convert::decode_settings_changes(changes).map_err(|_| IKARI_SHELL_ERR_DECODE)?;
@@ -77,6 +75,6 @@ pub unsafe extern "C" fn ikari_settings_rewrite(
             }
             Err(error) => Err(status_of(&error)),
         }
-    }));
+    });
     finish(out, result)
 }

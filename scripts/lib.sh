@@ -7,7 +7,7 @@ IKARI_ROOT="$(cd "$IKARI_SCRIPTS_DIR/.." && pwd)"
 
 # ---- データの定数（取得、辞書のビルド、配置の各スクリプトが同じ値を使う） ----
 # モデルのファイル名は engine/src/lib.rs の MODEL_FILE_NAME と一致させる（scripts/check.sh が grep で確かめる）
-readonly SUDACHI_VERSION="20260723"
+readonly SUDACHI_VERSION="20261015"
 readonly SUDACHI_DIR_NAME="sudachi-$SUDACHI_VERSION"
 readonly CHIVE_NAME="chive-1.3-mc90"
 readonly ZENZ_MODEL_FILE="zenz-v3.2-small-Q5_K_M.gguf"
@@ -31,8 +31,8 @@ readonly ABR_CHAIN_LEX_FILE="chain_lex.csv"
 # URL（GitHub の Release の資産。xz）と sha256（xz の資産そのものの sha256）が空の間は、取得しない（一覧を Release に置いたら埋める）。
 # 辞書のビルドは、data/raw/ の下に WEBWORDS_LIST_PATH のファイル（xz を展開したもの）があれば組み込む（なければ今と同じ辞書を作る）
 readonly WEBWORDS_LIST_PATH="webwords/webwords.tsv"
-readonly WEBWORDS_LIST_URL="https://github.com/ikari-zen/ikari-ime/releases/download/webwords-20261101/webwords-20261101.tsv.xz"
-readonly WEBWORDS_LIST_SHA256="0e0eea7a5386fda1190f1ca9056918b60537d0fe14731a4e11b03230782d1ba6"
+readonly WEBWORDS_LIST_URL="https://github.com/ikari-zen/ikari-ime/releases/download/webwords-20261201/webwords-20261201.tsv.xz"
+readonly WEBWORDS_LIST_SHA256="76dadd48011aea1a79ff41a11ec256d0629ccb029480ad47de89e25b4f931061"
 # 外来語の一覧から作る lex.csv（辞書のビルドの中間ファイル。data/build/ の下）
 readonly WEBWORDS_LEX_FILE="webwords_lex.csv"
 readonly DICT_POLICY="dict-builder/policy/chive.tsv"

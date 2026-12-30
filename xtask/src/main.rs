@@ -18,8 +18,10 @@ mod data;
 mod dict;
 mod eval;
 mod licenses;
+mod model;
 mod perf;
 mod scan;
+mod scan_links;
 mod webwords;
 
 #[derive(Debug, Parser)]
@@ -35,13 +37,13 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// fmt、clippy、cargo test、swift test（macOS のみ）、文書の検査と、結果の記録（段 X1。今は scripts/check.sh）
+    /// fmt、clippy、cargo test、swift test（macOS のみ）、文書の検査と、結果の記録（段 X1。scripts/check.sh から呼ばれる）
     Check(check::Args),
-    /// 辞書のビルド（段 X2。今は scripts/build-dict.sh）
+    /// 辞書のビルド（段 X2。scripts/build-dict.sh から呼ばれる）
     Dict(dict::Args),
-    /// データの取得と配置（段 X3。今は scripts/fetch-data.sh、scripts/install-data.sh）
+    /// データの取得と配置（段 X3。scripts/fetch-data.sh、scripts/install-data.sh から呼ばれる）
     Data(data::Args),
-    /// 評価（段 X4。今は eval/scripts/snapshot.sh）
+    /// 評価（段 X4。eval/scripts/snapshot.sh から呼ばれる）
     Eval(eval::Args),
     /// 性能の計測と基準値との比較（ADR 0041 §6.3。L-P）
     Perf(perf::Args),
@@ -49,10 +51,14 @@ enum Command {
     Cov(cov::Args),
     /// 配るバイナリの Rust 依存のライセンス一覧（THIRD_PARTY_LICENSES_RUST.md）を作る（cargo-about が要る。issue #242）
     Licenses(licenses::Args),
-    /// 製品のビルドの exe と DLL に、開発用の文字列と動的な C ランタイムが無いことを調べる（ADR 0067 §4.4・§6）
+    /// 製品のビルドの exe と DLL に、開発用の文字列と動的な C ランタイムが無いことを調べる（ADR 0067 §4.4・§6）。--stage でインストーラに入れるフォルダを調べる
     ScanProduct(scan::Args),
+    /// macOS の実行ファイルのリンクの検査（Core AI は弱いリンクだけ、macOS 26 にあるライブラリだけ。ADR 0091 §8）
+    ScanLinks(scan_links::Args),
     /// Wikipedia 日本語版のダンプから外来語の一覧を作る（メンテナー用。ADR 0055 §5.1。issue #113）
     Webwords(webwords::Args),
+    /// ikari-reranker のアーカイブを作る（pack）、束へ写す（stage）（ADR 0089 §5。中身はレーン C）
+    Model(model::Args),
 }
 
 /// xtask の誤り。メッセージは利用者に出す。
@@ -78,7 +84,9 @@ fn main() -> ExitCode {
         Command::Cov(args) => cov::run(args),
         Command::Licenses(args) => licenses::run(args),
         Command::ScanProduct(args) => scan::run(args),
+        Command::ScanLinks(args) => scan_links::run(args),
         Command::Webwords(args) => webwords::run(args),
+        Command::Model(args) => model::run(args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -117,7 +125,9 @@ mod tests {
                 "cov",
                 "licenses",
                 "scan-product",
-                "webwords"
+                "scan-links",
+                "webwords",
+                "model"
             ]
         );
     }

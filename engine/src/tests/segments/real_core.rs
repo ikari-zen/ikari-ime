@@ -113,7 +113,7 @@ fn resizing_keeps_the_reading_and_the_segments_before_the_focus() {
 }
 
 #[test]
-fn committing_all_zero_learns_the_whole_reading_once() {
+fn committing_all_zero_learns_nothing_but_keeps_the_history() {
     let r = Real::new();
     let reply = multi_segment(&r);
     let n = layout_of(&reply).segments.len();
@@ -122,7 +122,8 @@ fn committing_all_zero_learns_the_whole_reading_once() {
         commit_body(reply.conversion_id, 0, vec![choice(0); n]),
     );
     assert!(matches!(ack, envelope::Body::Ack(_)), "{ack:?}");
-    assert!(learned_rows(&r) >= 1);
+    // 1 位のままの確定は学習しない（#931）
+    assert_eq!(learned_rows(&r), 0);
     let history = lock_mutex(&r.e().inner.sessions)[&sk(1)].history.len();
     assert!(history >= 1);
 }

@@ -20,7 +20,7 @@ pub const PRIVATE_DIR_MODE: u32 = 0o700;
 pub const PRIVATE_FILE_MODE: u32 = 0o600;
 pub const FIELD_SEPARATOR: char = '\t';
 /// 学習、ユーザー辞書、プロファイルなどの TSV を読む量の上限（バイト。ADR 0073 §5）。
-/// 仮置き（計測なし）。学習の行数の上限（`MAX_LEARNING_ROWS` = 20 万行）に、余裕をもって収まる大きさ
+/// 仮置き（計測なし）。学習を書く側の上限（`MAX_LEARNING_BYTES`）は、これより小さくする
 pub const MAX_USER_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// FNV-1a 64。ソルト付きの特徴量、取り込み元のハッシュ、評価用の選別に使う（暗号用ではない）。
@@ -69,22 +69,47 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), UserDataError> {
     Ok(())
 }
 
+/// `write_atomic` と同じ置き換えで、中身を `write` が少しずつ書く（全体をメモリに持たない）。
+/// `write` が None を返したら置き換えず、一時ファイルを消して None を返す（元のファイルは変わらない）。
+pub fn write_atomic_with<T>(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<Option<T>>,
+) -> Result<Option<T>, UserDataError> {
+    let Some((tmp, value)) = prepare_tmp_with(path, write)? else {
+        return Ok(None);
+    };
+    fs::rename(&tmp, path)?;
+    Ok(Some(value))
+}
+
 /// `write_atomic` の前半。一時ファイルを書いて、そのパスを返す。
 pub fn prepare_tmp(path: &Path, contents: &str) -> Result<PathBuf, UserDataError> {
+    let prepared = prepare_tmp_with(path, |f| f.write_all(contents.as_bytes()).map(Some))?;
+    // 上の `write` は None を返さない
+    Ok(prepared.map_or_else(|| tmp_path(path), |(tmp, ())| tmp))
+}
+
+/// 一時ファイルに `write` で書き、ディスクに届いてから返す。失敗と None では一時ファイルを消す。
+fn prepare_tmp_with<T>(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<Option<T>>,
+) -> Result<Option<(PathBuf, T)>, UserDataError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         create_private_dir_all(parent)?;
     }
     let tmp = tmp_path(path);
-    let result = (|| {
+    let result: std::io::Result<Option<T>> = (|| {
         let mut f = create_private_new(&tmp)?;
-        f.write_all(contents.as_bytes())?;
-        f.sync_all()
+        let written = write(&mut f)?;
+        if written.is_some() {
+            f.sync_all()?;
+        }
+        Ok(written)
     })();
-    if let Err(e) = result {
+    if !matches!(result, Ok(Some(_))) {
         let _ = fs::remove_file(&tmp);
-        return Err(e.into());
     }
-    Ok(tmp)
+    Ok(result?.map(|value| (tmp, value)))
 }
 
 /// 本人だけが入れるフォルダを作る（途中のフォルダも）。既にあれば権限を直す。
@@ -116,11 +141,11 @@ pub fn create_private_new(path: &Path) -> std::io::Result<fs::File> {
     options.open(path)
 }
 
-/// フォルダの中の通常ファイルの権限を 0600 に直す（best effort。起動時に既存ファイルを閉じる）。
-/// Windows では、フォルダの ACL を付け直す（中のファイルは継承で追従する）。
+/// フォルダと直下の通常ファイル・サブフォルダの権限を本人だけに直す（best effort。起動時に既存ファイルを閉じる）。
+/// Windows では、フォルダと直下の通常ファイル・サブフォルダに保護済み DACL を付け直す（既存に残る余分な明示的 ACE も除く）。
 #[cfg(windows)]
 pub fn tighten_files(dir: &Path) {
-    let _ = super::acl::secure_dir(dir);
+    super::acl::tighten_dir(dir);
 }
 
 /// 何もしない（Unix でも Windows でもない環境）。
@@ -260,6 +285,29 @@ mod tests {
         assert_eq!(kv, vec![("schema", "1"), ("salt", "ab")]);
         assert!(parse_header("#y\tschema=1", "#x").is_none());
         assert!(parse_header("#x\tbroken", "#x").is_none());
+    }
+
+    /// 途中でやめたとき・失敗したときは、元のファイルを変えず、一時ファイルも残さない
+    #[test]
+    fn an_abandoned_or_failed_write_keeps_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.tsv");
+        write_atomic(&p, "old").unwrap();
+        let abandoned = write_atomic_with(&p, |f| {
+            f.write_all(b"new")?;
+            Ok(None::<()>)
+        });
+        assert!(matches!(abandoned, Ok(None)));
+        let failed = write_atomic_with(&p, |f| {
+            f.write_all(b"new")?;
+            Err::<Option<()>, _>(std::io::Error::other("disk"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read_to_string(&p).unwrap(), "old");
+        assert!(!tmp_path(&p).exists());
+        let written = write_atomic_with(&p, |f| f.write_all(b"new").map(|()| Some(3)));
+        assert!(matches!(written, Ok(Some(3))));
+        assert_eq!(fs::read_to_string(&p).unwrap(), "new");
     }
 
     #[test]

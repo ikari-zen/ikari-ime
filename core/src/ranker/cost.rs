@@ -47,6 +47,7 @@ mod tests {
             deadline: None,
         };
         let mut cands = vec![Candidate {
+            marks: Default::default(),
             surface: "亜".into(),
             segments: Vec::new(),
             base_cost: 42,

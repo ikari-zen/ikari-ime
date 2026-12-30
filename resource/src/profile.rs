@@ -8,7 +8,7 @@
 //! - [`ModelProfile`] は形式、`alpha`、上限（[`LmLimits`]）、アダプタの元モデル。
 //! - 特殊トークン、BOS、終端、トークナイザの上書きは持たない（今の汎用の処理で足りている。ADR 0060 §3）。
 //!
-//! 優先の順: profile の値 < `--ranker-config` の `zenz.*`（開発と評価だけ。製品は `zenz.*` を読まない）。
+//! 優先の順: profile の値 < `--ranker-config` の `lm.*`（開発と評価だけ。製品は `lm.*` を読まない）。
 
 /// プロンプトの形式。採点の仕組み（プロンプトの続きとして候補を出す確率）は同じ
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -26,7 +26,7 @@ impl PromptFormat {
     /// 利用者が選べる形式（設定画面の一覧の順。ADR 0060 §4）
     pub const ALL: [PromptFormat; 2] = [PromptFormat::ZenzV3, PromptFormat::KanakanjiEdge];
 
-    /// 形式の語（manifest の `profile.format`、`ikari-data --format`、`zenz.model_kind` と同じ語）
+    /// 形式の語（manifest の `profile.format`、`ikari-data --format`、`lm.model_kind` と同じ語）
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim() {
             Self::ZENZ_V3 => Some(Self::ZenzV3),
@@ -95,7 +95,7 @@ pub struct ModelProfile {
 // 表の定数だけが作る。`alpha` は NaN にならない（表の定数）ので、Eq とみなす
 impl Eq for ModelProfile {}
 
-/// zenz-v3.2 small の profile（今の既定。値は今までの `ZenzConfig` の既定と同じ）
+/// zenz-v3.2 small の profile（今の既定。値は今までの `LmRankerConfig` の既定と同じ）
 pub const ZENZ_V3_2_SMALL_PROFILE: ModelProfile = ModelProfile {
     format: PromptFormat::ZenzV3,
     alpha: 1.0,

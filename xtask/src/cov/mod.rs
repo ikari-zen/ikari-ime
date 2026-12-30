@@ -211,7 +211,7 @@ fn header(root: &Path, args: &Args, lm: bool, failed_real: &[String]) -> String 
     let sha =
         git_output(root, &["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "不明".into());
     let dirty = git_output(root, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
-    let date = jiff::Zoned::now().strftime("%Y-%m-%d").to_string();
+    let date = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
     let source = match &args.from_json {
         Some(path) => format!("保存した JSON（{}）から作成", path.display()),
         None => "`cargo xtask cov` で測定".into(),

@@ -16,6 +16,14 @@ use std::path::{Path, PathBuf};
 /// DLL の隣の資源のディレクトリ
 pub const RESOURCES_DIR_NAME: &str = "resources";
 
+/// データの場所の親（LocalAppData）として使ってよいパスか。ドライブ文字つきの絶対パス（`C:\...`）だけを通す。
+/// UNC、`\\?\`、`\\.\`、相対パスは断る。文字列で見るので、どの OS でも同じ結果になる（`ikari_core::user::dir` と同じ規則）。
+pub fn is_local_absolute_dir(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
 /// 登録を始める前の、この TIP の COM のクラスの登録（`InprocServer32`）の有無
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PriorRegistration {
@@ -54,6 +62,23 @@ pub fn cleanup_after_failed_register(prior: PriorRegistration) -> RegisterFailur
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn data_parent_must_be_local_absolute() {
+        assert!(is_local_absolute_dir(Path::new(
+            r"C:\Users\u\AppData\Local"
+        )));
+        for bad in [
+            r"\\host\share",
+            r"\\?\C:\x",
+            r"\\.\pipe\x",
+            r"rel\dir",
+            "C:",
+            "",
+        ] {
+            assert!(!is_local_absolute_dir(Path::new(bad)), "{bad}");
+        }
+    }
+
     use super::*;
 
     #[test]

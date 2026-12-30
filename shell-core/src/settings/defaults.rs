@@ -14,8 +14,9 @@ pub const KEY_ENGINE_PREFIX: &str = "engine.";
 pub const KEY_ENGINE_LM: &str = "engine.lm";
 pub const KEY_ENGINE_IDLE_UNLOAD_SECS: &str = "engine.idle_unload_secs";
 pub const KEY_ENGINE_LM_DEADLINE_MS: &str = "engine.lm_deadline_ms";
-/// 殻は値の検査だけする（設定の値としては持たない。エンジンが読む。ADR 0059 §2.5）
-pub const KEY_ENGINE_LM_GPU: &str = "engine.lm_gpu";
+/// LM の計算の装置（ADR 0089 §8.6、§19 Q4。`engine.lm_gpu` を置き換えた。古いキーは読まない）。
+/// 使えない値はエンジンが既定に倒してログに 1 行書く。殻は警告しない（読まずに既定のまま）
+pub const KEY_ENGINE_LM_COMPUTE: &str = "engine.lm_compute";
 pub const KEY_ENGINE_CONVERT_WAIT_MS: &str = "engine.convert_wait_ms";
 pub const KEY_EMOJI_SHORTCODE: &str = "emoji.shortcode";
 pub const KEY_EMOJI_SHORTCODE_EXCLUDE: &str = "emoji.shortcode_exclude";
@@ -28,6 +29,57 @@ pub const KEY_DATE_WEEKDAY_DATES: &str = "date.weekday_dates";
 pub const KEY_CANDIDATE_HIDE_WHEN_CONFIDENT: &str = "candidate.hide_when_confident";
 pub const KEY_CLAUSE_MIN_CHARS: &str = "clause.min_chars";
 pub const KEY_DEVELOPER_LM_STATUS: &str = "developer.lm_status";
+
+/// 設定画面が `engine.lm_compute` に出せる語（この OS。ADR 0089 §8.6）。エンジンの読み取り（`parse_lm_compute`）と
+/// 同じ一覧（`ikari_resource::platform::lm_compute_choices`）を読む。一般の設定と開発者向けの分け方は §19 の Q2（レーン B）
+pub fn lm_compute_choices() -> &'static [&'static str] {
+    ikari_resource::platform::lm_compute_choices()
+}
+
+/// この OS の `engine.lm_compute` に書ける語か（[`lm_compute_choices`] にあるか）
+pub fn lm_compute_word_is_valid(value: &str) -> bool {
+    lm_compute_choices().contains(&value)
+}
+
+/// `cpu`。macOS では開発者向けだけ（ADR 0089 §0 の 17、§19 の Q2）
+const LM_COMPUTE_CPU: &str = "cpu";
+
+/// 設定画面の「計算の装置」に常に出す語（macOS は Neural Engine と GPU。CPU は開発者向け）。Windows は
+/// `gpu`・`cpu`（Neural Engine がなく、CPU は今までの `engine.lm_gpu` の off と同じ使い道）
+pub fn lm_compute_general_choices() -> Vec<&'static str> {
+    let hide_cpu = cfg!(target_vendor = "apple");
+    lm_compute_choices()
+        .iter()
+        .copied()
+        .filter(|word| !(hide_cpu && *word == LM_COMPUTE_CPU))
+        .collect()
+}
+
+/// 開発者向けを含む、画面に出せる語（`developer.lm_status` がオンのときの選択肢）
+pub fn lm_compute_developer_choices() -> Vec<&'static str> {
+    lm_compute_choices().to_vec()
+}
+
+/// 設定画面とバージョン表示に出す、この OS の製品の LM の名前（表の `display_name`。ADR 0089 §14）。
+/// macOS は ikari-reranker、ほかは zenz（Windows は 0.2.0 まで zenz のまま）
+pub fn lm_display_name() -> &'static str {
+    let id = if cfg!(target_vendor = "apple") {
+        ikari_resource::models::RERANKER_130M_R1_ID
+    } else {
+        ikari_resource::models::ZENZ_SMALL_ID
+    };
+    ikari_resource::models::model_by_id(id).map_or("LM", |spec| spec.display_name)
+}
+
+/// `engine.lm_compute` の既定の語（画面の表示用。エンジンは自分のビルドの既定を使う。
+/// macOS の製品は Neural Engine、ほかは GPU。ADR 0089 §8.6）
+pub fn default_lm_compute() -> &'static str {
+    if cfg!(target_vendor = "apple") {
+        "neural-engine"
+    } else {
+        "gpu"
+    }
+}
 
 // ---- 値の書き方
 pub const VALUE_ON: &str = "on";
@@ -50,7 +102,7 @@ pub const DEFAULT_ENGINE_IDLE_UNLOAD_SECS: u32 = 300;
 /// エンジンの `DEFAULT_LM_DEADLINE_MS` と同じ
 pub const DEFAULT_ENGINE_LM_DEADLINE_MS: u32 = 300;
 /// エンジンの `DEFAULT_CONVERT_WAIT_MS` と同じ
-pub const DEFAULT_ENGINE_CONVERT_WAIT_MS: u32 = 30;
+pub const DEFAULT_ENGINE_CONVERT_WAIT_MS: u32 = 100;
 pub const DEFAULT_EMOJI_SHORTCODE: bool = false;
 pub const DEFAULT_EMOJI_SMALL_LETTERS: bool = false;
 pub const DEFAULT_POSTAL_JAPANESE: bool = true;
@@ -126,6 +178,7 @@ pub fn default_snapshot() -> SettingsSnapshot {
         engine_idle_unload_secs: DEFAULT_ENGINE_IDLE_UNLOAD_SECS,
         engine_lm_deadline_ms: DEFAULT_ENGINE_LM_DEADLINE_MS,
         engine_convert_wait_ms: DEFAULT_ENGINE_CONVERT_WAIT_MS,
+        engine_lm_compute: default_lm_compute().to_owned(),
         emoji_shortcode: DEFAULT_EMOJI_SHORTCODE,
         emoji_shortcode_exclude: strings(&DEFAULT_EMOJI_SHORTCODE_EXCLUDE),
         emoji_small_letters: DEFAULT_EMOJI_SMALL_LETTERS,

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ikari_pipe::{Client, ClientError};
-use ikari_proto::v1::{ErrorCode, ExportReply, ImportReply, envelope};
+use ikari_proto::v1::{Envelope, ErrorCode, ExportReply, Hello, HelloReply, ImportReply, envelope};
 use ikari_shell_core::bridge::proto::frame::Body;
 use ikari_shell_core::bridge::proto::{
     BridgeErrorCode, ExportToFile, Frame, GetSettings, ImportFromFile, ImportModelReply,
@@ -137,6 +137,23 @@ impl SettingsLink {
         )?;
         match engine_body(reply)? {
             envelope::Body::ExportReply(export) => Ok(export),
+            _ => Err(LinkError::Unexpected),
+        }
+    }
+
+    /// エンジンの `Hello`（版、辞書の出どころと日付など。ADR 0080 §3.2）
+    pub fn engine_hello(&self, shell_version: &str) -> Result<HelloReply, LinkError> {
+        let id = self.next_request_id();
+        let envelope = Envelope {
+            schema_version: ikari_proto::SCHEMA_VERSION,
+            request_id: id,
+            body: Some(envelope::Body::Hello(Hello {
+                shell_version: shell_version.to_owned(),
+            })),
+        };
+        let reply = self.call(Body::Engine(envelope), timeouts::ADMIN)?;
+        match engine_body(reply)? {
+            envelope::Body::HelloReply(hello) => Ok(hello),
             _ => Err(LinkError::Unexpected),
         }
     }
@@ -348,6 +365,16 @@ mod tests {
         assert_eq!(
             link.effective(),
             Err(LinkError::Status(LinkStatus::Unavailable))
+        );
+    }
+
+    #[test]
+    fn engine_hello_reports_not_ready_when_engine_slot_is_empty() {
+        let host = Host::new("0.0.0-test");
+        let link = SettingsLink::open(host.client(), "test-app").unwrap();
+        assert_eq!(
+            link.engine_hello("0.0.0-test"),
+            Err(LinkError::Engine(ErrorCode::EngineNotReady as i32))
         );
     }
 }

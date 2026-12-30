@@ -17,7 +17,7 @@
   Build the LM child process with the "vulkan" feature (zenz via llama.cpp, on the GPU with Vulkan; falls back to the CPU on a
   machine without a GPU or without vulkan-1.dll). Cannot be combined with -Lm. Needs cmake, Ninja and the Vulkan SDK
   (VULKAN_SDK, glslc). The backend DLLs (ggml-vulkan.dll and the CPU variants) are copied next to the engine exe (and the child), in
-  <release>\backends. Turn it off at run time with "engine.lm_gpu<TAB>off" in settings.tsv (ADR 0059).
+  <release>\backends. Turn it off at run time with "engine.lm_compute<TAB>cpu" in settings.tsv (ADR 0059).
 .NOTES
   This is the development build: it always turns on the "dev-knobs" features (ikari-engine-host, ikari-tip, and the LM
   child process). The scripts in this folder rely on them: IKARI_USER_DIR, IKARI_TIP_LATENCY / latency.on, the flat TIP

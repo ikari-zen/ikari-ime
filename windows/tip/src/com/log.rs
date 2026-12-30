@@ -150,6 +150,14 @@ mod on {
         write(&format!("{PREFIX}process kind={kind}\n"));
     }
 
+    /// `VK_PACKET` の押下 1 回（#891）。`kind` は組み立ての結果の固定の語、`units` は UTF-16 の単位の数（文字は出さない）
+    pub fn packet(test: bool, units: usize, kind: &'static str) {
+        write(&format!(
+            "{PREFIX}packet test={} units={units} kind={kind}\n",
+            u8::from(test)
+        ));
+    }
+
     /// 候補窓への送り（ADR 0062 §9.2）。行の頭は `show candidates` などのまま（前の段の手順書と同じ語）
     pub fn candidates(diag: &CandidateDiag) {
         let anchor = diag.anchor.map_or_else(
@@ -240,6 +248,8 @@ mod off {
     pub fn peer_rejected(_reason: &'static str) {}
 
     pub fn process_kind(_kind: &'static str) {}
+
+    pub fn packet(_test: bool, _units: usize, _kind: &'static str) {}
 
     pub fn input_scope(_diag: &ScopeDiag<'_>) {}
 }

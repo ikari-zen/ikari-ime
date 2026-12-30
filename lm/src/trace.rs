@@ -1,6 +1,6 @@
 //! スレッドごとの LM 計測の記録（ADR 0061 §4.1）。
 //!
-//! `ZenzRanker::rank` を呼んだスレッドの thread-local に足す。`begin` を呼ばないスレッドでも足すだけで、
+//! `LmRanker::rank` を呼んだスレッドの thread-local に足す。`begin` を呼ばないスレッドでも足すだけで、
 //! だれも読まない（費用は `Instant::now()` 数回と `Cell` の書き込み）。計測は結果にも順位にも影響しない。
 
 use std::cell::Cell;
@@ -23,6 +23,8 @@ pub struct LmTrace {
     pub infer_micros: u64,
     /// 取り消しの印が立っていて、要求を出さずに、または推論を途中でやめて戻った回数（ADR 0074。時間切れに数えない）
     pub cancelled: u32,
+    /// 読み込み中・長すぎで、採点せずに辞書の順で戻った回数（`calls` に含む。時間切れに数えない）
+    pub not_scored: u32,
     /// 取り出したときの装置。モデルが読まれていなければ `Unknown`
     pub device: LmDevice,
 }
@@ -36,9 +38,17 @@ thread_local! {
             wait_micros: 0,
             infer_micros: 0,
             cancelled: 0,
+            not_scored: 0,
             device: LmDevice::Unknown,
         })
     };
+}
+
+impl LmTrace {
+    /// LM の採点が間に合って使われたか（`rank` があり、時間切れも採点なしもない）
+    pub fn applied(&self) -> bool {
+        self.calls > 0 && self.timeouts == 0 && self.not_scored == 0
+    }
 }
 
 /// このスレッドの記録を 0 にする。
@@ -94,6 +104,11 @@ pub fn record_cancel() {
 }
 
 #[doc(hidden)]
+pub fn record_not_scored() {
+    update(|t| t.not_scored = t.not_scored.saturating_add(1));
+}
+
+#[doc(hidden)]
 pub fn record_late_hit(infer: Duration) {
     update(|t| {
         t.late_hits = t.late_hits.saturating_add(1);
@@ -114,6 +129,20 @@ mod tests {
         assert_eq!((t.calls, t.wait_micros, t.infer_micros), (1, 5, 3));
         assert_eq!(t.device, LmDevice::Cpu);
         assert_eq!(take(), LmTrace::default());
+    }
+
+    #[test]
+    fn applied_needs_a_call_that_was_scored_in_time() {
+        begin();
+        assert!(!take().applied(), "no call");
+        record_call(LmDevice::Cpu);
+        assert!(take().applied());
+        record_call(LmDevice::Cpu);
+        record_timeout(Duration::ZERO);
+        assert!(!take().applied());
+        record_call(LmDevice::Cpu);
+        record_not_scored();
+        assert!(!take().applied());
     }
 
     #[test]

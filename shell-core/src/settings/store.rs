@@ -32,9 +32,9 @@ pub struct SettingsChange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
     /// 書いてはいけない（未知のキー、不正な値、行を混ぜるおそれのある文字、警告が増える）。ファイルは変えていない
-    Rejected {
-        issues: Vec<SettingsIssue>,
-    },
+    Rejected { issues: Vec<SettingsIssue> },
+    /// 書けなかった。読めない設定ファイル（大きすぎる、UTF-8 でない、通常のファイルでない、リンク）が
+    /// あるときも、元の内容を失わないようにこれで失敗にする（ファイルは変えていない。#923）
     WriteFailed,
 }
 
@@ -133,7 +133,7 @@ impl SettingsStore {
         set: Vec<SettingsEntry>,
         reset: Vec<String>,
     ) -> Result<Updated, StoreError> {
-        let text = read_text(&self.path).unwrap_or_default();
+        let text = read_existing_text(&self.path)?;
         let updated = match rewrite(&text, &SettingsChanges { set, reset }) {
             Ok(updated) => updated,
             Err(SettingsError::IssuesAdded { issues }) => {
@@ -171,10 +171,33 @@ impl SettingsStore {
     }
 }
 
+/// 保存の前に今の内容を読む。ファイルが無いときだけ空（初回の保存）。
+/// 存在するのに読めないときは失敗にする（リンクを除く。空として書き直すと、ほかの設定が失われる）
+fn read_existing_text(path: &Path) -> Result<String, StoreError> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        // リンクは辿らず、リンクそのものを通常のファイルに置き換える（先は変えない。既存の約束 ADR 0073 §5）
+        Ok(m) if m.file_type().is_symlink() => Ok(String::new()),
+        _ => read_text(path).ok_or(StoreError::WriteFailed),
+    }
+}
+
 fn read_text(path: &Path) -> Option<String> {
     // BOM つき（Windows のメモ帳）でも、最初のキーを読めるようにする（ADR 0040 §2.9）
-    // 大きすぎる・通常のファイルでないものは読まない（ADR 0073 §5。既定値で続ける）
-    ikari_textfile::read_to_string_limited(path, ikari_textfile::MAX_SETTINGS_FILE_BYTES).ok()
+    // 大きすぎる・通常のファイルでない・リンクのものは読まない（ADR 0073 §5。既定値で続ける）
+    match ikari_textfile::read_to_string_limited_no_follow(
+        path,
+        ikari_textfile::MAX_SETTINGS_FILE_BYTES,
+    ) {
+        Ok(text) => Some(text),
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::InvalidInput {
+                // 固定の文だけ（パスや中身は出さない）
+                eprintln!("ikari: settings file is not a regular file; using defaults");
+            }
+            None
+        }
+    }
 }
 
 fn parse_file(path: &Path) -> super::SettingsValidation {
@@ -193,31 +216,64 @@ fn stamp_of(path: &Path) -> Option<FileStamp> {
     })
 }
 
-/// 同じ場所の一時ファイルに書いて rename する（途中の状態を読ませない）
+/// 一時ファイルの名前がぶつかったときに、別の名前で試す回数
+const TEMP_FILE_ATTEMPTS: usize = 4;
+
+/// 同じ場所の一時ファイルに書いて rename する（途中の状態を読ませない）。
+/// 一時ファイルは毎回新しく作る（同じ名前のものが既にあれば、それには書かない）
 fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        // 設定のフォルダは、フォルダそのものだけを受け付ける
+        #[cfg(unix)]
+        if fs::symlink_metadata(parent).is_ok_and(|m| !m.is_dir()) {
+            return Err(std::io::ErrorKind::NotADirectory.into());
+        }
         fs::create_dir_all(parent)?;
     }
-    let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
-    temp_name.push(format!(".tmp-{}", std::process::id()));
-    let temp = path.with_file_name(temp_name);
+    let (temp, mut file) = create_temp_file(path, temp_token)?;
     let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
+        drop(file);
         fs::rename(&temp, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// `path` の隣に、本人だけが読める一時ファイルを新しく作る。名前がぶつかったら、別の `token` で作り直す
+fn create_temp_file(
+    path: &Path,
+    mut token: impl FnMut() -> u64,
+) -> std::io::Result<(PathBuf, fs::File)> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    for _ in 0..TEMP_FILE_ATTEMPTS {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".tmp-{:016x}", token()));
+        let temp = path.with_file_name(name);
+        match options.open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+/// 一時ファイルの名前に使う、毎回違う値（標準ライブラリの乱数の種から作る。依存を足さない）
+fn temp_token() -> u64 {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
 }
 
 #[cfg(test)]
@@ -268,6 +324,42 @@ mod tests {
         assert_eq!(store.version(), 0);
     }
 
+    /// 読めないファイルに対する保存は、失敗にして元の内容を残す（#923）
+    fn assert_update_refused_keeping(dir: &TempDir, expected: &[u8]) {
+        let (mut store, _) = SettingsStore::open(dir.file());
+        let result = store.update(vec![entry("paging.size", "5")], vec![]);
+        assert_eq!(result, Err(StoreError::WriteFailed));
+        assert_eq!(fs::read(dir.file()).unwrap(), expected);
+        assert_eq!(store.version(), 0);
+    }
+
+    #[test]
+    fn update_refuses_an_oversized_file_and_keeps_it() {
+        let dir = TempDir::new("oversized");
+        let mut body = b"paging.size\t7\n".to_vec();
+        body.resize(ikari_textfile::MAX_SETTINGS_FILE_BYTES as usize + 1, b'#');
+        fs::write(dir.file(), &body).unwrap();
+        assert_update_refused_keeping(&dir, &body);
+    }
+
+    #[test]
+    fn update_refuses_a_non_utf8_file_and_keeps_it() {
+        let dir = TempDir::new("non-utf8");
+        let body = b"paging.size\t7\n\xff\xfe\n".to_vec();
+        fs::write(dir.file(), &body).unwrap();
+        assert_update_refused_keeping(&dir, &body);
+    }
+
+    #[test]
+    fn update_refuses_a_non_regular_file() {
+        let dir = TempDir::new("directory");
+        fs::create_dir(dir.file()).unwrap();
+        let (mut store, _) = SettingsStore::open(dir.file());
+        let result = store.update(vec![entry("paging.size", "5")], vec![]);
+        assert_eq!(result, Err(StoreError::WriteFailed));
+        assert!(dir.file().is_dir());
+    }
+
     #[test]
     fn update_creates_the_file_keeps_lines_and_bumps_the_version() {
         let dir = TempDir::new("update");
@@ -297,6 +389,91 @@ mod tests {
         assert_eq!(again.version, 1);
         // 自分で書いたものは「手の編集」として読み直さない
         assert_eq!(store.reload_if_file_changed(), Reload::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_file_is_always_new_and_never_an_existing_entry() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let dir = TempDir::new("temp-new");
+        let other = dir.0.join("other");
+        fs::write(&other, "keep").unwrap();
+        let taken = |token: u64| dir.0.join(format!("settings.tsv.tmp-{token:016x}"));
+        symlink(&other, taken(1)).unwrap();
+        fs::write(taken(2), "keep").unwrap();
+
+        // 使われている名前を飛ばして、新しいファイルを作る
+        let mut tokens = 1..;
+        let (temp, mut file) = create_temp_file(&dir.file(), || tokens.next().unwrap()).unwrap();
+        file.write_all(b"new").unwrap();
+        assert_eq!(temp, taken(3));
+        let meta = fs::symlink_metadata(&temp).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_to_string(&other).unwrap(), "keep");
+        assert_eq!(fs::read_to_string(taken(2)).unwrap(), "keep");
+
+        // 空いた名前がなければ、書かずに誤りを返す
+        let error = create_temp_file(&dir.file(), || 1).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&other).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_does_not_read_a_linked_settings_file() {
+        let dir = TempDir::new("linked");
+        let other = dir.0.join("other");
+        fs::write(&other, "paging.size\t5\n").unwrap();
+        std::os::unix::fs::symlink(&other, dir.file()).unwrap();
+        let (store, _) = SettingsStore::open(dir.file());
+        assert_eq!(*store.snapshot(), default_snapshot());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_replaces_the_entry_and_leaves_no_temp_file() {
+        let dir = TempDir::new("replace");
+        let other = dir.0.join("other");
+        fs::write(&other, "paging.size\t5\n").unwrap();
+        std::os::unix::fs::symlink(&other, dir.file()).unwrap();
+        // 以前の決まった形の名前が使われていても、それには書かず、消しもしない
+        let taken = format!("settings.tsv.tmp-{}", std::process::id());
+        std::os::unix::fs::symlink(&other, dir.0.join(&taken)).unwrap();
+        let (mut store, _) = SettingsStore::open(dir.file());
+        store
+            .update(vec![entry("paging.size", "7")], vec![])
+            .unwrap();
+        // リンクの先には書かず、`settings.tsv` を通常のファイルに置き換える
+        assert_eq!(fs::read_to_string(&other).unwrap(), "paging.size\t5\n");
+        assert!(fs::symlink_metadata(dir.file()).unwrap().is_file());
+        let mut names: Vec<_> = fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["other", "settings.tsv", taken.as_str()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_requires_a_plain_settings_folder() {
+        let dir = TempDir::new("folder");
+        let other = dir.0.join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("settings.tsv"), "paging.size\t5\n").unwrap();
+        let folder = dir.0.join("folder");
+        std::os::unix::fs::symlink(&other, &folder).unwrap();
+        let (mut store, _) = SettingsStore::open(folder.join("settings.tsv"));
+        assert_eq!(
+            store.update(vec![entry("paging.size", "7")], vec![]),
+            Err(StoreError::WriteFailed)
+        );
+        assert_eq!(
+            fs::read_to_string(other.join("settings.tsv")).unwrap(),
+            "paging.size\t5\n"
+        );
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
     }
 
     #[test]

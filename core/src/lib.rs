@@ -15,13 +15,15 @@ pub mod user;
 pub mod vectors;
 
 mod lattice;
+mod mapped;
 mod nbest;
+mod regular_file;
 
 pub use analysis::{
     AnalyzedContext, CONTEXT_WINDOW_CHARS, ContextAnalyzer, ContextToken, LatticeContextAnalyzer,
     NullAnalyzer,
 };
-pub use candidate::{Candidate, CandidateOrigin, Segment};
+pub use candidate::{Candidate, CandidateMarks, CandidateOrigin, Segment};
 pub use context::{Commit, Context};
 pub use context_carry::{
     CarryJoint, CarryParams, ComposedLeft, FieldLeft, LeftOrigin, LeftSources, compose_left,
@@ -32,10 +34,19 @@ pub use converter::{
     NumeralCounterRule, NumeralCoverRule, Page, SegmentChoice, SegmentCommit, SegmentError,
     SegmentLayout, SegmentSpan, Segmented, SegmentedOrigin, VolitionalRule,
 };
+#[cfg(feature = "dev-knobs")]
+pub use converter::{
+    AlignReport, AlignStatus, BosReport, EdgeRuleReport, OverrideError, PathReport, WordReport,
+};
 pub use dict::{
     ConjRule, DenseGrammar, DictError, Dictionary, DictionarySet, Grammar, GrammarFile,
     IME_EXCLUDED, InMemoryDictionary, Lemma, LoadedDict, PosInfo, SystemDictionary, UnknownParams,
     VECTORS_FILE_NAME, WordEntry, WordId, open_dir,
+};
+#[cfg(feature = "dev-knobs")]
+pub use dict::{
+    HintOutcome, KeyLookup, KeyResolution, NotSystemSlot, PenaltyOverrides, TargetError, WordKey,
+    penalty_for_target_total,
 };
 pub use emoji::{EMOJI_TSV_FILE_NAME, EmojiError, EmojiTable};
 pub use postal::{POSTAL_TSV_FILE_NAME, PostalError, PostalMatch, PostalTable};
@@ -45,6 +56,8 @@ pub use ranker::{
     LeftContextConfig, LeftContextRanker, ProfileConfig, ProfileRanker, RankInput, Ranker,
     RankerConfigError, TopicConfig, TopicRanker,
 };
+#[cfg(feature = "dev-knobs")]
+pub use ranker::{MarkList, MarkListError, MarkListRanker, MarkMode};
 pub use rewriter::{
     CalculatorRewriter, Clock, DateOptions, DateRewriter, EmoticonRewriter, FixedClock,
     LocalDateTime, NumberRewriter, PostalOptions, PostalRewriter, RewriteCandidate, RewriteInput,

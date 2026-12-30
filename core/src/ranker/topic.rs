@@ -14,7 +14,7 @@ use crate::candidate::Candidate;
 use crate::vectors::WordVectors;
 
 const CONFIG_PREFIX: &str = names::TOPIC;
-const CONFIG_KEYS: [&str; 8] = [
+const CONFIG_KEYS: [&str; 9] = [
     "weight",
     "tau",
     "max_total",
@@ -23,6 +23,7 @@ const CONFIG_KEYS: [&str; 8] = [
     "min_content",
     "carry_mult_empty",
     "carry_mult",
+    "multi_exp",
 ];
 
 /// 倍率は 0.0 以上（負はエラー）
@@ -54,6 +55,10 @@ pub struct TopicConfig {
     pub carry_mult_empty: f32,
     /// 元の左があるときの倍率（`topic.carry_mult`）。契約のコミットでは 1.0、統合で 0.5
     pub carry_mult: f32,
+    /// 内容語のセグメントが複数ある候補の加点を `セグメント数 ^ multi_exp` で割る（`topic.multi_exp`。#930）。
+    /// 0.0 なら割らない（合計。以前の動作）、1.0 なら平均。語をつないだ候補（際+こう）が、
+    /// セグメントの数だけ加点を重ねて 1 語の候補（最高）に勝つのを抑える
+    pub multi_exp: f32,
 }
 
 impl Default for TopicConfig {
@@ -66,6 +71,7 @@ impl Default for TopicConfig {
             decay: 0.8, // ADR 0047（#178）。掃引: eval/reports/topic-decay-sweep-2026-11-04.md
             min_content: 1,
             carry_mult_empty: 1.0,
+            multi_exp: 0.6, // #930。掃引: eval/reports/topic-multi-exp-sweep-2026-12-29.md
             carry_mult: 0.5, // ADR 0049（掃引: eval/reports/0046-fill-topic-sweep-2026-11-04.md）
         }
     }
@@ -89,6 +95,7 @@ impl TopicConfig {
                 scope.get_float("carry_mult_empty", d.carry_mult_empty)?,
             )?,
             carry_mult: non_negative("carry_mult", scope.get_float("carry_mult", d.carry_mult)?)?,
+            multi_exp: non_negative("multi_exp", scope.get_float("multi_exp", d.multi_exp)?)?,
         })
     }
 }
@@ -170,6 +177,7 @@ impl TopicRanker {
     ) -> f32 {
         let weight = self.cfg.weight as f32;
         let mut total = 0.0f32;
+        let mut scored_segments = 0u32;
         for seg in content_segments(input.grammar, cand) {
             let Some(v) = segment_lemma(input.dict, seg)
                 .1
@@ -177,6 +185,7 @@ impl TopicRanker {
             else {
                 continue;
             };
+            scored_segments += 1;
             for (ctx_vec, mult) in contexts {
                 let Some(ctx_vec) = ctx_vec else { continue };
                 if let Some(cos) = cosine(v, ctx_vec) {
@@ -184,7 +193,8 @@ impl TopicRanker {
                 }
             }
         }
-        total
+        // 語をつないだ候補が、セグメントの数だけ加点を重ねて前に出ないようにする（#930）
+        total / (scored_segments.max(1) as f32).powf(self.cfg.multi_exp)
     }
 }
 
@@ -505,6 +515,48 @@ mod tests {
         a
     }
 
+    #[test]
+    fn multi_segment_bonus_is_divided_by_count_to_the_exp() {
+        let mut env = Env::new();
+        let a = env.word("構成", "構成", Some(IT), POS_NOUN);
+        let b = env.word("構成2", "構成", Some(IT), POS_NOUN);
+        let bonus = |exp: f32, words: Vec<_>| {
+            let cfg = TopicConfig {
+                weight: 1000,
+                max_total: 100_000,
+                multi_exp: exp,
+                ..adr_config()
+            };
+            let mut cands = vec![cand(words, 10_000)];
+            env.rank(
+                &TopicRanker::new(vectors(), cfg),
+                &Context::new(),
+                &analysis_of(IT, 5),
+                &mut cands,
+            );
+            10_000 - cands[0].score
+        };
+        let one = bonus(1.0, vec![a.clone()]);
+        assert!(one > 0);
+        // 1 セグメントは割られない
+        assert_eq!(bonus(0.0, vec![a.clone()]), one);
+        // 0.0 は合計、1.0 は平均、0.6 はその間
+        let sum = bonus(0.0, vec![a.clone(), b.clone()]);
+        let mean = bonus(1.0, vec![a.clone(), b.clone()]);
+        let mid = bonus(0.6, vec![a, b]);
+        assert!((sum - 2 * one).abs() <= 1, "{sum} {one}");
+        assert!((mean - one).abs() <= 1, "{mean} {one}");
+        assert!(mean < mid && mid < sum, "{mean} {mid} {sum}");
+    }
+
+    #[test]
+    fn multi_exp_default_and_validation() {
+        assert_eq!(TopicConfig::default().multi_exp, 0.6);
+        let cfg = TopicConfig::from_kv(&kv(&[("topic.multi_exp", "1.0")])).unwrap();
+        assert_eq!(cfg.multi_exp, 1.0);
+        assert!(TopicConfig::from_kv(&kv(&[("topic.multi_exp", "-0.1")])).is_err());
+    }
+
     /// 上限に当たらない設定で IT 候補の加点を測る
     fn it_bonus(analysis: &AnalyzedContext, cfg: TopicConfig) -> i32 {
         let mut env = Env::new();
@@ -581,6 +633,9 @@ mod tests {
             Some(&[1, 2])
         }
         fn nearest_cluster(&self, _v: &[f32]) -> Option<u16> {
+            None
+        }
+        fn cluster_fingerprint(&self, _cluster: u16) -> Option<u64> {
             None
         }
         fn rank(&self, _lemma_id: u32) -> Option<u32> {

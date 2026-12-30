@@ -426,6 +426,26 @@ mod tests {
         assert!(inbox.join("notes").exists());
     }
 
+    /// 取得した Core AI の tar（と作りかけ）は、モデルの束として取り込まない・触らない（ADR 0091 §5.2）
+    #[test]
+    fn core_ai_tars_are_never_imported() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join(INBOX_DIR_NAME);
+        fs::create_dir_all(&inbox).unwrap();
+        let names = [
+            "core-ai.ikari-reranker-130m-r1.h16g.tar",
+            "core-ai.ikari-reranker-130m-r1.h16g.tar.partial",
+        ];
+        for name in names {
+            fs::write(inbox.join(name), "tar").unwrap();
+        }
+        assert_eq!(import_models(dir.path(), FORMATS), []);
+        for name in names {
+            assert!(inbox.join(name).exists());
+        }
+        assert!(!dir.path().join("models").exists());
+    }
+
     #[test]
     fn a_broken_list_is_rebuilt() {
         let dir = tempfile::tempdir().unwrap();

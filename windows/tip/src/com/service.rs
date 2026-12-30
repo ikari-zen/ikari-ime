@@ -9,6 +9,10 @@
 //!   同期の編集セッションを取り、`dispatch` と `TsfOp` の実行をまとめて行う。食べたときは、そのキー（VK）を覚え、続く `OnKeyDown` は実行せずに「食べた」を返す。食べなかったキーは覚えない（`OnKeyDown` は来ない）。
 //!   覚えたキーは、ほかのキー、キーを離したとき、フォーカスの移動で忘れる。
 //! - 同期の編集セッションが取れないとき（読み取り専用の欄など）は、`dispatch` を呼ばずにキーをアプリに渡す。
+//! - `VK_PACKET`（ソフトが送った文字。#891）も、`KeyInput::sent_text` を付けて `shell-core` に渡す（漢字だけが読みに入る）。BMP の外の字は
+//!   サロゲートの高位と低位が別々のキーで届く。高位は食べて覚え、低位が来たら 1 字にして渡す。`shell-core` が
+//!   その字を素通しと決めたら、高位はもう食べたのでアプリに渡せない。代わりに TIP がその字を文書に入れる。
+//!   合成中に来て素通しになった字も、確定した文字列を追い越さないように、TIP が文書に入れる。
 //!
 //! # 入力先（`ShellEvent::Activate` / `Deactivate`）
 //! - 文書のフォーカス（`ITfThreadMgrEventSink::OnSetFocus`）が移ったら、`Deactivate` と `Activate` を送る。
@@ -54,10 +58,11 @@ use super::guard::guard;
 use super::indicator::{Indicator, Scope};
 use super::{field, host, keyboard, log, timer};
 use crate::candidate_view::CandidateView;
-use crate::keys;
+use crate::keys::{self, PacketAssembler, PacketText};
 use crate::latency::Kind;
 use crate::mode::{self, ModeTracker};
 use crate::ops::OpsTranslator;
+use crate::tsf_op::TsfOp;
 
 /// `ActivateEx` の旗（使わない）
 const NO_ACTIVATE_FLAGS: u32 = 0;
@@ -91,6 +96,8 @@ struct State {
     composition: Option<ITfComposition>,
     /// 食べたと答えたキー
     eaten_key: Option<KeyId>,
+    /// `VK_PACKET` で分かれて届く字の、先に来た方
+    packets: PacketAssembler,
     /// `Activate` を送ってある（`Deactivate` を送るまで）
     active: bool,
     /// 入力先のアプリの名前（実行ファイルの名前）
@@ -112,6 +119,7 @@ impl Default for State {
             modes: ModeTracker::default(),
             composition: None,
             eaten_key: None,
+            packets: PacketAssembler::default(),
             active: false,
             client_name: String::new(),
             candidates: CandidateView::new(CandidatePipeConnector),
@@ -238,7 +246,17 @@ fn run_event(
     let Some(context) = context else {
         return dispatch_and_run(this, None, event);
     };
-    let client_id = this.state.try_borrow().ok()?.client_id;
+    let (client_id, composition_empty) = {
+        let state = this.state.try_borrow().ok()?;
+        (state.client_id, state.composition.is_none())
+    };
+    // 合成中でない非キー通知（入力モード同期やタイマー）は文書に触れない。
+    // Edge 起動直後の読み取り専用コンテキスト（TS_E_READONLY）で落ちた場合も文書なしで通す（#373）
+    // `Deferred` は compartment 通知の中なので、ここで dispatch すると通知の中で compartment を書き、
+    // 再入（0x8000FFFF）に当たる。OPENCLOSE は次の打鍵で `key_down` が同期するので、外す
+    let fallback =
+        (!matches!(event, ShellEvent::Key(_)) && composition_empty && mode != Mode::Deferred)
+            .then(|| event.clone());
     let outcome = Rc::new(Cell::new(None));
     let body = {
         let this = this.clone();
@@ -254,6 +272,9 @@ fn run_event(
     match edit::request(context, client_id, flags, body) {
         Ok(_) => outcome.get(),
         Err(e) => {
+            if let Some(event) = fallback {
+                return dispatch_and_run(this, None, event);
+            }
             log::error("RequestEditSession failed", &e);
             None
         }
@@ -375,6 +396,7 @@ fn poison(this: &ComObject<TextService>) {
             state.modes.reset();
             state.active = false;
             state.eaten_key = None;
+            state.packets.clear();
             state.shell.take()
         }
         Err(_) => None,
@@ -421,9 +443,9 @@ fn ensure_active(this: &ComObject<TextService>) -> bool {
             None,
             ShellEvent::Activate {
                 bundle_id: name,
-                // 編集セッションがなく、入力スコープは読めない。secure は打鍵のたびに `Key` で伝える
-                // （`shell-core` は打鍵のたびに見る。`Activate` の時点では周辺テキストも読まない）
-                secure: false,
+                // 編集セッションがなく、入力スコープは読めない。分からないので `None`（今の値を保つ。ADR 0073 §2）。
+                // secure は打鍵のたびに `Key` で伝える（`shell-core` は打鍵のたびに見る）
+                secure: None,
             },
         );
         if activated.is_none() {
@@ -444,6 +466,7 @@ fn leave_client(this: &ComObject<TextService>) {
     let (composition, active) = match this.state.try_borrow_mut() {
         Ok(mut state) => {
             state.eaten_key = None;
+            state.packets.clear();
             state.translator.reset();
             let active = std::mem::take(&mut state.active);
             (state.composition.take(), active)
@@ -457,6 +480,56 @@ fn leave_client(this: &ComObject<TextService>) {
         dispatch_and_run(this, None, ShellEvent::Deactivate);
     }
     hide_candidates(this);
+}
+
+/// 同期の編集セッションが取れるか（キーを食べる前に確かめる。中では何もしない）
+fn can_edit(this: &ComObject<TextService>, context: &ITfContext) -> bool {
+    let Ok(client_id) = this.state.try_borrow().map(|state| state.client_id) else {
+        return false;
+    };
+    edit::request(context, client_id, TF_ES_SYNC | TF_ES_READWRITE, |_| ()).is_ok()
+}
+
+/// `text` を文書に入れる（合成がないときに、確定と同じ形で）。入れられたら true
+fn insert_text(this: &ComObject<TextService>, context: &ITfContext, text: String) -> bool {
+    let Ok(client_id) = this.state.try_borrow().map(|state| state.client_id) else {
+        return false;
+    };
+    let done = Rc::new(Cell::new(false));
+    let body = {
+        let this = this.clone();
+        let context = context.clone();
+        let done = Rc::clone(&done);
+        move |ec: u32| {
+            let Ok(mut state) = this.state.try_borrow_mut() else {
+                log::event("re-entered while inserting");
+                return;
+            };
+            let State {
+                composition,
+                candidates,
+                ..
+            } = &mut *state;
+            let sink: ITfCompositionSink = this.to_interface();
+            let mut exec = Exec {
+                doc: Some(Doc {
+                    ec,
+                    context: &context,
+                    sink: &sink,
+                }),
+                composition,
+                timers: &ServiceTimers(&this),
+                modes: &ServiceModes(&this),
+                candidates,
+                panel_report: None,
+            };
+            done.set(exec.run(&[TsfOp::CommitComposition { text }]));
+        }
+    };
+    if let Err(e) = edit::request(context, client_id, TF_ES_SYNC | TF_ES_READWRITE, body) {
+        log::error("RequestEditSession (insert) failed", &e);
+    }
+    done.get()
 }
 
 /// 合成を、いまの文字列のまま終える（文書の編集セッションで。取れるときに TSF が呼ぶ）
@@ -506,7 +579,7 @@ impl TextService_Impl {
         }
         if !plan.events {
             // 素通し: 通知を受けない（キーはすべてアプリへ）。入力モードの表示だけ入れる
-            self.install_indicator(thread_mgr, client_id)?;
+            self.install_indicator(thread_mgr, client_id, plan.events)?;
             ModeSink::show(&ServiceModes(&self.this()), plan.initial_mode);
             self.initial_mode_pending.set(false);
             return Ok(());
@@ -533,7 +606,7 @@ impl TextService_Impl {
             .map_err(|_| E_UNEXPECTED)?
             .key_sink_advised = true;
 
-        self.install_indicator(thread_mgr, client_id)?;
+        self.install_indicator(thread_mgr, client_id, plan.events)?;
 
         let shell = host::create_shell();
         {
@@ -560,6 +633,7 @@ impl TextService_Impl {
         &self,
         thread_mgr: &ITfThreadMgr,
         client_id: u32,
+        interactive: bool,
     ) -> windows_core::Result<()> {
         let compartment_sink: ITfCompartmentEventSink = self.to_interface();
         let global_sink: ITfCompartmentEventSink = GlobalCompartmentSink {
@@ -567,7 +641,13 @@ impl TextService_Impl {
             _dll: DllRef::new(),
         }
         .into();
-        match Indicator::install(thread_mgr, client_id, &compartment_sink, &global_sink) {
+        match Indicator::install(
+            thread_mgr,
+            client_id,
+            &compartment_sink,
+            &global_sink,
+            interactive,
+        ) {
             Ok(indicator) => {
                 *self.indicator.try_borrow_mut().map_err(|_| E_UNEXPECTED)? = Some(indicator)
             }
@@ -631,6 +711,27 @@ impl TextService_Impl {
         }
     }
 
+    /// `VK_PACKET` の高位サロゲートだけが来た。食べて、低位を待つ。文書に書けないとき（低位が来ても入れられない）は、
+    /// 覚えずにアプリに渡す（低位も `PacketText::Invalid` になって、そのままアプリに渡る）
+    fn eat_high_surrogate(
+        &self,
+        this: &ComObject<TextService>,
+        context: &ITfContext,
+        id: KeyId,
+        test: bool,
+    ) -> bool {
+        let editable = can_edit(this, context);
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return false;
+        };
+        if !editable {
+            state.packets.clear();
+        } else if test {
+            state.eaten_key = Some(id);
+        }
+        editable
+    }
+
     /// キーの押下。`test` は `OnTestKeyDown`。戻り値はキーを食べたか
     fn key_down(
         &self,
@@ -665,22 +766,81 @@ impl TextService_Impl {
         // 往復時間の測定（S1）。キーを受けてから、返った操作を実行し終わるまで。オフなら分岐 1 つ
         let meter = host::meter();
         let stamp = meter.start();
-        let Some(press) = keyboard::read(wparam, lparam) else {
+        let Some(mut press) = keyboard::read(wparam, lparam) else {
             return false;
         };
+        // 素通しになったら、TIP が文書に入れる字（アプリに渡すと欠けるか、順序が変わるもの）
+        let mut insert_if_passed = None;
+        {
+            let Ok(mut state) = self.state.try_borrow_mut() else {
+                return false;
+            };
+            if press.vk != keys::vk::PACKET {
+                state.packets.clear();
+            } else {
+                let packet = state.packets.feed(&press.packet_units);
+                log::packet(test, press.packet_units.len(), packet.kind());
+                match packet {
+                    PacketText::Whole(text) => {
+                        // 合成の確定は、標準の Win32 の欄ではキーの文字より後に入ることがある（実機で確認）。
+                        // 合成中に来た字をアプリに渡すと、確定した文字列を追い越す
+                        if state.composition.is_some() && !text.chars().any(char::is_control) {
+                            insert_if_passed = Some(text.clone());
+                        }
+                        press.text = text;
+                    }
+                    PacketText::Joined(text) => {
+                        // 高位はもう食べたので、アプリに渡せない
+                        press.text.clone_from(&text);
+                        insert_if_passed = Some(text);
+                    }
+                    PacketText::AwaitLow => {
+                        drop(state);
+                        return self.eat_high_surrogate(&this, context, id, test);
+                    }
+                    PacketText::Invalid => return false,
+                }
+            }
+        }
         // 修飾キーだけの押下は送らない（アプリへ）
         let Some(event) = keys::key_event(&press.raw()) else {
             return false;
         };
-        // 診断（#371）。入力モードの compartment の値が前回と違えば出す（通知が来ないまま値が変わったかを見る）
-        if let Ok(indicator) = self.indicator.try_borrow()
+        // OS 側の切り替え（IMC_SETOPENSTATUS など。半角/全角キーは OS が切り替えず、ここに打鍵として届く）で OnChange が届かない／遅れることがある（#371）。
+        // 打鍵を shell-core へ渡す前に compartment の今の値を見て、食い違っていれば先に同期する。
+        let observed = if let Ok(indicator) = self.indicator.try_borrow()
             && let Some(indicator) = indicator.as_ref()
         {
-            log::mode_values(indicator.values());
+            let values = indicator.values();
+            log::mode_values(values);
+            mode::observed_mode(values)
+        } else {
+            None
+        };
+        if let Some(observed) = observed {
+            let current = self
+                .state
+                .try_borrow()
+                .ok()
+                .and_then(|s| s.shell.as_ref().map(|sh| sh.input_mode()));
+            if current.is_some_and(|c| c != observed) {
+                let _ = run_event(
+                    &this,
+                    Some(context),
+                    ShellEvent::InputModeChanged {
+                        mode_id: observed.mode_id().to_owned(),
+                        secure: None,
+                    },
+                    Mode::Sync,
+                );
+            }
         }
         let outcome = run_event(&this, Some(context), event, Mode::Sync);
         meter.finish(Kind::Key, stamp, outcome.is_some());
-        let eaten = outcome.unwrap_or(false);
+        let mut eaten = outcome.unwrap_or(false);
+        if !eaten && let Some(text) = insert_if_passed {
+            eaten = insert_text(&this, context, text);
+        }
         if eaten
             && test
             && let Ok(mut state) = self.state.try_borrow_mut()
@@ -808,6 +968,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         _composition: Ref<ITfComposition>,
     ) -> windows_core::Result<()> {
         guard("panic in OnCompositionTerminated", Ok(()), || {
+            log::event("OnCompositionTerminated");
             // この TIP の合成は 1 つだけ。アプリ（または TSF）が終えたので、文字列は文書に残っている
             match self.state.try_borrow_mut() {
                 Ok(mut state) => {
@@ -843,18 +1004,23 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             leave_client(&this);
             if focus.is_some() {
                 ensure_active(&this);
-                if self.initial_mode_pending.replace(false) {
-                    // `Shell` にも日本語を伝える（OS の表示だけ合わせても、`Shell` が英語のままだと打鍵が素通しになる）
-                    let context = focused_context(&this);
-                    run_event(
+                if self.initial_mode_pending.get() {
+                    log::event("OnSetFocus initial_mode_pending=true");
+                    // `Shell` にも日本語を伝える（OS の表示だけ合わせても、`Shell` が英語のままだと打鍵が素通しになる）。
+                    // `leave_client` で合成は空なので文書セッションは不要（Edge の初期 TS_E_READONLY で取りこぼさない。#373）
+                    if run_event(
                         &this,
-                        context.as_ref(),
+                        None,
                         ShellEvent::InputModeChanged {
                             mode_id: InputMode::Japanese.mode_id().to_owned(),
-                            secure: false,
+                            secure: None,
                         },
                         Mode::Async,
-                    );
+                    )
+                    .is_some()
+                    {
+                        self.initial_mode_pending.set(false);
+                    }
                 }
             }
             Ok(())
@@ -938,8 +1104,8 @@ impl TextService_Impl {
             context.as_ref(),
             ShellEvent::InputModeChanged {
                 mode_id: mode.mode_id().to_owned(),
-                // TODO(S8、W4): secure な入力欄
-                secure: false,
+                // 入力スコープは読まない。分からないので今の値を保つ（ADR 0073 §2）
+                secure: None,
             },
             Mode::Deferred,
         );

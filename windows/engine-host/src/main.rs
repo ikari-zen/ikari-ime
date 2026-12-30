@@ -1,4 +1,4 @@
-//! ikari-engine.exe: Windows の常駐のエンジン（ADR 0040 §2.2、§7 の W5-a）。
+//! ikari-engine-host.exe: Windows の常駐のエンジン（ADR 0040 §2.2、§7 の W5-a）。
 //!
 //! 起動と終了の手順は `ikari_engine_host::run`（OS に依存しない。Mac でテストする）。ここは、`cfg(windows)` の
 //! 部分（パイプの受け口、Ctrl+C の受け取り）をつなぐだけ。判断の置き場所: Rust。判断は engine。
@@ -30,13 +30,21 @@ fn windows_main() -> u8 {
     use std::sync::Arc;
 
     use ikari_engine_host::run::{
-        EXIT_ELEVATED, EXIT_OK, EXIT_START_FAILED, EXIT_USAGE, StartError, StopWait, check_launch,
-        parse_args, record_failure, resolve_data_dir, run_host, start,
+        BIND_ATTEMPTS, BIND_RETRY_INTERVAL, EXIT_ELEVATED, EXIT_OK, EXIT_START_FAILED, EXIT_USAGE,
+        StartError, StopWait, bind_failure, check_launch, parse_args, record_failure,
+        resolve_data_dir, restrict_dll_search, retry_bind, run_host, start,
     };
-    use ikari_engine_host::settings_pipe::bind_settings_listener;
+    use ikari_engine_host::settings_pipe::{bind_settings_listener, current_settings_pipe_name};
     use ikari_engine_host::{candidate_window, ctrl, endsession, stop_event};
     use ikari_pipe::Shutdown;
-    use ikari_pipe::os::windows::NamedPipeListener;
+    use ikari_pipe::os::windows::{NamedPipeListener, current_pipe_name, name_holder};
+    use ikari_pipe::peer::NameHolder;
+
+    // 起動の最初に DLL の探索を固定する（ADR 0067 §4.4）
+    restrict_dll_search();
+    // 続けて、panic の hook と未処理の例外・コンソールの通知の処理を入れる（panic のメッセージを標準エラーに出さない。
+    // 記録は場所とスレッドの語だけ。ADR 0051 §5.3、#807）。エンジンを開く前
+    ikari_engine::install_crash_handlers();
 
     // 最初に確かめる（高い権限なら、引数もデータの場所も見ずに終わる。理由の語だけを出す。ADR 0067 §4.3）
     if let Err(reason) = check_launch(ikari_pipe::os::windows::current_integrity_rid()) {
@@ -78,12 +86,39 @@ fn windows_main() -> u8 {
     started.engine.open_now();
 
     // 最初の試みのあとで受け口を作る（つながってきた相手を、辞書を読む間に待たせない）
-    let bound = NamedPipeListener::bind_current_user()
-        .and_then(|engine| bind_settings_listener().map(|settings| (engine, settings)));
+    // 作れなかったら（名前が使われている場合を含む。エラーの種類は見ない）、間隔をおいて作り直す（上限つき）。
+    // 最初の失敗は、コンソールがない版でも残るよう記録する
+    let failure = |retrying: bool, e: &std::io::Error| {
+        let holder = |name: std::io::Result<String>| {
+            name.map_or(NameHolder::Unknown, |name| name_holder(&name))
+        };
+        bind_failure(
+            retrying,
+            holder(current_pipe_name()),
+            holder(current_settings_pipe_name()),
+            e,
+        )
+    };
+    let mut first_failure_recorded = false;
+    let bound = retry_bind(
+        BIND_ATTEMPTS,
+        || std::thread::sleep(BIND_RETRY_INTERVAL),
+        |n, e| {
+            eprintln!("ikari-engine: cannot create the pipes (retry {n}): {e}");
+            if !first_failure_recorded {
+                first_failure_recorded = true;
+                record_failure(&dir, &failure(true, e));
+            }
+        },
+        || {
+            NamedPipeListener::bind_current_user()
+                .and_then(|engine| bind_settings_listener().map(|settings| (engine, settings)))
+        },
+    );
     let (engine_listener, settings_listener) = match bound {
         Ok(pair) => pair,
         Err(e) => {
-            let e = StartError::Failed(format!("cannot create the pipes: {e}"));
+            let e = failure(false, &e);
             eprintln!("ikari-engine: {e}");
             record_failure(&dir, &e);
             return EXIT_START_FAILED;

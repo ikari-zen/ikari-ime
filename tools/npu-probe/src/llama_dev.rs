@@ -92,6 +92,8 @@ mod imp {
                 match device {
                     LmDevice::Gpu => "gpu",
                     LmDevice::Cpu => "cpu",
+                    // llama.cpp は返さない（Core ML の ikari-reranker の語）
+                    LmDevice::NeuralEngine => "neural-engine",
                     LmDevice::Unknown => "?",
                 }
             )),

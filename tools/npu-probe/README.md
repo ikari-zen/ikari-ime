@@ -82,7 +82,7 @@ fixtures を作り直すとき（変換や辞書が変わって、LM に渡る�
 ```sh
 python -I tools/npu-probe/convert/make_fixtures.py select eval/sets/homophones-ext.tsv "$WORK/sub40.tsv"
 git apply tools/npu-probe/convert/dump-nll.patch   # 一時。llama.rs の nll が 1 回ごとに JSON を 1 行書く。CPU に固定する。コミットしない
-cargo build --release -p ikari-eval --features lm
+cargo build --release -p ikari-eval --features lm-zenz
 IKARI_NPU_DUMP="$WORK/dump.jsonl" target/release/ikari-eval --set "$WORK/sub40.tsv" --ranker full \
   --lm data/raw/zenz/zenz-v3.2-small-Q5_K_M.gguf --lm-budget-ms 60000 --lm-deadline-ms 60000 --repeat 1
 git checkout lm/src/llama.rs

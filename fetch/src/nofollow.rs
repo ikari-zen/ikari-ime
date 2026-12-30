@@ -180,7 +180,10 @@ mod os {
             if final_path(&file)?.parent() != Some(self.final_path.as_path()) {
                 return Err(not_plain());
             }
-            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+            // DeleteFile は BOOLEAN（u8）。windows-sys 0.101 から bool ではない
+            let info = FILE_DISPOSITION_INFO {
+                DeleteFile: u8::from(true),
+            };
             // SAFETY: `file` は DELETE つきで開いた生きているハンドル。`info` は呼び出しの間生きていて、大きさを正しく渡す
             let ok = unsafe {
                 SetFileInformationByHandle(

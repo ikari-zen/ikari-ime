@@ -217,3 +217,21 @@ fn the_newest_filled_backup_survives_pruning_by_count() {
     reset_ok(t.e(), pb::LearningLayer::All);
     assert!(Path::new(&first).exists(), "{:?}", backup_files(&t));
 }
+
+/// 全部のリセットは、退避した学習ファイル（`.bad`）も消す。層を選んだリセットでは残す
+#[test]
+fn resetting_everything_removes_quarantined_files() {
+    use pb::LearningLayer::{All, Usage};
+    let t = Real::with_learning_file(Some(b"not a learning file\n"));
+    let bad = t.dir.join("learning.tsv.bad");
+    assert!(bad.exists());
+    begin(t.e(), 1, false);
+    commit_first(t.e(), 1, "いかり");
+    reset_ok(t.e(), Usage);
+    assert!(bad.exists());
+    commit_first(t.e(), 1, "いかり");
+    let after = reset_ok(t.e(), All);
+    assert!(!bad.exists());
+    // 直前の写しは残り、返事がその場所を指す
+    assert!(Path::new(&after.backup_file).exists());
+}

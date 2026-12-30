@@ -2,10 +2,16 @@
 # リファクタの前後で振る舞いが変わっていないことを確かめるための snapshot（docs/refactor-plan-2026-10.md §6.1、§7.1）。
 #
 # 取る:
-#   snapshot.sh <出力ディレクトリ> [--lm <gguf>] [--ajimee] [--smoke] [--no-ref]
+#   snapshot.sh <出力ディレクトリ> [--lm <ikari-reranker のディレクトリ|gguf>] [--compute neural-engine|gpu|cpu] [--ajimee] [--smoke] [--no-ref]
 # 取って基準と比べる（--lm / --ajimee / --smoke は基準の meta.env と同じものが既定）:
 #   snapshot.sh --compare <基準のディレクトリ> [<出力ディレクトリ>]
 #   <出力ディレクトリ> が取得済み（COMPLETE がある）なら、取り直さずに比べるだけ。
+#
+# 流す構成（LM なし・学習なし。--lm のときは LM ありの構成も足す）:
+#   homophones / ext / hiragana / katakana-suffix など、名前をつけた構成と、辞書の次の評価セット、左文脈の持ち越しの派生セット、
+#   segments に加えて、それらに入らない残りの `eval/sets/*.tsv` のすべて（segments 以外）を、`<セット名>-full`（--ranker full）と
+#   参考の `<セット名>-cost`（--ranker cost）で流す。セットを足したら xtask/src/eval/snapshot.rs の OTHER_SETS にも足す
+#   （テスト every_set_file_is_covered が見張る）。--compare で基準にない構成は「基準になし（比較しない）」と表示するだけで、失敗にしない。
 #
 # 内容（出力ディレクトリの中）:
 #   meta.env             コミット、日付、構成、使ったバイナリ

@@ -5,6 +5,9 @@
 # 入力は標準入力の JSON（tool_input.file_path）。jq と cargo が要る。なければ何もしない。
 set -uo pipefail
 
+# VS Code をログイン時に自動で起動すると、PATH に cargo が入らない。検索先を末尾に足す。
+PATH="$PATH:${IKARI_HOOK_EXTRA_PATH:-$HOME/.cargo/bin:/opt/homebrew/bin}"
+
 input="$(cat)"
 command -v jq >/dev/null 2>&1 || exit 0
 command -v cargo >/dev/null 2>&1 || exit 0

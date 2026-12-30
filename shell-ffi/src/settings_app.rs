@@ -5,6 +5,7 @@
 use ikari_proto::settings::v1 as app;
 use ikari_proto::shell::v1 as pb;
 use ikari_proto::v1 as engine;
+use ikari_shell_core::edition::Edition;
 use ikari_shell_core::menu::EngineLmState;
 use ikari_shell_core::settings::{
     self, CLAUSE_MIN_CHARS_MAX, CLAUSE_MIN_CHARS_MIN, CONVERT_WAIT_RANGE, DictionaryDraft,
@@ -12,7 +13,9 @@ use ikari_shell_core::settings::{
     KeymapRowData, LM_DEADLINE_RANGE, MAX_IMPORT_BYTES, PAGE_SIZE_MAX, PAGE_SIZE_MIN, PlanError,
     SettingsIntent, SettingsValues,
 };
-use ikari_shell_core::{KeymapPreset, LmDeviceInfo, SettingsChanges};
+use ikari_shell_core::{
+    KeymapPreset, LmDeviceInfo, LmFormFallbackInfo, LmFormInfo, SettingsChanges,
+};
 use prost::Message;
 
 use crate::convert::{
@@ -126,12 +129,92 @@ pub fn handle(body: app::app_request::Body) -> Reply {
                 request.lm_enabled,
                 lm_state_from_pb(request.lm),
                 lm_device_from_pb(request.device),
+                lm_device_from_pb(request.requested_device),
             )
             .unwrap_or_default()
             .to_owned(),
         ),
+        In::CoreAiPanel(request) => Out::CoreAiPanel(core_ai_panel_reply(&request)),
         In::Constants(_) => Out::Constants(constants()),
     })
+}
+
+fn core_ai_panel_reply(request: &app::CoreAiPanelRequest) -> app::CoreAiPanel {
+    use settings::{CoreAiInfo, CoreAiOperation};
+    let core_ai = match engine::CoreAiState::try_from(request.core_ai) {
+        Ok(engine::CoreAiState::NoPackage) => CoreAiInfo::NoPackage,
+        Ok(engine::CoreAiState::NotFetched) => CoreAiInfo::NotFetched,
+        Ok(engine::CoreAiState::Fetched) => CoreAiInfo::Fetched,
+        Ok(engine::CoreAiState::RefetchNeeded) => CoreAiInfo::RefetchNeeded,
+        Ok(engine::CoreAiState::Installing) => CoreAiInfo::Installing,
+        Ok(engine::CoreAiState::Removing) => CoreAiInfo::Removing,
+        Ok(engine::CoreAiState::Unspecified) | Err(_) => CoreAiInfo::Unspecified,
+    };
+    let failure = match engine::CoreAiFailure::try_from(request.core_ai_failure) {
+        Ok(engine::CoreAiFailure::NoTar) => settings::CoreAiFailureInfo::NoTar,
+        Ok(engine::CoreAiFailure::Rejected) => settings::CoreAiFailureInfo::Rejected,
+        Ok(engine::CoreAiFailure::NotStored) => settings::CoreAiFailureInfo::NotStored,
+        Ok(engine::CoreAiFailure::Busy) => settings::CoreAiFailureInfo::Busy,
+        Ok(engine::CoreAiFailure::Cage) => settings::CoreAiFailureInfo::Cage,
+        Ok(engine::CoreAiFailure::TimedOut) => settings::CoreAiFailureInfo::TimedOut,
+        Ok(engine::CoreAiFailure::Unspecified) | Err(_) => settings::CoreAiFailureInfo::None,
+    };
+    let form = match engine::LmForm::try_from(request.form) {
+        Ok(engine::LmForm::CoreMl) => LmFormInfo::CoreMl,
+        Ok(engine::LmForm::CoreAi) => LmFormInfo::CoreAi,
+        Ok(engine::LmForm::Unspecified) | Err(_) => LmFormInfo::Unspecified,
+    };
+    let form_fallback = match engine::LmFormFallback::try_from(request.form_fallback) {
+        Ok(engine::LmFormFallback::Unreadable) => LmFormFallbackInfo::Unreadable,
+        Ok(engine::LmFormFallback::GoldenMismatch) => LmFormFallbackInfo::GoldenMismatch,
+        Ok(engine::LmFormFallback::TooSlow) => LmFormFallbackInfo::TooSlow,
+        Ok(engine::LmFormFallback::ChildExited) => LmFormFallbackInfo::ChildExited,
+        Ok(engine::LmFormFallback::ScoreTimeout) => LmFormFallbackInfo::ScoreTimeout,
+        Ok(engine::LmFormFallback::ScoreFailed) => LmFormFallbackInfo::ScoreFailed,
+        Ok(engine::LmFormFallback::Unspecified) | Err(_) => LmFormFallbackInfo::Unspecified,
+    };
+    let operation = match app::CoreAiOperation::try_from(request.operation) {
+        Ok(app::CoreAiOperation::Fetching) => CoreAiOperation::Fetching,
+        Ok(app::CoreAiOperation::Installing) => CoreAiOperation::Installing,
+        Ok(app::CoreAiOperation::Removing) => CoreAiOperation::Removing,
+        Ok(app::CoreAiOperation::Failed) => CoreAiOperation::Failed,
+        Ok(app::CoreAiOperation::Idle) | Err(_) => CoreAiOperation::Idle,
+    };
+    let panel = settings::core_ai_panel(&settings::CoreAiPanelInput {
+        edition: if request.edition_offline {
+            Edition::Offline
+        } else {
+            Edition::Normal
+        },
+        core_ai_fetch: request.core_ai_fetch,
+        lm_enabled: request.lm_enabled,
+        core_ai,
+        failure,
+        cache_kept: request.core_ai_cache_kept,
+        form,
+        form_fallback,
+        arch: &request.arch,
+        operation,
+        failure_detail: &request.failure_detail,
+        lm: lm_state_from_pb(request.lm),
+    });
+    let button = |b: Option<settings::CoreAiButton>| {
+        b.map(|b| app::CoreAiButton {
+            label: b.label,
+            enabled: b.enabled,
+        })
+    };
+    app::CoreAiPanel {
+        visible: panel.visible,
+        status: panel.status,
+        notice: panel.notice,
+        detail: panel.detail,
+        fetch: button(panel.fetch),
+        remove: button(panel.remove),
+        model_id: panel.model_id,
+        size_bytes: panel.size_bytes,
+        watch_engine: panel.watch_engine,
+    }
 }
 
 fn lm_state_from_pb(value: i32) -> EngineLmState {
@@ -148,6 +231,7 @@ fn lm_device_from_pb(value: i32) -> LmDeviceInfo {
     match engine::LmDevice::try_from(value) {
         Ok(engine::LmDevice::Cpu) => LmDeviceInfo::Cpu,
         Ok(engine::LmDevice::Gpu) => LmDeviceInfo::Gpu,
+        Ok(engine::LmDevice::NeuralEngine) => LmDeviceInfo::NeuralEngine,
         Ok(engine::LmDevice::Unspecified) | Err(_) => LmDeviceInfo::Unspecified,
     }
 }
@@ -195,6 +279,7 @@ fn values_to_pb(values: &SettingsValues) -> pb::SettingsSnapshot {
         engine_idle_unload_secs: values.idle_unload_secs,
         engine_lm_deadline_ms: values.lm_deadline_ms,
         engine_convert_wait_ms: values.convert_wait_ms,
+        engine_lm_compute: values.lm_compute.clone(),
         emoji_shortcode: values.emoji_shortcode,
         emoji_shortcode_exclude: values.emoji_shortcode_exclude.clone(),
         emoji_small_letters: values.emoji_small_letters,
@@ -253,6 +338,7 @@ fn intent_from_pb(kind: Option<app::intent::Kind>) -> Result<SettingsIntent, i32
         K::LmEnabled(v) => I::LmEnabled(v),
         K::IdleUnloadSecs(v) => I::IdleUnloadSecs(v),
         K::LmDeadlineMs(v) => I::LmDeadlineMs(v),
+        K::LmCompute(word) => I::LmCompute(word),
         K::ConvertWaitMs(v) => I::ConvertWaitMs(v),
         K::ClauseMinChars(v) => I::ClauseMinChars(v),
         K::PostalJapanese(v) => I::PostalJapanese(v),
@@ -403,6 +489,15 @@ fn constants() -> app::Constants {
         clause_min_chars: Some(range_to_pb(
             &(i64::from(CLAUSE_MIN_CHARS_MIN)..=i64::from(CLAUSE_MIN_CHARS_MAX)),
         )),
+        lm_compute_choices: settings::lm_compute_general_choices()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        lm_compute_developer_choices: settings::lm_compute_developer_choices()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        lm_display_name: settings::lm_display_name().to_owned(),
         max_import_bytes: MAX_IMPORT_BYTES,
     }
 }
@@ -432,18 +527,53 @@ mod tests {
     }
 
     fn notice(lm_enabled: bool, lm: engine::LmState, device: engine::LmDevice) -> String {
+        notice_for(lm_enabled, lm, device, engine::LmDevice::Unspecified)
+    }
+
+    fn notice_for(
+        lm_enabled: bool,
+        lm: engine::LmState,
+        device: engine::LmDevice,
+        requested: engine::LmDevice,
+    ) -> String {
         let Out::Text(text) = call(In::LmNotice(app::LmNoticeRequest {
             lm_enabled,
             lm: lm.into(),
             device: device.into(),
+            requested_device: requested.into(),
         })) else {
             panic!("expected text");
         };
         text
     }
 
+    fn core_ai_panel(offline: bool, fetch: bool, state: engine::CoreAiState) -> app::CoreAiPanel {
+        let Out::CoreAiPanel(panel) = call(In::CoreAiPanel(app::CoreAiPanelRequest {
+            edition_offline: offline,
+            core_ai_fetch: fetch,
+            lm_enabled: true,
+            core_ai: state.into(),
+            ..Default::default()
+        })) else {
+            panic!("expected a panel");
+        };
+        panel
+    }
+
     #[test]
-    fn lm_notice_is_shown_only_for_an_enabled_ready_lm_on_the_cpu() {
+    fn the_core_ai_panel_follows_the_edition_and_the_table() {
+        let offline = core_ai_panel(true, false, engine::CoreAiState::NotFetched);
+        assert!(offline.visible && offline.fetch.is_none() && offline.remove.is_none());
+        assert!(offline.status.contains("オフライン版"));
+        // 表に組が無い（契約の時点）ので、通常版でも何も出ない
+        let normal = core_ai_panel(false, false, engine::CoreAiState::NotFetched);
+        assert!(!normal.visible);
+        let no_package = core_ai_panel(false, true, engine::CoreAiState::NoPackage);
+        assert!(no_package.visible && no_package.fetch.is_none());
+    }
+
+    #[test]
+    fn lm_notice_is_shown_only_for_a_loading_lm_or_a_ready_one_on_the_cpu() {
         use engine::{LmDevice, LmState};
         assert_eq!(
             notice(true, LmState::LmReady, LmDevice::Cpu),
@@ -452,9 +582,96 @@ mod tests {
         assert_eq!(notice(true, LmState::LmReady, LmDevice::Gpu), "");
         assert_eq!(notice(false, LmState::LmReady, LmDevice::Cpu), "");
         assert_eq!(notice(true, LmState::LmDisabled, LmDevice::Cpu), "");
-        assert_eq!(notice(true, LmState::LmLoading, LmDevice::Cpu), "");
-        assert_eq!(notice(true, LmState::LmFailed, LmDevice::Cpu), "");
+        assert_eq!(
+            notice(true, LmState::LmLoading, LmDevice::Cpu),
+            settings::LM_LOADING_NOTICE
+        );
+        assert_eq!(notice(false, LmState::LmLoading, LmDevice::Cpu), "");
+        assert_eq!(
+            notice(true, LmState::LmFailed, LmDevice::Cpu),
+            settings::LM_FAILED_NOTICE
+        );
+        assert_eq!(notice(false, LmState::LmFailed, LmDevice::Cpu), "");
         assert_eq!(notice(true, LmState::LmReady, LmDevice::Unspecified), "");
+    }
+
+    /// Neural Engine を求めて CPU のときだけ、新しい文（ADR 0089 §0 の 16）。GPU を求めた、または要求が不明なら今までの文
+    #[test]
+    fn lm_notice_names_the_neural_engine_when_that_was_requested() {
+        use engine::{LmDevice, LmState};
+        assert_eq!(
+            notice_for(
+                true,
+                LmState::LmReady,
+                LmDevice::Cpu,
+                LmDevice::NeuralEngine
+            ),
+            settings::LM_NEURAL_ENGINE_UNAVAILABLE_NOTICE
+        );
+        assert_eq!(
+            notice_for(true, LmState::LmReady, LmDevice::Cpu, LmDevice::Gpu),
+            settings::LM_CPU_NOTICE
+        );
+        assert_eq!(
+            notice_for(true, LmState::LmReady, LmDevice::Cpu, LmDevice::Cpu),
+            ""
+        );
+        assert_eq!(
+            notice_for(
+                true,
+                LmState::LmReady,
+                LmDevice::NeuralEngine,
+                LmDevice::NeuralEngine
+            ),
+            ""
+        );
+    }
+
+    /// 計算の装置: 選択肢は Rust が返し、macOS の CPU は開発者向けだけ。書き換えは使える語だけ
+    #[test]
+    fn lm_compute_choices_and_intent_come_from_rust() {
+        let Out::Constants(constants) = call(In::Constants(pb::Empty {})) else {
+            panic!("expected constants");
+        };
+        let defaults = constants.defaults.unwrap();
+        assert!(
+            constants
+                .lm_compute_choices
+                .contains(&defaults.engine_lm_compute)
+        );
+        assert_eq!(
+            constants.lm_compute_choices.contains(&"cpu".to_owned()),
+            !cfg!(target_vendor = "apple")
+        );
+        assert!(
+            constants
+                .lm_compute_developer_choices
+                .contains(&"cpu".to_owned())
+        );
+        let plan = |word: &str| {
+            let Out::Planned(planned) = call(In::Plan(app::Plan {
+                entries: Default::default(),
+                presets: presets(),
+                intent: Some(app::Intent {
+                    kind: Some(app::intent::Kind::LmCompute(word.to_owned())),
+                }),
+            })) else {
+                panic!("expected planned");
+            };
+            planned.result
+        };
+        use app::planned::Result as R;
+        // 既定と同じ語と使えない語は何も送らない。cpu は書ける
+        assert!(matches!(
+            plan(&defaults.engine_lm_compute),
+            Some(R::Unchanged(_))
+        ));
+        assert!(matches!(plan("quantum"), Some(R::Unchanged(_))));
+        let Some(R::Changes(cpu)) = plan("cpu") else {
+            panic!("cpu is writable");
+        };
+        assert_eq!(cpu.set.len(), 1);
+        assert_eq!(cpu.set[0].key, "engine.lm_compute");
     }
 
     fn call(body: In) -> Out {

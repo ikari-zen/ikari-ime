@@ -1,9 +1,10 @@
 //! 檻役が子を起動し、見張り、止めて回収する（macOS。ADR 0077 §3.2 の起動の規則）。
 //!
-//! - 子に付ける fd は [`CHILD_FDS`]（0・1・3）だけ（`POSIX_SPAWN_CLOEXEC_DEFAULT`）。環境変数は空。
+//! - 子に付ける fd は [`CHILD_FDS`]（0・1・3。表のモデルは 0・1 だけ）だけ（`POSIX_SPAWN_CLOEXEC_DEFAULT`）。環境変数は空。
 //!   標準エラー（fd 2）には、親の fd を付けず、`/dev/null` を開く（空いたままだと、子が次に開くファイルが fd 2 になり、
 //!   標準エラーへの書き込みがそのファイルへ向かう）。
-//!   引数は [`child_args`] だけ。実行ファイルは絶対パスで、PATH から探さない。
+//!   引数は [`child_args`]（gguf）か [`preset_child_args`]（表のモデル）だけ（呼ぶ側が組む）。実行ファイルは絶対パスで、
+//!   PATH から探さない。
 //! - 子ごとに見張りのスレッドを 1 つ置き、終わったら回収する（ゾンビを残さない）。止めるときは、回収の前に
 //!   印の錠の下で SIGKILL を送る（回収した pid には送らない）。
 
@@ -17,7 +18,9 @@ use std::ptr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 
-use crate::host::cage::{CHILD_FDS, CHILD_MODEL_FD, CageGpu, child_args};
+use crate::host::cage::{CHILD_FDS, CHILD_MODEL_FD};
+#[cfg(doc)]
+use crate::host::cage::{child_args, preset_child_args};
 
 /// 子の標準エラーの番号（[`CHILD_FDS`] に入れず、`/dev/null` を開く）
 const CHILD_STDERR_FD: RawFd = 2;
@@ -37,8 +40,29 @@ pub(super) type OnReaped = Box<dyn FnOnce() + Send>;
 #[derive(Debug)]
 pub(super) struct CagedChild {
     pid: libc::pid_t,
-    reaped: Mutex<bool>,
+    end: Mutex<End>,
     done: Condvar,
+}
+
+/// 子の終わり方
+#[derive(Debug, Default)]
+struct End {
+    reaped: bool,
+    /// `waitpid` の値（回収済みのときだけ意味がある）
+    status: libc::c_int,
+    /// こちらが SIGKILL を送った
+    killed: bool,
+}
+
+impl End {
+    /// 異常な終わりか: `exit 0` でも、こちらの SIGKILL でもない
+    fn crashed(&self) -> bool {
+        let clean = libc::WIFEXITED(self.status) && libc::WEXITSTATUS(self.status) == 0;
+        let stopped = self.killed
+            && libc::WIFSIGNALED(self.status)
+            && libc::WTERMSIG(self.status) == libc::SIGKILL;
+        self.reaped && !clean && !stopped
+    }
 }
 
 impl CagedChild {
@@ -46,25 +70,27 @@ impl CagedChild {
         self.pid.unsigned_abs()
     }
 
-    fn guard(&self) -> MutexGuard<'_, bool> {
-        self.reaped.lock().unwrap_or_else(|e| e.into_inner())
+    fn guard(&self) -> MutexGuard<'_, End> {
+        self.end.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 回収済みか（子が自分で終わったあとも真）
     pub(super) fn is_reaped(&self) -> bool {
-        *self.guard()
+        self.guard().reaped
     }
 
-    /// SIGKILL を送り、見張りが回収するまで待つ（すでに回収済みなら何もしない）
-    pub(super) fn kill_and_reap(&self) {
-        let mut reaped = self.guard();
-        if !*reaped {
+    /// SIGKILL を送り、見張りが回収するまで待つ（すでに回収済みなら何もしない）。止める前に異常に終わっていたら真
+    pub(super) fn kill_and_reap(&self) -> bool {
+        let mut end = self.guard();
+        if !end.reaped {
             // SAFETY: 錠の下で、まだ回収していない自分の子（終わっていてもゾンビで残り、pid は使い回されない）
             unsafe { libc::kill(self.pid, libc::SIGKILL) };
+            end.killed = true;
         }
-        while !*reaped {
-            reaped = self.done.wait(reaped).unwrap_or_else(|e| e.into_inner());
+        while !end.reaped {
+            end = self.done.wait(end).unwrap_or_else(|e| e.into_inner());
         }
+        end.crashed()
     }
 
     /// 見張りのスレッド: 終わるまで待ち（回収はしない）、錠の下で回収して印を立てる
@@ -83,38 +109,45 @@ impl CagedChild {
             if rc == -1 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            let mut reaped = self.guard();
+            let mut end = self.guard();
             let mut status = 0;
             // SAFETY: 自分の子の pid。終わっていれば回収し、まだなら 0（WNOHANG）
             let got = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
             if got == 0 {
                 // まだ終わっていない（待ちが早く戻った、または待てなかった）。錠を放して待ち直す
-                drop(reaped);
+                drop(end);
                 if rc == -1 {
                     thread::sleep(WAIT_RETRY_INTERVAL);
                 }
                 continue;
             }
             on_reaped();
-            *reaped = true;
-            drop(reaped);
+            end.status = status;
+            end.reaped = true;
+            drop(end);
             self.done.notify_all();
             return;
         }
     }
 }
 
-/// 子を起動する。`stdin`・`stdout`・`model` は、確かめ済みの fd（[`super::check_launch_fds`]）
+/// 子を起動する。
+///
+/// 契約: `Err` を返したときは `on_reaped` を呼ばない（子はいない。数やトランザクションを戻すのは呼び出し側）。
+/// `Ok` のときだけ、子を回収した時に見張りのスレッドが 1 回呼ぶ。
+///
+/// `stdin`・`stdout`・`model` は、確かめ済みの fd（[`super::check_launch_fds`]）。`model` は gguf だけ（表のモデルは
+/// fd を付けない。子の fd 3 は空いたまま）。`args` は檻役が固定の語から組んだもの
 pub(super) fn spawn(
     program: &Path,
-    gpu: CageGpu,
+    args: &[std::ffi::OsString],
     stdin: BorrowedFd<'_>,
     stdout: BorrowedFd<'_>,
-    model: BorrowedFd<'_>,
+    model: Option<BorrowedFd<'_>>,
     on_reaped: OnReaped,
 ) -> io::Result<Arc<CagedChild>> {
     let words: Vec<CString> = iter::once(program.as_os_str().to_owned())
-        .chain(child_args(gpu))
+        .chain(args.iter().cloned())
         .map(|w| c_string(&w))
         .collect::<io::Result<_>>()?;
     let mut argv: Vec<*mut libc::c_char> = words.iter().map(|w| w.as_ptr().cast_mut()).collect();
@@ -122,7 +155,10 @@ pub(super) fn spawn(
     // 子の環境変数は固定の空
     let envp: [*mut libc::c_char; 1] = [ptr::null_mut()];
 
-    let staged = [stage(stdin)?, stage(stdout)?, stage(model)?];
+    let mut staged = vec![stage(stdin)?, stage(stdout)?];
+    if let Some(model) = model {
+        staged.push(stage(model)?);
+    }
     let mut actions = FileActions::new()?;
     for (from, to) in staged.iter().zip(CHILD_FDS) {
         actions.dup2(from.as_raw_fd(), to)?;
@@ -151,20 +187,15 @@ pub(super) fn spawn(
     drop(staged);
     let child = Arc::new(CagedChild {
         pid,
-        reaped: Mutex::new(false),
+        end: Mutex::default(),
         done: Condvar::new(),
     });
     let watcher = Arc::clone(&child);
-    let on_reaped = Arc::new(Mutex::new(Some(on_reaped)));
-    let hook = Arc::clone(&on_reaped);
     let started = thread::Builder::new()
         .name(REAPER_THREAD_NAME.to_owned())
-        .spawn(move || {
-            let f = hook.lock().unwrap_or_else(|e| e.into_inner()).take();
-            watcher.watch(f.unwrap_or_else(|| Box::new(|| {})));
-        });
+        .spawn(move || watcher.watch(on_reaped));
     if let Err(e) = started {
-        // 見張りを置けないなら、子を残さない
+        // 見張りを置けないなら、子を残さない。`on_reaped` は呼ばない（呼ぶのは呼び出し側の責任）
         // SAFETY: 今起動した、まだ回収していない自分の子
         unsafe {
             libc::kill(pid, libc::SIGKILL);
@@ -172,9 +203,6 @@ pub(super) fn spawn(
             while libc::waitpid(pid, &mut status, 0) == -1
                 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
             {}
-        }
-        if let Some(f) = on_reaped.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            f();
         }
         return Err(e);
     }
@@ -286,5 +314,31 @@ impl Drop for SpawnAttr {
     fn drop(&mut self) {
         // SAFETY: `new` で初期化した値を 1 回だけ破棄する
         unsafe { libc::posix_spawnattr_destroy(&mut self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsFd;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn failed_spawn_does_not_call_on_reaped() {
+        let null = std::fs::File::open("/dev/null").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook = Arc::clone(&calls);
+        let r = spawn(
+            Path::new("/nonexistent/ikari-cage-test-child"),
+            &crate::host::cage::child_args(crate::host::cage::CageGpu::Off),
+            null.as_fd(),
+            null.as_fd(),
+            Some(null.as_fd()),
+            Box::new(move || {
+                hook.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        assert!(r.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }

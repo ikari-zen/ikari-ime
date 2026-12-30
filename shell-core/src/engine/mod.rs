@@ -81,9 +81,27 @@ fn bad_request() -> EngineError {
     EngineError::Engine(EngineErrorCode::BadRequest)
 }
 
+/// エンジンを使えるか（利用者への案内の元になる。直近に分かったことで、問い合わせはしない。#769）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EngineAvailability {
+    /// まだ要求を送っていない
+    #[default]
+    Unknown,
+    /// 返事が来ている
+    Available,
+    /// プロセスはいるが、エンジンを開けていない（`ENGINE_NOT_READY`。辞書がない、ロックを別のプロセスが持っている、など）
+    NotReady,
+    /// つながらない。1 回落ちただけでもなり、次の返事で `Available` に戻る
+    Unreachable,
+    /// 落ちた・固まったが続いたので、呼ばずに休んでいる（`SUSPENSION`）
+    Suspended,
+}
+
 /// `state` が守るもの
 #[derive(Default)]
 struct LinkState {
+    /// 直近の往復で分かったこと（`Suspended` は入れない。休止は `suspended_until` から決める）
+    availability: EngineAvailability,
     /// 今の接続。`Invalidated` で外れる（`Interrupted` では残す。launchd が次のメッセージで起動し直す）
     current: Option<TransportHandle>,
     /// 一度でもつないだか（2 回目からのつなぎ直しを `reconnect` に数える）
@@ -104,6 +122,8 @@ struct LinkState {
     observed_engine_version: Option<String>,
     /// 前回の `sh_engine` を送ってからの事象の数（ADR 0034 §4.2）
     counts: EngineCounts,
+    /// 休止に入った・出た事象で、まだ送っていないもの（`SUSPEND_EVENTS_MAX` まで。#808）
+    suspend_events: Vec<counts::SuspendEvent>,
 }
 
 /// 殻とエンジンの版の違い（診断に出す版の文字列の組）
@@ -142,9 +162,24 @@ impl LinkState {
                 return Err(EngineError::Unavailable);
             }
             self.suspended_until = None;
+            // 出た時刻は、気づいた時刻ではなく休止の期限
+            self.note_suspend(counts::SuspendPhase::Exit, until);
             self.clear_failures();
         }
         Ok(())
+    }
+
+    /// 休止の出入りを覚える。多すぎたら古いものから捨てる
+    fn note_suspend(&mut self, phase: counts::SuspendPhase, at: Duration) {
+        if self.suspend_events.len() >= counts::SUSPEND_EVENTS_MAX {
+            self.suspend_events.remove(0);
+        }
+        self.suspend_events.push(counts::SuspendEvent { phase, at });
+    }
+
+    /// `now` に休んでいるか（`admit` と同じ判定。状態は変えない）
+    fn is_suspended_at(&self, now: Duration) -> bool {
+        self.suspended_until.is_some_and(|until| now < until)
     }
 
     fn clear_failures(&mut self) {
@@ -165,6 +200,23 @@ impl LinkState {
         }
     }
 
+    /// 往復の結果から、エンジンを使えるかを覚える。時間切れ 1 回（遅い変換でも起きる）と壊れた返事では変えない
+    fn observe_availability(&mut self, result: &Result<v1::Envelope, EngineError>) {
+        match result {
+            Ok(envelope) if codec::is_error(envelope, v1::ErrorCode::EngineNotReady) => {
+                self.availability = EngineAvailability::NotReady;
+            }
+            Ok(_) => self.availability = EngineAvailability::Available,
+            // こちらが終わらせている間の切断は、不調ではない。休んでいて送らなかった要求からは、何も分からない
+            Err(EngineError::Unavailable)
+                if !self.expecting_exit && self.suspended_until.is_none() =>
+            {
+                self.availability = EngineAvailability::Unreachable;
+            }
+            Err(_) => {}
+        }
+    }
+
     /// 返事が来た。固まりの連続を数え直す
     fn record_alive(&mut self) {
         self.timeout_times.clear();
@@ -172,8 +224,11 @@ impl LinkState {
 
     fn open_breaker(&mut self, now: Duration) {
         self.suspended_until = Some(now + SUSPENSION);
+        // 休みが明けても、次の返事が来るまでは使えるとは言わない
+        self.availability = EngineAvailability::Unreachable;
         self.clear_failures();
         self.counts.breaker_open += 1;
+        self.note_suspend(counts::SuspendPhase::Enter, now);
     }
 }
 
@@ -281,10 +336,14 @@ impl EngineLink {
         request: v1::Convert,
         timeout: Duration,
     ) -> Result<v1::ConvertReply, EngineError> {
+        // 休止中かは呼ぶ前に決める。この呼び出しの中で休止に入っても、その変換は休止のせいではない
+        let was_suspended = lock(&self.state).is_suspended_at(self.clock.now());
         let result = self.convert_once(request, timeout);
-        if result.is_err() {
-            // 殻は、失敗した変換をエンジンなしの候補で補う
-            lock(&self.state).counts.fallback_convs += 1;
+        if let Err(error) = result {
+            // 殻は、失敗した変換をエンジンなしの候補で補う。理由と待ちの上限も数える（#808）
+            lock(&self.state)
+                .counts
+                .note_fallback(error, was_suspended, timeout);
         }
         result
     }
@@ -440,14 +499,21 @@ impl EngineLink {
     }
 
     /// 絵文字のショートコードの表（ADR 0027 §9.2）。
-    pub fn emoji_table(&self, timeout: Duration) -> Result<v1::EmojiTableReply, EngineError> {
-        let body = Body::EmojiTable(v1::EmojiTableRequest {});
+    pub fn emoji_table(
+        &self,
+        known_data_label: &str,
+        timeout: Duration,
+    ) -> Result<v1::EmojiTableReply, EngineError> {
+        let body = Body::EmojiTable(v1::EmojiTableRequest {
+            known_data_label: known_data_label.to_owned(),
+        });
         codec::emoji_table(self.round_trip(timeout, &body)?)
     }
 
     /// 診断ログの事象（ADR 0034 §2.2）。返事を待たない。secure のセッションでは呼ばない。
     pub fn diag(&self, mut event: v1::DiagEvent) {
         self.post_engine_counts_if_any(event.session_id);
+        self.post_suspend_events_if_any(event.session_id);
         self.post_crash_record_if_any(event.session_id);
         // キーを並べ替えて、同じ入力から同じバイト列にする
         event.nums.sort_by(|a, b| a.key.cmp(&b.key));
@@ -513,6 +579,14 @@ impl EngineLink {
         lock(&self.state)
             .suspended_until
             .is_some_and(|until| now < until)
+    }
+
+    /// エンジンを使えるか（直近の往復と休止から決める。通信しない）
+    pub fn availability(&self) -> EngineAvailability {
+        if self.is_suspended() {
+            return EngineAvailability::Suspended;
+        }
+        lock(&self.state).availability
     }
 
     /// 版の違い（`engine_owner = false` の殻だけ。診断用）。直近の `Hello` の返事の版が殻の版と違うときの組。
@@ -613,6 +687,25 @@ impl EngineLink {
         }
     }
 
+    /// 休止の出入りがあれば `sh_suspend` を 1 事象 1 行で送る（#808）。送れなかったら持ち越す
+    fn post_suspend_events_if_any(&self, session_id: u64) {
+        let pending = lock(&self.state).suspend_events.clone();
+        let mut sent = 0;
+        for event in &pending {
+            let body = Body::Diag(event.event(session_id, self.clock.now()));
+            if !self.post(body) {
+                break;
+            }
+            sent += 1;
+        }
+        if sent > 0 {
+            // 送っている間に足された分は後ろに残る。古いものを捨てて短くなっていても、送った数だけ前から引く
+            let mut state = lock(&self.state);
+            let drain = sent.min(state.suspend_events.len());
+            state.suspend_events.drain(..drain);
+        }
+    }
+
     /// 前回の判定と panic の数があれば送る（ADR 0051 §5.2）。送れなかったら持ち越し、送った分だけ引く
     fn post_crash_record_if_any(&self, session_id: u64) {
         let (prev, panics) = {
@@ -644,6 +737,7 @@ impl EngineLink {
 
     fn round_trip_once(&self, timeout: Duration, body: &Body) -> Result<v1::Envelope, EngineError> {
         let result = self.exchange(timeout, body);
+        lock(&self.state).observe_availability(&result);
         if result == Err(EngineError::Timeout) {
             let now = self.clock.now();
             let mut state = lock(&self.state);

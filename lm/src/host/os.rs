@@ -22,8 +22,46 @@ use std::path::Path;
 #[cfg(not(windows))]
 use std::process::{ChildStdin, ChildStdout};
 
+/// LM の子の AppContainer（段 2）。部品は `ikari_sandbox::appcontainer`（ADR 0078 §3.2 の 3）。ここは LM の
+/// プロファイルの名前を決めて呼ぶだけ。能力は 1 つも付けない
 #[cfg(windows)]
-mod appcontainer;
+mod appcontainer {
+    use std::io;
+    use std::path::Path;
+
+    use ikari_sandbox::appcontainer::{self as sandbox, ContainerProfile};
+
+    pub(super) use ikari_sandbox::appcontainer::Container as AppContainerSid;
+    pub(super) use ikari_sandbox::appcontainer::grant_read;
+
+    /// プロファイル（利用者ごとに 1 つ）
+    #[cfg(not(test))]
+    pub(super) const PROFILE: ContainerProfile = ContainerProfile {
+        name: crate::host::CAGE_PROFILE_NAME,
+        display_name: "ikari LM host",
+    };
+    /// 単体テストのプロファイル（製品のプロファイルに触れない）
+    #[cfg(test)]
+    pub(super) const PROFILE: ContainerProfile = ContainerProfile {
+        name: "io.github.ikari-zen.lm-host-test",
+        display_name: "ikari LM host",
+    };
+
+    /// プロファイルを用意して、その SID を返す（無ければ作る）
+    pub(super) fn ensure_profile() -> io::Result<AppContainerSid> {
+        AppContainerSid::ensure(&PROFILE, &[])
+    }
+
+    /// プロファイルを消す（アンインストールのとき。無くても成功）
+    pub(super) fn delete_profile() -> io::Result<()> {
+        sandbox::delete_profile(&PROFILE)
+    }
+
+    /// `path` から、LM のプロファイルの SID の ACE を外す（無くても成功）
+    pub(super) fn revoke_read(path: &Path) -> io::Result<()> {
+        sandbox::revoke_read(path, &PROFILE)
+    }
+}
 #[cfg(target_vendor = "apple")]
 mod apple;
 #[cfg(any(windows, test))]
@@ -63,9 +101,10 @@ pub(super) type FromChild = io::PipeReader;
 pub(super) enum Cage<'a> {
     /// 段 1（Windows: Job の制限と、低い整合性。macOS: エンジンの Sandbox を引き継ぐ）
     Standard,
-    /// 段 2（Windows だけ）: 能力なしの AppContainer。`readable` に読み取りを許してから起動する
+    /// 段 2（Windows だけ）: 能力なしの AppContainer。`readable` があれば、読み取りを許してから起動する
+    /// （None は許可を足さない。継承の読み取りで読める同梱の場所のモデル。ADR 0080 §3.1）
     #[cfg_attr(not(windows), allow(dead_code))]
-    AppContainer { readable: &'a Path },
+    AppContainer { readable: Option<&'a Path> },
 }
 
 /// 実際にかけた檻（`lm_load` のログの `box=` の語）
@@ -201,7 +240,7 @@ pub(super) fn spawn(
 /// [`cage::CageGpu`]: crate::host::cage::CageGpu
 pub(super) fn spawn_via_cage(
     slot: &crate::host::cage::CageSlot,
-    model: &crate::host::ModelHandle,
+    model: CageTarget<'_>,
     args: &[OsString],
     cage: crate::host::scorer::HostCage,
 ) -> io::Result<(ChildProc, ToChild, FromChild)> {
@@ -218,6 +257,21 @@ pub(super) fn spawn_via_cage(
     }
 }
 
+/// 檻役に頼む子のモデル（gguf は照合したハンドル、表のモデルは ID と装置と形。ADR 0089 §8.1、ADR 0091 §10.2）
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CageTarget<'a> {
+    Gguf(&'a crate::host::ModelHandle),
+    // macOS 以外では檻役の起動がないので、中身は読まれない
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Preset(
+        &'static ikari_resource::ModelSpec,
+        crate::host::cage::ComputeUnits,
+        crate::host::cage::ModelForm,
+    ),
+    /// 機種の語を返すだけの子（ADR 0091 §3。モデルを読まない）
+    ArchProbe,
+}
+
 /// 檻役に頼む起動（macOS）
 #[cfg(target_vendor = "apple")]
 mod apple_cage {
@@ -226,10 +280,9 @@ mod apple_cage {
     use std::os::fd::OwnedFd;
     use std::process::{ChildStdin, ChildStdout};
 
-    use super::{CageState, ChildProc, ProcHandle, imp};
+    use super::{CageState, CageTarget, ChildProc, ProcHandle, imp};
     use crate::host::ARG_GPU;
-    use crate::host::ModelHandle;
-    use crate::host::cage::{CageGpu, CageLaunch, CageSlot};
+    use crate::host::cage::{CageGpu, CageLaunch, CageModel, CageSlot};
 
     /// `--gpu <語>` の語（無い・知らない語は誤り）
     fn gpu_of(args: &[OsString]) -> io::Result<CageGpu> {
@@ -243,21 +296,33 @@ mod apple_cage {
 
     pub(super) fn spawn(
         slot: &CageSlot,
-        model: &ModelHandle,
+        target: CageTarget<'_>,
         args: &[OsString],
     ) -> io::Result<(ChildProc, ChildStdin, ChildStdout)> {
         let Some(cage) = slot.current() else {
             return Err(io::Error::new(io::ErrorKind::NotConnected, "no lm cage"));
         };
-        let gpu = gpu_of(args)?;
+        let model = match target {
+            CageTarget::Gguf(model) => CageModel::Gguf {
+                file: model.for_child()?,
+                gpu: gpu_of(args)?,
+            },
+            // 引数は檻役が表の ID と装置と形の語から組む（ここで組んだ `args` は送らない）
+            CageTarget::Preset(model, compute, form) => CageModel::Preset {
+                model,
+                compute,
+                form,
+            },
+            CageTarget::ArchProbe => CageModel::ArchProbe,
+        };
         // 子が読む側（標準入力）と、子が書く側（標準出力）
         let (child_in, parent_in) = io::pipe()?;
         let (parent_out, child_out) = io::pipe()?;
         let launch = CageLaunch {
             stdin: child_in,
             stdout: child_out,
-            model: model.for_child()?,
-            gpu,
+            model,
+            notes: std::sync::Arc::clone(slot.notes()),
         };
         // 子の側の端は `launch` の中で閉じる
         let child = cage.launch(launch)?;
@@ -294,6 +359,27 @@ pub(super) fn revoke_cage_read(path: &Path) -> io::Result<()> {
 #[cfg(windows)]
 pub(super) fn delete_cage_profile() -> io::Result<()> {
     appcontainer::delete_profile()
+}
+
+/// `SetDefaultDllDirectories` に渡す DLL 探索の範囲（ADR 0067 §4.4: system32 と自分の exe のフォルダだけ）。
+/// `LOAD_LIBRARY_SEARCH_APPLICATION_DIR` (0x200) | `LOAD_LIBRARY_SEARCH_SYSTEM32` (0x800)。
+pub(super) const DLL_SEARCH_FLAGS: u32 = 0x0000_0200 | 0x0000_0800;
+
+/// 以後の DLL の読み込みを system32 と自分のフォルダに限る（ADR 0067 §4.4）。Windows 以外では何もしない
+pub(super) fn restrict_dll_search() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+            SetDefaultDllDirectories,
+        };
+        const _: () = assert!(
+            DLL_SEARCH_FLAGS
+                == (LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
+        );
+        // SAFETY: 引数は定数のフラグの組み合わせ。失敗しても既定の探索のまま続ける
+        unsafe { SetDefaultDllDirectories(DLL_SEARCH_FLAGS) };
+    }
 }
 
 /// 製品の対象でない unix（テストと CLI だけ）。`std::process` で起動する。Rust の標準ライブラリが開く fd は
@@ -417,7 +503,9 @@ mod tests {
         let err = spawn(
             Path::new("/bin/cat"),
             &[],
-            Cage::AppContainer { readable: model },
+            Cage::AppContainer {
+                readable: Some(model),
+            },
         )
         .err()
         .unwrap();
@@ -438,7 +526,7 @@ mod tests {
 
 #[cfg(test)]
 mod cage_tests {
-    use super::CageState;
+    use super::{CageState, DLL_SEARCH_FLAGS, restrict_dll_search};
 
     #[test]
     fn cage_words_are_fixed_and_distinct() {
@@ -446,6 +534,14 @@ mod cage_tests {
         words.sort_unstable();
         words.dedup();
         assert_eq!(words.len(), CageState::ALL.len());
+    }
+
+    #[test]
+    fn dll_search_flags_allow_only_application_dir_and_system32() {
+        // LOAD_LIBRARY_SEARCH_APPLICATION_DIR (0x200) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
+        assert_eq!(DLL_SEARCH_FLAGS, 0x0000_0200 | 0x0000_0800);
+        assert_eq!(DLL_SEARCH_FLAGS & !0x0000_0a00, 0);
+        restrict_dll_search();
     }
 }
 

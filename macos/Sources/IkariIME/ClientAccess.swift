@@ -12,6 +12,12 @@ struct ClientAccess: @unchecked Sendable {
     /// 変換文字列のあとの文脈として取る長さ。左を主、右は補助（spec の「文脈の取得元」）
     static let rightContextLimit = 200
 
+    /// 再変換のために読む選択範囲の上限（UTF-16 の単位）。shell-core の上限（64 書記素）より十分大きく、
+    /// 巨大な選択を持つクライアントから全部を読み込まないための歯止め。超えたら取れない扱い（shell-core はどのみち断る）
+    static let selectionReadLimit = 2000
+    /// 取り残された変換中の文字列を読む上限（UTF-16 の単位）。超えるものは扱わない（選択範囲の上限と同じ値）
+    static let strayMarkedReadLimit = selectionReadLimit
+
     let client: any IMKTextInput
 
     private static let notFound = NSRange(location: NSNotFound, length: NSNotFound)
@@ -77,20 +83,37 @@ struct ClientAccess: @unchecked Sendable {
     /// （S0-3: VS Code では絶対位置ではなく相対位置で、その文字の矩形が取れる。`firstRect` は使えない）。
     /// 取れなければ `firstRect` を試す（長さ 0 の範囲に答えないクライアントがあるので、1 文字ぶんでも試す）。
     /// 使えるか（ゼロ、NaN など）は shell-core が決めるので、取れた値を順に返す
-    func caretRects() -> [CGRect] {
-        var rects: [CGRect] = []
-        var lineRect = NSRect.zero
-        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
-        rects.append(lineRect)
-
-        let marked = client.markedRange()
-        guard marked.location != NSNotFound else { return rects }
-        for length in [0, 1] {
-            var actual = NSRange(location: 0, length: 0)
-            rects.append(
-                client.firstRect(forCharacterRange: NSRange(location: marked.location, length: length), actualRange: &actual))
+    ///
+    /// 呼び出し側が決まった時点で読むのをやめられるよう、遅延で返す（アプリへの同期の問い合わせを、要るぶんだけにする。#796 LT-N3）
+    func caretRects() -> some Sequence<CGRect> {
+        let client = self.client
+        return AnySequence<CGRect> {
+            // 終わったら（nil を返したら）以後は何度呼んでも nil
+            var step = 0
+            var finished = false
+            var marked = NSRange(location: NSNotFound, length: 0)
+            return AnyIterator<CGRect> {
+                guard !finished else { return nil }
+                defer { step += 1 }
+                switch step {
+                case 0:
+                    var lineRect = NSRect.zero
+                    _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
+                    return lineRect
+                case 1, 2:
+                    if step == 1 {
+                        marked = client.markedRange()
+                        guard marked.location != NSNotFound else { finished = true; return nil }
+                    }
+                    var actual = NSRange(location: 0, length: 0)
+                    return client.firstRect(
+                        forCharacterRange: NSRange(location: marked.location, length: step - 1), actualRange: &actual)
+                default:
+                    finished = true
+                    return nil
+                }
+            }
         }
-        return rects
     }
 
     var windowLevel: NSWindow.Level {
@@ -151,9 +174,10 @@ struct ClientAccess: @unchecked Sendable {
     /// （長さなどの断りは shell-core が判断する。ADR 0006 §9.2）
     func selectedText() -> Ikari_Shell_V1_SelectedText? {
         let selected = client.selectedRange()
-        guard Self.isValid(selected) else { return nil }
+        guard Self.isValid(selected), selected.length <= Self.selectionReadLimit else { return nil }
         var actual = NSRange(location: 0, length: 0)
-        guard let text = client.string(from: selected, actualRange: &actual), !text.isEmpty, actual == selected else {
+        guard let text = client.string(from: selected, actualRange: &actual), !text.isEmpty, actual == selected,
+              text.utf16.count <= Self.selectionReadLimit else {
             return nil
         }
         var result = Ikari_Shell_V1_SelectedText()
@@ -166,8 +190,8 @@ struct ClientAccess: @unchecked Sendable {
     /// 何も入力していないのにクライアントに残っている変換中の文字列（ADR 0006 §16.3）。なければ nil
     func strayMarkedText() -> String? {
         let marked = client.markedRange()
-        guard Self.isValid(marked) else { return nil }
-        guard let text = string(marked), !text.isEmpty else { return nil }
+        guard Self.isValid(marked), marked.length <= Self.strayMarkedReadLimit else { return nil }
+        guard let text = string(marked), !text.isEmpty, text.utf16.count <= Self.strayMarkedReadLimit else { return nil }
         return text
     }
 
@@ -177,8 +201,9 @@ struct ClientAccess: @unchecked Sendable {
         client.insertText(text, replacementRange: Self.isValid(marked) ? marked : Self.notFound)
     }
 
-    private static func isValid(_ range: NSRange) -> Bool {
-        range.location != NSNotFound && range.length != NSNotFound && range.length > 0
+    /// クライアントの値は信じない: 取れていて、空でなく、負や桁あふれがない
+    static func isValid(_ range: NSRange) -> Bool {
+        range.location != NSNotFound && range.length != NSNotFound && range.length > 0 && end(of: range) != nil
     }
 }
 

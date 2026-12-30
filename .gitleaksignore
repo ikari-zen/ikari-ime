@@ -1,0 +1,3 @@
+# 試験用のダミーのパス。実在のパスではない（xtask の model pack の試験）
+ae15a8d78e3a7b92b5a84d31755aa5df4990b238:xtask/src/model/pack.rs:home-path:634
+ae15a8d78e3a7b92b5a84d31755aa5df4990b238:xtask/src/model/pack.rs:home-path:638

@@ -43,18 +43,31 @@ const LIGHT_THEME_VALUE: windows_core::PCWSTR = w!("SystemUsesLightTheme");
 const DARK_GLYPH: [u8; 3] = [0, 0, 0];
 const LIGHT_GLYPH: [u8; 3] = [255, 255, 255];
 
+/// アイコンの文字の配色を決める方法。
+/// 素通しのプロセスでは、利用者が書ける設定（HKCU）を読まず固定の配色を使う（ADR 0066 R4、ADR 0067 §5）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconTheme {
+    /// タスクバーの色（HKCU の `SystemUsesLightTheme`）に合わせる
+    Taskbar,
+    /// 固定の配色（暗いタスクバー向け。Windows 11 の既定。HKCU を読まない）
+    Fixed,
+}
+
+fn glyph_color(theme: IconTheme, read_taskbar_is_light: impl FnOnce() -> bool) -> [u8; 3] {
+    match theme {
+        IconTheme::Taskbar if read_taskbar_is_light() => DARK_GLYPH,
+        IconTheme::Taskbar | IconTheme::Fixed => LIGHT_GLYPH,
+    }
+}
+
 /// `label` を描いたアイコンを作る。受け取った側が `DestroyIcon` で捨てる
-pub fn mode_icon(label: &str) -> windows_core::Result<HICON> {
+pub fn mode_icon(label: &str, theme: IconTheme) -> windows_core::Result<HICON> {
     // SAFETY: 引数のない問い合わせ
     let size = match unsafe { GetSystemMetrics(SM_CXSMICON) } {
         0 => DEFAULT_ICON_SIZE,
         size => size,
     };
-    let glyph = if taskbar_is_light() {
-        DARK_GLYPH
-    } else {
-        LIGHT_GLYPH
-    };
+    let glyph = glyph_color(theme, taskbar_is_light);
     // SAFETY: 画面と互換のメモリの DC を作るだけ
     let dc = Dc(unsafe { CreateCompatibleDC(None) });
     if dc.0.is_invalid() {
@@ -87,8 +100,18 @@ pub fn mode_icon(label: &str) -> windows_core::Result<HICON> {
         )
     }?
     .into());
-    // SAFETY: 単色のビットマップを作るだけ（中身は 0）
-    let mask = Gdi(unsafe { CreateBitmap(size, size, 1, MASK_BITS_PER_PIXEL, None) }.into());
+    let mask_bits = vec![0u8; mask_buffer_len(size)];
+    // SAFETY: 単色のビットマップを作る。`mask_bits` は 16-bit 境界に揃えた `size`x`size` のゼロ埋めバッファで、呼び出しの間生きている
+    let mask = Gdi(unsafe {
+        CreateBitmap(
+            size,
+            size,
+            1,
+            MASK_BITS_PER_PIXEL,
+            Some(mask_bits.as_ptr().cast()),
+        )
+    }
+    .into());
     // SAFETY: 書体を作るだけ。名前は定数
     let font: HFONT = unsafe {
         CreateFontW(
@@ -232,5 +255,43 @@ impl Drop for Dc {
     fn drop(&mut self) {
         // SAFETY: `CreateCompatibleDC` で作ったもの
         let _ = unsafe { DeleteDC(self.0) };
+    }
+}
+
+/// 単色マスク（1bpp、`CreateBitmap` の各行は WORD (16-bit) 境界）の必要バイト数。
+fn mask_buffer_len(size: i32) -> usize {
+    let Ok(n) = usize::try_from(size) else {
+        return 0;
+    };
+    let row_bytes = n.div_ceil(16) * 2;
+    row_bytes * n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_theme_uses_default_glyph_without_reading_registry() {
+        let color = glyph_color(IconTheme::Fixed, || {
+            panic!("fixed theme must not read taskbar registry")
+        });
+        assert_eq!(color, LIGHT_GLYPH);
+    }
+
+    #[test]
+    fn taskbar_theme_follows_light_and_dark_taskbar() {
+        assert_eq!(glyph_color(IconTheme::Taskbar, || true), DARK_GLYPH);
+        assert_eq!(glyph_color(IconTheme::Taskbar, || false), LIGHT_GLYPH);
+    }
+
+    #[test]
+    fn mask_buffer_len_aligns_rows_to_word_boundary() {
+        assert_eq!(mask_buffer_len(0), 0);
+        assert_eq!(mask_buffer_len(-1), 0);
+        assert_eq!(mask_buffer_len(16), 32);
+        assert_eq!(mask_buffer_len(20), 80);
+        assert_eq!(mask_buffer_len(24), 96);
+        assert_eq!(mask_buffer_len(32), 128);
     }
 }
