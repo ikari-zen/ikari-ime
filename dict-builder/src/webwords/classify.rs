@@ -80,6 +80,9 @@ pub struct ClassifyConfig {
     pub categories: Option<PathBuf>,
     /// Sudachi（small、core、notcore）と ABR の lex.csv（F1 の照合）
     pub lex: Vec<PathBuf>,
+    /// F4c（固有名詞だけの表記に分ける目印）だけに使う lex.csv（F1 の照合には使わない）。Mozc 基準では、Mozc は固有名詞の多くを
+    /// 一般名詞に入れていて F4c が弱くなるので、Sudachi の lex をここに足せる（ADR 0055 §13）。空なら `lex` だけで決める
+    pub proper_lex: Vec<PathBuf>,
     /// 一覧の 1 行目に書く値（`rules` は規則表から計算するのでここでは使わない）
     pub header: ListHeader,
     /// df の下限（既定は `MIN_DF_FLOOR`）
@@ -151,7 +154,20 @@ struct Lexicon {
 }
 
 impl Lexicon {
-    fn load(paths: &[PathBuf]) -> Result<Self, WebwordsError> {
+    /// `paths` は F1 と F4c の両方に使う。`proper_only_paths` は F4c だけに使い、その中で固有名詞の行だけがある表記も目印に数える
+    /// （`paths` 側が一般名詞として持っていても、その表記は目印になる）。
+    fn load(paths: &[PathBuf], proper_only_paths: &[PathBuf]) -> Result<Self, WebwordsError> {
+        let (all, mut proper_only) = Self::scan(paths, true)?;
+        let (_, extra) = Self::scan(proper_only_paths, false)?;
+        proper_only.extend(extra);
+        Ok(Self { all, proper_only })
+    }
+
+    /// (カタカナだけの表記の集合、固有名詞の行だけがある表記の集合)。`known` が false なら前者は空
+    fn scan(
+        paths: &[PathBuf],
+        known: bool,
+    ) -> Result<(HashSet<String>, HashSet<String>), WebwordsError> {
         let mut all = HashSet::new();
         let mut proper = HashSet::new();
         let mut other = HashSet::new();
@@ -170,7 +186,9 @@ impl Lexicon {
                 let Some(pos2) = fields.nth(LEX_POS2_COLUMN - 1) else {
                     continue;
                 };
-                all.insert(surface.to_owned());
+                if known {
+                    all.insert(surface.to_owned());
+                }
                 if pos2 == LEX_PROPER_NOUN {
                     proper.insert(surface.to_owned());
                 } else {
@@ -179,7 +197,7 @@ impl Lexicon {
             }
         }
         let proper_only = proper.difference(&other).cloned().collect();
-        Ok(Self { all, proper_only })
+        Ok((all, proper_only))
     }
 }
 
@@ -453,7 +471,7 @@ pub fn classify_with_report(config: &ClassifyConfig) -> Result<ClassifyReport, W
     let mut header = config.header.clone();
     header.rules = sha256_hex(rules_text.as_bytes());
 
-    let lexicon = Lexicon::load(&config.lex)?;
+    let lexicon = Lexicon::load(&config.lex, &config.proper_lex)?;
     let collected = read_collected(&config.collected)?;
     report.rows_read = collected.len() as u64;
 
@@ -593,6 +611,7 @@ mod tests {
         catlinks: String,
         linktarget: String,
         lex: String,
+        proper_lex: Vec<PathBuf>,
     }
 
     impl Fixture {
@@ -606,6 +625,7 @@ mod tests {
                 catlinks: String::new(),
                 linktarget: String::new(),
                 lex: String::new(),
+                proper_lex: Vec::new(),
             }
         }
 
@@ -651,6 +671,7 @@ mod tests {
                 linktarget_sql: write("lt.sql", &self.linktarget),
                 categories: None,
                 lex: vec![write("lex.csv", &self.lex)],
+                proper_lex: self.proper_lex.clone(),
                 header: ListHeader {
                     source: "jawiki-test".into(),
                     sha256: "0".repeat(64),
@@ -739,6 +760,37 @@ mod tests {
             BTreeMap::from([("ジョンベース".to_owned(), "common".to_owned())])
         );
         assert_eq!(count(&report, reason::NO_ARTICLE_MARKER), 1);
+    }
+
+    #[test]
+    fn proper_lex_adds_markers_without_adding_known_words() {
+        let mut f = Fixture::new();
+        // 主の lex（Mozc 基準）では 2 語とも一般名詞。Sudachi 側（proper_lex）では固有名詞だけ
+        f.lex.push_str(&lex_row("ジョン", "普通名詞"));
+        f.lex.push_str(&lex_row("スミス", "普通名詞"));
+        f.word("ジョンスミス", 10, 10, 0);
+        f.word("ジョン", 10, 10, 0); // 主の lex にあるので既知（行 0）
+        let (_, lines) = f.run();
+        assert_eq!(
+            classes(&lines),
+            BTreeMap::from([("ジョンスミス".to_owned(), "common".to_owned())])
+        );
+        let proper = f.dir.path().join("proper.csv");
+        std::fs::write(
+            &proper,
+            format!(
+                "{}{}{}",
+                lex_row("ジョン", "固有名詞"),
+                lex_row("スミス", "固有名詞"),
+                lex_row("ジョンソン", "固有名詞") // F1 には使われない
+            ),
+        )
+        .unwrap();
+        f.proper_lex = vec![proper];
+        let (report, lines) = f.run();
+        assert!(classes(&lines).is_empty(), "{lines:?}");
+        assert_eq!(count(&report, reason::NO_ARTICLE_MARKER), 1);
+        assert_eq!(count(&report, reason::KNOWN), 1);
     }
 
     #[test]

@@ -286,6 +286,9 @@ enum WebwordsCommand {
         /// Sudachi（small、core、notcore）と ABR の lex.csv（既知の語の照合。複数指定できる）
         #[arg(long, value_name = "FILE", required = true)]
         lex: Vec<PathBuf>,
+        /// F4c（固有名詞の目印）だけに使う lex.csv（F1 には使わない。Mozc 基準のときに Sudachi を足す。省略可）
+        #[arg(long, value_name = "FILE")]
+        proper_lex: Vec<PathBuf>,
         /// 一覧の 1 行目の source（`jawiki-<日付>`）
         #[arg(long, value_name = "LABEL")]
         source: String,
@@ -371,6 +374,7 @@ fn run_webwords(command: WebwordsCommand) -> Result<(), Box<dyn std::error::Erro
             linktarget_sql,
             categories,
             lex,
+            proper_lex,
             source,
             sha256,
             articles,
@@ -387,6 +391,7 @@ fn run_webwords(command: WebwordsCommand) -> Result<(), Box<dyn std::error::Erro
             linktarget_sql,
             categories,
             lex,
+            proper_lex,
             header: webwords::ListHeader {
                 source,
                 sha256,

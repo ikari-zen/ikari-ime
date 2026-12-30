@@ -350,6 +350,7 @@ pub(super) fn run_measure(opts: Options) -> Result<(), Failure> {
             opts.data.clone(),
             KnownSource::Sudachi,
             None,
+            false,
         )?;
     }
 

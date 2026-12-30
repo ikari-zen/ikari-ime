@@ -98,6 +98,9 @@ enum Action {
         /// `--known mozc` のとき、Mozc の元データのディレクトリ（読むだけ）
         #[arg(long, value_name = "DIR")]
         mozc_raw: Option<PathBuf>,
+        /// `--known mozc` のとき、F4c（固有名詞の目印）にだけ Sudachi の lex も使う（F1 は Mozc のまま。ADR 0055 §13）
+        #[arg(long)]
+        sudachi_markers: bool,
     },
     /// Release の手前まで: 一覧（なければ build）→ 承認済みの既定の値での測り直し → 比較の表 → 抜き取り 30 語 → まとめ。悪化があれば非 0 で終わる
     Measure {
@@ -156,7 +159,16 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             data,
             known,
             mozc_raw,
-        } => run_build(&dump, &work, &out, data, known, mozc_raw.as_deref()),
+            sudachi_markers,
+        } => run_build(
+            &dump,
+            &work,
+            &out,
+            data,
+            known,
+            mozc_raw.as_deref(),
+            sudachi_markers,
+        ),
         Action::Measure {
             dump,
             work,
@@ -525,6 +537,8 @@ struct ClassifyPlan<'a> {
     collected: &'a Path,
     inputs: &'a BuildInputs,
     lex: &'a [PathBuf],
+    /// F4c にだけ使う lex
+    proper_lex: &'a [PathBuf],
     date: &'a str,
     sudachi: &'a str,
     articles: u64,
@@ -552,6 +566,9 @@ fn classify_args(plan: &ClassifyPlan<'_>) -> Vec<OsString> {
     for path in plan.lex {
         args.extend(["--lex".into(), path.into()]);
     }
+    for path in plan.proper_lex {
+        args.extend(["--proper-lex".into(), path.into()]);
+    }
     args.extend([
         "--source".into(),
         format!("jawiki-{}", plan.date).into(),
@@ -576,6 +593,7 @@ fn run_build(
     data: Option<PathBuf>,
     known: KnownSource,
     mozc_raw: Option<&Path>,
+    sudachi_markers: bool,
 ) -> Result<(), Failure> {
     validate_date(date)?;
     let root = repo_root();
@@ -600,6 +618,19 @@ fn run_build(
             .collect(),
         // Mozc 基準の lex は、ビルドの途中（builder ができてから）に書き出す
         KnownSource::Mozc => Vec::new(),
+    };
+    if sudachi_markers && known != KnownSource::Mozc {
+        return Err(Failure::new(
+            "--sudachi-markers は --known mozc と一緒に使います",
+        ));
+    }
+    let proper_lex: Vec<PathBuf> = if sudachi_markers {
+        ["small_lex.csv", "core_lex.csv", "notcore_lex.csv"]
+            .iter()
+            .map(|name| sudachi_dir.join(name))
+            .collect()
+    } else {
+        Vec::new()
     };
     if known == KnownSource::Mozc {
         let raw = mozc_raw.ok_or_else(|| {
@@ -666,6 +697,7 @@ fn run_build(
         collected: &collected,
         inputs: &inputs,
         lex: &lex,
+        proper_lex: &proper_lex,
         date,
         sudachi: &sudachi_version,
         articles,
