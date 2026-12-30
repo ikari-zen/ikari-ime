@@ -265,6 +265,9 @@ pub struct StackOptions {
     pub open_learning: bool,
     /// 学習データが空でも `LearningRanker` を入れる（セッションの途中で学習が増えるため。Runtime のみ）
     pub always_learning_ranker: bool,
+    /// `LearningConfig::backoff_full_match_weight` の差し替え（評価の掃引だけ。設定のキーにはしない。ADR 0098 §3.3）。
+    /// None なら既定
+    pub learning_backoff_full_match: Option<f32>,
     /// 学習ファイルが不正なとき、`.bad` へ退避して空で始める（常駐エンジン用。Runtime のみ）。
     /// false なら、不正なファイルはエラーのまま触らない（CLI、eval）
     pub quarantine_learning: bool,
@@ -299,6 +302,10 @@ impl fmt::Debug for StackOptions {
             .field("no_analyzer", &self.no_analyzer)
             .field("open_learning", &self.open_learning)
             .field("always_learning_ranker", &self.always_learning_ranker)
+            .field(
+                "learning_backoff_full_match",
+                &self.learning_backoff_full_match,
+            )
             .field("quarantine_learning", &self.quarantine_learning)
             .field("clock", &self.clock.is_some())
             .field("postal_tsv", &self.postal_tsv)

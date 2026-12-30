@@ -11,7 +11,7 @@
 //! - 呼んだスレッドに取り消しの印（`cancel::scope`）があれば、要求に付ける（ADR 0074）。印が立っていれば
 //!   要求を出さずに戻り、ワーカーは取り出したときと推論の中で印を見て止める。取り消しは時間切れにも失敗にも数えない。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -342,15 +342,34 @@ impl LmRanker {
         }
     }
 
-    /// 採点する候補の表記（重複なし。Rewriter の候補は除く）
+    /// 採点する候補の表記（重複なし。Rewriter の候補は除く）。候補の順のまま返す。
+    ///
+    /// `max_candidates` を超えるときは、学習した候補 → かな → 残り（候補の順）の順に枠へ入れる
+    /// （ADR 0098 §2.4-6。落ちるのは辞書の候補の一番後ろ）
     fn scored_surfaces<'a>(&self, cands: &'a [Candidate]) -> Vec<&'a str> {
-        let mut seen = std::collections::HashSet::new();
-        cands
+        let mut seen = HashSet::new();
+        let mut targets: Vec<(usize, &Candidate)> = cands
             .iter()
             .filter(|c| !matches!(c.origin, CandidateOrigin::Rewriter { .. }))
-            .map(|c| c.surface.as_str())
-            .filter(|s| seen.insert(*s))
-            .take(self.cfg.max_candidates)
+            .filter(|c| seen.insert(c.surface.as_str()))
+            .enumerate()
+            .collect();
+        if targets.len() > self.cfg.max_candidates {
+            // 安定ソートなので、同じ優先度の中は候補の順
+            targets.sort_by_key(|(_, c)| {
+                let learned = c.marks.contains(CandidateMarks::LEARNED);
+                let kana = matches!(
+                    c.origin,
+                    CandidateOrigin::Hiragana | CandidateOrigin::Katakana
+                );
+                (!learned, !kana)
+            });
+            targets.truncate(self.cfg.max_candidates);
+            targets.sort_unstable_by_key(|(i, _)| *i);
+        }
+        targets
+            .into_iter()
+            .map(|(_, c)| c.surface.as_str())
             .collect()
     }
 
@@ -412,17 +431,46 @@ impl LmRanker {
         )
     }
 
-    fn apply(&self, scored: &HashMap<String, f32>, cands: &mut [Candidate]) {
+    /// 加算の基準（加算 0 になる NLL）。採点が 1 つも有限でなければ None。
+    ///
+    /// `lm.mismatch_baseline` が有効なら、読みに合わない部品つなぎ（#917）でない候補の中の最小にする。
+    /// 全部が部品つなぎのときは、比べる相手がないので、無効のときと同じ（全体の最小）
+    fn baseline_nll(
+        &self,
+        input: &RankInput<'_>,
+        scored: &HashMap<String, f32>,
+        cands: &[Candidate],
+    ) -> Option<f32> {
+        let lowest = |skip: &HashSet<&str>| {
+            scored
+                .iter()
+                .filter(|(s, v)| v.is_finite() && !skip.contains(s.as_str()))
+                .map(|(_, &v)| v)
+                .reduce(f32::min)
+        };
+        let overall = lowest(&HashSet::new())?;
+        if !self.cfg.mismatch_baseline {
+            return Some(overall);
+        }
+        let mismatched: HashSet<&str> = cands
+            .iter()
+            .filter(|c| input.reading_mismatch(c).is_some())
+            .map(|c| c.surface.as_str())
+            .collect();
+        Some(lowest(&mismatched).unwrap_or(overall))
+    }
+
+    fn apply(&self, input: &RankInput<'_>, scored: &HashMap<String, f32>, cands: &mut [Candidate]) {
         let cfg = &self.cfg;
-        let finite: Vec<f32> = scored.values().copied().filter(|v| v.is_finite()).collect();
-        let Some(min) = finite.iter().copied().reduce(f32::min) else {
+        let Some(min) = self.baseline_nll(input, scored, cands) else {
             return;
         };
+        let finite: Vec<f32> = scored.values().copied().filter(|v| v.is_finite()).collect();
         let raw_delta =
             |nll: f32| -> i32 { (cfg.alpha * (nll - min) * COST_PER_NAT).round() as i32 };
         // NLL が非有限の候補の加算。上限があればその値（今までどおり）。無制限のときは、採点内の有限な候補の
-        // 最大の加算と既定の上限（6000）の大きいほう。有限の最大だけだと、有限が 1 件だけ・差が小さいときに
-        // 採点できなかった候補の加算が 0 に近くなり、LM の最良とほぼ同点になる。既定の上限未満にはしない
+        // 最大の加算と 6000（`DEFAULT_MAX_TOTAL`）の大きいほう。有限の最大だけだと、有限が 1 件だけ・差が小さいときに
+        // 採点できなかった候補の加算が 0 に近くなり、LM の最良とほぼ同点になる。6000 未満にはしない
         let non_finite_delta = match cfg.max_total {
             MaxTotal::Capped(cap) => cap,
             MaxTotal::Unlimited => finite
@@ -601,7 +649,7 @@ impl Ranker for LmRanker {
                     .counters
                     .late_hits
                     .fetch_add(1, Ordering::Relaxed);
-                self.apply(&scored, cands);
+                self.apply(input, &scored, cands);
                 return;
             }
         }
@@ -671,7 +719,7 @@ impl Ranker for LmRanker {
                 clear_inflight(&self.shared, &key);
                 // `None` は「採点なし」（子が読み込み中・長すぎ）。辞書の順のまま
                 match scored {
-                    Some(scored) => self.apply(&scored, cands),
+                    Some(scored) => self.apply(input, &scored, cands),
                     None => trace::record_not_scored(),
                 }
             }

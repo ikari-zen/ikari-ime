@@ -32,9 +32,9 @@ pub struct SettingsChange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
     /// 書いてはいけない（未知のキー、不正な値、行を混ぜるおそれのある文字、警告が増える）。ファイルは変えていない
-    Rejected {
-        issues: Vec<SettingsIssue>,
-    },
+    Rejected { issues: Vec<SettingsIssue> },
+    /// 書けなかった。読めない設定ファイル（大きすぎる、UTF-8 でない、通常のファイルでない、リンク）が
+    /// あるときも、元の内容を失わないようにこれで失敗にする（ファイルは変えていない。#923）
     WriteFailed,
 }
 
@@ -133,7 +133,7 @@ impl SettingsStore {
         set: Vec<SettingsEntry>,
         reset: Vec<String>,
     ) -> Result<Updated, StoreError> {
-        let text = read_text(&self.path).unwrap_or_default();
+        let text = read_existing_text(&self.path)?;
         let updated = match rewrite(&text, &SettingsChanges { set, reset }) {
             Ok(updated) => updated,
             Err(SettingsError::IssuesAdded { issues }) => {
@@ -168,6 +168,17 @@ impl SettingsStore {
             old: Arc::unwrap_or_clone(old),
             new: (*self.current).clone(),
         })
+    }
+}
+
+/// 保存の前に今の内容を読む。ファイルが無いときだけ空（初回の保存）。
+/// 存在するのに読めないときは失敗にする（リンクを除く。空として書き直すと、ほかの設定が失われる）
+fn read_existing_text(path: &Path) -> Result<String, StoreError> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        // リンクは辿らず、リンクそのものを通常のファイルに置き換える（先は変えない。既存の約束 ADR 0073 §5）
+        Ok(m) if m.file_type().is_symlink() => Ok(String::new()),
+        _ => read_text(path).ok_or(StoreError::WriteFailed),
     }
 }
 
@@ -311,6 +322,42 @@ mod tests {
         assert!(issues.is_empty());
         assert_eq!(store.snapshot(), &default_snapshot());
         assert_eq!(store.version(), 0);
+    }
+
+    /// 読めないファイルに対する保存は、失敗にして元の内容を残す（#923）
+    fn assert_update_refused_keeping(dir: &TempDir, expected: &[u8]) {
+        let (mut store, _) = SettingsStore::open(dir.file());
+        let result = store.update(vec![entry("paging.size", "5")], vec![]);
+        assert_eq!(result, Err(StoreError::WriteFailed));
+        assert_eq!(fs::read(dir.file()).unwrap(), expected);
+        assert_eq!(store.version(), 0);
+    }
+
+    #[test]
+    fn update_refuses_an_oversized_file_and_keeps_it() {
+        let dir = TempDir::new("oversized");
+        let mut body = b"paging.size\t7\n".to_vec();
+        body.resize(ikari_textfile::MAX_SETTINGS_FILE_BYTES as usize + 1, b'#');
+        fs::write(dir.file(), &body).unwrap();
+        assert_update_refused_keeping(&dir, &body);
+    }
+
+    #[test]
+    fn update_refuses_a_non_utf8_file_and_keeps_it() {
+        let dir = TempDir::new("non-utf8");
+        let body = b"paging.size\t7\n\xff\xfe\n".to_vec();
+        fs::write(dir.file(), &body).unwrap();
+        assert_update_refused_keeping(&dir, &body);
+    }
+
+    #[test]
+    fn update_refuses_a_non_regular_file() {
+        let dir = TempDir::new("directory");
+        fs::create_dir(dir.file()).unwrap();
+        let (mut store, _) = SettingsStore::open(dir.file());
+        let result = store.update(vec![entry("paging.size", "5")], vec![]);
+        assert_eq!(result, Err(StoreError::WriteFailed));
+        assert!(dir.file().is_dir());
     }
 
     #[test]

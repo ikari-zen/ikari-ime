@@ -505,6 +505,7 @@ impl Segmented {
                     candidate: chosen[0].clone(),
                     analysis: Arc::clone(&self.whole.analysis),
                     explicit: any_changed,
+                    phrase_only: false,
                 });
             }
             return events;
@@ -524,6 +525,8 @@ impl Segmented {
                 candidate,
                 analysis: Arc::clone(&self.whole.analysis),
                 explicit: any_changed,
+                // 語は、変えた文節の事象だけが覚える（ADR 0098 §3.2 AC-11）
+                phrase_only: true,
             });
         }
         // 変えた文節。左文脈は、確定する左の文節の語
@@ -538,6 +541,7 @@ impl Segmented {
                     candidate: candidate.clone(),
                     analysis,
                     explicit: true,
+                    phrase_only: false,
                 });
             }
             left_words.extend(candidate.segments.iter().cloned());

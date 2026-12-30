@@ -21,7 +21,7 @@ use ikari_dict_format::reading::normalize_key;
 use super::features::{FeatureKind, extract_named};
 use super::util::{
     MAX_USER_FILE_BYTES, check_schema, fnv1a64, fnv1a64_continue, has_cell_breaker, parse_error,
-    parse_header, read_optional, write_atomic,
+    parse_header, read_optional, write_atomic_with,
 };
 use super::{ContextFeatures, RecentChoices, RecentClock, UserDataError};
 use crate::candidate::{CandidateOrigin, Segment};
@@ -181,6 +181,23 @@ pub struct LearningRecord {
     pub last_day: u32,
 }
 
+impl LearningRecord {
+    /// 1 語の確定で作られた `phrase` の行か（内容語 1 つだけの `segments`。ADR 0098 §3.1）。
+    /// 1 語の確定は `word` の行を作らないので、語の加点を引くときは `word` の行として読む。
+    pub fn is_single_word_phrase(&self) -> bool {
+        if self.unit != Unit::Phrase || self.segments.contains(SEGMENT_JOINER) {
+            return false;
+        }
+        let mut fields = self.segments.rsplitn(3, SEGMENT_FIELD_SEPARATOR);
+        let (Some(pos), Some(reading), Some(surface)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return false;
+        };
+        surface == self.surface && reading == self.reading && is_content_word(pos)
+    }
+}
+
 /// 並び順は読みが先頭（読みで範囲検索するため）。
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
@@ -265,7 +282,7 @@ impl Default for RecordPolicy {
     fn default() -> Self {
         Self {
             explicit_weight: 4,
-            top_weight: 1,
+            top_weight: 0,
             top_refresh: true,
         }
     }
@@ -452,7 +469,11 @@ impl LearningStore {
             return;
         }
         if reading.chars().count() <= MAX_READING_CHARS {
-            self.recent.note(&reading, &surface_key);
+            // 直前ボーナスの元になる「直前の選択」も、1 位のままの確定では覚えない（#931）。
+            // `top_weight` を上げて 1 位の確定も学習する設定にしたときだけ覚える
+            if ev.explicit || weight > 0 {
+                self.recent.note(&reading, &surface_key);
+            }
             for f in feats
                 .features
                 .iter()
@@ -477,7 +498,7 @@ impl LearningStore {
         }
 
         let is_rewriter = matches!(cand.origin, CandidateOrigin::Rewriter { .. });
-        if !is_rewriter && cand.segments.len() > 1 {
+        if !is_rewriter && !ev.phrase_only && cand.segments.len() > 1 {
             for seg in &cand.segments {
                 if !self.is_recordable_word(seg) {
                     continue;
@@ -607,17 +628,15 @@ impl LearningStore {
             if self.len() > limits.rows {
                 pruned += self.prune(limits);
             }
-            // 直列化の間にも行は増えるので、書く直前の量で確かめる
-            let (text, rows) = self.serialize_in_chunks();
-            if limits.allows(rows, text.len()) {
-                write_atomic(&self.path, &text)?;
+            // 書いている間にも行は増えるので、書いた量で確かめる（超えたら置き換えずに刈り直す）
+            let written = write_atomic_with(&self.path, |f| self.write_in_chunks(f, limits))?;
+            if let Some((rows, bytes)) = written {
                 return Ok(SaveStats {
                     rows,
-                    bytes: text.len(),
+                    bytes,
                     pruned,
                 });
             }
-            drop(text);
             pruned += self.prune(limits);
         }
         Err(UserDataError::Invalid(
@@ -788,42 +807,58 @@ impl LearningStore {
         *self.prune_order.write().unwrap_or_else(|e| e.into_inner()) = order;
     }
 
-    /// 全行を、キーの順に `f` へ渡す。読み取りロックは `SAVE_CHUNK_ROWS` 行ごとに放す。20 万行を 1 回の
-    /// ロックで読むと、書き込み待ちが入って lookup まで約 0.1 秒止まる。行どうしは独立なので、
-    /// 途中の更新を拾う・拾わないは問題にならない（次の save で揃う）。
+    /// 全行を、キーの順に `f` へ渡す（読み取りロックは [`Self::visit_chunk`] ごとに放す）。
     fn for_each_in_chunks(&self, mut f: impl FnMut(&Key, &Stat)) {
-        let mut after: Option<Key> = None;
-        loop {
-            let rows = self.read();
-            let range = match &after {
-                Some(k) => rows.range((Bound::Excluded(k.clone()), Bound::Unbounded)),
-                None => rows.range::<Key, _>(..),
-            };
-            let mut last = None;
-            for (k, v) in range.take(SAVE_CHUNK_ROWS) {
-                f(k, v);
-                last = Some(k);
-            }
-            let last = last.cloned();
-            drop(rows);
-            if last.is_none() {
-                return;
-            }
-            after = last;
+        let mut after = None;
+        while self.visit_chunk(&mut after, &mut f) {
             // 放した直後に取り直すと、待っているスレッドが入れないことがある
             std::thread::yield_now();
         }
     }
 
-    /// ファイルの中身と行数。
-    fn serialize_in_chunks(&self) -> (String, usize) {
-        let mut out = serialize_header(self.salt);
-        let mut count = 0;
-        self.for_each_in_chunks(|k, v| {
-            serialize_row(&mut out, k, v);
-            count += 1;
-        });
-        (out, count)
+    /// `after` の次から `SAVE_CHUNK_ROWS` 行までを、キーの順に `f` へ渡し、`after` を進める。行がなければ false。
+    /// 読み取りロックはこの中だけで持つ。20 万行を 1 回のロックで読むと、書き込み待ちが入って lookup まで
+    /// 約 0.1 秒止まる。行どうしは独立なので、途中の更新を拾う・拾わないは問題にならない（次の save で揃う）。
+    fn visit_chunk(&self, after: &mut Option<Key>, mut f: impl FnMut(&Key, &Stat)) -> bool {
+        let rows = self.read();
+        let range = match after.take() {
+            Some(k) => rows.range((Bound::Excluded(k), Bound::Unbounded)),
+            None => rows.range::<Key, _>(..),
+        };
+        let mut last = None;
+        for (k, v) in range.take(SAVE_CHUNK_ROWS) {
+            f(k, v);
+            last = Some(k);
+        }
+        *after = last.cloned();
+        after.is_some()
+    }
+
+    /// ファイルの中身（ヘッダ付き）を `out` に書き、行数とバイト数を返す。上限を超えたら、そこでやめて None。
+    /// ファイルへの書き込みは、読み取りロックを放してから行う（ディスクの遅さで順位付けと確定を待たせない）。
+    fn write_in_chunks(
+        &self,
+        out: &mut impl std::io::Write,
+        limits: SaveLimits,
+    ) -> std::io::Result<Option<(usize, usize)>> {
+        let mut buf = serialize_header(self.salt);
+        let (mut rows, mut bytes) = (0, 0);
+        let mut after = None;
+        loop {
+            let more = self.visit_chunk(&mut after, |k, v| {
+                serialize_row(&mut buf, k, v);
+                rows += 1;
+            });
+            bytes += buf.len();
+            if !limits.allows(rows, bytes) {
+                return Ok(None);
+            }
+            out.write_all(buf.as_bytes())?;
+            buf.clear();
+            if !more {
+                return Ok(Some((rows, bytes)));
+            }
+        }
     }
 
     pub fn salt(&self) -> u64 {
@@ -929,6 +964,11 @@ pub fn rewriter_key(name: &str, format: u16) -> String {
     format!("{REWRITER_KEY_PREFIX}{name}:{format}")
 }
 
+/// 保存された表記が Rewriter の候補のキー（`rewriter_key`）か
+pub(crate) fn is_rewriter_key(surface: &str) -> bool {
+    surface.starts_with(REWRITER_KEY_PREFIX)
+}
+
 fn segment_text(s: &SegmentKey) -> String {
     [s.surface.as_str(), s.reading.as_str(), s.pos_name.as_str()].join(SEGMENT_FIELD_SEPARATOR)
 }
@@ -1016,9 +1056,9 @@ fn serialize_header(salt: u64) -> String {
 
 fn serialize_row(out: &mut String, k: &Key, v: &Stat) {
     use std::fmt::Write;
-    let source = match k.layer {
-        Layer::Usage => NO_SOURCE.to_string(),
-        Layer::Initial => k.source.to_string(),
+    let source: &dyn std::fmt::Display = match k.layer {
+        Layer::Usage => &NO_SOURCE,
+        Layer::Initial => &k.source,
     };
     let _ = writeln!(
         out,
@@ -1238,7 +1278,9 @@ fn new_salt() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::super::features::extract;
-    use super::super::features::test_support::{analysis, token};
+    use super::super::features::test_support::{
+        FakeVectors, X_AXIS, Y_AXIS, analysis, token, x_topic,
+    };
     use super::*;
     use crate::analysis::AnalyzedContext;
     use crate::candidate::Candidate;
@@ -1268,6 +1310,7 @@ mod tests {
             },
             analysis: Arc::new(ctx),
             explicit: true,
+            phrase_only: false,
         }
     }
 
@@ -1282,6 +1325,83 @@ mod tests {
             token("仕様", true, 1, None),
             token("を", false, 2, None),
         ])
+    }
+
+    /// `vectors` で引いたときに当たる、保存済みの特徴量の種類（Bag は 1 つにまとめる）
+    fn matching_kinds(store: &LearningStore, vectors: &FakeVectors) -> Vec<FeatureKind> {
+        let saved: Vec<u64> = store.lookup("ひんし").iter().map(|r| r.feature).collect();
+        let mut kinds: Vec<FeatureKind> = extract(&x_topic(), Some(vectors), store.salt())
+            .features
+            .iter()
+            .filter(|f| saved.contains(&f.hash))
+            .map(|f| f.kind)
+            .collect();
+        kinds.dedup();
+        kinds
+    }
+
+    const ALL_BUT_TOPIC: [FeatureKind; 4] = [
+        FeatureKind::Unconditional,
+        FeatureKind::Prev,
+        FeatureKind::PrevContent,
+        FeatureKind::Bag,
+    ];
+
+    /// 辞書を作り直したあとの学習ファイル（#721）。Topic は中心が同じときだけ当たり、ほかはいつも当たる
+    #[test]
+    fn saved_topic_rows_follow_the_centroid_not_the_number() {
+        let (_dir, store) = open_tmp();
+        let ev = commit("ひんし", vec![seg("品詞", "ひんし", true)], x_topic());
+        store.record(&ev, Some(&FakeVectors::default()), 100);
+        store.save().unwrap();
+        let store = LearningStore::open(store.path()).unwrap();
+
+        let renumbered = FakeVectors {
+            centroids: [Y_AXIS, X_AXIS],
+        };
+        let mut all = ALL_BUT_TOPIC.to_vec();
+        all.push(FeatureKind::Topic);
+        assert_eq!(matching_kinds(&store, &renumbered), all);
+
+        let moved = FakeVectors {
+            centroids: [[126, 13], Y_AXIS],
+        };
+        assert_eq!(matching_kinds(&store, &moved), ALL_BUT_TOPIC);
+    }
+
+    /// 番号をハッシュしていた頃の Topic の行は、当たらないが消さない（ADR 0098 §4.3）
+    #[test]
+    fn topic_rows_hashed_from_the_number_are_kept_but_never_match() {
+        let (_dir, store) = open_tmp();
+        let old = |cluster: u16| {
+            let h = fnv1a64(&store.salt().to_le_bytes());
+            fnv1a64_continue(h, format!("t:{cluster}").as_bytes())
+        };
+        let ev = commit("ひんし", vec![seg("品詞", "ひんし", true)], x_topic());
+        store.record(&ev, None, 100);
+        let text = store.to_text();
+        let zero = store.lookup("ひんし").len();
+        let row = text
+            .lines()
+            .find(|l| l.contains("品詞") && l.contains("0000000000000000"))
+            .unwrap();
+        let mut old_text = text.clone();
+        for cluster in [0, 1] {
+            let hash = format!("{:016x}", old(cluster));
+            old_text.push_str(&row.replace("0000000000000000", &hash));
+            old_text.push('\n');
+        }
+        std::fs::write(store.path(), old_text).unwrap();
+
+        let store = LearningStore::open(store.path()).unwrap();
+        assert_eq!(store.lookup("ひんし").len(), zero + 2);
+        assert_eq!(
+            matching_kinds(&store, &FakeVectors::default()),
+            ALL_BUT_TOPIC
+        );
+        store.save().unwrap();
+        let reopened = LearningStore::open(store.path()).unwrap();
+        assert_eq!(reopened.lookup("ひんし").len(), zero + 2);
     }
 
     #[test]
@@ -1343,6 +1463,22 @@ mod tests {
     }
 
     #[test]
+    fn default_policy_learns_nothing_from_a_top_choice() {
+        // #931（2026-12-29 ユーザー決定）: 1 位のままの確定は、記録も直前の選択も作らない
+        let (_d, store) = open_tmp();
+        let mut ev = commit("ひんし", vec![seg("品詞", "ひんし", true)], tech());
+        ev.explicit = false;
+        store.record(&ev, None, 10);
+        assert!(store.is_empty());
+        assert!(store.recent().latest("ひんし").is_none());
+        // 1 位以外を選べば学習する
+        ev.explicit = true;
+        store.record(&ev, None, 10);
+        assert!(!store.is_empty());
+        assert!(store.recent().latest("ひんし").is_some());
+    }
+
+    #[test]
     fn top_choice_adds_no_count_but_refreshes_last_day() {
         // ADR 0057: 1 位のままの確定は回数を増やさない。すでにある記録の last_day だけを更新する
         let (_d, store) = open_tmp();
@@ -1394,6 +1530,24 @@ mod tests {
                 .iter()
                 .all(|h| h.count == w + 1 && h.last_day == 90)
         );
+    }
+
+    #[test]
+    fn phrase_only_event_makes_no_word_rows() {
+        let (_d, store) = open_tmp();
+        let mut ev = commit(
+            "はじめてしった",
+            vec![
+                seg("初めて", "はじめて", true),
+                seg("知った", "しった", true),
+            ],
+            tech(),
+        );
+        ev.phrase_only = true;
+        store.record(&ev, None, 1);
+        assert!(!store.lookup("はじめてしった").is_empty());
+        assert!(store.lookup("はじめて").is_empty());
+        assert!(store.lookup("しった").is_empty());
     }
 
     #[test]
@@ -2066,6 +2220,45 @@ mod tests {
         days
     }
 
+    /// ファイルのバイト列の固定（形式が変わると、書いた学習を別の版で読めなくなる）
+    #[test]
+    fn save_writes_the_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("learning.tsv");
+        let want = "#ikari-learning\tschema=1\tsalt=00000000000000ab\n\
+            layer\tsource\tunit\treading\tsurface\tsegments\tfeature\tcount\tlast_day\n\
+            usage\t-\tphrase\tきしゃ\t記者\t記者/きしゃ/名詞\t0000000000000000\t4\t20000\n\
+            initial\t4294967295\tword\tきしゃ\t汽車\t汽車/きしゃ/名詞\t00000000000000ff\t1\t0\n\
+            usage\t-\tword\tきしゃ\t帰社\t帰社/きしゃ/名詞\tffffffffffffffff\t4294967295\t4294967295\n";
+        std::fs::write(&path, want).unwrap();
+        let store = LearningStore::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let stats = store.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), want);
+        assert_eq!((stats.rows, stats.bytes, stats.pruned), (3, want.len(), 0));
+    }
+
+    /// 分割して書いても、1 回で直列化したものと同じバイト列になる（分割の境目の前後の行数で）
+    #[test]
+    fn save_in_chunks_writes_the_same_bytes_as_to_text() {
+        for n in [
+            0,
+            1,
+            SAVE_CHUNK_ROWS,
+            SAVE_CHUNK_ROWS + 1,
+            SAVE_CHUNK_ROWS * 2 + 7,
+        ] {
+            let (_d, store) = open_tmp();
+            for i in 0..n {
+                store.write().insert(test_key(i), test_stat(i as u32));
+            }
+            let stats = store.save().unwrap();
+            let written = std::fs::read(store.path()).unwrap();
+            assert!(written == store.to_text().as_bytes(), "{n} rows differ");
+            assert_eq!((stats.rows, stats.bytes), (n, written.len()));
+        }
+    }
+
     #[test]
     fn save_over_the_row_limit_prunes_to_the_floor() {
         let (_d, store) = open_tmp();
@@ -2101,6 +2294,20 @@ mod tests {
         assert_eq!(days(&store)[0] as usize, stats.pruned);
         let again = LearningStore::open(store.path()).unwrap();
         assert_eq!(again.records(), store.records());
+    }
+
+    /// 上限に収められないときは、エラーにして元のファイルを残す
+    #[test]
+    fn a_save_that_cannot_fit_keeps_the_old_file() {
+        let (dir, store) = open_tmp();
+        store.write().insert(test_key(1), test_stat(1));
+        store.save().unwrap();
+        let old = std::fs::read(store.path()).unwrap();
+        // ヘッダだけでも収まらない
+        store.max_bytes.store(1, Ordering::Relaxed);
+        assert!(store.save().is_err());
+        assert_eq!(std::fs::read(store.path()).unwrap(), old);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -2407,8 +2614,13 @@ mod tests {
     #[test]
     fn synthetic_commit_skips_bag_only_for_top_when_enabled() {
         let (_dir, store) = open_tmp();
+        // 1 位の確定も学習する設定（`top_weight=1`。#931 で既定は 0 になった）で、案 D の有無を比べる
+        store.set_record_policy(RecordPolicy {
+            top_weight: 1,
+            ..store.record_policy()
+        });
         store.record_synthetic_for_eval(&synthetic(false), 100);
-        // 既定: phrase 4 行 + word 4 行
+        // phrase 4 行 + word 4 行
         assert_eq!(store.len(), 8);
         store.reset(LayerSel::All);
         store.set_skip_bag_on_top_for_eval(true);

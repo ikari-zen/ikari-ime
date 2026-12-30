@@ -9,7 +9,7 @@ use std::sync::Arc;
 use ikari_dict_format::{FormatError, VectorsLayout, parse_vectors_layout, read_lemma_row};
 use memmap2::Mmap;
 
-use super::WordVectors;
+use super::{WordVectors, centroid_fingerprint};
 use crate::dict::DictError;
 
 struct MmapVectors {
@@ -109,6 +109,18 @@ impl WordVectors for MmapVectors {
             }
         }
         best.map(|(cluster, _)| cluster)
+    }
+
+    /// 使うクラスタの 1 行（dims バイト）だけを、その場で計算する。
+    fn cluster_fingerprint(&self, cluster: u16) -> Option<u64> {
+        if cluster >= self.layout.cluster_count {
+            return None;
+        }
+        let centroids = self.mmap.get(self.layout.centroids.clone())?;
+        let dims = self.dims_usize();
+        let start = usize::from(cluster).checked_mul(dims)?;
+        let centroid = centroids.get(start..start.checked_add(dims)?)?;
+        Some(centroid_fingerprint(as_i8(centroid)))
     }
 
     fn rank(&self, lemma_id: u32) -> Option<u32> {

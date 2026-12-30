@@ -37,6 +37,7 @@ pub(crate) fn result(id: &str, kind: &str, tags: &[&str], rank: Option<usize>) -
         astar_truncated: false,
         top_gap: crate::TopGap::Unknown,
         marks: Default::default(),
+        mismatches: Vec::new(),
     }
 }
 
