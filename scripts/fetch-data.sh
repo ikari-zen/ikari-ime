@@ -24,7 +24,7 @@
 #            配布元: https://github.com/iamcal/emoji-data
 #            ライセンス: MIT（Copyright (c) 2013 Cal Henderson。THIRD_PARTY_NOTICES.md）
 #   abr      デジタル庁 アドレス・ベース・レジストリ（ABR）の町字マスター mt_town_all.csv（zip。ADR 0030）。大字・町名の語彙の元
-#            取得先: このリポジトリの Release abr-mirror-20261025 の写し（元の配信元は GitHub のランナーに 403 を返す。ADR 0080 §9.3）。11.5MB、展開後 156MB
+#            取得先: このリポジトリの Release abr-mirror-20261230 の写し（元の配信元は GitHub のランナーに 403 を返す。ADR 0080 §9.3）。11.5MB、展開後 156MB
 #            ライセンス: 公共データ利用規約（第1.0版。PDL1.0）。出典の記載と、加工したことの明記が要る（THIRD_PARTY_NOTICES.md）。
 #            配布元は日付で更新される（版番号はない）。sha256 が合わなければ捨てるので、更新されたら ADR 0030 の手順で測り直して下の表を直す
 #   postal   ABR「町字・郵便番号変換表」abr_post_code.csv（zip。ADR 0032 §7）。住所 <-> 郵便番号の表 postal.tsv の元（読みの列はない）
