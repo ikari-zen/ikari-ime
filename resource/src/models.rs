@@ -347,7 +347,7 @@ pub const MODELS: &[ModelSpec] = &[
             max_candidates: RERANKER_MAX_CANDIDATES_LIMIT,
             left_send_chars: 128,
             alpha: PRODUCT_RERANKER_ALPHA,
-            ready_deadline_ms: 60_000,
+            ready_deadline_ms: 180_000,
             full_load_deadline_ms: 300_000,
         }),
         core_ai: core_ai_rows(PRODUCT_RERANKER_CORE_AI),
