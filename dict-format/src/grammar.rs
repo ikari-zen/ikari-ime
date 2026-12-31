@@ -62,6 +62,14 @@ impl PosScheme {
             .into_iter()
             .find(|scheme| *scheme as u16 == value)
     }
+
+    /// 体系の名前。学習ファイルのヘッダの印（`pos=<名前>`）に書くので、変えてはいけない
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::UniDic => "unidic",
+            Self::IpaDic => "ipadic",
+        }
+    }
 }
 
 /// (左 ID, 右 ID) の組の品詞名で、左右の名前を分ける文字

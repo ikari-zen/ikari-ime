@@ -7,7 +7,7 @@
 //! [user_dict]
 //! …
 //! [learning]
-//! …（ソルトのヘッダを含む）…
+//! …（ソルトと品詞体系の印のヘッダを含む）…
 //! [ingest_sources]
 //! …
 //! ```
@@ -434,6 +434,25 @@ mod tests {
                     .path,
                 "a.jsonl"
             );
+        }
+    }
+
+    /// 学習の品詞体系の印（知らない名前も）は、学習のセクションのヘッダとして往復する
+    #[test]
+    fn export_and_import_keep_the_pos_scheme_mark() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let (da, db) = (UserDir::new(a.path()), UserDir::new(b.path()));
+        populated(&da);
+        let plain = fs::read_to_string(da.learning_tsv()).unwrap();
+        let (header, rest) = plain.split_once('\n').unwrap();
+        for name in ["ipadic", "mixed", "another"] {
+            let marked = format!("{header}\tpos={name}\n{rest}");
+            fs::write(da.learning_tsv(), &marked).unwrap();
+            let text = export_text(&da).unwrap();
+            assert!(text.contains(&format!("[learning]\n{marked}")), "{text}");
+            import_text(&db, &text).unwrap();
+            assert_eq!(fs::read_to_string(db.learning_tsv()).unwrap(), marked);
         }
     }
 
