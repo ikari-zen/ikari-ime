@@ -191,7 +191,7 @@ fn a_hand_edit_is_picked_up_on_settings_file_changed_and_on_activate() {
     let path = dir.0.join("settings.tsv");
     let mut shell = shell(SettingsSource::File(path.clone()), resources());
     activate(&mut shell);
-    assert_eq!(shell.settings().page_size, 3);
+    assert_eq!(shell.settings().page_size, 5);
     std::fs::write(&path, "paging.size\t7\n").unwrap();
     shell.dispatch(ShellEvent::SettingsFileChanged, &mut NoText);
     assert_eq!(shell.settings().page_size, 7);
@@ -547,7 +547,7 @@ mod lane_e {
             snapshot
                 .effective
                 .iter()
-                .any(|e| e.key == "paging.size" && e.value == "3")
+                .any(|e| e.key == "paging.size" && e.value == "5")
         );
 
         let update = UpdateSettings {

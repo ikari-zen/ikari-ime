@@ -366,14 +366,14 @@ mod tests {
         let nested = dir.0.join("sub").join("settings.tsv");
         let (mut store, _) = SettingsStore::open(&nested);
         let done = store
-            .update(vec![entry("paging.size", "5")], vec![])
+            .update(vec![entry("paging.size", "7")], vec![])
             .unwrap();
-        assert_eq!(done.snapshot.page_size, 5);
+        assert_eq!(done.snapshot.page_size, 7);
         assert_eq!(done.version, 1);
         let change = done.change.unwrap();
-        assert_eq!(change.old.page_size, 3);
-        assert_eq!(change.new.page_size, 5);
-        assert_eq!(fs::read_to_string(&nested).unwrap(), "paging.size\t5\n");
+        assert_eq!(change.old.page_size, 5);
+        assert_eq!(change.new.page_size, 7);
+        assert_eq!(fs::read_to_string(&nested).unwrap(), "paging.size\t7\n");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -383,7 +383,7 @@ mod tests {
 
         // 同じ値を書いても、版は進まず、変化も返さない
         let again = store
-            .update(vec![entry("paging.size", "5")], vec![])
+            .update(vec![entry("paging.size", "7")], vec![])
             .unwrap();
         assert!(again.change.is_none());
         assert_eq!(again.version, 1);
@@ -479,12 +479,12 @@ mod tests {
     #[test]
     fn update_resets_to_the_default_by_removing_the_line() {
         let dir = TempDir::new("reset");
-        fs::write(dir.file(), "# keep\npaging.size\t5\n").unwrap();
+        fs::write(dir.file(), "# keep\npaging.size\t7\n").unwrap();
         let (mut store, issues) = SettingsStore::open(dir.file());
         assert!(issues.is_empty());
-        assert_eq!(store.snapshot().page_size, 5);
+        assert_eq!(store.snapshot().page_size, 7);
         let done = store.update(vec![], vec!["paging.size".into()]).unwrap();
-        assert_eq!(done.snapshot.page_size, 3);
+        assert_eq!(done.snapshot.page_size, 5);
         assert_eq!(fs::read_to_string(dir.file()).unwrap(), "# keep\n");
     }
 
@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn deleting_the_file_goes_back_to_defaults() {
         let dir = TempDir::new("delete");
-        fs::write(dir.file(), "paging.size\t5\n").unwrap();
+        fs::write(dir.file(), "paging.size\t7\n").unwrap();
         let (mut store, _) = SettingsStore::open(dir.file());
         fs::remove_file(dir.file()).unwrap();
         let reloaded = store.reload_if_file_changed();

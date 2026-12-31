@@ -388,7 +388,7 @@ mod tests {
         let d = default_snapshot();
         assert_eq!(d.keymap_preset, KeymapPreset::Macos);
         assert!(d.paging_wrap);
-        assert_eq!(d.page_size, 3);
+        assert_eq!(d.page_size, 5);
         assert_eq!(d.input_method, InputMethodKind::Romaji);
     }
 
@@ -441,7 +441,7 @@ mod tests {
     fn page_size_out_of_range_is_rejected() {
         for value in ["0", "-1", "abc", "", "9.5", "１", "10"] {
             let result = parse(&format!("paging.size\t{value}"));
-            assert_eq!(result.snapshot.page_size, 3, "{value:?}");
+            assert_eq!(result.snapshot.page_size, 5, "{value:?}");
             assert_eq!(result.issues.len(), 1, "{value:?}");
         }
         for (value, size) in [("1", 1), ("9", 9)] {

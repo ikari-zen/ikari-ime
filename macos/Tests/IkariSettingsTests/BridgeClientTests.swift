@@ -34,15 +34,15 @@ private let linksShellFFI: Bool = {
         defer { harness.close() }
         let initial = try await harness.client.getSettings()
         #expect(initial["input.method"] == "romaji")
-        #expect(initial["paging.size"] == "3")
+        #expect(initial["paging.size"] == "5")
 
         let updated = try await harness.client.updateSettings(
-            set: [entry("paging.size", "5"), entry("keymap.convert.hiragana", "ctrl+u")], reset: [])
-        #expect(updated["paging.size"] == "5")
+            set: [entry("paging.size", "7"), entry("keymap.convert.hiragana", "ctrl+u")], reset: [])
+        #expect(updated["paging.size"] == "7")
         #expect(updated["keymap.convert.hiragana"] == "ctrl+u")
 
         let reset = try await harness.client.updateSettings(set: [], reset: ["paging.size", "keymap.convert.hiragana"])
-        #expect(reset["paging.size"] == "3")
+        #expect(reset["paging.size"] == "5")
         #expect(reset["keymap.convert.hiragana"] == nil)
     }
 
@@ -53,7 +53,7 @@ private let linksShellFFI: Bool = {
             _ = try await harness.client.updateSettings(set: [entry("paging.size", "99")], reset: [])
         }
         // 何も変わっていない
-        #expect(try await harness.client.getSettings()["paging.size"] == "3")
+        #expect(try await harness.client.getSettings()["paging.size"] == "5")
     }
 
     @Test func relaysAnAdminRequestAndReturnsTheReplyBody() async throws {

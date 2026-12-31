@@ -37,7 +37,7 @@ struct FakeState: Sendable {
         "input.method": "romaji",
         "keymap.preset": "macos",
         "paging.wrap": "true",
-        "paging.size": "3",
+        "paging.size": "5",
         "engine.lm": "on",
         "engine.idle_unload_secs": "300",
         "engine.lm_deadline_ms": "300",
