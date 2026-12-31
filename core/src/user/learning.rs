@@ -452,11 +452,12 @@ impl LearningStore {
     }
 
     /// 確定を `usage` 層に記録する。secure の確定は `Conversion::commit` が None を返すので、ここには来ない。
-    pub fn record(&self, ev: &CommitEvent, vectors: Option<&dyn WordVectors>, today: u32) {
+    /// 保存される内容（行・回数・`last_day`）が実際に変わったときだけ true を返す（変わらないなら保存は要らない）。
+    pub fn record(&self, ev: &CommitEvent, vectors: Option<&dyn WordVectors>, today: u32) -> bool {
         let feats = extract_named(&ev.analysis, self.grammar(), vectors, self.salt);
         let reading = normalize_key(&ev.reading);
         if reading.is_empty() {
-            return;
+            return false;
         }
         let cand = &ev.candidate;
         let policy = self.record_policy();
@@ -466,9 +467,10 @@ impl LearningStore {
             (policy.top_weight, policy.top_refresh)
         };
         if weight == 0 && !refresh {
-            return;
+            return false;
         }
         let mut rows = self.write();
+        let mut changed = false;
 
         let (surface_key, segments_text) = match cand.origin {
             CandidateOrigin::Rewriter { name, format } => {
@@ -478,7 +480,7 @@ impl LearningStore {
             _ => (cand.surface.clone(), self.segments_text(&cand.segments)),
         };
         if has_cell_breaker(&surface_key) || has_cell_breaker(&segments_text) {
-            return;
+            return false;
         }
         if reading.chars().count() <= MAX_READING_CHARS {
             // 直前ボーナスの元になる「直前の選択」も、1 位のままの確定では覚えない（#931）。
@@ -491,7 +493,7 @@ impl LearningStore {
                 .iter()
                 .filter(|f| self.keeps_feature(f.kind, ev.explicit))
             {
-                bump(
+                changed |= bump(
                     &mut rows,
                     Key {
                         reading: reading.clone(),
@@ -528,7 +530,7 @@ impl LearningStore {
                     .iter()
                     .filter(|f| self.keeps_feature(f.kind, ev.explicit))
                 {
-                    bump(
+                    changed |= bump(
                         &mut rows,
                         Key {
                             reading: seg_reading.clone(),
@@ -546,6 +548,7 @@ impl LearningStore {
                 }
             }
         }
+        changed
     }
 
     /// この特徴量の行を記録するか。製品は常に true（評価の案 D だけが、1 位のままの確定の `Bag` を止める）。
@@ -1013,20 +1016,29 @@ fn segment_text(s: &SegmentKey) -> String {
 
 /// `weight` 回分の確定を数える。`weight` が 0 のときは回数を増やさず、`refresh` なら既にある行の
 /// `last_day` だけを更新する（忘却の起点を新しくする。行は作らない）
-fn bump(rows: &mut Rows, key: Key, segments: &str, today: u32, weight: u32, refresh: bool) {
+/// 戻り値は、保存される内容（行・回数・`last_day`）が実際に変わったか。
+fn bump(rows: &mut Rows, key: Key, segments: &str, today: u32, weight: u32, refresh: bool) -> bool {
     if weight == 0 {
         if refresh && let Some(stat) = rows.get_mut(&key) {
-            stat.last_day = stat.last_day.max(today);
+            let before = stat.last_day;
+            stat.last_day = before.max(today);
+            return stat.last_day != before;
         }
-        return;
+        return false;
     }
-    let stat = rows.entry(key).or_insert_with(|| Stat {
-        segments: segments.to_string(),
-        count: 0,
-        last_day: today,
+    let mut created = false;
+    let stat = rows.entry(key).or_insert_with(|| {
+        created = true;
+        Stat {
+            segments: segments.to_string(),
+            count: 0,
+            last_day: today,
+        }
     });
+    let before = (stat.count, stat.last_day);
     stat.count = stat.count.saturating_add(weight);
     stat.last_day = stat.last_day.max(today);
+    created || before != (stat.count, stat.last_day)
 }
 
 fn prune_row(k: &Key, v: &Stat) -> PruneRow {
@@ -1574,6 +1586,63 @@ mod tests {
         store.record(&ev, None, 10);
         assert!(!store.is_empty());
         assert!(store.recent().latest("ひんし").is_some());
+    }
+
+    #[test]
+    fn record_reports_whether_the_saved_content_changed() {
+        let (_d, store) = open_tmp();
+        // 製品の既定: 1 位の確定は数えず、すでにある行の last_day だけ更新する
+        store.set_record_policy(RecordPolicy::default());
+        let mut ev = commit("ひんし", vec![seg("品詞", "ひんし", true)], tech());
+        // 行がないうちの 1 位の確定は何も変えない
+        ev.explicit = false;
+        assert!(!store.record(&ev, None, 10));
+        assert!(store.is_empty());
+        // 1 位以外の確定は行を作る
+        ev.explicit = true;
+        assert!(store.record(&ev, None, 10));
+        // 同じ日の 1 位の確定は何も変えない（何度でも）
+        ev.explicit = false;
+        assert!(!store.record(&ev, None, 10));
+        assert!(!store.record(&ev, None, 10));
+        // 古い日の記録で last_day は戻らない（変わらない）
+        assert!(!store.record(&ev, None, 5));
+        // 日をまたぐと、その日の最初の更新は変化（last_day が上がる）。2 回目は変わらない
+        assert!(store.record(&ev, None, 11));
+        assert!(!store.record(&ev, None, 11));
+        assert!(store.lookup("ひんし").iter().all(|h| h.last_day == 11));
+        // 更新をやめる設定なら、日をまたいでも変わらない
+        store.set_record_policy(RecordPolicy {
+            top_refresh: false,
+            ..RecordPolicy::default()
+        });
+        assert!(!store.record(&ev, None, 99));
+        // 1 位の確定に重みを付ければ、毎回回数が増える
+        store.set_record_policy(RecordPolicy {
+            top_weight: 1,
+            ..RecordPolicy::default()
+        });
+        assert!(store.record(&ev, None, 99));
+        assert!(store.record(&ev, None, 99));
+    }
+
+    #[test]
+    fn bump_reports_changes_exactly() {
+        let key = || test_key(7);
+        let mut rows = Rows::default();
+        // 行を作る / 回数が増える
+        assert!(bump(&mut rows, key(), "", 3, 1, false));
+        assert!(bump(&mut rows, key(), "", 3, 1, false));
+        // 重み 0: refresh が無効、または古い日は変わらない
+        assert!(!bump(&mut rows, key(), "", 9, 0, false));
+        assert!(!bump(&mut rows, key(), "", 2, 0, true));
+        assert!(!bump(&mut rows, key(), "", 3, 0, true));
+        assert!(bump(&mut rows, key(), "", 4, 0, true));
+        // 行がなければ作らない
+        assert!(!bump(&mut rows, test_key(8), "", 4, 0, true));
+        // 回数も日も上限・過去で変わらないとき
+        rows.get_mut(&key()).unwrap().count = u32::MAX;
+        assert!(!bump(&mut rows, key(), "", 4, 1, false));
     }
 
     #[test]

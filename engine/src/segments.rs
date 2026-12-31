@@ -852,14 +852,18 @@ impl crate::Inner {
         if !commit.events.is_empty() {
             let stack = self.stack();
             if let Some(store) = &stack.learning {
+                let mut changed = false;
                 for event in &commit.events {
-                    store.record(
+                    changed |= store.record(
                         event,
                         stack.vectors.as_deref(),
                         ikari_core::user::today_unix_day(),
                     );
                 }
-                crate::lock_mutex(&self.save).dirty = true;
+                // 保存される内容が変わったときだけ dirty にする
+                if changed {
+                    crate::lock_mutex(&self.save).dirty = true;
+                }
             }
         }
         // 次の先行計算の left に補うのは、確定した文字列そのもの（学習の事象は、読み全体と変えた文節が重なる）。

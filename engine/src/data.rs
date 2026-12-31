@@ -3,7 +3,8 @@
 use super::*;
 
 use crate::dispatch::{emoji_tsv_path_in, postal_tsv_path_in};
-use ikari_core::{EmojiTable, PostalTable};
+use ikari_core::{EmojiTable, POSTAL_TSV_FILE_NAME, PostalError, PostalTable};
+use ikari_stack::{FileStamp as Stamp, file_stamp as stamp};
 
 pub(crate) struct SaveState {
     pub(crate) dirty: bool,
@@ -24,8 +25,6 @@ pub(crate) struct JanitorSignal {
     /// 見回りが、保存の間隔が過ぎたのを見つけた。保存のスレッドが、書く前にもう一度確かめる
     pub(crate) save_due: bool,
 }
-
-pub(crate) type Stamp = Option<(SystemTime, u64)>;
 
 /// ユーザー辞書とプロファイルの更新の検出（mtime と大きさ）。
 pub(crate) struct DataWatch {
@@ -149,9 +148,36 @@ pub(crate) fn reload_retry_interval(failures: u32) -> Duration {
     interval.min(RELOAD_RETRY_MAX)
 }
 
-/// 郵便番号の表が読めて検査に通るか（表の置き場所を選ぶ検査。ADR 0080 §3.2）
-pub(crate) fn postal_table_valid(path: &Path) -> bool {
-    PostalTable::load(path).is_ok()
+/// 郵便番号の表の置き場所を選び（ADR 0080 §3.2）、検査で読んだ表をそのまま返す（重いので、組み立てで二度読まない）。
+/// どの場所の表も通らなければ表は None（組み立てが `path` を読み、無ければ空の表、壊れていれば警告と空の表にする）
+pub(crate) fn select_postal_table(
+    locations: &DataLocations,
+    load: impl Fn(&Path) -> Result<PostalTable, PostalError>,
+) -> (TableChoice, Option<Arc<PostalTable>>) {
+    let mut table = None;
+    let choice = locations.select_table(POSTAL_TSV_FILE_NAME, |path| {
+        table = load(path).ok().map(Arc::new);
+        table.is_some()
+    });
+    (choice, table)
+}
+
+/// 組み立て直しに使う郵便番号の表を決め、`opts` と `reuse` に入れて返す。
+/// 使い回す表があれば、置き場所の検査もしない（表のファイルが変わったときは、呼び出し側が印（`DataWatch`）を見て
+/// `reuse.postal` を None にしている）
+pub(crate) fn postal_for_rebuild(
+    locations: &DataLocations,
+    opts: &mut StackOptions,
+    reuse: &Reuse,
+    load: impl Fn(&Path) -> Result<PostalTable, PostalError>,
+) -> Reuse {
+    let mut reuse = reuse.clone();
+    if reuse.postal.is_none() {
+        let (choice, table) = select_postal_table(locations, load);
+        opts.postal_tsv = Some(choice.path);
+        reuse.postal = table;
+    }
+    reuse
 }
 
 /// 絵文字の表が読めて検査に通るか（表の置き場所を選ぶ検査。ADR 0080 §3.2）
@@ -200,11 +226,6 @@ fn emoji_data_label(text: &str) -> String {
         (h ^ u64::from(b)).wrapping_mul(FNV_PRIME)
     });
     format!("emoji-{hash:016x}")
-}
-
-pub(crate) fn stamp(path: &Path) -> Stamp {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
 }
 
 impl Inner {
