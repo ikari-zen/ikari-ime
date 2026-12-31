@@ -18,7 +18,8 @@ use std::sync::Arc;
 use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
 use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin};
-use crate::pos::{is_content_word, same_word_role};
+use crate::dict::Grammar;
+use crate::pos::{PosAttr, PosScheme};
 use crate::user::features::UNCONDITIONAL_WEIGHT;
 use crate::user::is_rewriter_key;
 use crate::user::{
@@ -281,13 +282,15 @@ impl ShareTable {
         weights: &HashMap<u64, f32>,
         cfg: &LearningConfig,
         today: u32,
-        single_word_phrases: bool,
+        // 1 語の phrase の行も word として読むときの、品詞名の体系。None なら読まない
+        single_word_phrases: Option<PosScheme>,
     ) -> Self {
         let mut t = Self::default();
         for r in hits.iter().filter(|r| {
             weights.contains_key(&r.feature)
                 && (r.unit == unit
-                    || (single_word_phrases && unit == Unit::Word && r.is_single_word_phrase()))
+                    || (unit == Unit::Word
+                        && single_word_phrases.is_some_and(|s| r.is_single_word_phrase_in(s))))
         }) {
             let e = cfg.effective_count(r, today);
             *t.totals.entry(r.feature).or_default() += e;
@@ -424,12 +427,17 @@ fn span_rivals(cands: &[Candidate]) -> HashMap<Span, SpanRivals<'_>> {
     table
 }
 
-/// word の share にかける、役割の違いによる係数。品詞名が両方あり `same_word_role` が偽なら `factor`、それ以外は 1.0
-fn word_role_factor(own: Option<&str>, rival: Option<&str>, factor: f32) -> f32 {
+/// word の share にかける、役割の違いによる係数。品詞が両方あり `same_word_role` が偽なら `factor`、それ以外は 1.0
+fn word_role_factor(own: Option<PosAttr>, rival: Option<PosAttr>, factor: f32) -> f32 {
     match (own, rival) {
-        (Some(a), Some(b)) if !same_word_role(a, b) => factor,
+        (Some(a), Some(b)) if !a.same_word_role(b) => factor,
         _ => 1.0,
     }
+}
+
+/// 品詞の属性。品詞表に無い（品詞名がない）ときは None
+fn pos_attr_of(grammar: &dyn Grammar, pos_id: u16) -> Option<PosAttr> {
+    grammar.known_pos_attr(pos_id)
 }
 
 /// 今の文脈の特徴量
@@ -523,18 +531,12 @@ impl LearningRanker {
             |table: &ShareTable| self.unconditional_weight_of(table, &weights, &unconditional);
 
         let phrase_hits = self.store.lookup(input.reading);
-        let phrase_table = ShareTable::build(
-            &phrase_hits,
-            Unit::Phrase,
-            &weights,
-            &self.cfg,
-            today,
-            false,
-        );
+        let phrase_table =
+            ShareTable::build(&phrase_hits, Unit::Phrase, &weights, &self.cfg, today, None);
         let phrase_uncond_weight = uncond_weight_of(&phrase_table);
         let mut word_tables: HashMap<String, (ShareTable, f32)> = HashMap::new();
         let input_word_table =
-            ShareTable::build(&phrase_hits, Unit::Word, &weights, &self.cfg, today, false);
+            ShareTable::build(&phrase_hits, Unit::Word, &weights, &self.cfg, today, None);
         let input_word_weight = uncond_weight_of(&input_word_table);
         word_tables.insert(
             input.reading.to_string(),
@@ -580,8 +582,8 @@ impl LearningRanker {
                 for seg in &cand.segments {
                     let span = (seg_start, seg_start + seg.reading.len());
                     seg_start = span.1;
-                    let own_pos = input.grammar.pos_name(seg.pos_id);
-                    let content = own_pos.is_some_and(is_content_word);
+                    let own_pos = pos_attr_of(input.grammar, seg.pos_id);
+                    let content = own_pos.is_some_and(PosAttr::is_content);
                     let contested = variants.get(&seg.reading).is_some_and(|v| v.len() >= 2);
                     if !content || !contested {
                         continue;
@@ -596,7 +598,7 @@ impl LearningRanker {
                                 &weights,
                                 &self.cfg,
                                 today,
-                                true,
+                                Some(input.grammar.pos_scheme()),
                             );
                             let w = uncond_weight_of(&table);
                             (table, w)
@@ -608,7 +610,7 @@ impl LearningRanker {
                         .map_or(1.0, |rival| {
                             word_role_factor(
                                 own_pos,
-                                input.grammar.pos_name(rival.pos_id),
+                                pos_attr_of(input.grammar, rival.pos_id),
                                 self.cfg.word_role_mismatch_factor,
                             )
                         });
@@ -684,7 +686,7 @@ impl Ranker for LearningRanker {
             &features.weights,
             &self.cfg,
             today,
-            false,
+            None,
         );
         let uncond_weight =
             self.unconditional_weight_of(&table, &features.weights, &features.unconditional);
@@ -1810,11 +1812,13 @@ mod tests {
 
     #[test]
     fn role_factor_depends_on_the_pos_names() {
-        const NOUN: &str = "名詞,普通名詞,一般,*,*,*";
-        assert_eq!(word_role_factor(Some(WORK_VERB), Some(NOUN), 0.25), 0.25);
-        assert_eq!(word_role_factor(Some(NOUN), Some(NOUN), 0.25), 1.0);
-        assert_eq!(word_role_factor(Some(NOUN), None, 0.25), 1.0);
-        assert_eq!(word_role_factor(None, Some(NOUN), 0.25), 1.0);
+        let attr = |name: &str| PosAttr::classify(crate::pos::PosScheme::UniDic, name);
+        let noun = attr("名詞,普通名詞,一般,*,*,*");
+        let verb = attr(WORK_VERB);
+        assert_eq!(word_role_factor(Some(verb), Some(noun), 0.25), 0.25);
+        assert_eq!(word_role_factor(Some(noun), Some(noun), 0.25), 1.0);
+        assert_eq!(word_role_factor(Some(noun), None, 0.25), 1.0);
+        assert_eq!(word_role_factor(None, Some(noun), 0.25), 1.0);
     }
 
     #[test]
@@ -1837,7 +1841,22 @@ mod tests {
     /// ADR 0098 §3.1 AC-03: 1 語の確定（`word` の行を持たない）が、助詞つきの読みの語の加点に効く
     #[test]
     fn ac03_single_word_commit_reaches_the_reading_with_a_particle() {
-        let f = fixture();
+        ac03(fixture(), true);
+    }
+
+    /// 1 語かどうかは、使っている辞書の品詞体系で読む（#967）。接頭詞つきの名詞は IPAdic だけの品詞名
+    #[test]
+    fn ac03_reads_the_stored_pos_name_in_the_scheme_of_the_dictionary() {
+        for (scheme, reaches) in [(PosScheme::IpaDic, true), (PosScheme::UniDic, false)] {
+            let mut f = fixture();
+            let grammar = Arc::get_mut(&mut f.grammar).unwrap();
+            grammar.set_pos_scheme(scheme);
+            f.noun = grammar.add_pos("接頭詞,名詞接続,*,*,*,*,*>名詞,一般,*,*,*,*,*");
+            ac03(f, reaches);
+        }
+    }
+
+    fn ac03(f: Fixture, reaches: bool) {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(&dir, &f);
         let one = |s: &str| cand(vec![seg(s, "きこう", f.noun)], 1000);
@@ -1878,7 +1897,7 @@ mod tests {
         assert!(same > 0);
         // 「きこうを」の「帰校を」にも付く。覚えていない「機構を」には付かない
         let pool = || vec![with_particle("帰校", 3000), with_particle("機構", 3000)];
-        assert!(bonus("きこうを", pool(), "帰校を") > 0);
+        assert_eq!(bonus("きこうを", pool(), "帰校を") > 0, reaches);
         assert_eq!(bonus("きこうを", pool(), "機構を"), 0);
     }
 }

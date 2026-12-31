@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::katakana_like::KatakanaLikeRule;
+use crate::pos::PosScheme;
 use crate::ranker::RankerConfigError;
 use crate::ranker::config::ScopedKv;
 
@@ -67,6 +68,19 @@ const DEFAULT_NUMERAL_COUNTER_LANGUAGE_BONUS: i32 = 8000;
 const DEFAULT_NUMERAL_COUNTER_ADDRESS_KANA_BONUS: i32 = 6000;
 /// 仮名まじりの 1 語の複合名詞から引く値の既定。0 = 補正なし（ADR 0035 §12。掃引の結果をユーザーが見て決める。#2）
 const DEFAULT_COMPOUND_WORD_BONUS: i32 = 0;
+// IPAdic（Mozc）の値。掃引の表は docs/mozc-trial-sweeps.md（48 の評価セット、LM・学習なし）
+/// サ変でない名詞 → する。2750〜12000 は同じ結果
+const IPADIC_NOUN_SURU_PENALTY: i32 = 3000;
+/// 名詞 → 接尾辞。900〜1000 が最良。750 以下は効きが足りず、1250 以上は 対象内 が 対象ない に負ける
+const IPADIC_NOUN_SUFFIX_PENALTY: i32 = 1000;
+/// 助詞など → しよう。500〜1250 は同じ結果。2500 は でしよう も直るが、本を使用 が 本をしよう に変わる
+const IPADIC_VOLITIONAL_BONUS: i32 = 1000;
+/// 読みの中の数字 → 号。号 と 合 の差は 488 で、500〜4000 は同じ結果。文脈（LM）で 合 に戻せるように小さくする。
+/// 4000 では 3号車 が 3号者、3合目 が 3号目 になる
+const IPADIC_GOU_BONUS: i32 = 1000;
+/// 三か所・数か所 などの 1 語。評価セットは 1200〜6000 で同じ結果。1150 以下は ごかしょ が ご箇所 のまま、1350 以上は
+/// さんかこく が 参加国 でなく 三か国 になる
+const IPADIC_KA_WORD_BONUS: i32 = 1250;
 /// 番号ラベル 1〜9 に合わせた1ページの件数の上限
 pub(super) const MAX_PAGE_SIZE: usize = 9;
 
@@ -359,9 +373,14 @@ pub struct NumeralCounterRule {
     /// 上と同じ辺のうち、数詞が読みの中の数字でなく、かな読みから作った辞書の数詞（さん → 三）のもの。
     /// 0 でこの種類だけ止まる（ADR 0030 §13.5）
     pub address_kana_bonus: i32,
+    /// 読みの中の数字 → 号 の辺から引く値。Mozc の辞書だけで使う（3号 が 3合 に負ける）。既定 0 = 止めてある
+    pub gou_bonus: i32,
     /// か国（読み かこく の 助数詞可能）→ 語 の辺から引く値。3かこくご が 3か国後 になる（後が語より安い）のを直す。
     /// 0 でこの種類だけ止まる（ADR 0019 §18。#222）
     pub language_bonus: i32,
+    /// 数詞・数・何 と か所・か月・か国 が 1 語になった辞書の語（三か所、数か所）のコストから引く値。Mozc の辞書だけで使う
+    /// （さんかしょ が 参加書 に、すうかしょ が 数カ所 に負ける。#854）。既定 0 = 止めてある
+    pub ka_word_bonus: i32,
 }
 
 impl Default for NumeralCounterRule {
@@ -372,7 +391,9 @@ impl Default for NumeralCounterRule {
             ka_penalty: DEFAULT_NUMERAL_COUNTER_KA_PENALTY,
             address_bonus: DEFAULT_NUMERAL_COUNTER_ADDRESS_BONUS,
             address_kana_bonus: DEFAULT_NUMERAL_COUNTER_ADDRESS_KANA_BONUS,
+            gou_bonus: 0,
             language_bonus: DEFAULT_NUMERAL_COUNTER_LANGUAGE_BONUS,
+            ka_word_bonus: 0,
         }
     }
 }
@@ -380,13 +401,15 @@ impl Default for NumeralCounterRule {
 impl NumeralCounterRule {
     /// `--ranker-config` のキーの接頭辞
     pub const CONFIG_PREFIX: &'static str = "lattice.numeral_counter";
-    const CONFIG_KEYS: [&'static str; 6] = [
+    const CONFIG_KEYS: [&'static str; 8] = [
         "bonus",
         "suffix_bonus",
         "ka_penalty",
         "address_bonus",
         "address_kana_bonus",
+        "gou_bonus",
         "language_bonus",
+        "ka_word_bonus",
     ];
 
     pub fn disabled() -> Self {
@@ -396,7 +419,9 @@ impl NumeralCounterRule {
             ka_penalty: 0,
             address_bonus: 0,
             address_kana_bonus: 0,
+            gou_bonus: 0,
             language_bonus: 0,
+            ka_word_bonus: 0,
         }
     }
 
@@ -406,7 +431,9 @@ impl NumeralCounterRule {
             || self.ka_penalty != 0
             || self.address_bonus != 0
             || self.address_kana_bonus != 0
+            || self.gou_bonus != 0
             || self.language_bonus != 0
+            || self.ka_word_bonus != 0
     }
 
     /// `lattice.numeral_counter.bonus` で `self` を上書きする（`VolitionalRule::with_kv` と同じ扱い）。
@@ -418,7 +445,9 @@ impl NumeralCounterRule {
             ka_penalty: scope.get("ka_penalty", self.ka_penalty)?,
             address_bonus: scope.get("address_bonus", self.address_bonus)?,
             address_kana_bonus: scope.get("address_kana_bonus", self.address_kana_bonus)?,
+            gou_bonus: scope.get("gou_bonus", self.gou_bonus)?,
             language_bonus: scope.get("language_bonus", self.language_bonus)?,
+            ka_word_bonus: scope.get("ka_word_bonus", self.ka_word_bonus)?,
         })
     }
 }
@@ -508,6 +537,38 @@ pub struct ConvertOptions {
 }
 
 impl ConvertOptions {
+    /// 辺の補正を、辞書の品詞体系の既定値に置き換える。UniDic（Sudachi）では何も変えない。
+    ///
+    /// 補正の既定値は Sudachi の連接とコストで掃引したもの。IPAdic（Mozc）では、48 の評価セットで規則ごとに測り、
+    /// 1位が良くなって落ちるセットのないもの（サ変でない名詞＋する、名詞 → 接尾辞、しよう、号、三か所 などの 1 語）だけを使う。
+    /// 副詞 → 名詞、数詞「数」、ほかの助数詞の補正は1位を良くしなかったので止める（docs/mozc-trial-sweeps.md）。
+    pub fn with_scheme_defaults(self, scheme: PosScheme) -> Self {
+        match scheme {
+            PosScheme::UniDic => self,
+            PosScheme::IpaDic => Self {
+                adverb_noun: AdverbNounRule::disabled(),
+                noun_suru: NounSuruRule {
+                    penalty: IPADIC_NOUN_SURU_PENALTY,
+                },
+                noun_suffix: NounSuffixRule {
+                    penalty: IPADIC_NOUN_SUFFIX_PENALTY,
+                    cover_max_cost: DEFAULT_NOUN_SUFFIX_COVER_MAX_COST,
+                },
+                numeral_cover: NumeralCoverRule::disabled(),
+                volitional: VolitionalRule {
+                    bonus: IPADIC_VOLITIONAL_BONUS,
+                    sahen_bonus: 0,
+                },
+                numeral_counter: NumeralCounterRule {
+                    gou_bonus: IPADIC_GOU_BONUS,
+                    ka_word_bonus: IPADIC_KA_WORD_BONUS,
+                    ..NumeralCounterRule::disabled()
+                },
+                ..self
+            },
+        }
+    }
+
     /// `rewriter.date_anchor` で `date_anchor` を上書きする。この接頭辞で未知のキーや数でない値ならエラー。
     pub fn with_date_anchor_kv(
         mut self,
@@ -756,6 +817,12 @@ mod tests {
         assert_eq!(base.address_bonus, 4000);
         assert_eq!(base.address_kana_bonus, 6000);
         assert_eq!(base.language_bonus, 8000);
+        assert_eq!(base.ka_word_bonus, 0);
+        let ka_word = NumeralCounterRule::disabled()
+            .with_kv(&kv(&[("lattice.numeral_counter.ka_word_bonus", "7")]))
+            .unwrap();
+        assert_eq!(ka_word.ka_word_bonus, 7);
+        assert!(ka_word.is_enabled());
         assert!(!NumeralCounterRule::disabled().is_enabled());
         let r = base
             .with_kv(&kv(&[
@@ -808,5 +875,40 @@ mod tests {
         ] {
             assert!(base.with_kv(&kv(&[bad])).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn scheme_defaults_replace_only_the_edge_rules_and_only_for_ipadic() {
+        let base = ConvertOptions {
+            page_size: 5,
+            ..ConvertOptions::default()
+        };
+        let unidic = base.clone().with_scheme_defaults(PosScheme::UniDic);
+        assert_eq!(format!("{unidic:?}"), format!("{base:?}"));
+
+        let ipadic = base.with_scheme_defaults(PosScheme::IpaDic);
+        assert_eq!(ipadic.page_size, 5);
+        assert!(!ipadic.adverb_noun.is_enabled());
+        assert!(!ipadic.numeral_cover.is_enabled());
+        assert_eq!(ipadic.noun_suru.penalty, 3000);
+        assert_eq!(
+            (
+                ipadic.noun_suffix.penalty,
+                ipadic.noun_suffix.cover_max_cost
+            ),
+            (1000, 10_000)
+        );
+        assert_eq!(
+            (ipadic.volitional.bonus, ipadic.volitional.sahen_bonus),
+            (1000, 0)
+        );
+        assert_eq!(
+            ipadic.numeral_counter,
+            NumeralCounterRule {
+                gou_bonus: 1000,
+                ka_word_bonus: 1250,
+                ..NumeralCounterRule::disabled()
+            }
+        );
     }
 }

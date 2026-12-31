@@ -5,7 +5,7 @@
 //! ライセンスの確認は人が行う（spec）。ここは確認済みの配布元だけを固定する。
 //!
 //! - sudachi: SudachiDict の small_lex / core_lex / notcore_lex / matrix.def（zip）。small + core が Core、notcore を足したものが Full
-//!   （ADR 0012 §11.3）。配布元 sudachi.s3-website-ap-northeast-1.amazonaws.com。Apache License 2.0（WorksApplications）
+//!   （ADR 0012 §11.3）。配布元 sudachi.s3-website-ap-northeast-1.amazonaws.com（同じバケットを chiVe と同じ https の口から取る）。Apache License 2.0（WorksApplications）
 //! - chive: chiVe 1.3 mc90（tar.gz）。Apache License 2.0（Works Applications）
 //! - zenz: zenz-v3.2-small Q5_K_M（GGUF）。CC BY-SA 4.0（2026-11-22 確認）。表示の条件は THIRD_PARTY_NOTICES.md
 //! - emoji: iamcal/emoji-data の emoji.json（コミット固定。画像は取らない。ADR 0027 §5.2）。MIT
@@ -14,6 +14,8 @@
 //! - postal: ABR の町字・郵便番号変換表 abr_post_code.csv（zip。ADR 0032 §7）。配布元は月 1 回ほど更新される。同上
 //! - webwords: Wikipedia 日本語版から集めた外来語の一覧（xz。ADR 0055）。GitHub の Release の資産。CC BY-SA 4.0。
 //!   URL と sha256（xz の資産の sha256）は `scripts/lib.sh` の `WEBWORDS_LIST_*`。空の間は何も取得しない（一覧がなくても辞書は作れる）
+//! - mozc: Mozc のオープンソース版の辞書（コミット固定。URL と sha256 は `mozc.rs`。ADR 0093）。`--only mozc` と名指ししたときだけ取り、
+//!   `data/raw/` ではなく `data/build/mozc-raw-<コミット>/` に置く。IPAdic（NAIST、ICOT）、沖縄辞書、BSD 3 条項
 //! - ajimee: AJIMEE-Bench の評価データ（コミット固定）。CC BY-SA 3.0。リポジトリには入れない
 //!
 //! ダウンロードは一時ファイルに書き、sha256 を確かめてから置く。すでに正しいファイルがあれば何もしない。
@@ -23,12 +25,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::consts::{LibConsts, WebwordsList};
-use super::non_empty;
 use super::run::{Failure, log, repo_root, run as exec, succeeds_quietly};
 use super::sha256::sha256_file;
+use super::{mozc, non_empty};
 
-const SUDACHI_RAW_URL: &str =
-    "http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw";
+const SUDACHI_RAW_URL: &str = "https://sudachi.s3.ap-northeast-1.amazonaws.com/sudachidict-raw";
 const CHIVE_URL_BASE: &str = "https://sudachi.s3.ap-northeast-1.amazonaws.com/chive";
 const EMOJI_URL_BASE: &str = "https://raw.githubusercontent.com/iamcal/emoji-data";
 /// ABR の 2 つの zip は、このリポジトリの Release に置いた写しから取る（2026-11-23 ユーザー決定。ADR 0080 §9.3 の更新）。
@@ -74,8 +75,16 @@ const AJIMEE_LICENSE_FILE: &str = "LICENSE.txt";
 const AJIMEE_REQUIRED_KEYS: [&str; 2] = ["input", "expected_output"];
 
 const CURL_RETRY: &str = "3";
-const GROUPS: [&str; 9] = [
+/// 取得とリダイレクトに使ってよいプロトコル（取得の経路の固定）
+const CURL_PROTO: &str = "=https";
+/// 1 ファイルの大きさの上限（バイト）。いちばん大きい chiVe の tar.gz（593,557,443 バイト）の約 3.6 倍
+const CURL_MAX_FILESIZE: &str = "2147483648";
+/// 1 回の取得の時間の上限（秒）。chiVe の tar.gz を約 0.7 Mbps で取り終えられる長さ
+const CURL_MAX_TIME: &str = "7200";
+const MOZC_GROUP: &str = "mozc";
+const GROUPS: [&str; 10] = [
     "sudachi", "chive", "zenz", "reranker", "ajimee", "emoji", "abr", "postal", "webwords",
+    MOZC_GROUP,
 ];
 /// 外来語の一覧の資産（xz）の拡張子。展開後のファイル名の後ろに付けて置く
 const WEBWORDS_ARCHIVE_SUFFIX: &str = ".xz";
@@ -86,7 +95,7 @@ pub struct Args {
     /// 出力先（既定: このリポジトリの data/）。data/raw/ の下に置く
     #[arg(long)]
     data: Option<PathBuf>,
-    /// 指定したものだけ取得する（複数指定できる。既定はすべて）。sudachi / chive / zenz / reranker / ajimee / emoji / abr / postal / webwords
+    /// 指定したものだけ取得する（複数指定できる。既定は mozc を除くすべて）。sudachi / chive / zenz / reranker / ajimee / emoji / abr / postal / webwords / mozc（data/build/ に置く）
     #[arg(long)]
     only: Vec<String>,
     /// 通信せず、あるべきファイルがあり sha256 が合っているかだけを確かめる（足りなければ終了コード 1）
@@ -189,7 +198,7 @@ pub(crate) fn tmp_path(dest: &Path) -> PathBuf {
     dest.with_file_name(name)
 }
 
-pub(crate) fn curl(url: &str, out: &Path) -> Result<(), Failure> {
+fn curl_command(url: &str, out: &Path) -> Command {
     let mut command = Command::new("curl");
     command
         .args([
@@ -197,13 +206,25 @@ pub(crate) fn curl(url: &str, out: &Path) -> Result<(), Failure> {
             "--silent",
             "--show-error",
             "--location",
+            "--proto",
+            CURL_PROTO,
+            "--proto-redir",
+            CURL_PROTO,
+            "--max-filesize",
+            CURL_MAX_FILESIZE,
+            "--max-time",
+            CURL_MAX_TIME,
             "--retry",
             CURL_RETRY,
             "--output",
         ])
         .arg(out)
         .arg(url);
-    exec(&mut command).map_err(|failure| {
+    command
+}
+
+pub(crate) fn curl(url: &str, out: &Path) -> Result<(), Failure> {
+    exec(&mut curl_command(url, out)).map_err(|failure| {
         Failure::new(format!(
             "ダウンロードに失敗しました: {url}（{}）",
             failure.message
@@ -326,6 +347,10 @@ impl Fetcher<'_> {
         }
         if self.wanted("webwords") {
             self.fetch_webwords()?;
+        }
+        // 製品の辞書は Sudachi 版なので、既定の「全部」には含めない
+        if self.only.iter().any(|o| o == MOZC_GROUP) {
+            self.fetch_mozc()?;
         }
         if self.wanted("ajimee") {
             self.fetch_ajimee()?;
@@ -536,6 +561,14 @@ impl Fetcher<'_> {
         Ok(())
     }
 
+    fn fetch_mozc(&mut self) -> Result<(), Failure> {
+        let dir = mozc::default_dir(self.raw.parent().unwrap_or(Path::new(".")));
+        for (name, sha256) in mozc::DICTIONARY_FILES {
+            self.ensure(&dir.join(name), sha256, &mozc::url(name))?;
+        }
+        Ok(())
+    }
+
     fn fetch_ajimee(&mut self) -> Result<(), Failure> {
         let dir = self
             .ajimee_dir
@@ -615,6 +648,33 @@ fn validate_ajimee_items(text: &str) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_use_https_only_and_are_bounded() {
+        let command = curl_command("https://example.com/a", Path::new("out"));
+        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+        for pair in [
+            ["--proto", "=https"],
+            ["--proto-redir", "=https"],
+            ["--max-filesize", CURL_MAX_FILESIZE],
+            ["--max-time", CURL_MAX_TIME],
+        ] {
+            assert!(args.windows(2).any(|w| w == pair), "{pair:?}");
+        }
+        let consts = LibConsts::load(&repo_root()).unwrap();
+        let webwords = consts.webwords_list().unwrap().unwrap().url;
+        for url in [
+            &webwords,
+            &mozc::url("id.def"),
+            SUDACHI_RAW_URL,
+            CHIVE_URL_BASE,
+            EMOJI_URL_BASE,
+            ABR_MIRROR_BASE,
+            AJIMEE_RAW_URL,
+        ] {
+            assert!(url.starts_with("https://"), "{url}");
+        }
+    }
 
     #[test]
     fn all_sha256_constants_are_64_hex() {

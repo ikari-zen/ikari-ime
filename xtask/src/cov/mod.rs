@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::XtaskError;
-use crate::check::{real_inputs, real_tests};
+use crate::check::{MOZC_RAW_ENV, mozc_raw, mozc_real_tests, real_inputs, real_tests};
 use crate::data::consts::LibConsts;
 use crate::data::run::{Failure, cargo, git, log, repo_root, run as exec, succeeds_quietly, warn};
 
@@ -133,10 +133,15 @@ fn measure(root: &Path, lm: bool, real: bool) -> Result<(String, Vec<String>), F
     let mut failed_real = Vec::new();
     if let Some(inputs) = real_paths {
         log("実データのテスト（--ignored。check --real と同じ）");
-        for test in real_tests() {
+        let mozc_raw = mozc_raw(root);
+        let mozc_tests = mozc_raw.iter().flat_map(|_| mozc_real_tests());
+        for test in real_tests().into_iter().chain(mozc_tests) {
             // `cargo test <args>` を `cargo llvm-cov --no-report <args>` に読み替える
             let mut command = cargo(root);
             command.args(["llvm-cov", "--no-report"]).args(&test[1..]);
+            if let Some(raw) = &mozc_raw {
+                command.env(MOZC_RAW_ENV, raw);
+            }
             command
                 .env("IKARI_DICT_DIR", &inputs.dict)
                 .env("IKARI_ZENZ_MODEL", &inputs.zenz)

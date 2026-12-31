@@ -13,7 +13,7 @@ use ikari_dict_format::MAX_READING_CHARS;
 use super::{AnalyzedContext, CONTEXT_WINDOW_CHARS, ContextAnalyzer, ContextToken};
 use crate::context::Commit;
 use crate::dict::{Dictionary, Grammar, WordId};
-use crate::pos::is_content_word;
+use crate::pos::{PosIds, PosScheme, SpecialPos};
 
 /// 文の区切りになる文字。左文脈がこれで終わっていれば、次は文頭（BOS）になる。
 const SENTENCE_TERMINATORS: [char; 6] = ['。', '！', '？', '!', '?', '\n'];
@@ -112,15 +112,19 @@ struct Cache {
 pub struct LatticeContextAnalyzer {
     dict: Arc<dyn Dictionary>,
     grammar: Arc<dyn Grammar>,
+    /// 未知語の数字に当てる品詞（`unknown_digit_pos`）。None なら、ほかの未知語と同じ
+    digit_pos: Option<PosIds>,
     /// 錠は、取り出すときとしまうときだけ持つ（解析の間は持たない）
     cache: Mutex<Option<Cache>>,
 }
 
 impl LatticeContextAnalyzer {
     pub fn new(dict: Arc<dyn Dictionary>, grammar: Arc<dyn Grammar>) -> Self {
+        let digit_pos = unknown_digit_pos(&*grammar);
         Self {
             dict,
             grammar,
+            digit_pos,
             cache: Mutex::new(None),
         }
     }
@@ -190,14 +194,18 @@ impl LatticeContextAnalyzer {
             while run < MAX_UNKNOWN_RUN_CHARS && i + run < n && classes[i + run] == class {
                 run += 1;
             }
+            let (left_id, right_id, pos_id) = match self.digit_pos {
+                Some(p) if class == CharClass::Digit => (p.left_id, p.right_id, p.pos_id),
+                _ => (unk.left_id, unk.right_id, unk.pos_id),
+            };
             for len in [run, 1] {
                 nodes.push(Node {
                     start: i as u32,
                     end: (i + len) as u32,
                     word: None,
-                    left_id: unk.left_id,
-                    right_id: unk.right_id,
-                    pos_id: unk.pos_id,
+                    left_id,
+                    right_id,
+                    pos_id,
                     // 文字数に比例させる。長さによらない1回分だと、漢字だけの複合語（関数名、飛行機、効果的）の
                     // 未知語1つが辞書の語より安くなり、語に分けられない（ADR 0006 §16.6）
                     cost: i32::from(unk.cost_per_char) * len as i32,
@@ -263,10 +271,17 @@ impl LatticeContextAnalyzer {
                 if delta > OPEN_END_MARGIN {
                     continue;
                 }
-                let right = nodes[id as usize].right_id;
-                match ends.iter_mut().find(|(r, _)| *r == right) {
-                    Some(e) => e.1 = e.1.min(delta),
-                    None => ends.push((right, delta)),
+                let node = &nodes[id as usize];
+                // 品詞を当てた数字は、一般の未知語としての終わり方も残す。Mozc の数詞は助詞への連接が悪く、
+                // 数詞だけにすると 3 のあとの は・が が 波・画 に負ける
+                let as_unknown = (self.digit_pos.is_some()
+                    && node.unknown == Some(CharClass::Digit))
+                .then_some(unk.right_id);
+                for right in std::iter::once(node.right_id).chain(as_unknown) {
+                    match ends.iter_mut().find(|(r, _)| *r == right) {
+                        Some(e) => e.1 = e.1.min(delta),
+                        None => ends.push((right, delta)),
+                    }
                 }
             }
             ends.sort_by_key(|&(right, delta)| (delta, right));
@@ -298,8 +313,8 @@ impl LatticeContextAnalyzer {
         let surface = &sentence[byte_at[node.start as usize]..byte_at[node.end as usize]];
         let pos_is_content = self
             .grammar
-            .pos_name(node.pos_id)
-            .is_some_and(is_content_word);
+            .known_pos_attr(node.pos_id)
+            .is_some_and(|a| a.is_content());
         match node.word {
             Some(word) => {
                 let lemma = self.dict.lemma(word);
@@ -327,6 +342,16 @@ impl LatticeContextAnalyzer {
                 char_end: node.end,
             },
         }
+    }
+}
+
+/// 未知語の算用数字に当てる品詞。Mozc の辞書は算用数字を語として持たないので、そのままでは一般名詞になり、
+/// 確定した「3」のあとの か月 が 花月 に負ける。変換のラティス（ADR 0019 §12）と同じく、数詞の代表を当てる（#854）。
+/// Sudachi の辞書は算用数字を数詞の語として持つので、当てない（出力を変えない）。
+fn unknown_digit_pos(grammar: &dyn Grammar) -> Option<PosIds> {
+    match grammar.pos_scheme() {
+        PosScheme::UniDic => None,
+        PosScheme::IpaDic => grammar.special_pos(SpecialPos::Numeral),
     }
 }
 
@@ -595,6 +620,53 @@ mod tests {
         let closed = an.analyze("若い。", &[]);
         assert_eq!(closed.bos_right_id, ID_BOS);
         assert!(closed.bos_alternatives.is_empty());
+    }
+
+    /// 数詞の代表の品詞を持つ文法（辞書に算用数字の語は無い）。左右 ID は `ID_VERB` を借りる
+    fn digit_analyzer(scheme: PosScheme) -> (LatticeContextAnalyzer, u16) {
+        use crate::dict::{Grammar, PosInfo};
+        let mut g = grammar();
+        g.set_pos_scheme(scheme);
+        let numeral = g.add_pos(crate::pos::numeral_pos_name(scheme).unwrap());
+        g.set_pos_info(
+            numeral,
+            PosInfo {
+                rep_left_id: ID_VERB,
+                rep_right_id: ID_VERB,
+                user_cost: 0,
+                rep_share_permille: 1000,
+            },
+        );
+        let d = TestDict::new(g.grammar_id());
+        (
+            LatticeContextAnalyzer::new(Arc::new(d), Arc::new(g)),
+            numeral,
+        )
+    }
+
+    #[test]
+    fn ipadic_digits_are_numerals_and_keep_the_unknown_ending_for_particles() {
+        let (an, numeral) = digit_analyzer(PosScheme::IpaDic);
+        for text in ["3", "2026", "３"] {
+            let a = an.analyze(text, &[]);
+            assert_eq!(surfaces(&a), [text]);
+            assert_eq!(a.tokens[0].pos_id, numeral, "{text}");
+            assert!(!a.tokens[0].is_content);
+            let mut ends = a.bos_options();
+            ends.sort_unstable();
+            assert_eq!(ends, [(ID_UNK, 0), (ID_VERB, 0)], "{text}");
+        }
+        // 数字で終わらない文脈は、今までどおり
+        let a = an.analyze("3号", &[]);
+        assert_eq!(a.bos_options(), [(ID_UNK, 0)]);
+    }
+
+    #[test]
+    fn unidic_unknown_digits_are_unchanged() {
+        let (an, _) = digit_analyzer(PosScheme::UniDic);
+        let a = an.analyze("3", &[]);
+        assert_eq!(a.tokens[0].pos_id, POS_UNK);
+        assert_eq!(a.bos_options(), [(ID_UNK, 0)]);
     }
 
     #[test]

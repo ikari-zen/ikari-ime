@@ -1894,3 +1894,42 @@ fn rescue_holds_after_pin_first_in_segment_mode() {
     let (h, k) = (pos_of(gen_, "あ").unwrap(), pos_of(gen_, "ア").unwrap());
     assert_eq!((h.min(k), h.max(k)), (28, 29));
 }
+
+/// Mozc の辞書の値（語のコストと、数詞からの連接）で、3ごう の 1 位が 合 ではなく 号 になる
+#[test]
+fn gou_beats_the_counter_homophone_after_a_digit_with_the_ipadic_defaults() {
+    use crate::pos::PosScheme;
+    let top = |options: ConvertOptions| {
+        let mut g = grammar();
+        g.set_pos_scheme(PosScheme::IpaDic);
+        let numeral = g.add_pos("名詞,数,アラビア数字,*,*,*,*");
+        g.set_pos_info(
+            numeral,
+            crate::dict::PosInfo {
+                rep_left_id: ID_NOUN,
+                rep_right_id: ID_NOUN,
+                user_cost: 0,
+                rep_share_permille: 1000,
+            },
+        );
+        let suffix = g.add_pos("名詞,接尾,一般,*,*,*,*");
+        let counter = g.add_pos("名詞,接尾,助数詞,*,*,*,*");
+        // 数詞 → 接尾,一般 は 2147、数詞 → 助数詞 は 331
+        g.set(ID_NOUN, ID_VERB_SURU, 2147);
+        g.set(ID_NOUN, ID_PARTICLE, 331);
+        let mut d = TestDict::new(g.grammar_id());
+        d.add("ごう", "号", ID_VERB_SURU, ID_VERB_SURU, 2160, suffix);
+        d.add("ごう", "合", ID_PARTICLE, ID_PARTICLE, 3488, counter);
+        let c = builder_for(g, d).options(options).build().unwrap();
+        let mut conv = c.convert("3ごう", &Context::new());
+        conv.page(0).unwrap().candidates[0].surface.clone()
+    };
+    let ipadic = ConvertOptions::default().with_scheme_defaults(PosScheme::IpaDic);
+    assert_eq!(top(ipadic.clone()), "3号");
+    // 規則を止めると 合 が勝つ（この規則が効いていることの確認）
+    let off = ConvertOptions {
+        numeral_counter: NumeralCounterRule::disabled(),
+        ..ipadic
+    };
+    assert_eq!(top(off), "3合");
+}

@@ -11,6 +11,7 @@ use crate::converter::{
     NumeralCoverRule, VolitionalRule,
 };
 use crate::dict::{Dictionary, Grammar, IME_EXCLUDED, WordId};
+use crate::pos::{ConjForm, PosAttr, PosClass, PosFlags, PosScheme, PosSide, SpecialPos};
 use ikari_dict_format::reading::fold_fullwidth_digits;
 
 /// ラティスのノード。位置は文字単位（`key` の何文字目か）。
@@ -28,6 +29,8 @@ pub(crate) struct Node {
     pub cost: i16,
     /// 住所・番号の助数詞の表記（番・番地 など。`ADDRESS_COUNTER_SURFACES`）の辞書のノードか。数詞 → これの辺を軽くする
     pub address_counter: bool,
+    /// 号（読み ごう。`GOU_COUNTER`）の辞書のノードか。数字 → これの辺を軽くする（`numeral_counter.gou_bonus`）
+    pub gou_counter: bool,
     /// 語（読み ご。`LANGUAGE_SUFFIX`）の辞書のノードか。か国 → これの辺を軽くする（`numeral_counter.language_bonus`。#222）
     pub language_suffix: bool,
     /// BOS からこのノード（自身の単語コストを含む）までの最小コスト
@@ -42,8 +45,10 @@ const POS_SUFFIX: u8 = 3;
 /// 規則 N が「数」を見分ける読み（ADR 0019 §2.1）
 const NUMERAL_COVER_READING: &str = "すう";
 /// 品詞2 の数詞（`名詞,数詞,…`）
+#[cfg(test)]
 const POS_DETAIL_NUMERAL: &str = "数詞";
-/// 読みの中の数字（未知語になる1文字）に当てる品詞（ADR 0019 §12）
+/// 読みの中の数字（未知語になる1文字）に当てる品詞（ADR 0019 §12）。テストの品詞表の用意に使う
+#[cfg(test)]
 const NUMERAL_POS_NAME: &str = "名詞,数詞,*,*,*,*";
 /// 読みの中の漢数字（未知語になる1文字）。全角・半角の算用数字は `is_numeral_char` が別に見る
 const KANJI_NUMERALS: &str = "〇一二三四五六七八九十百千万億兆";
@@ -55,9 +60,8 @@ fn is_numeral_char(c: char) -> bool {
 
 /// 未知語のうち数字の1文字に当てる左右ID・品詞（名詞,数詞 の代表）。品詞表がなければ None（既定の未知語のまま）
 fn numeral_unknown(grammar: &dyn Grammar) -> Option<(u16, u16, u16)> {
-    let pos_id = grammar.pos_id(NUMERAL_POS_NAME)?;
-    let info = grammar.pos_info(pos_id)?;
-    Some((info.rep_left_id, info.rep_right_id, pos_id))
+    let ids = grammar.special_pos(SpecialPos::Numeral)?;
+    Some((ids.left_id, ids.right_id, ids.pos_id))
 }
 
 /// 規則 S（ADR 0016）の品詞の分類。サ変でない名詞（品詞3 が サ変可能・サ変形状詞可能 以外）と、
@@ -76,10 +80,49 @@ const VOL_VERB: u8 = 2;
 const VOL_SAHEN: u8 = 4;
 /// 後ろの語になれる品詞1: 動詞・名詞・接尾辞・接頭辞・助動詞（助動詞-ダ の じゃ を除く）（意志形の しよう の直後には来ない。ADR 0016 §12）
 const VOL_NEXT: u8 = 3;
-/// 規則 V が見分ける読み。`しょう` などは対象にしない（こうしょう が 副詞＋しょう になるのを防ぐ）
-const VOLITIONAL_READING: &str = "しよう";
+/// 規則 V が見る、する の意志形の語（品詞体系ごと）
+#[derive(Clone, Copy, Debug)]
+struct VolitionalWord {
+    /// 語の読み。`しょう` などは対象にしない（こうしょう が 副詞＋しょう になるのを防ぐ）
+    reading: &'static str,
+    /// この語だけで意志形が終わるか。終わらなければ、直後は必ず助動詞の う なので、後ろの辺は重くしない
+    complete: bool,
+}
 
-/// 品詞名の規則 V の分類
+const fn volitional_word(scheme: PosScheme) -> VolitionalWord {
+    match scheme {
+        PosScheme::UniDic => VolitionalWord {
+            reading: "しよう",
+            complete: true,
+        },
+        // しよ（未然ウ接続）＋ う（助動詞）
+        PosScheme::IpaDic => VolitionalWord {
+            reading: "しよ",
+            complete: false,
+        },
+    }
+}
+
+/// 品詞の属性（左 ID 側）の規則 V の分類
+fn volitional_class_of_side(side: PosSide) -> u8 {
+    match side.class {
+        PosClass::Verb if side.has(PosFlags::SURU_VERB) && side.form == ConjForm::Volitional => {
+            VOL_VERB
+        }
+        PosClass::Noun
+            if side.has(PosFlags::SAHEN_NOUN) && !side.has(PosFlags::SAHEN_ADJECTIVAL) =>
+        {
+            VOL_SAHEN
+        }
+        PosClass::Particle | PosClass::Adverb | PosClass::Conjunction => VOL_PREV,
+        PosClass::Verb | PosClass::Noun | PosClass::Suffix | PosClass::Prefix => VOL_NEXT,
+        PosClass::AuxVerb if !side.has(PosFlags::DA_AUX) => VOL_NEXT,
+        _ => VOL_OTHER,
+    }
+}
+
+/// 品詞名の規則 V の分類（UniDic の品詞名を直接見る旧い判定。属性の版との照合に残す）
+#[cfg(test)]
 fn volitional_class_of(name: &str) -> u8 {
     let f: Vec<&str> = name.split(',').collect();
     match f.first().copied() {
@@ -96,7 +139,19 @@ fn volitional_class_of(name: &str) -> u8 {
     }
 }
 
-/// 品詞名（"品詞1,品詞2,品詞3,品詞4,活用型,活用形"）の規則 S の分類
+/// 品詞の属性（左 ID 側）の規則 S の分類
+fn suru_class_of_side(side: PosSide) -> u8 {
+    if side.class == PosClass::Noun && !side.has(PosFlags::SAHEN_NOUN) {
+        SURU_NON_SAHEN_NOUN
+    } else if side.has(PosFlags::SURU_VERB) {
+        SURU_VERB
+    } else {
+        SURU_OTHER
+    }
+}
+
+/// 品詞名（"品詞1,品詞2,品詞3,品詞4,活用型,活用形"）の規則 S の分類（旧い判定。属性の版との照合に残す）
+#[cfg(test)]
 fn suru_class_of(name: &str) -> u8 {
     let mut fields = name.split(',');
     let pos1 = fields.next();
@@ -119,15 +174,28 @@ fn suru_class_of(name: &str) -> u8 {
 /// 候補の分割に、規則 S（ADR 0016）が加点した辺（サ変でない名詞 → する・す）があるか。
 /// 辞書の語どうしの隣り合う 2 語だけを見る（ラティスの `noun_suru_extra` と同じ条件。ADR 0024）。
 pub(crate) fn has_noun_suru_edge(grammar: &dyn Grammar, segments: &[Segment]) -> bool {
-    let class = |s: &Segment| {
-        if s.word.is_none() {
-            return SURU_OTHER;
-        }
-        grammar.pos_name(s.pos_id).map_or(SURU_OTHER, suru_class_of)
-    };
-    segments
-        .windows(2)
-        .any(|w| class(&w[0]) == SURU_NON_SAHEN_NOUN && class(&w[1]) == SURU_VERB)
+    segments.windows(2).any(|w| {
+        w[0].word.is_some()
+            && w[1].word.is_some()
+            && suru_class_of_side(grammar.pos_attr(w[0].pos_id).tail) == SURU_NON_SAHEN_NOUN
+            && suru_class_of_side(grammar.pos_attr(w[1].pos_id).head) == SURU_VERB
+    })
+}
+
+/// 規則 S・V・C2 の分類が、品詞名を直接見る旧い判定と同じか。品詞表の全件の照合（`pos::unidic` のテスト）も使う
+#[cfg(test)]
+pub(crate) fn assert_side_classes_agree(name: &str, side: PosSide) {
+    assert_eq!(suru_class_of(name), suru_class_of_side(side), "{name}");
+    assert_eq!(
+        volitional_class_of(name),
+        volitional_class_of_side(side),
+        "{name}"
+    );
+    assert_eq!(
+        counter_class_of(name),
+        counter_class_of_side(side),
+        "{name}"
+    );
 }
 
 /// 変換のラティスの辺の補正（ADR 0008）。`Converter` の組み立てで1度だけ作り、ラティスごとに複製する
@@ -136,20 +204,22 @@ pub(crate) fn has_noun_suru_edge(grammar: &dyn Grammar, segments: &[Segment]) ->
 pub(crate) struct EdgeRules {
     adverb_noun: AdverbNounRule,
     /// pos_id -> `POS_*`。範囲外の pos_id は `POS_OTHER`
-    pos_class: Arc<[u8]>,
+    pos_class: SideTable<u8>,
     noun_suru: NounSuruRule,
     noun_suffix: NounSuffixRule,
     numeral_cover: NumeralCoverRule,
     /// pos_id -> 品詞が 名詞,数詞 か（規則 N と B25 がどちらも止まっていれば空）
-    numeral_class: Arc<[bool]>,
+    numeral_class: SideTable<bool>,
     /// pos_id -> `SURU_*`（規則 S が止まっていれば空）
-    suru_class: Arc<[u8]>,
+    suru_class: SideTable<u8>,
     volitional: VolitionalRule,
     /// pos_id -> `VOL_*`（規則 V が止まっていれば空）
-    volitional_class: Arc<[u8]>,
+    volitional_class: SideTable<u8>,
+    /// 規則 V が見る意志形の語（品詞体系ごと）
+    volitional_word: VolitionalWord,
     numeral_counter: NumeralCounterRule,
     /// pos_id -> `COUNTER_*`（規則 C2 が止まっていれば空）
-    counter_class: Arc<[u8]>,
+    counter_class: SideTable<u8>,
     /// 仮名まじりの 1 語の複合名詞の補正（ADR 0035 §12。#2）
     compound_word: CompoundWordRule,
 }
@@ -193,11 +263,38 @@ const DAY_KA_READING: &str = "か";
 /// 数詞のあとで `address_bonus` を引く（読み, 表記）。住所・番号の助数詞のうち、同音の別の助数詞に負けるもの。
 /// 番（ばん）は 版・板 に、番地（ばんち）は 版地 に負ける（ADR 0030 §13）。表記は辞書の語を作るときに見て、`Node::address_counter` に持つ
 const ADDRESS_COUNTER_SURFACES: [(&str, &str); 2] = [("ばん", "番"), ("ばんち", "番地")];
+/// 数詞のあとで `gou_bonus` を引く（読み, 表記）。Mozc の 号 は 接尾,一般 で、助数詞の 合 より数詞からの連接が悪い
+const GOU_COUNTER: (&str, &str) = ("ごう", "号");
 
 /// か国（読み かこく。表記は か国・箇国・カ国 など）のあとの 語（読み, 表記）。3かこくご が 3か国後 になるのを防ぐ（#222）
 const COUNTRY_COUNTER_READING: &str = "かこく";
 const LANGUAGE_SUFFIX: (&str, &str) = ("ご", "語");
 
+/// 公用文の か の助数詞の表記。数詞などが前に付いた 1 語（三か所）を `ka_word_bonus` で軽くする
+const OFFICIAL_KA_COUNTER_SURFACES: [&str; 3] = ["か所", "か月", "か国"];
+
+/// 数を表す語と か所・か月・か国 が 1 語になった表記（三か所、数か所、何か所）か。か所 だけの語は含めない
+fn is_numbered_ka_counter(surface: &str) -> bool {
+    OFFICIAL_KA_COUNTER_SURFACES
+        .iter()
+        .any(|counter| surface.len() > counter.len() && surface.ends_with(counter))
+}
+
+/// 品詞の属性（左 ID 側）の規則 C2 の分類
+fn counter_class_of_side(side: PosSide) -> u8 {
+    if side.class == PosClass::Noun && side.has(PosFlags::NUMERAL) {
+        COUNTER_NUMERAL
+    } else if side.has(PosFlags::COUNTER_NOUN) {
+        COUNTER_NOUN
+    } else if side.has(PosFlags::COUNTER_SUFFIX) {
+        COUNTER_SUFFIX
+    } else {
+        COUNTER_OTHER
+    }
+}
+
+/// 旧い判定（品詞名を直接見る）。属性の版との照合に残す
+#[cfg(test)]
 fn counter_class_of(name: &str) -> u8 {
     let mut f = name.split(',');
     match (f.next(), f.next(), f.next()) {
@@ -208,17 +305,89 @@ fn counter_class_of(name: &str) -> u8 {
     }
 }
 
-/// pos_id -> `POS_*`（品詞1 だけを見る）
-fn pos_class_table(grammar: &dyn Grammar) -> Arc<[u8]> {
-    (0..=u16::MAX)
-        .map_while(|id| grammar.pos_name(id))
-        .map(|name| match name.split(',').next() {
-            Some("副詞") => POS_ADVERB,
-            Some("名詞") => POS_NOUN,
-            Some("接尾辞") => POS_SUFFIX,
-            _ => POS_OTHER,
-        })
-        .collect()
+/// pos_id で引く品詞の分類の表。辺の補正は、前の語は右側（`PosAttr::tail`）、次の語は左側（`PosAttr::head`）の品詞で
+/// 決まるので、2 つに分けて持つ（Mozc には左右の品詞が違う語がある。UniDic では同じ表を共有する）。
+/// スライスとして使うと左側（次の語、覆う名詞）の表
+#[derive(Clone, Debug)]
+struct SideTable<T> {
+    head: Arc<[T]>,
+    tail: Arc<[T]>,
+}
+
+impl<T: Copy + Default> SideTable<T> {
+    /// 規則が止まっているときの空の表
+    fn empty() -> Self {
+        Self {
+            head: Arc::from([]),
+            tail: Arc::from([]),
+        }
+    }
+
+    /// pos_id は 0 から連続し、範囲外は `pos_name` が None を返す
+    fn build(grammar: &dyn Grammar, classify: impl Fn(PosSide) -> T) -> Self {
+        let table = |side: fn(PosAttr) -> PosSide| -> Arc<[T]> {
+            (0..=u16::MAX)
+                .map_while(|id| grammar.pos_name(id).map(|_| id))
+                .map(|id| classify(side(grammar.pos_attr(id))))
+                .collect()
+        };
+        let head = table(|attr| attr.head);
+        let tail = match grammar.pos_scheme() {
+            PosScheme::UniDic => Arc::clone(&head),
+            PosScheme::IpaDic => table(|attr| attr.tail),
+        };
+        Self { head, tail }
+    }
+
+    /// `enabled` のときだけ作る
+    fn build_if(enabled: bool, grammar: &dyn Grammar, classify: impl Fn(PosSide) -> T) -> Self {
+        if enabled {
+            Self::build(grammar, classify)
+        } else {
+            Self::empty()
+        }
+    }
+
+    // as_prev・as_next と `EdgeRules::{prev_word, next_word}` は、Viterbi の内側のループで辺ごとに呼ぶ。インライン化されないと
+    // Sudachi 版の変換が数 % 遅くなるので、コンパイラの判断に任せない
+    /// 辺の前の語としての分類。範囲外は既定値（どの規則にも当たらない分類）
+    #[inline(always)]
+    fn as_prev(&self, pos_id: u16) -> T {
+        self.tail
+            .get(usize::from(pos_id))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// 辺の次の語（と覆う名詞）としての分類
+    #[inline(always)]
+    fn as_next(&self, pos_id: u16) -> T {
+        self.head
+            .get(usize::from(pos_id))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+impl<T> std::ops::Deref for SideTable<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.head
+    }
+}
+
+/// 品詞の片側の `POS_*`（大分類だけを見る）
+fn pos_class_of_side(side: PosSide) -> u8 {
+    match side.class {
+        PosClass::Adverb => POS_ADVERB,
+        PosClass::Noun => POS_NOUN,
+        PosClass::Suffix => POS_SUFFIX,
+        _ => POS_OTHER,
+    }
+}
+
+fn is_numeral_side(side: PosSide) -> bool {
+    side.class == PosClass::Noun && side.has(PosFlags::NUMERAL)
 }
 
 impl EdgeRules {
@@ -253,52 +422,27 @@ impl EdgeRules {
         volitional: VolitionalRule,
         numeral_counter: NumeralCounterRule,
     ) -> Self {
-        let pos_class: Arc<[u8]> =
-            if adverb_noun.is_enabled() || noun_suffix.is_enabled() || numeral_cover.is_enabled() {
-                pos_class_table(grammar)
-            } else {
-                Arc::from([])
-            };
-        let numeral_class: Arc<[bool]> = if numeral_cover.is_enabled() || noun_suffix.is_enabled() {
-            (0..=u16::MAX)
-                .map_while(|id| grammar.pos_name(id))
-                .map(|name| {
-                    let mut parts = name.split(',');
-                    parts.next() == Some("名詞") && parts.next() == Some(POS_DETAIL_NUMERAL)
-                })
-                .collect()
-        } else {
-            Arc::from([])
-        };
-        let suru_class: Arc<[u8]> = if noun_suru.is_enabled() {
-            (0..=u16::MAX)
-                .map_while(|id| grammar.pos_name(id))
-                .map(suru_class_of)
-                .collect()
-        } else {
-            Arc::from([])
-        };
-        let volitional_class: Arc<[u8]> = if volitional.is_enabled() {
-            (0..=u16::MAX)
-                .map_while(|id| grammar.pos_name(id))
-                .map(volitional_class_of)
-                .collect()
-        } else {
-            Arc::from([])
-        };
-        let counter_class: Arc<[u8]> = if numeral_counter.is_enabled() {
-            (0..=u16::MAX)
-                .map_while(|id| grammar.pos_name(id))
-                .map(counter_class_of)
-                .collect()
-        } else {
-            Arc::from([])
-        };
+        let pos_class = SideTable::build_if(
+            adverb_noun.is_enabled() || noun_suffix.is_enabled() || numeral_cover.is_enabled(),
+            grammar,
+            pos_class_of_side,
+        );
+        let numeral_class = SideTable::build_if(
+            numeral_cover.is_enabled() || noun_suffix.is_enabled(),
+            grammar,
+            is_numeral_side,
+        );
+        let suru_class = SideTable::build_if(noun_suru.is_enabled(), grammar, suru_class_of_side);
+        let volitional_class =
+            SideTable::build_if(volitional.is_enabled(), grammar, volitional_class_of_side);
+        let counter_class =
+            SideTable::build_if(numeral_counter.is_enabled(), grammar, counter_class_of_side);
         Self {
             numeral_counter,
             counter_class,
             volitional,
             volitional_class,
+            volitional_word: volitional_word(grammar.pos_scheme()),
             adverb_noun,
             pos_class,
             noun_suru,
@@ -313,7 +457,7 @@ impl EdgeRules {
     /// 仮名まじりの 1 語の複合名詞の補正を足す（既定は止まっている）。名詞を見分ける品詞の表がなければ作る
     pub fn with_compound_word(mut self, grammar: &dyn Grammar, rule: CompoundWordRule) -> Self {
         if rule.is_enabled() && self.pos_class.is_empty() {
-            self.pos_class = pos_class_table(grammar);
+            self.pos_class = SideTable::build(grammar, pos_class_of_side);
         }
         self.compound_word = rule;
         self
@@ -323,7 +467,7 @@ impl EdgeRules {
     #[inline]
     fn compound_word_bonus(&self, pos_id: u16, surface: &str, reading_chars: usize) -> i32 {
         if !self.compound_word.is_enabled()
-            || self.pos_class.get(usize::from(pos_id)).copied() != Some(POS_NOUN)
+            || self.pos_class.as_next(pos_id) != POS_NOUN
             || !is_kana_mixed_compound(surface, reading_chars)
         {
             return 0;
@@ -331,61 +475,58 @@ impl EdgeRules {
         self.compound_word.bonus
     }
 
+    /// 数を表す語と か所 などの 1 語（`is_numbered_ka_counter`）で、助数詞で終わるもののコストから引く値
+    #[inline]
+    fn ka_word_bonus(&self, pos_id: u16, surface: &str) -> i32 {
+        let bonus = self.numeral_counter.ka_word_bonus;
+        if bonus == 0
+            || self.counter_class.as_prev(pos_id) != COUNTER_SUFFIX
+            || !is_numbered_ka_counter(surface)
+        {
+            return 0;
+        }
+        bonus
+    }
+
     /// 補正なし（今までの変換と同じ）
     #[cfg(test)]
     pub fn none() -> Self {
         Self {
             adverb_noun: AdverbNounRule::disabled(),
-            pos_class: Arc::from([]),
+            pos_class: SideTable::empty(),
             noun_suru: NounSuruRule::disabled(),
             noun_suffix: NounSuffixRule::disabled(),
             numeral_cover: NumeralCoverRule::disabled(),
-            numeral_class: Arc::from([]),
-            suru_class: Arc::from([]),
+            numeral_class: SideTable::empty(),
+            suru_class: SideTable::empty(),
             volitional: VolitionalRule::disabled(),
-            volitional_class: Arc::from([]),
+            volitional_class: SideTable::empty(),
+            volitional_word: volitional_word(PosScheme::UniDic),
             numeral_counter: NumeralCounterRule::disabled(),
-            counter_class: Arc::from([]),
+            counter_class: SideTable::empty(),
             compound_word: CompoundWordRule::disabled(),
         }
     }
 
-    /// 辞書のノードの品詞の分類。未知語は `POS_OTHER`
-    fn class(&self, node: &Node) -> u8 {
-        if node.word.is_none() {
-            return POS_OTHER;
-        }
-        self.pos_class
-            .get(usize::from(node.pos_id))
-            .copied()
-            .unwrap_or(POS_OTHER)
+    /// 辺の前の語の分類を `table` で引く。未知語は既定値（どの規則にも当たらない分類）
+    #[inline(always)]
+    fn prev_word<T: Copy + Default>(table: &SideTable<T>, node: &Node) -> T {
+        node.word
+            .map_or(T::default(), |_| table.as_prev(node.pos_id))
     }
 
-    /// 名詞,数詞 の辞書のノードか。未知語は false
-    fn is_numeral(&self, node: &Node) -> bool {
-        node.word.is_some()
-            && self
-                .numeral_class
-                .get(usize::from(node.pos_id))
-                .copied()
-                .unwrap_or(false)
-    }
-
-    /// 規則 S の分類。未知語は `SURU_OTHER`
-    fn suru_class(&self, node: &Node) -> u8 {
-        if node.word.is_none() {
-            return SURU_OTHER;
-        }
-        self.suru_class
-            .get(usize::from(node.pos_id))
-            .copied()
-            .unwrap_or(SURU_OTHER)
+    /// 辺の次の語（と覆う名詞）の分類を `table` で引く。未知語は既定値
+    #[inline(always)]
+    fn next_word<T: Copy + Default>(table: &SideTable<T>, node: &Node) -> T {
+        node.word
+            .map_or(T::default(), |_| table.as_next(node.pos_id))
     }
 
     /// 「覆う名詞」の候補になれるノードか（品詞1 = 名詞の辞書のノードで、変換用のコストが、
     /// 有効な規則の上限のどれかの以下）。規則ごとの上限は辺を見るときに比べる（`Lattice::covered`）
     fn is_cover(&self, node: &Node) -> bool {
-        self.class(node) == POS_NOUN && i32::from(node.cost) <= self.cover_cap()
+        Self::next_word(&self.pos_class, node) == POS_NOUN
+            && i32::from(node.cost) <= self.cover_cap()
     }
 
     /// 有効な規則の「覆う名詞」のコストの上限のうち、大きい方。有効な規則がなければ負（誰も覆わない）
@@ -471,22 +612,17 @@ impl Lattice {
         if !rule.is_enabled() || next.word.is_none() {
             return 0;
         }
-        let class = |n: &Node| {
-            self.rules
-                .counter_class
-                .get(usize::from(n.pos_id))
-                .copied()
-                .unwrap_or(COUNTER_OTHER)
-        };
+        // `prev` は数字の未知語もあるので、未知語を除かずに引く
+        let prev_class = self.rules.counter_class.as_prev(prev.pos_id);
         if prev.word.is_some() {
             if next.language_suffix
-                && class(prev) == COUNTER_NOUN
+                && prev_class == COUNTER_NOUN
                 && self.slice(prev) == COUNTRY_COUNTER_READING
             {
                 return -rule.language_bonus;
             }
             // かな読みから作った辞書の数詞（さん → 三）は、住所・番号の助数詞の表記にだけ当てる
-            if class(prev) != COUNTER_NUMERAL {
+            if prev_class != COUNTER_NUMERAL {
                 return 0;
             }
             return if next.address_counter {
@@ -495,7 +631,7 @@ impl Lattice {
                 0
             };
         }
-        if class(prev) != COUNTER_NUMERAL {
+        if prev_class != COUNTER_NUMERAL {
             return 0;
         }
         let address = if next.address_counter {
@@ -503,8 +639,10 @@ impl Lattice {
         } else {
             0
         };
+        let gou = if next.gou_counter { -rule.gou_bonus } else { 0 };
         address
-            + match class(next) {
+            + gou
+            + match self.rules.counter_class.as_next(next.pos_id) {
                 COUNTER_NOUN => -rule.bonus,
                 COUNTER_SUFFIX => {
                     let reading = self.slice(next);
@@ -529,17 +667,14 @@ impl Lattice {
         if !rule.is_enabled() || prev.word.is_none() || next.word.is_none() {
             return 0;
         }
-        let class = |n: &Node| {
-            self.rules
-                .volitional_class
-                .get(usize::from(n.pos_id))
-                .copied()
-                .unwrap_or(VOL_OTHER)
-        };
-        match (class(prev), class(next)) {
-            (VOL_PREV, VOL_VERB) if self.slice(next) == VOLITIONAL_READING => -rule.bonus,
-            (VOL_SAHEN, VOL_VERB) if self.slice(next) == VOLITIONAL_READING => -rule.sahen_bonus,
-            (VOL_VERB, VOL_NEXT | VOL_SAHEN) if self.slice(prev) == VOLITIONAL_READING => {
+        let table = &self.rules.volitional_class;
+        let word = self.rules.volitional_word;
+        match (table.as_prev(prev.pos_id), table.as_next(next.pos_id)) {
+            (VOL_PREV, VOL_VERB) if self.slice(next) == word.reading => -rule.bonus,
+            (VOL_SAHEN, VOL_VERB) if self.slice(next) == word.reading => -rule.sahen_bonus,
+            (VOL_VERB, VOL_NEXT | VOL_SAHEN)
+                if word.complete && self.slice(prev) == word.reading =>
+            {
                 rule.bonus
             }
             _ => 0,
@@ -558,8 +693,8 @@ impl Lattice {
     fn adverb_noun_extra(&self, prev: &Node, next: &Node) -> i32 {
         let rule = &self.rules.adverb_noun;
         if !rule.is_enabled()
-            || self.rules.class(prev) != POS_ADVERB
-            || self.rules.class(next) != POS_NOUN
+            || EdgeRules::prev_word(&self.rules.pos_class, prev) != POS_ADVERB
+            || EdgeRules::next_word(&self.rules.pos_class, next) != POS_NOUN
         {
             return 0;
         }
@@ -574,10 +709,10 @@ impl Lattice {
     fn noun_suffix_extra(&self, prev: &Node, next: &Node) -> i32 {
         let rule = &self.rules.noun_suffix;
         if !rule.is_enabled()
-            || self.rules.class(next) != POS_SUFFIX
-            || self.rules.class(prev) != POS_NOUN
+            || EdgeRules::next_word(&self.rules.pos_class, next) != POS_SUFFIX
+            || EdgeRules::prev_word(&self.rules.pos_class, prev) != POS_NOUN
             // 数詞 → 接尾辞（二＋本、一＋人）は数え方で、覆う名詞（日本、一任）に負けさせない（#705）
-            || self.rules.is_numeral(prev)
+            || EdgeRules::prev_word(&self.rules.numeral_class, prev)
         {
             return 0;
         }
@@ -593,9 +728,9 @@ impl Lattice {
         let rule = &self.rules.numeral_cover;
         // 数詞の側（まれ）を先に見て、ほとんどの辺は表を 1 回引くだけで抜ける
         if !rule.is_enabled()
-            || !self.rules.is_numeral(next)
+            || !EdgeRules::next_word(&self.rules.numeral_class, next)
             || prev.word.is_none()
-            || self.rules.is_numeral(prev)
+            || EdgeRules::prev_word(&self.rules.numeral_class, prev)
             || self.slice(next) != NUMERAL_COVER_READING
         {
             return 0;
@@ -612,8 +747,8 @@ impl Lattice {
         let rule = &self.rules.noun_suru;
         if rule.is_enabled()
             // する・す の側（まれ）を先に見て、ほとんどの辺は表を 1 回引くだけで抜ける
-            && self.rules.suru_class(next) == SURU_VERB
-            && self.rules.suru_class(prev) == SURU_NON_SAHEN_NOUN
+            && EdgeRules::next_word(&self.rules.suru_class, next) == SURU_VERB
+            && EdgeRules::prev_word(&self.rules.suru_class, prev) == SURU_NON_SAHEN_NOUN
         {
             rule.penalty
         } else {
@@ -634,11 +769,12 @@ impl Lattice {
         ]
     }
 
-    /// 辞書のノードに掛かった複合名詞の補正（引かれた値。dev-knobs のときだけ）
+    /// 辞書のノードに掛かった語の補正（複合名詞と `ka_word_bonus`。引かれた値。dev-knobs のときだけ）
     #[cfg(feature = "dev-knobs")]
     pub(crate) fn compound_bonus_of(&self, node: &Node, surface: &str) -> i32 {
         self.rules
             .compound_word_bonus(node.pos_id, surface, (node.end - node.start) as usize)
+            + self.rules.ka_word_bonus(node.pos_id, surface)
     }
 
     /// このラティスの辺の補正（同じ設定で別の読みのラティスを作るため）
@@ -750,6 +886,7 @@ fn build_inner(
 
     let counter_address =
         rules.numeral_counter.address_bonus != 0 || rules.numeral_counter.address_kana_bonus != 0;
+    let counter_gou = rules.numeral_counter.gou_bonus != 0;
     let counter_language = rules.numeral_counter.language_bonus != 0;
     let mut lat = Lattice {
         key: key.to_owned(),
@@ -802,13 +939,17 @@ fn build_inner(
                 right_id: e.right_id,
                 pos_id: e.pos_id,
                 cost: e.cost.saturating_add(e.penalty).saturating_sub(
-                    i16::try_from(rules.compound_word_bonus(e.pos_id, e.surface, chars))
-                        .unwrap_or(i16::MAX),
+                    i16::try_from(
+                        rules.compound_word_bonus(e.pos_id, e.surface, chars)
+                            + rules.ka_word_bonus(e.pos_id, e.surface),
+                    )
+                    .unwrap_or(i16::MAX),
                 ),
                 address_counter: counter_address
                     && ADDRESS_COUNTER_SURFACES
                         .iter()
                         .any(|&(reading, surface)| reading == matched && surface == e.surface),
+                gou_counter: counter_gou && matched == GOU_COUNTER.0 && e.surface == GOU_COUNTER.1,
                 language_suffix: counter_language
                     && matched == LANGUAGE_SUFFIX.0
                     && e.surface == LANGUAGE_SUFFIX.1,
@@ -829,6 +970,7 @@ fn build_inner(
             pos_id,
             cost: unk.cost_per_char,
             address_counter: false,
+            gou_counter: false,
             language_suffix: false,
             best: 0,
         });
@@ -1653,6 +1795,35 @@ mod tests {
     const OTHER_VERB: &str = "動詞,一般,*,*,五段-カ行,終止形-一般";
     const OTHER_AUX: &str = "助動詞,*,*,*,助動詞-タ,終止形-一般";
 
+    /// 品詞名を直接見る旧い分類と、属性（左 ID 側）の分類が、UniDic の品詞名で同じか
+    #[test]
+    fn attribute_classes_agree_with_the_name_classes() {
+        let names = [
+            GENERAL_NOUN,
+            NUMERAL,
+            SAHEN_NOUN,
+            SAHEN_ADJ_NOUN,
+            SURU_VERB_POS,
+            LITERARY_SURU_VERB,
+            LITERARY_SU_AUX,
+            OTHER_VERB,
+            OTHER_AUX,
+            "名詞,固有名詞,地名,一般,*,*",
+            "名詞,普通名詞,助数詞可能,*,*,*",
+            "接尾辞,名詞的,助数詞,*,*,*",
+            "接尾辞,名詞的,一般,*,*,*",
+            "動詞,一般,*,*,サ行変格,意志推量形",
+            "助動詞,*,*,*,助動詞-ダ,終止形-一般",
+            "助詞,格助詞,*,*,*,*",
+            "副詞,*,*,*,*,*",
+            "接続詞,*,*,*,*,*",
+            "接頭辞,*,*,*,*,*",
+        ];
+        for name in names {
+            super::assert_side_classes_agree(name, PosAttr::classify(PosScheme::UniDic, name).head);
+        }
+    }
+
     #[test]
     fn suru_class_follows_pos3_and_the_conjugation_type() {
         assert_eq!(suru_class_of(GENERAL_NOUN), SURU_NON_SAHEN_NOUN);
@@ -2132,7 +2303,9 @@ mod tests {
         ka_penalty: 0,
         address_bonus: 0,
         address_kana_bonus: 0,
+        gou_bonus: 0,
         language_bonus: 0,
+        ka_word_bonus: 0,
     };
 
     #[test]
@@ -2211,7 +2384,9 @@ mod tests {
             ka_penalty: 0,
             address_bonus: 900,
             address_kana_bonus: 0,
+            gou_bonus: 0,
             language_bonus: 0,
+            ka_word_bonus: 0,
         };
         let rules = EdgeRules::new_with_volitional(
             &g,
@@ -2291,7 +2466,9 @@ mod tests {
             ka_penalty: 800,
             address_bonus: 0,
             address_kana_bonus: 0,
+            gou_bonus: 0,
             language_bonus: 0,
+            ka_word_bonus: 0,
         };
         let rules = EdgeRules::new_with_volitional(
             &g,
@@ -2330,7 +2507,9 @@ mod tests {
             ka_penalty: 0,
             address_bonus: 0,
             address_kana_bonus: 0,
+            gou_bonus: 0,
             language_bonus: 600,
+            ka_word_bonus: 0,
         };
         let rules = EdgeRules::new_with_volitional(
             &g,
@@ -2382,5 +2561,156 @@ mod tests {
         assert_eq!(mitame_cost(1000, 500, "見ため"), 3000);
         assert_eq!(mitame_cost(1000, 500, "見多目"), 3000);
         assert_eq!(mitame_cost(1000, 500, "みため"), 3000);
+    }
+
+    // ---- IPAdic（Mozc）: 左右の品詞が違う語と、体系ごとの語の形 ----
+
+    const IPA_NOUN: &str = "名詞,一般,*,*,*,*,*";
+    const IPA_SAHEN: &str = "名詞,サ変接続,*,*,*,*,*";
+    const IPA_NUMERAL: &str = "名詞,数,漢数字,*,*,*,*";
+    const IPA_SUFFIX: &str = "名詞,接尾,一般,*,*,*,*";
+    const IPA_COUNTER: &str = "名詞,接尾,助数詞,*,*,*,*";
+    const IPA_NI: &str = "助詞,格助詞,一般,*,*,*,に";
+    const IPA_SURU: &str = "動詞,自立,*,*,サ変・スル,基本形,*";
+    const IPA_SHIYO: &str = "動詞,自立,*,*,サ変・スル,未然ウ接続,*";
+    const IPA_U: &str = "助動詞,*,*,*,不変化型,基本形,う";
+
+    /// `ConvertOptions` の IPAdic の既定値で作った規則
+    fn ipadic_rules(g: &dyn Grammar) -> EdgeRules {
+        let o = crate::converter::ConvertOptions::default().with_scheme_defaults(g.pos_scheme());
+        EdgeRules::new_with_volitional(
+            g,
+            o.adverb_noun,
+            o.noun_suru,
+            o.noun_suffix,
+            o.numeral_cover,
+            o.volitional,
+            o.numeral_counter,
+        )
+    }
+
+    fn ipadic_grammar() -> crate::dict::DenseGrammar {
+        let mut g = grammar();
+        g.set_pos_scheme(PosScheme::IpaDic);
+        g
+    }
+
+    /// 1 文字ずつの 2 語（あ、い）を品詞 `prev`、`next` で並べた辺の補正。`いあ` を覆う名詞も置く
+    fn ipadic_extra(prev: &str, next: &str) -> i32 {
+        let mut g = ipadic_grammar();
+        let (p, n, cover) = (g.add_pos(prev), g.add_pos(next), g.add_pos(IPA_NOUN));
+        let mut d = TestDict::new(g.grammar_id());
+        d.add("あ", "亜", ID_NOUN, ID_NOUN, 1000, p);
+        d.add("い", "位", ID_NOUN, ID_NOUN, 1000, n);
+        d.add("あい", "愛", ID_NOUN, ID_NOUN, 1000, cover);
+        let lat = build_r("あい", &d, &g, &ipadic_rules(&g));
+        lat.edge_extra(word_node(&lat, 0, 1), word_node(&lat, 1, 2))
+    }
+
+    #[test]
+    fn edge_rules_use_the_right_side_of_the_previous_word_and_the_left_side_of_the_next() {
+        let pair = |left: &str, right: &str| format!("{left}>{right}");
+        // 規則 S: 前の語は右側が名詞、次の語は左側が する
+        assert_eq!(ipadic_extra(IPA_NOUN, IPA_SURU), 3000);
+        assert_eq!(ipadic_extra(IPA_SAHEN, IPA_SURU), 0);
+        assert_eq!(ipadic_extra(&pair(IPA_NI, IPA_NOUN), IPA_SURU), 3000);
+        assert_eq!(ipadic_extra(&pair(IPA_NOUN, IPA_NI), IPA_SURU), 0);
+        assert_eq!(ipadic_extra(IPA_NOUN, &pair(IPA_SURU, IPA_NOUN)), 3000);
+        assert_eq!(ipadic_extra(IPA_NOUN, &pair(IPA_NOUN, IPA_SURU)), 0);
+        // 名詞 → 接尾辞: 数詞かどうかは前の語の右側で決まる
+        assert_eq!(ipadic_extra(IPA_NOUN, IPA_SUFFIX), 1000);
+        assert_eq!(ipadic_extra(&pair(IPA_NUMERAL, IPA_NOUN), IPA_SUFFIX), 1000);
+        assert_eq!(ipadic_extra(&pair(IPA_NOUN, IPA_NUMERAL), IPA_SUFFIX), 0);
+    }
+
+    #[test]
+    fn noun_suru_edge_uses_both_sides_in_the_ipadic_scheme() {
+        let mut g = ipadic_grammar();
+        let noun = g.add_pos(IPA_NOUN);
+        let suru = g.add_pos(IPA_SURU);
+        let noun_ni = g.add_pos(&format!("{IPA_NOUN}>{IPA_NI}"));
+        let seg = |pos_id| Segment {
+            reading: "あ".into(),
+            surface: "亜".into(),
+            word: Some(WordId { dict: 0, index: 0 }),
+            left_id: 0,
+            right_id: 0,
+            pos_id,
+        };
+        assert!(has_noun_suru_edge(&g, &[seg(noun), seg(suru)]));
+        assert!(!has_noun_suru_edge(&g, &[seg(noun_ni), seg(suru)]));
+        let unknown = Segment {
+            word: None,
+            ..seg(noun)
+        };
+        assert!(!has_noun_suru_edge(&g, &[unknown, seg(suru)]));
+    }
+
+    #[test]
+    fn ipadic_volitional_rule_lightens_shiyo_and_leaves_the_following_u_alone() {
+        let mut g = ipadic_grammar();
+        let (ni, shiyo, u) = (g.add_pos(IPA_NI), g.add_pos(IPA_SHIYO), g.add_pos(IPA_U));
+        let mut d = TestDict::new(g.grammar_id());
+        d.add("に", "に", ID_NOUN, ID_NOUN, 0, ni);
+        d.add("しよ", "しよ", ID_NOUN, ID_NOUN, 0, shiyo);
+        d.add("う", "う", ID_NOUN, ID_NOUN, 0, u);
+        let lat = build_r("にしよう", &d, &g, &ipadic_rules(&g));
+        let (ni, shiyo, u) = (
+            word_node(&lat, 0, 1),
+            word_node(&lat, 1, 3),
+            word_node(&lat, 3, 4),
+        );
+        assert_eq!(lat.edge_extra(ni, shiyo), -1000);
+        assert_eq!(lat.edge_extra(shiyo, u), 0);
+    }
+
+    #[test]
+    fn ipadic_ka_word_bonus_lightens_only_numbered_official_ka_counters() {
+        let mut g = ipadic_grammar();
+        let word = g.add_pos(&format!("{IPA_NUMERAL}>{IPA_COUNTER}"));
+        let counter = g.add_pos(IPA_COUNTER);
+        let noun = g.add_pos(IPA_NOUN);
+        let cost_of = |surface: &str, pos: u16, rules: &EdgeRules| {
+            let mut d = TestDict::new(g.grammar_id());
+            d.add("さんかしょ", surface, ID_NOUN, ID_NOUN, 5000, pos);
+            word_node(&build_r("さんかしょ", &d, &g, rules), 0, 5).cost
+        };
+        let on = ipadic_rules(&g);
+        assert_eq!(cost_of("三か所", word, &on), 3750);
+        // 別の表記、名詞で終わる語、数の付かない助数詞だけの語、規則なし は変えない
+        assert_eq!(cost_of("三箇所", word, &on), 5000);
+        assert_eq!(cost_of("三か所", noun, &on), 5000);
+        assert_eq!(cost_of("か所", counter, &on), 5000);
+        assert_eq!(cost_of("三か所", word, &EdgeRules::none()), 5000);
+    }
+
+    #[test]
+    fn ipadic_gou_rule_lightens_gou_after_a_digit() {
+        let mut g = ipadic_grammar();
+        let numeral = g.add_pos("名詞,数,アラビア数字,*,*,*,*");
+        g.set_pos_info(
+            numeral,
+            crate::dict::PosInfo {
+                rep_left_id: ID_NOUN,
+                rep_right_id: ID_NOUN,
+                user_cost: 0,
+                rep_share_permille: 1000,
+            },
+        );
+        let suffix = g.add_pos(IPA_SUFFIX);
+        let counter = g.add_pos("名詞,接尾,助数詞,*,*,*,*");
+        let mut d = TestDict::new(g.grammar_id());
+        d.add("ごう", "号", ID_NOUN, ID_NOUN, 2160, suffix);
+        d.add("ごう", "合", ID_NOUN, ID_NOUN, 3488, counter);
+        let lat = build_r("1ごう", &d, &g, &ipadic_rules(&g));
+        let extra = |pos: u16| {
+            let node = (0..lat.node_count() as u32)
+                .map(|id| lat.node(id))
+                .find(|n| n.word.is_some() && n.pos_id == pos)
+                .unwrap();
+            lat.edge_extra(unknown_node(&lat, 0), node)
+        };
+        assert_eq!(extra(suffix), -1000);
+        assert_eq!(extra(counter), 0);
     }
 }

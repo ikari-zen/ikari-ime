@@ -108,7 +108,7 @@ pub const DICT_KIND_EXTENSION: u32 = 1;    // 分野別の語彙パック用（�
 | 32 | u16 | unk_right_id |
 | 34 | u16 | unk_pos_id |
 | 36 | i16 | unk_cost（未知語1文字あたりのコスト） |
-| 38 | u16 | 予約 0 |
+| 38 | u16 | pos_scheme（品詞名の体系。0=UniDic（Sudachi）、1=IPAdic（Mozc）。もとは予約 0 で、0 のファイルはバイト単位で同じなので format_version は上げない） |
 | 40 | u32 | pos_count |
 | 44 | u32 | 予約 0 |
 | 48 | u64 | matrix_offset |

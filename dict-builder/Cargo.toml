@@ -27,4 +27,6 @@ regex.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+# 実物の辞書で変換して確かめるテスト（tests/mozc_real.rs）だけが使う
+ikari-core.workspace = true
 tempfile.workspace = true
