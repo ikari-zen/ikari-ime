@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::XtaskError;
 use crate::data::consts::LibConsts;
+use crate::data::mozc;
 use crate::data::run::{
     Failure, capture, cargo, log, repo_root, run as exec, succeeds_quietly, warn,
 };
@@ -136,6 +137,7 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
     docs::leaks(root)?;
     docs::adr_status(root)?;
     notices::cpp_parts(root)?;
+    notices::dist_dictionary(root, &consts)?;
     supply::net_crates(root, supply::Edition::Normal)?;
     supply::net_crates(root, supply::Edition::Offline)?;
     supply::actions_pinned(root)?;
@@ -522,6 +524,9 @@ fn swift_test(root: &Path) -> Result<(), Failure> {
     }
 }
 
+/// 実物の Mozc のテストが元データの場所を読む環境変数
+pub(crate) const MOZC_RAW_ENV: &str = "IKARI_MOZC_RAW";
+
 fn env_path(name: &str, default: PathBuf) -> PathBuf {
     std::env::var_os(name).map_or(default, PathBuf::from)
 }
@@ -565,25 +570,161 @@ pub(crate) fn real_inputs(root: &Path, consts: &LibConsts) -> Result<RealInputs,
     Ok(RealInputs { dict, zenz, edge })
 }
 
+/// 実物の Mozc のテストが読む元データの場所。製品の辞書は Sudachi 版なので、無ければ知らせて飛ばす。
+/// 既定の置き場所は、固定した版の sha256 と合うときだけ使う（取得の途中のものは、無いのと同じに扱う）。
+/// 環境変数で名指しされたときは照らさずに渡すので、中身が足りなければテストが失敗する。空文字は未設定とみなす
+pub(crate) fn mozc_raw(root: &Path) -> Option<PathBuf> {
+    let env = std::env::var_os(MOZC_RAW_ENV);
+    let default = mozc::default_dir(&root.join("data"));
+    match find_mozc_raw(env, default, |dir| mozc::verify(dir, root)) {
+        Ok(dir) => Some(dir),
+        Err(failure) => {
+            log(&format!(
+                "実物の Mozc のテストを飛ばします（元データの場所は {MOZC_RAW_ENV} でも指定できる）。{}",
+                failure.message
+            ));
+            None
+        }
+    }
+}
+
+/// 名指しされた場所か、`verify` に通った既定の場所
+fn find_mozc_raw(
+    env: Option<std::ffi::OsString>,
+    default: PathBuf,
+    verify: impl Fn(&Path) -> Result<(), Failure>,
+) -> Result<PathBuf, Failure> {
+    if let Some(named) = env.filter(|value| !value.is_empty()) {
+        return Ok(named.into());
+    }
+    verify(&default)?;
+    Ok(default)
+}
+
 /// 実データのテスト。前提（辞書、モデル）がなければ、黙って成功せずここで失敗させる
 fn real(root: &Path, consts: &LibConsts) -> Result<(), Failure> {
     let RealInputs { dict, zenz, edge } = real_inputs(root, consts)?;
     log("実データのテスト（--ignored）");
-    for test in real_tests() {
-        exec(
-            cargo(root)
-                .args(test)
-                .env("IKARI_DICT_DIR", &dict)
-                .env("IKARI_ZENZ_MODEL", &zenz)
-                .env("IKARI_EDGE_MODEL", &edge),
-        )?;
+    let mozc_raw = mozc_raw(root);
+    let mozc_tests = mozc_raw.iter().flat_map(|_| mozc_real_tests());
+    for test in real_tests().into_iter().chain(mozc_tests) {
+        let mut command = cargo(root);
+        if let Some(raw) = &mozc_raw {
+            command.env(MOZC_RAW_ENV, raw);
+        }
+        command
+            .args(test)
+            .env("IKARI_DICT_DIR", &dict)
+            .env("IKARI_ZENZ_MODEL", &zenz)
+            .env("IKARI_EDGE_MODEL", &edge);
+        // テスト名で絞っているものは、改名すると 0 件のまま成功してしまう。実行した件数を数えて、0 件なら失敗にする
+        if run_counting_tests(&mut command)? == 0 {
+            return Err(Failure::new(format!(
+                "実データのテストが 1 件も実行されませんでした（テスト名を変えていないか）: {}",
+                test.join(" ")
+            )));
+        }
     }
     Ok(())
 }
 
-/// 実データの `#[ignore]` テスト（cargo の引数。時間の上限を測るテストを含むものは `--release`。`cargo xtask cov --real` も同じものを流す）
-pub(crate) fn real_tests() -> [&'static [&'static str]; 9] {
+/// `cargo test` を実行し、通ったテストの件数（`test result: ok. N passed` の合計）を返す。
+/// 標準出力は終わってからそのまま流す（標準エラーは実行中に流れる）。
+fn run_counting_tests(command: &mut Command) -> Result<u64, Failure> {
+    let shown = format!("{command:?}");
+    let output = command
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| Failure::new(format!("{shown} を起動できません: {e}")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    if !output.status.success() {
+        return Err(Failure {
+            code: output.status.code().unwrap_or(1),
+            message: format!("{shown} が失敗しました（{}）", output.status),
+        });
+    }
+    Ok(count_passed_tests(&stdout))
+}
+
+/// libtest の `test result: ok. N passed; …` の行から、通った件数の合計を数える。
+fn count_passed_tests(stdout: &str) -> u64 {
+    stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("test result: ok. "))
+        .filter_map(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+        .sum()
+}
+
+/// 実物の Mozc の `#[ignore]` テスト（`mozc_raw` があるときだけ流す）
+pub(crate) fn mozc_real_tests() -> [&'static [&'static str]; 5] {
     [
+        &[
+            "test",
+            "--release",
+            "-p",
+            "ikari-core",
+            "--lib",
+            "real_id_def",
+            "--",
+            "--ignored",
+        ],
+        &[
+            "test",
+            "--release",
+            "-p",
+            "ikari-core",
+            "--lib",
+            "real_dictionary_words",
+            "--",
+            "--ignored",
+        ],
+        &[
+            "test",
+            "--release",
+            "-p",
+            "ikari-dict-builder",
+            "--lib",
+            "real_lemma",
+            "--",
+            "--ignored",
+        ],
+        &[
+            "test",
+            "--release",
+            "-p",
+            "ikari-dict-builder",
+            "--test",
+            "mozc_real",
+            "--",
+            "--ignored",
+        ],
+        &[
+            "test",
+            "--release",
+            "-p",
+            "ikari-cli",
+            "--test",
+            "mozc_user",
+            "--",
+            "--ignored",
+        ],
+    ]
+}
+
+/// 実データの `#[ignore]` テスト（cargo の引数。時間の上限を測るテストを含むものは `--release`。`cargo xtask cov --real` も同じものを流す）
+pub(crate) fn real_tests() -> [&'static [&'static str]; 10] {
+    [
+        // 品詞の属性が、実物の品詞表の全件で旧来の判定と一致すること
+        &[
+            "test",
+            "-p",
+            "ikari-core",
+            "--lib",
+            "real_attributes_agree_with_the_name_functions",
+            "--",
+            "--ignored",
+        ],
         &[
             "test",
             "-p",
@@ -717,4 +858,42 @@ fn perf(root: &Path) -> Result<(), Failure> {
             ])
             .env("IKARI_DICT_DIR", &dict),
     )
+}
+
+#[cfg(test)]
+mod count_tests {
+    use std::path::Path;
+
+    use super::{Failure, count_passed_tests, find_mozc_raw};
+
+    #[test]
+    fn mozc_raw_is_the_named_directory_or_the_verified_default() {
+        let find = |env: Option<&str>, valid: bool| {
+            let verify = |_: &Path| {
+                valid
+                    .then_some(())
+                    .ok_or_else(|| Failure::new("incomplete"))
+            };
+            find_mozc_raw(env.map(Into::into), "default".into(), verify).ok()
+        };
+        assert_eq!(find(None, true), Some("default".into()));
+        // 取得の途中のものは使わない
+        assert_eq!(find(None, false), None);
+        // 名指しは照らさない。空文字は未設定と同じ
+        assert_eq!(find(Some("named"), false), Some("named".into()));
+        assert_eq!(find(Some(""), true), Some("default".into()));
+        assert_eq!(find(Some(""), false), None);
+    }
+
+    #[test]
+    fn counts_passed_tests_over_all_binaries() {
+        let out = "running 1 test\ntest a ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
+        assert_eq!(count_passed_tests(out), 1);
+    }
+
+    #[test]
+    fn a_filter_that_matches_nothing_counts_zero() {
+        let out = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out\n";
+        assert_eq!(count_passed_tests(out), 0);
+    }
 }

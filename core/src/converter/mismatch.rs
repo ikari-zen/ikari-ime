@@ -6,6 +6,8 @@
 
 use std::ops::Range;
 
+use ikari_dict_format::POS_PAIR_SEPARATOR;
+
 use super::conversion::{Conversion, is_composable_segment};
 use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin, Segment};
 use crate::dict::{Dictionary, Grammar};
@@ -118,10 +120,12 @@ impl MismatchProbe<'_> {
         self.pos_has_field(seg.pos_id, fields)
     }
 
-    /// 品詞名（`,` 区切り）の欄のどれかが `fields` のどれかと一致するか
+    /// 品詞名（`,` 区切り）の欄のどれかが `fields` のどれかと一致するか。
+    /// 左右の品詞が違う語（`左名>右名`。IPAdic だけ）は、左右どちらの欄も見る
     fn pos_has_field(&self, pos_id: u16, fields: &[&str]) -> bool {
-        self.grammar
-            .pos_name(pos_id)
-            .is_some_and(|name| name.split(',').any(|f| fields.contains(&f)))
+        self.grammar.pos_name(pos_id).is_some_and(|name| {
+            name.split([',', POS_PAIR_SEPARATOR])
+                .any(|f| fields.contains(&f))
+        })
     }
 }

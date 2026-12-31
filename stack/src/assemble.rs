@@ -121,6 +121,7 @@ pub(super) fn assemble_with(
     let mut convert = opts
         .convert
         .clone()
+        .with_scheme_defaults(grammar.pos_scheme())
         .with_pool_kv(&opts.ranker_config)
         .map_err(|e| config_err("convert", e))?
         .with_date_anchor_kv(&opts.ranker_config)

@@ -14,7 +14,7 @@ use crate::context::Context;
 use crate::dict::{Dictionary, Grammar, SYSTEM_SLOT, WordId};
 use crate::lattice::{Lattice, Node};
 use crate::nbest::{NBest, Path};
-use crate::pos::pos1;
+use crate::pos::PosClass;
 use crate::ranker::english_first;
 use crate::ranker::{RankInput, Ranker};
 use crate::rewriter::{Clock, RewriteInput, RewritePosition, Rewriter};
@@ -32,8 +32,8 @@ fn to_hiragana(c: char) -> char {
 
 /// 語の予約枠の「合成」とみなす最小のセグメント数（ADR 0048 §3-1）
 const MIN_COMPOSITE_SEGMENTS: usize = 2;
-/// 合成の部品にしない品詞1（名詞 + 助詞 の区間まで 1 語に置き換えると、LM の採点が増えすぎる。ADR 0048 §5）
-const NON_COMPOSITE_POS1: [&str; 2] = ["助詞", "助動詞"];
+/// 合成の部品にしない品詞（名詞 + 助詞 の区間まで 1 語に置き換えると、LM の採点が増えすぎる。ADR 0048 §5）
+const NON_COMPOSITE_CLASSES: [PosClass; 2] = [PosClass::Particle, PosClass::AuxVerb];
 
 /// 候補の各セグメントが覆う読みの区間（文字位置 `[start, end)`）
 fn segment_spans(cand: &Candidate) -> Vec<(u32, u32)> {
@@ -544,8 +544,8 @@ impl Conversion {
 pub(super) fn is_composable_segment(grammar: &dyn Grammar, seg: &Segment) -> bool {
     seg.word.is_some()
         && grammar
-            .pos_name(seg.pos_id)
-            .is_some_and(|name| !NON_COMPOSITE_POS1.contains(&pos1(name)))
+            .known_pos_attr(seg.pos_id)
+            .is_some_and(|a| !NON_COMPOSITE_CLASSES.contains(&a.head.class))
 }
 
 /// ADR 0052 §3.1: 読みそのままの平仮名・片仮名が `limit` 位（1 始まり）より後ろにあるときだけ、

@@ -6,7 +6,8 @@
 //! いかり<TAB>ikari-ime<TAB>短縮よみ<TAB>自作IME
 //! ```
 //! 列は 読み、表記、品詞（簡略名）、コメント。簡略名と内部の品詞名の対応は
-//! `core/assets/user_pos.tsv`、Mozc の品詞名との対応は `core/assets/user_pos_mozc.tsv`。
+//! `core/assets/user_pos.tsv`（IPA 品詞体系の辞書では `core/assets/user_pos_ipadic.tsv`）、
+//! Mozc の品詞名との対応は `core/assets/user_pos_mozc.tsv`。
 
 mod mozc;
 mod pack;
@@ -19,7 +20,7 @@ pub use pack::{
     IT_PACK_ID, PACK_LATIN_OFFSET, PACK_SCHEMA, PackEntry, PackForm, VocabularyPack,
     builtin_it_pack,
 };
-use pos::{Conj, check_ending, resolve_pos, validate_entry};
+use pos::{Conj, check_ending, resolve_pos, scheme_pos_name, validate_entry};
 pub use pos::{PosCheckReport, PosOption, check_pos_table, pos_options, verb_conj_types};
 
 use std::path::Path;
@@ -56,6 +57,10 @@ const REQUIRED_CONJ_FORMS: [&str; 2] = ["連用形-一般", "未然形-一般"];
 
 const POS_TABLE: &str = include_str!("../../../assets/user_pos.tsv");
 const MOZC_TABLE: &str = include_str!("../../../assets/user_pos_mozc.tsv");
+const IPADIC_TABLE: &str = include_str!("../../../assets/user_pos_ipadic.tsv");
+/// `user_pos_ipadic.tsv` の「どの読みでもよい」
+const ANY_ENDING: &str = "*";
+const ENDING_SEPARATOR: char = ',';
 
 /// 読み、表記、品詞（簡略名。動詞は `動詞:<活用型>`）、コメント
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,10 +208,25 @@ impl UserDictionary {
 
     /// 簡略品詞を内部の品詞に対応付け、活用する品詞は `Grammar::conj_rules` で展開して辞書にする。
     /// 代表左右IDと `user_cost` は `Grammar::pos_info`、ペナルティは 0。
+    /// 展開できない語が 1 つでもあればエラー（登録と取り込みの検査に使う。変換には `build_usable`）。
     pub fn build(&self, grammar: &dyn Grammar) -> Result<InMemoryDictionary, UserDataError> {
         let mut dict = self.build_with_costs(grammar, &|_, info| info.user_cost)?;
         dict.mark_user_authored();
         Ok(dict)
+    }
+
+    /// `build` と同じだが、展開できない語（この辞書の品詞表に無い品詞など）は飛ばし、その理由を返す。
+    pub fn build_usable(&self, grammar: &dyn Grammar) -> (InMemoryDictionary, Vec<UserDataError>) {
+        let mut dict = InMemoryDictionary::new(grammar.grammar_id());
+        let mut skipped = Vec::new();
+        for e in &self.entries {
+            match expand_entry(grammar, e) {
+                Ok(forms) => insert_forms(&mut dict, e, &forms, &|info| info.user_cost),
+                Err(error) => skipped.push(error),
+            }
+        }
+        dict.mark_user_authored();
+        (dict, skipped)
     }
 
     /// `build` と同じ作り方で、項目のコストを `cost_of(項目の添字, 品詞の代表ID と user_cost)` で決める
@@ -218,45 +238,8 @@ impl UserDictionary {
     ) -> Result<InMemoryDictionary, UserDataError> {
         let mut dict = InMemoryDictionary::new(grammar.grammar_id());
         for (index, e) in self.entries.iter().enumerate() {
-            let pos = resolve_pos(&e.pos)?;
-            check_ending(&pos, &e.reading, &e.surface)?;
-            let base_id = grammar.pos_id(&pos.name).ok_or_else(|| {
-                UserDataError::Invalid(format!(
-                    "文法に品詞がありません: {}（{}「{}」）",
-                    pos.name, e.pos, e.surface
-                ))
-            })?;
-            let cost = |info: &PosInfo| cost_of(index, info);
-            insert_form(
-                &mut dict, grammar, &e.reading, &e.surface, &e.surface, base_id, &cost,
-            )?;
-            if pos.conj == Conj::None {
-                continue;
-            }
-            let rules: Vec<&ConjRule> = grammar
-                .conj_rules()
-                .iter()
-                .filter(|r| r.base_pos == base_id)
-                .collect();
-            if rules.is_empty() {
-                return Err(UserDataError::Invalid(format!(
-                    "活用規則がありません: {}（「{}」）。辞書を v2 で作り直してください",
-                    pos.name, e.surface
-                )));
-            }
-            for r in rules {
-                let surface = conjugate(&e.surface, r, &r.add_surface)?;
-                let reading = conjugate(&e.reading, r, &r.add_reading)?;
-                insert_form(
-                    &mut dict,
-                    grammar,
-                    &reading,
-                    &surface,
-                    &e.surface,
-                    r.target_pos,
-                    &cost,
-                )?;
-            }
+            let forms = expand_entry(grammar, e)?;
+            insert_forms(&mut dict, e, &forms, &|info| cost_of(index, info));
         }
         Ok(dict)
     }
@@ -273,13 +256,71 @@ impl UserDictionary {
             }
         }
         let mut report = check_pos_table(grammar, &extra);
-        if let Err(e) = self.build(grammar) {
-            report
-                .errors
-                .push(format!("ユーザー辞書を展開できません: {e}"));
-        }
+        let (_, skipped) = self.build_usable(grammar);
+        report.errors.extend(
+            skipped
+                .iter()
+                .map(|e| format!("ユーザー辞書を展開できません: {e}")),
+        );
         report
     }
+}
+
+/// 項目を展開した 1 つの形（基本形か活用形）
+struct ExpandedForm {
+    reading: String,
+    surface: String,
+    pos_id: u16,
+    info: PosInfo,
+}
+
+/// 項目を、基本形と活用形に展開する。1 つの形でも作れなければエラー（一部の形だけの語を作らない）。
+fn expand_entry(
+    grammar: &dyn Grammar,
+    e: &UserDictEntry,
+) -> Result<Vec<ExpandedForm>, UserDataError> {
+    let pos = resolve_pos(&e.pos)?;
+    check_ending(&pos, &e.reading, &e.surface)?;
+    let pos_name = scheme_pos_name(grammar.pos_scheme(), &pos, &e.pos, &e.reading)?;
+    let base_id = grammar.pos_id(pos_name).ok_or_else(|| {
+        UserDataError::Invalid(format!(
+            "文法に品詞がありません: {pos_name}（{}「{}」）",
+            e.pos, e.surface
+        ))
+    })?;
+    let form = |reading: String, surface: String, pos_id: u16| -> Result<_, UserDataError> {
+        let info = grammar.pos_info(pos_id).ok_or_else(|| {
+            UserDataError::Invalid(format!("文法に品詞の代表IDがありません (pos_id={pos_id})"))
+        })?;
+        Ok(ExpandedForm {
+            reading,
+            surface,
+            pos_id,
+            info,
+        })
+    };
+    let mut forms = vec![form(e.reading.clone(), e.surface.clone(), base_id)?];
+    if pos.conj == Conj::None {
+        return Ok(forms);
+    }
+    for r in grammar
+        .conj_rules()
+        .iter()
+        .filter(|r| r.base_pos == base_id)
+    {
+        forms.push(form(
+            conjugate(&e.reading, r, &r.add_reading)?,
+            conjugate(&e.surface, r, &r.add_surface)?,
+            r.target_pos,
+        )?);
+    }
+    if forms.len() == 1 {
+        return Err(UserDataError::Invalid(format!(
+            "活用規則がありません: {pos_name}（「{}」）。辞書を v2 で作り直してください",
+            e.surface
+        )));
+    }
+    Ok(forms)
 }
 
 fn conjugate(base: &str, rule: &ConjRule, add: &str) -> Result<String, UserDataError> {
@@ -297,31 +338,26 @@ fn conjugate(base: &str, rule: &ConjRule, add: &str) -> Result<String, UserDataE
     Ok(s)
 }
 
-fn insert_form(
+fn insert_forms(
     dict: &mut InMemoryDictionary,
-    grammar: &dyn Grammar,
-    reading: &str,
-    surface: &str,
-    lemma: &str,
-    pos_id: u16,
+    e: &UserDictEntry,
+    forms: &[ExpandedForm],
     cost: &dyn Fn(&PosInfo) -> i16,
-) -> Result<(), UserDataError> {
-    let info = grammar.pos_info(pos_id).ok_or_else(|| {
-        UserDataError::Invalid(format!("文法に品詞の代表IDがありません (pos_id={pos_id})"))
-    })?;
-    // 活用形が索引の上限（32文字）を超えるものは入れない
-    if !is_indexable(&normalize_key(reading)) {
-        return Ok(());
+) {
+    for form in forms {
+        // 活用形が索引の上限（32文字）を超えるものは入れない
+        if !is_indexable(&normalize_key(&form.reading)) {
+            continue;
+        }
+        let id = dict.insert(
+            &form.reading,
+            &form.surface,
+            form.info.rep_left_id,
+            form.info.rep_right_id,
+            cost(&form.info),
+            form.pos_id,
+        );
+        // 活用形の lemma は辞書形（システム辞書の正規化表記と同じ扱い。文書内キャッシュが活用形をまたいで効く）
+        dict.set_lemma(id, &e.surface);
     }
-    let id = dict.insert(
-        reading,
-        surface,
-        info.rep_left_id,
-        info.rep_right_id,
-        cost(&info),
-        pos_id,
-    );
-    // 活用形の lemma は辞書形（システム辞書の正規化表記と同じ扱い。文書内キャッシュが活用形をまたいで効く）
-    dict.set_lemma(id, lemma);
-    Ok(())
 }

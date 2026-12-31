@@ -1,0 +1,2 @@
+# 検証用に sha256 で固定している元データの写しは、改行を変換しない（Windows の checkout で hash がずれる）
+dict-builder/third_party/mozc/boundary.def -text

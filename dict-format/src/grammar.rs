@@ -1,5 +1,6 @@
 //! `grammar.bin`（連接表と品詞表）のエンコードと解析（ADR 0001 §3.3）。
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::util::{
@@ -18,6 +19,8 @@ const OFF_UNK_LEFT_ID: usize = 30;
 const OFF_UNK_RIGHT_ID: usize = 32;
 const OFF_UNK_POS_ID: usize = 34;
 const OFF_UNK_COST: usize = 36;
+/// 品詞の体系（`PosScheme`）。前は予約（常に 0）だった
+const OFF_POS_SCHEME: usize = 38;
 const OFF_POS_COUNT: usize = 40;
 const OFF_MATRIX_OFFSET: usize = 48;
 const OFF_MATRIX_LEN: usize = 56;
@@ -38,6 +41,53 @@ const CONJ_COUNT_SIZE: usize = 4;
 const CONJ_RULE_FIXED: usize = 8;
 /// pos_id は u16 なので品詞は最大 65536 件
 const MAX_POS_COUNT: usize = 1 << 16;
+
+/// 品詞表の名前がどの品詞体系で書かれているか（ヘッダの `pos_scheme`）。
+///
+/// 前の builder はこの位置に予約の 0 を書いていたので、0 は UniDic（Sudachi）でなければならない。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[repr(u16)]
+pub enum PosScheme {
+    /// Sudachi の品詞（`名詞,普通名詞,一般,*,*,*`）
+    #[default]
+    UniDic = 0,
+    /// Mozc の id.def（IPA 品詞体系）。品詞表は (左 ID, 右 ID) の組ごとで、名前は `pos_pair_name`
+    IpaDic = 1,
+}
+
+impl PosScheme {
+    /// ヘッダの値から戻す。知らない値は `None`
+    pub fn from_u16(value: u16) -> Option<Self> {
+        [Self::UniDic, Self::IpaDic]
+            .into_iter()
+            .find(|scheme| *scheme as u16 == value)
+    }
+
+    /// 体系の名前。学習ファイルのヘッダの印（`pos=<名前>`）に書くので、変えてはいけない
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::UniDic => "unidic",
+            Self::IpaDic => "ipadic",
+        }
+    }
+}
+
+/// (左 ID, 右 ID) の組の品詞名で、左右の名前を分ける文字
+pub const POS_PAIR_SEPARATOR: char = '>';
+
+/// (左 ID, 右 ID) の組の品詞名。左右の名前が同じならその名前、違えば `左名>右名`（`PosScheme::IpaDic` の品詞表）。
+pub fn pos_pair_name<'a>(left_name: &'a str, right_name: &str) -> Cow<'a, str> {
+    if left_name == right_name {
+        Cow::Borrowed(left_name)
+    } else {
+        Cow::Owned(format!("{left_name}{POS_PAIR_SEPARATOR}{right_name}"))
+    }
+}
+
+/// `pos_pair_name` の逆。(左の名前, 右の名前) を返す。区切りがなければ左右は同じ名前。
+pub fn split_pos_pair_name(name: &str) -> (&str, &str) {
+    name.split_once(POS_PAIR_SEPARATOR).unwrap_or((name, name))
+}
 
 /// 品詞表の1レコード。pos_id は品詞名の辞書順の添字（呼び出し側が整列済みで渡す）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +123,8 @@ pub struct GrammarSpec<'a> {
     pub unk_right_id: u16,
     pub unk_pos_id: u16,
     pub unk_cost: i16,
+    /// 品詞名の体系。0 以外のときだけ grammar_id に入る（UniDic の grammar_id は体系を足す前と同じ）
+    pub pos_scheme: PosScheme,
     /// `matrix[next_left * prev_right_size + prev_right]`、長さ `prev_right_size * next_left_size`
     pub matrix: &'a [i16],
     /// 品詞名の昇順（重複なし）
@@ -92,6 +144,7 @@ pub struct GrammarLayout {
     pub unk_right_id: u16,
     pub unk_pos_id: u16,
     pub unk_cost: i16,
+    pub pos_scheme: PosScheme,
     pub pos_count: u32,
     /// 連接表（i16 LE の密行列）
     pub matrix: Range<usize>,
@@ -114,10 +167,13 @@ fn bad_section(name: &'static str, message: impl Into<String>) -> FormatError {
 
 /// grammar_id = FNV-1a 64 を `prev_right_size, next_left_size, bos_eos_id`（LE）、連接表セクション、
 /// 品詞表セクション、活用規則セクションのバイト列の順にかけた値。
+/// `pos_scheme` が 0（UniDic）以外のときだけ、最後に `pos_scheme`（LE）を足す
+/// （UniDic の grammar_id を、`pos_scheme` を足す前の版と同じに保つため）。
 pub fn compute_grammar_id(
     prev_right_size: u16,
     next_left_size: u16,
     bos_eos_id: u16,
+    pos_scheme: PosScheme,
     matrix_section: &[u8],
     pos_section: &[u8],
     conj_section: &[u8],
@@ -129,6 +185,9 @@ pub fn compute_grammar_id(
     h.update(matrix_section);
     h.update(pos_section);
     h.update(conj_section);
+    if pos_scheme != PosScheme::UniDic {
+        h.update(&(pos_scheme as u16).to_le_bytes());
+    }
     h.finish()
 }
 
@@ -146,6 +205,7 @@ pub fn verify_grammar_id(bytes: &[u8], layout: &GrammarLayout) -> Result<(), For
         layout.prev_right_size,
         layout.next_left_size,
         layout.bos_eos_id,
+        layout.pos_scheme,
         matrix,
         pos,
         conj,
@@ -247,6 +307,7 @@ pub fn encode_grammar(spec: &GrammarSpec<'_>) -> Result<Vec<u8>, FormatError> {
         spec.prev_right_size,
         spec.next_left_size,
         spec.bos_eos_id,
+        spec.pos_scheme,
         &matrix_section,
         &pos_section,
         &conj_section,
@@ -268,7 +329,7 @@ pub fn encode_grammar(spec: &GrammarSpec<'_>) -> Result<Vec<u8>, FormatError> {
     out.extend_from_slice(&spec.unk_right_id.to_le_bytes());
     out.extend_from_slice(&spec.unk_pos_id.to_le_bytes());
     out.extend_from_slice(&spec.unk_cost.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // 予約
+    out.extend_from_slice(&(spec.pos_scheme as u16).to_le_bytes());
     out.extend_from_slice(&(spec.pos.len() as u32).to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes()); // 予約
     out.extend_from_slice(&(matrix_offset as u64).to_le_bytes());
@@ -398,6 +459,7 @@ pub fn parse_grammar_layout(bytes: &[u8]) -> Result<GrammarLayout, FormatError> 
     let unk_right_id = r.u16(OFF_UNK_RIGHT_ID)?;
     let unk_pos_id = r.u16(OFF_UNK_POS_ID)?;
     let unk_cost = r.u16(OFF_UNK_COST)? as i16;
+    let pos_scheme = r.u16(OFF_POS_SCHEME)?;
     let pos_count = r.u32(OFF_POS_COUNT)?;
 
     if prev_right_size == 0 || next_left_size == 0 {
@@ -418,6 +480,10 @@ pub fn parse_grammar_layout(bytes: &[u8]) -> Result<GrammarLayout, FormatError> 
             "pos_count or unk_pos_id is out of range",
         ));
     }
+
+    // 知らない体系を UniDic として読むと、エラーにならずに分類だけが狂う
+    let pos_scheme = PosScheme::from_u16(pos_scheme)
+        .ok_or_else(|| bad_section("header", format!("unknown pos_scheme {pos_scheme}")))?;
 
     let matrix_len = r.u64(OFF_MATRIX_LEN)?;
     let expected = u64::from(prev_right_size) * u64::from(next_left_size) * COST_SIZE as u64;
@@ -474,6 +540,7 @@ pub fn parse_grammar_layout(bytes: &[u8]) -> Result<GrammarLayout, FormatError> 
         unk_right_id,
         unk_pos_id,
         unk_cost,
+        pos_scheme,
         pos_count,
         matrix,
         pos,
@@ -568,6 +635,7 @@ mod tests {
             unk_right_id: 1,
             unk_pos_id: 1,
             unk_cost: 10000,
+            pos_scheme: PosScheme::UniDic,
             matrix,
             pos,
             conj: &SAMPLE_CONJ,
@@ -631,6 +699,49 @@ mod tests {
                 Some(expected)
             );
         }
+    }
+
+    #[test]
+    fn pos_scheme_uses_the_reserved_header_field() {
+        let pos = sample_pos();
+        let unidic = encoded();
+        // UniDic は、予約の 0 を書いていた前の版と同じバイト
+        assert_eq!(unidic[OFF_POS_SCHEME..OFF_POS_SCHEME + 2], [0, 0]);
+        assert_eq!(
+            parse_grammar_layout(&unidic).unwrap().pos_scheme,
+            PosScheme::UniDic
+        );
+
+        let mut spec = sample_spec(&MATRIX, &pos);
+        spec.pos_scheme = PosScheme::IpaDic;
+        let ipadic = encode_grammar(&spec).unwrap();
+        let layout = parse_grammar_layout(&ipadic).unwrap();
+        assert_eq!(layout.pos_scheme, PosScheme::IpaDic);
+        verify_grammar_id(&ipadic, &layout).unwrap();
+        // 違うのはヘッダのこの欄と grammar_id だけ（grammar_id は体系を含む）
+        assert_ne!(
+            parse_grammar_layout(&unidic).unwrap().grammar_id,
+            layout.grammar_id
+        );
+        let mut patched = unidic.clone();
+        patched[OFF_POS_SCHEME] = 1;
+        patched[OFF_GRAMMAR_ID..OFF_GRAMMAR_ID + 8]
+            .copy_from_slice(&layout.grammar_id.to_le_bytes());
+        assert_eq!(patched, ipadic);
+
+        // 知らない体系は開かない
+        patched[OFF_POS_SCHEME] = 2;
+        assert!(parse_grammar_layout(&patched).is_err());
+    }
+
+    #[test]
+    fn pos_pair_names_roundtrip() {
+        let (noun, suffix) = ("名詞,一般,*,*,*,*,*", "名詞,接尾,一般,*,*,*,*");
+        assert_eq!(pos_pair_name(noun, noun), noun);
+        assert_eq!(split_pos_pair_name(noun), (noun, noun));
+        let pair = pos_pair_name(noun, suffix);
+        assert_eq!(pair, format!("{noun}>{suffix}"));
+        assert_eq!(split_pos_pair_name(&pair), (noun, suffix));
     }
 
     #[test]
@@ -713,6 +824,38 @@ mod tests {
         assert_eq!(hash(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(hash(b"a"), 0xaf63_dc4c_8601_ec8c);
         assert_eq!(hash(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn verify_grammar_id_detects_pos_scheme_mismatch() {
+        let mut bytes = encoded();
+        let layout = parse_grammar_layout(&bytes).unwrap();
+        // ヘッダの体系だけを書き換えても（grammar_id はそのまま）、検証で見つかる
+        bytes[OFF_POS_SCHEME] = PosScheme::IpaDic as u8;
+        let tampered = parse_grammar_layout(&bytes).unwrap();
+        assert_eq!(tampered.grammar_id, layout.grammar_id);
+        assert!(verify_grammar_id(&bytes, &tampered).is_err());
+    }
+
+    #[test]
+    fn grammar_id_depends_on_pos_scheme_only_when_not_unidic() {
+        let (m, p, c) = (&[1u8, 2][..], &[3u8][..], &[4u8][..]);
+        let unidic = compute_grammar_id(1, 1, 0, PosScheme::UniDic, m, p, c);
+        let ipadic = compute_grammar_id(1, 1, 0, PosScheme::IpaDic, m, p, c);
+        assert_ne!(unidic, ipadic);
+        // UniDic は体系を足す前の計算（FNV-1a 64 を 6 つの入力にかけた値）と同じ
+        let mut h = Fnv1a64::new();
+        for part in [
+            &1u16.to_le_bytes()[..],
+            &1u16.to_le_bytes(),
+            &0u16.to_le_bytes(),
+            m,
+            p,
+            c,
+        ] {
+            h.update(part);
+        }
+        assert_eq!(unidic, h.finish());
     }
 
     #[test]

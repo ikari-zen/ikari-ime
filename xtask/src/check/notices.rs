@@ -2,15 +2,23 @@
 //! `THIRD_PARTY_NOTICES.md` と配る束の `docs/dist-notices/NOTICE.txt` に載っていること。
 //! 部品を足したのに表示を足し忘れる抜けを、人の読みでなく機械で見つける。
 //!
+//! 配る辞書も同じ（#879、ADR 0093 §12.3）: 2 つの通知文に、取得の表に固定したコミットと sha256 が載っていること、
+//! `release.yml` が通知文のとおり Mozc 版の辞書を作ること。元データの版だけを上げて表示が古いまま残る抜けを見つける。
+//!
 //! 判断の置き場所: Rust（Windows でも動く `cargo xtask check` の一段。文書の読み取りだけ）。
 
 use std::path::Path;
 
+use crate::data::consts::LibConsts;
 use crate::data::run::{Failure, log};
+use crate::data::{fetch, mozc};
 
 const SOURCES_TSV: &str = "reranker-spm/cpp/sources.tsv";
 const THIRD_PARTY_NOTICES: &str = "THIRD_PARTY_NOTICES.md";
 const DIST_NOTICE: &str = "docs/dist-notices/NOTICE.txt";
+const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+/// `release.yml` のコマンドにあるべき引数（配る辞書を Mozc 版で作る）
+const DIST_DICT_ARGS: [&str; 2] = ["--only mozc", "--source mozc --require-extra"];
 /// 配る束の `NOTICE.txt` に載せなくてよい部品（名前と理由）。`THIRD_PARTY_NOTICES.md` の表には必ず名前を載せる。
 /// 足すときは、実行ファイルに入らない理由を書く（入るなら著作権表示と許諾文を `NOTICE.txt` に足す）
 const NOT_IN_DIST_NOTICE: &[(&str, &str)] = &[(
@@ -87,6 +95,74 @@ pub fn cpp_parts(root: &Path) -> Result<(), Failure> {
     )))
 }
 
+/// 通知文に載せる、配る辞書の元データの固定値（名前と、コミットか sha256）
+fn dictionary_pins(consts: &LibConsts) -> Result<Vec<(&str, String)>, Failure> {
+    let webwords = consts
+        .webwords_list()
+        .map_err(|e| Failure::new(e.to_string()))?
+        .ok_or_else(|| Failure::new("外来語の一覧の取得元が空です（配る辞書に要る）"))?;
+    let mut pins = vec![
+        ("Mozc のコミット", mozc::COMMIT.to_owned()),
+        ("boundary.def", mozc::BOUNDARY_DEF_SHA256.to_owned()),
+        ("町字マスターの zip", fetch::SHA_ABR_ZIP.to_owned()),
+        ("郵便番号変換表の zip", fetch::SHA_POSTAL_ZIP.to_owned()),
+        ("外来語の一覧", webwords.sha256),
+    ];
+    pins.extend(mozc::DICTIONARY_FILES.map(|(name, sha256)| (name, sha256.to_owned())));
+    Ok(pins)
+}
+
+/// 通知文に無い固定値の一覧（空なら合格）
+fn missing_pins(pins: &[(&str, String)], notices: &[(&str, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (file, text) in notices {
+        for (name, value) in pins {
+            if !text.contains(value.as_str()) {
+                out.push(format!("{file}: {name}（{value}）が載っていません"));
+            }
+        }
+    }
+    out
+}
+
+/// `release.yml` のコマンド（コメントの行を除く）に無い引数の一覧（空なら合格）
+fn missing_dict_args(workflow: &str) -> Vec<String> {
+    let commands: Vec<&str> = workflow
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    DIST_DICT_ARGS
+        .iter()
+        .filter(|arg| !commands.iter().any(|l| l.contains(*arg)))
+        .map(|arg| {
+            format!(
+                "{RELEASE_WORKFLOW}: `{arg}` がありません（{DIST_NOTICE} は Mozc 版の辞書の表示）"
+            )
+        })
+        .collect()
+}
+
+/// 配る辞書の元データの版が、取得の表・通知文・`release.yml` で合っていること
+pub fn dist_dictionary(root: &Path, consts: &LibConsts) -> Result<(), Failure> {
+    log("配る辞書の元データと通知文の突き合わせ（取得の表、release.yml。#879）");
+    let notices = [
+        (THIRD_PARTY_NOTICES, read(root, THIRD_PARTY_NOTICES)?),
+        (DIST_NOTICE, read(root, DIST_NOTICE)?),
+    ];
+    let mut found = missing_pins(&dictionary_pins(consts)?, &notices);
+    found.extend(missing_dict_args(&read(root, RELEASE_WORKFLOW)?));
+    if found.is_empty() {
+        return Ok(());
+    }
+    for p in &found {
+        eprintln!("{p}");
+    }
+    Err(Failure::new(format!(
+        "配る辞書の元データと通知文が合いません（{} 件）",
+        found.len()
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +215,29 @@ mod tests {
     fn real_files_pass() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         assert!(cpp_parts(&root).is_ok());
+        let consts = LibConsts::load(&root).unwrap();
+        assert!(dist_dictionary(&root, &consts).is_ok());
+    }
+
+    #[test]
+    fn a_pin_missing_from_either_notice_is_reported() {
+        let pins = [("a.txt", "aaa".to_owned()), ("b.txt", "bbb".to_owned())];
+        let notices = |x: &str, y: &str| [("X", x.to_owned()), ("Y", y.to_owned())];
+        assert!(missing_pins(&pins, &notices("aaa bbb", "bbb\naaa")).is_empty());
+        let found = missing_pins(&pins, &notices("aaa bbb", "aaa"));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("Y: b.txt"), "{found:?}");
+    }
+
+    #[test]
+    fn dict_args_in_comments_do_not_count() {
+        let good = "run: x data fetch --only mozc\n  x dict --source mozc --require-extra\n";
+        assert!(missing_dict_args(good).is_empty());
+        let commented = good.replace("  x dict", "  # x dict");
+        assert_eq!(missing_dict_args(&commented).len(), 1);
+        assert_eq!(
+            missing_dict_args("run: x dict\n").len(),
+            DIST_DICT_ARGS.len()
+        );
     }
 }

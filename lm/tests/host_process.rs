@@ -305,7 +305,7 @@ impl Harness {
 
 /// 表の reranker の行
 fn reranker_spec() -> &'static ikari_resource::ModelSpec {
-    ikari_resource::models::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID).unwrap()
+    ikari_resource::models::model_by_id(ikari_resource::models::PRODUCT_RERANKER_ID).unwrap()
 }
 
 /// 偽の子に台本の場所を足して起動する包みのシェル（表のモデルの子の引数には `--model` が無い）
