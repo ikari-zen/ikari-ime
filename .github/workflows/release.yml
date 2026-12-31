@@ -13,9 +13,9 @@
 #   - リリースのビルドは、キャッシュを読まない（rust-cache などを使わない）。
 #   - cargo build --locked。ツールチェーンは rust-toolchain.toml の版。ビルド機のパスは --remap-path-prefix で成果物に残さない。
 #
-# 試しのビルド（workflow_dispatch）: タグを打たずに、ビルドの job だけを流す（辞書、Windows、macOS の 3 つの dmg。証明と下書きの Release は作らない）。
+# 試しのビルド（workflow_dispatch）: タグを打たずに、ビルドの job だけを流す（辞書、Windows、macOS の dmg（0.1.0 は 2 つ。27 向けは流さない）。証明と下書きの Release は作らない）。
 #   Windows は 0.1.x のタグでは流さない（配るのは macOS だけ。0.2.0 から含める。verify-tag の include_windows）が、試しのビルドでは流す。
-#   成果物は artifact（release-windows、release-macos-normal、release-macos-offline、release-macos27-normal、7 日）に残る。Windows のインストーラの版は
+#   成果物は artifact（release-windows、release-macos-normal、release-macos-offline、7 日。27 向けは 0.1.0 では流さない。下の build-macos27）に残る。Windows のインストーラの版は
 #   DRY_RUN_VERSION（0.0.0）。macOS の dmg の名前の版は Cargo.toml の版（build.sh が決める）。
 #   dispatch はリポジトリに書ける者だけが起こせる。ビルドの job の権限はタグのときと同じ（contents: read）。
 #
@@ -595,7 +595,12 @@ jobs:
   # macOS 27 向け（Core AI つき）の通常版の dmg（ADR 0092 §3）。ランナーと道具の固定が違うので、build-macos の matrix には足さない。
   # この job が失敗しても、後ろの job は build-macos の 2 つの dmg で進む（provenance の条件）。欠けたことは下書きの説明の先頭に出る。
   # 同梱のデータの照合と dmg の検査は build-macos と同じ手順（直すときは両方を直す）
+  #
+  # 0.1.0 では流さない（2026-12-31 ユーザー決定。0.1.0 は Core ML だけで出す。ADR 0091 §0-7 の追記、ADR 0092 §7）。
+  # `if: false` で止めてあり、結果は skipped になる。provenance と draft-release は「成功したときだけ足す」ので、そのまま動く。
+  # 0.1.x で戻すときは `if: false` を外す（外した job が失敗したときの扱いは上のとおり）。
   build-macos27:
+    if: false
     needs: [verify-tag, source-checks, build-dict]
     runs-on: xcode-27
     timeout-minutes: 90
@@ -874,7 +879,8 @@ jobs:
           3. 確かめ方（sha256、--signer-workflow と --source-ref を付けた gh attestation verify、minisign）を README のとおりに試す。
           4. 公開する（公開した Release は変えられない設定にしてある）。"
           # 27 向けが欠けたことを黙って通さない（ADR 0092 §3.1）。公開するかは、作者が下書きを見て決める
-          if [ "$INCLUDE_MACOS27" != "true" ]; then
+          # 流さない指定（skipped。0.1.0 はこれ）のときは、欠けたのではないので書かない
+          if [ "$INCLUDE_MACOS27" != "true" ] && [ "$MACOS27_RESULT" != "skipped" ]; then
             notes="**macOS 27 向けの dmg は入っていません。** job build-macos27 の結果が ${MACOS27_RESULT} でした（${RUN_URL}）。
 
           ${notes}"
