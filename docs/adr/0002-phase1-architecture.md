@@ -413,13 +413,17 @@ pub struct CommitEvent {
 
 ### 8.2 保存形式（`<user_dir>/learning.tsv`）
 ```
-#ikari-learning	schema=1	salt=<16桁の16進>
+#ikari-learning	schema=1	salt=<16桁の16進>	pos=<品詞体系>
 layer	source	unit	reading	surface	segments	feature	count	last_day
 usage	-	phrase	はじめてしった	初めて知った	初めて/はじめて/副詞,*,*,*,*,* + 知っ/しっ/動詞,… + た/た/助動詞,…	9f3a…	3	20372
 initial	2	word	ひんし	品詞	品詞/ひんし/名詞,普通名詞,一般,*,*,*	1b07…	5	20371
 ```
 - 列: `layer` は `usage` / `initial`。`source` は取り込み元の番号（usage は `-`）。`unit` は `phrase`（確定した候補全体）/ `word`（セグメント）。`segments` は spec どおり表記、読み、品詞名の**文字列**（語IDは保存しない）。`feature` は16進、`last_day` は UNIX 日。
 - Rewriter の候補は、surface に `@rw:<name>:<format>` を入れる（文字列ではなく書式を学習する。spec）。
+- ヘッダの `pos` は、**最後に保存したときの辞書の品詞体系**の印（`unidic` = Sudachi、`ipadic` = Mozc。`PosScheme::name`。2026-12-31 追記）。
+  - 印のないファイル（前の版）は「不明」。`schema` は 1 のまま。前の版の読み手は知らないキーを無視するので、行き来しても読める。エクスポートでは `[learning]` のヘッダに同じ印が入る。文法を結びつけずに保存するとき（`learn reset` など）は、元の印を残す。
+  - 印は記録だけで、今の辞書と違っても読み方も順位も変えない。**食い違ったときの扱いは未決（0.1.0 のあとに決める）**。
+  - 保存のたびに今の辞書の体系で上書きするので、体系を替えたあとの最初の保存から、前の体系の行が残っていても新しい印になる。全行がその体系だという保証ではない。
 - 書き込みは一時ファイルを作ってから rename する。上限は20万行で、超えたら `last_day` の古いものから捨てる。
 
 ### 8.3 API
