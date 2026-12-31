@@ -793,7 +793,7 @@ mod tests {
             SettingsIntent::InputMethod(InputMethodKind::Romaji),
             SettingsIntent::KeymapPreset(KeymapPreset::Macos),
             SettingsIntent::PagingWrap(true),
-            SettingsIntent::PageSize(3),
+            SettingsIntent::PageSize(5),
             SettingsIntent::LmEnabled(true),
             SettingsIntent::PostalJapanese(true),
             SettingsIntent::EmojiShortcode(false),
@@ -814,8 +814,8 @@ mod tests {
             pair("paging.size", "9")
         );
         assert_eq!(
-            set_of(plan(&v, SettingsIntent::PageSize(5))),
-            pair("paging.size", "5")
+            set_of(plan(&v, SettingsIntent::PageSize(7))),
+            pair("paging.size", "7")
         );
         assert_eq!(
             set_of(plan(&v, SettingsIntent::IdleUnloadSecs(-5))),

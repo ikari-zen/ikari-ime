@@ -95,7 +95,7 @@ pub const LIST_SEPARATOR: char = ',';
 pub const PAGE_SIZE_MIN: u32 = 1;
 pub const PAGE_SIZE_MAX: u32 = 9;
 /// `paging.size` の既定。最初に見せる候補の数（ADR 0014 §9）
-pub const DEFAULT_PAGE_SIZE: u32 = 3;
+pub const DEFAULT_PAGE_SIZE: u32 = 5;
 /// エンジンに頼む 1 ページの件数（いつも上限。ADR 0014 §2.3 (c)）
 pub const ENGINE_PAGE_SIZE: u32 = PAGE_SIZE_MAX;
 pub const DEFAULT_ENGINE_IDLE_UNLOAD_SECS: u32 = 300;

@@ -56,7 +56,7 @@ Swift の定数は `macos/Sources/IkariXPC/Identifiers.swift`（`IkariIdentifier
 | `keymap.preset` | `macos` / `ms-ime` / `atok` | `macos` | 殻 | キー割り当てのプリセット（§4）。既定は macOS 風（ADR 0004 §15.1-4） |
 | `keymap.<操作>` | キーの表記（§4）/ `none` | （プリセットのまま） | 殻 | 個別の上書き。`none` はその操作の割り当てを外す |
 | `paging.wrap` | `true` / `false` | `true` | 殻 | 最後のページで Space を押したとき、先頭のページに戻る。`false` なら止まる（ADR 0004 §15.1-3）。前のページへは常に Shift+Space |
-| `paging.size` | `1`〜`9` | `3` | 殻 | 最初に見せる候補数。3 件目の次へ進むと 9 件に広がり、以後は 9 件ずつ（ADR 0014）。エンジンへの `Convert.page_size` はいつも 9（`Settings.enginePageSize`） |
+| `paging.size` | `1`〜`9` | `5` | 殻 | 最初に見せる候補数（2026-12-31 に既定を 3 から 5 へ）。最後の 1 件の次へ進むと 9 件に広がり、以後は 9 件ずつ（ADR 0014）。エンジンへの `Convert.page_size` はいつも 9（`Settings.enginePageSize`） |
 | `engine.lm` | `on` / `off` | `on` | エンジン | LM（zenz）を使う（`EngineConfig.enable_lm`） |
 | `engine.idle_unload_secs` | 秒（`0` = 解放しない） | `300` | エンジン | アイドル時に LM を解放するまでの秒数（`EngineConfig.idle_unload_secs`） |
 | `engine.lm_compute` | `neural-engine` / `gpu` / `cpu` | macOS の製品は `neural-engine`、Windows と `lm-zenz` のビルドは `gpu` | エンジン | LM の計算の装置（ADR 0089 §8.6。`engine.lm_gpu` を置き換えた。**古いキー `engine.lm_gpu` は読まない**）。`neural-engine` は macOS の ikari-reranker だけ。zenz（Windows の Vulkan、`lm-zenz` の Metal）は `gpu` が今までの `on`、`cpu` が `off`。GPU があれば使い、GPU も `vulkan-1.dll` も無い機械・初期化に失敗した機械では自動で CPU。そのビルドで使えない値は既定に倒し、エンジンのログに 1 行書く（殻は警告しない）。`Engine::open` のときだけ読む（変えたらエンジンを起こし直す）。設定画面にはまだ項目がない。開発用に環境変数 `IKARI_LM_GPU`（`1` / `0`）で上書きできる |
