@@ -383,6 +383,31 @@ fn a_due_save_is_checked_again_before_writing() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 保存が失敗しても、学習は書いていないまま残り、次の試しは保存の間隔のあとになる（毎回すぐ再試行しない）
+#[test]
+fn a_failed_save_waits_for_the_interval_before_retrying() {
+    let (e, dir, path) = engine_with_unsaved_learning("save-fail-retry");
+    // 自動の保存と競わないよう、スレッドは止めて手で回す
+    e.inner.stop();
+    // 保存先がディレクトリだと、書き込みは失敗する
+    std::fs::create_dir(&path).unwrap();
+    make_save_due(&e);
+    e.inner.run_save_work(SaveWork::Due);
+    assert!(
+        lock_mutex(&e.inner.save).dirty,
+        "the learning is still unsaved"
+    );
+    assert!(
+        !e.inner.save_is_due(),
+        "a failed save must not be retried at once"
+    );
+    // 間隔が過ぎれば、また試す
+    lock_mutex(&e.inner.save).last_save = Instant::now() - SAVE_INTERVAL - Duration::from_secs(1);
+    assert!(e.inner.save_is_due());
+    drop(e);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// 保存中に確定と EndSession が来て、そのままエンジンが落ちても、保存は 1 つずつ走り、確定を失わない
 #[test]
 fn a_commit_during_a_save_is_written_before_the_engine_is_gone() {

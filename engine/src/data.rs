@@ -406,6 +406,9 @@ impl Inner {
             }
             Err(_) => {
                 state.dirty = true;
+                // 失敗が続いても、見回りが毎回すぐ再試行して重い書き込みを繰り返さないよう、
+                // 成功時と同じ間隔（`SAVE_INTERVAL`）をあけて次を試す
+                state.last_save = Instant::now();
                 (Some("save_failed"), None)
             }
         };
