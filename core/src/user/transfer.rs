@@ -446,7 +446,7 @@ mod tests {
         populated(&da);
         let plain = fs::read_to_string(da.learning_tsv()).unwrap();
         let (header, rest) = plain.split_once('\n').unwrap();
-        for name in ["ipadic", "another"] {
+        for name in ["ipadic", "mixed", "another"] {
             let marked = format!("{header}\tpos={name}\n{rest}");
             fs::write(da.learning_tsv(), &marked).unwrap();
             let text = export_text(&da).unwrap();

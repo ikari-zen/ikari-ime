@@ -9,9 +9,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "dev-knobs")]
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -109,8 +107,10 @@ const SAVE_CHUNK_ROWS: usize = 2048;
 /// ヘッダと列の見出しの行数
 const HEADER_LINES: usize = 2;
 const HEADER_NAME: &str = "#ikari-learning";
-/// ヘッダの、最後に保存したときの辞書の品詞体系の印（`pos=<PosScheme::name>`。ADR 0002 §8.2）
+/// ヘッダの、行の品詞名の体系の印（`pos=<PosScheme::name>` か `pos=mixed`。ADR 0002 §8.2）
 const POS_SCHEME_KEY: &str = "pos";
+/// 今の辞書と違う体系か、体系の分からない行が残っているかもしれないときの印
+const POS_SCHEME_MIXED: &str = "mixed";
 const COLUMNS: &str = "layer\tsource\tunit\treading\tsurface\tsegments\tfeature\tcount\tlast_day";
 const COLUMN_COUNT: usize = 9;
 const NO_SOURCE: &str = "-";
@@ -309,9 +309,11 @@ pub struct LearningStore {
     policy: RwLock<RecordPolicy>,
     path: PathBuf,
     salt: u64,
-    /// 開いたファイルにあった品詞体系の印（なければ None = 不明）。文法を結びつけずに保存するときに書き戻すだけで、
-    /// 今の辞書と違っても動きは変えない
+    /// 開いたファイルにあった品詞体系の印（なければ None = 不明）。保存するヘッダを決めるためだけに使い、
+    /// 今の辞書と違っても、読み方と順位は変えない
     file_pos_scheme: Option<String>,
+    /// 開いたファイルの行が残っているかもしれない。1 度でも空になれば false
+    has_file_rows: AtomicBool,
     rows: RwLock<Rows>,
     grammar: OnceLock<Arc<dyn Grammar>>,
     /// 保存時の行数の上限（既定は `MAX_LEARNING_ROWS`。変えられるのは `dev-knobs` だけ）
@@ -349,6 +351,7 @@ impl LearningStore {
             path: path.to_path_buf(),
             salt: header.salt,
             file_pos_scheme: header.pos_scheme,
+            has_file_rows: AtomicBool::new(!rows.is_empty()),
             rows: RwLock::new(rows),
             grammar: OnceLock::new(),
             max_rows: AtomicUsize::new(MAX_LEARNING_ROWS),
@@ -620,12 +623,21 @@ impl LearningStore {
             LayerSel::Usage => rows.retain(|k, _| k.layer != Layer::Usage),
             LayerSel::Initial => rows.retain(|k, _| k.layer != Layer::Initial),
         }
+        self.note_removed(&rows);
     }
 
     /// 取り込み元の `initial` 記録を消す（NFR-26）。
     pub fn remove_source(&self, source: u32) {
-        self.write()
-            .retain(|k, _| !(k.layer == Layer::Initial && k.source == source));
+        let mut rows = self.write();
+        rows.retain(|k, _| !(k.layer == Layer::Initial && k.source == source));
+        self.note_removed(&rows);
+    }
+
+    /// 行を消したあとに、書き込みロックを持ったまま呼ぶ。空になったら、開いたファイルの行はもうない。
+    fn note_removed(&self, rows: &Rows) {
+        if rows.is_empty() {
+            self.has_file_rows.store(false, Ordering::Relaxed);
+        }
     }
 
     /// 行数とバイト数の上限を守って保存する（一時ファイル + rename）。上限を超えるものは書かない
@@ -874,12 +886,18 @@ impl LearningStore {
         self.salt
     }
 
-    /// 保存するヘッダ。品詞体系の印は今の辞書のもの。文法がなければ、開いたファイルの印をそのまま残す
+    /// 保存するヘッダ。品詞体系の印は今の辞書のもの。ただし、印が無いか違うファイルの行が残っている間は
+    /// `mixed`（間違った印を残さない）。文法がなければ、開いたファイルの印をそのまま残す
     fn header(&self) -> Header {
         Header {
             salt: self.salt,
             pos_scheme: match self.grammar() {
-                Some(g) => Some(g.pos_scheme().name().to_string()),
+                Some(g) => {
+                    let current = g.pos_scheme().name();
+                    let mixed = self.has_file_rows.load(Ordering::Relaxed)
+                        && self.file_pos_scheme.as_deref() != Some(current);
+                    Some(if mixed { POS_SCHEME_MIXED } else { current }.to_string())
+                }
                 None => self.file_pos_scheme.clone(),
             },
         }
@@ -2335,24 +2353,77 @@ mod tests {
         Arc::new(g)
     }
 
-    /// 保存すると今の辞書の品詞体系の印が付く。開き直しても、文法なしで保存し直しても残る
+    const UNMARKED: &str = "#ikari-learning\tschema=1\tsalt=00000000000000ab";
+
+    /// `path` を `scheme` の辞書で開く
+    fn open_with(path: &Path, scheme: PosScheme) -> LearningStore {
+        let store = LearningStore::open(path).unwrap();
+        store.attach_grammar(grammar_of(scheme));
+        store
+    }
+
+    /// 新しい学習は今の辞書の体系の印になり、同じ体系で保存し直しても、文法なしで保存し直しても変わらない
     #[test]
-    fn save_marks_the_pos_scheme_and_it_survives_reopening() {
-        const OLD: &str = "#ikari-learning\tschema=1\tsalt=00000000000000ab";
+    fn save_marks_the_pos_scheme_of_the_dictionary() {
         for (scheme, name) in [(PosScheme::UniDic, "unidic"), (PosScheme::IpaDic, "ipadic")] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("learning.tsv");
-            write_with_header(&path, OLD);
-            let marked = format!("{OLD}\tpos={name}");
+            let mark = format!("\tpos={name}");
+            let new = open_with(&path, scheme);
+            new.write().insert(test_key(0), test_stat(1));
+            assert!(header_line(&new).ends_with(&mark));
 
-            let store = LearningStore::open(&path).unwrap();
-            store.attach_grammar(grammar_of(scheme));
-            assert_eq!(header_line(&store), marked);
-
-            let reopened = LearningStore::open(&path).unwrap();
-            assert_eq!(reopened.records(), store.records());
-            assert_eq!(header_line(&reopened), marked);
+            let again = open_with(&path, scheme);
+            again.write().insert(test_key(1), test_stat(1));
+            assert!(header_line(&again).ends_with(&mark));
+            assert!(header_line(&LearningStore::open(&path).unwrap()).ends_with(&mark));
         }
+    }
+
+    /// 印が無い・違うファイルの行が残っている間は `mixed`。元の体系に戻しても `mixed` のまま
+    #[test]
+    fn rows_of_an_unknown_or_other_scheme_are_marked_mixed() {
+        let mixed = format!("{UNMARKED}\tpos=mixed");
+        for mark in ["", "\tpos=unidic", "\tpos=another", "\tpos=mixed"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("learning.tsv");
+            write_with_header(&path, &format!("{UNMARKED}{mark}"));
+            let store = open_with(&path, PosScheme::IpaDic);
+            assert_eq!(header_line(&store), mixed, "{mark:?}");
+            assert!(store.to_text().starts_with(&mixed));
+
+            let back = open_with(&path, PosScheme::UniDic);
+            assert_eq!(back.records(), store.records());
+            assert_eq!(header_line(&back), mixed, "{mark:?}");
+            let plain = LearningStore::open(&path).unwrap();
+            assert_eq!(header_line(&plain), mixed, "{mark:?}");
+        }
+    }
+
+    /// 前の行が 1 行もなくなれば（リセット、取り込み元の削除、空のファイル）、今の辞書の印に戻る
+    #[test]
+    fn mixed_mark_ends_when_no_old_row_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("learning.tsv");
+        let ipadic = format!("{UNMARKED}\tpos=ipadic");
+
+        write_with_header(&path, UNMARKED);
+        let store = open_with(&path, PosScheme::IpaDic);
+        store.reset(LayerSel::Initial);
+        assert!(header_line(&store).ends_with("\tpos=mixed"));
+        store.reset(LayerSel::All);
+        store.write().insert(test_key(0), test_stat(1));
+        assert_eq!(header_line(&store), ipadic);
+
+        let row = "initial\t3\tword\tきしゃ\t汽車\t汽車/きしゃ/名詞\t00000000000000ff\t1\t0";
+        std::fs::write(&path, format!("{UNMARKED}\n{COLUMNS}\n{row}\n")).unwrap();
+        let store = open_with(&path, PosScheme::IpaDic);
+        store.remove_source(3);
+        store.write().insert(test_key(0), test_stat(1));
+        assert_eq!(header_line(&store), ipadic);
+
+        std::fs::write(&path, format!("{UNMARKED}\tpos=mixed\n{COLUMNS}\n")).unwrap();
+        assert_eq!(header_line(&open_with(&path, PosScheme::IpaDic)), ipadic);
     }
 
     /// 印のないファイル（前の版）は、不明のまま今のとおり読める。文法なしで保存しても印を作らない

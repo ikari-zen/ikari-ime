@@ -1338,7 +1338,7 @@ mod tests {
         };
         let same = ranked("\tpos=unidic");
         assert_eq!(same[0].0, "始めて知った");
-        for mark in ["", "\tpos=ipadic", "\tpos=another"] {
+        for mark in ["", "\tpos=ipadic", "\tpos=mixed", "\tpos=another"] {
             assert_eq!(ranked(mark), same, "{mark:?}");
         }
     }
