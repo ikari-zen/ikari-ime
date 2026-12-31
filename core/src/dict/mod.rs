@@ -31,7 +31,9 @@ pub use word_key::{HintOutcome, KeyLookup, KeyResolution, WordKey};
 pub(crate) use word_key::{resolve_key, resolve_with_hint};
 
 /// `ime_penalty` がこの値のエントリは変換では使わない（解析には使う）。ラティスはノードにしない。
-pub use ikari_dict_format::{IME_EXCLUDED, VECTORS_FILE_NAME};
+pub use ikari_dict_format::{
+    GRAMMAR_FILE_NAME, IME_EXCLUDED, SYSTEM_DICT_FILE_NAME, VECTORS_FILE_NAME,
+};
 
 /// 単体の辞書は dict=0 で返し、DictionarySet が付け替える。永続化には使わない。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -24,7 +24,8 @@ extern "C" {
 
 typedef struct IkariCandidateCore IkariCandidateCore;
 
-/* 描く状態が変わった知らせ。state は RenderState のバイト列で、この呼び出しの間だけ有効。核のスレッドから呼ばれる。 */
+/* 描く状態が変わった知らせ。state は RenderState のバイト列で、この呼び出しの間だけ有効。核のスレッドから呼ばれる。
+ * 呼ぶ側（画面）は、例外を境界の外へ出さない（本体を try/catch で包み、失敗は返さずに捨てる。戻り値は void）。 */
 typedef void (*IkariCandidateRenderStateCallback)(const uint8_t *state, size_t len, void *user_data);
 
 uint32_t ikari_candidate_abi_version(void);

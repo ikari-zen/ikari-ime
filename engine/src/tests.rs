@@ -296,6 +296,7 @@ fn mock_stack(mock: &Arc<MockLm>, learning_path: Option<&Path>) -> Stack {
         grammar,
         lm_ranker: None,
         postal: None,
+        dict_files: None,
     }
 }
 
@@ -986,6 +987,7 @@ mod model_check;
 mod postal;
 mod protocol;
 mod real;
+mod reuse;
 mod rewarm;
 mod segments;
 mod session;
