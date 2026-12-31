@@ -257,9 +257,9 @@ pub const PROVISIONAL_SIZE: u64 = 1;
 
 /// 製品の reranker の加点の重み。束には入っていないので、ここに書く（[`RerankerProfile::alpha`]）。
 ///
-/// 根拠: 学習側（susanoo）が 310m の valid で選んだ値（2026-12-30、辞書 1c347970。学習側からの連絡の値で、束にも
-/// このリポジトリにも測定の記録は無い）。Mozc の候補を足した辞書での確かめ直しは別の作業。重みか辞書を替えたら選び直す
-/// （ADR 0089 §11、§20 の 9。手順は docs/reranker-release-swap.md）
+/// 根拠: alpha 6.7272 は susanoo が 310m の valid で選んだ値（基準値 a0 9.5137、探した窓 4.7568〜19.0273 の端ではない）。
+/// 記録は susanoo 側の docs/experiments/2026-12-30-score-310m.md。辞書 1c347970 での値で、Mozc 辞書での再確認は別件。
+/// 120 万行の版に差し替えるときは取り直す（ADR 0089 §11、§20 の 9。手順は docs/reranker-release-swap.md）
 const PRODUCT_RERANKER_ALPHA: f32 = 6.7272;
 
 /// [`PRODUCT_RERANKER_ALPHA`] を選んだ版。表を別の版に差し替えると試験が落ち、`alpha` の見直しを促す
