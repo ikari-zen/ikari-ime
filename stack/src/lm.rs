@@ -369,10 +369,10 @@ fn core_ai_of(spec: &ModelSpec, arch: Option<&str>, present: Option<bool>) -> Op
 #[cfg(test)]
 mod preset_tests {
     use super::*;
-    use ikari_resource::models::{RERANKER_130M_R1_ID, RERANKER_MAX_CANDIDATES_LIMIT, model_by_id};
+    use ikari_resource::models::{PRODUCT_RERANKER_ID, RERANKER_MAX_CANDIDATES_LIMIT, model_by_id};
 
     fn reranker() -> &'static ModelSpec {
-        model_by_id(RERANKER_130M_R1_ID).unwrap()
+        model_by_id(PRODUCT_RERANKER_ID).unwrap()
     }
 
     fn isolation() -> LmIsolation {
@@ -455,8 +455,8 @@ mod preset_tests {
 
     #[test]
     fn the_directory_name_must_be_a_reranker_id() {
-        let ok = reranker_spec_for_dir(Path::new("/x/models").join(RERANKER_130M_R1_ID).as_path());
-        assert_eq!(ok.unwrap().id, RERANKER_130M_R1_ID);
+        let ok = reranker_spec_for_dir(Path::new("/x/models").join(PRODUCT_RERANKER_ID).as_path());
+        assert_eq!(ok.unwrap().id, PRODUCT_RERANKER_ID);
         for bad in ["/x/models/alpha", "/x/models/zenz-v3.2-small", "/"] {
             assert!(
                 matches!(

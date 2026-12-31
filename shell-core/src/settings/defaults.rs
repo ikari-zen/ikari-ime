@@ -64,7 +64,7 @@ pub fn lm_compute_developer_choices() -> Vec<&'static str> {
 /// macOS は ikari-reranker、ほかは zenz（Windows は 0.2.0 まで zenz のまま）
 pub fn lm_display_name() -> &'static str {
     let id = if cfg!(target_vendor = "apple") {
-        ikari_resource::models::RERANKER_130M_R1_ID
+        ikari_resource::models::PRODUCT_RERANKER_ID
     } else {
         ikari_resource::models::ZENZ_SMALL_ID
     };

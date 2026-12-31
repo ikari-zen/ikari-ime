@@ -614,6 +614,7 @@ dependencies = [
  "bzip2",
  "clap",
  "flate2",
+ "ikari-core",
  "ikari-dict-format",
  "ikari-textfile",
  "regex",
@@ -739,6 +740,7 @@ dependencies = [
  "ikari-testtime",
  "libc",
  "llama-cpp-2",
+ "serde_json",
  "tempfile",
  "windows-sys 0.101.0",
 ]

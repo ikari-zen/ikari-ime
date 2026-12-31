@@ -9,7 +9,6 @@
 
 use std::path::Path;
 
-use ikari_core::pos::is_content_word;
 use ikari_core::user::UserDir;
 use ikari_core::{Dictionary, Grammar};
 use ikari_import::{Env, load_holdout};
@@ -77,7 +76,9 @@ pub fn read_holdout(
                 .map(|t| HoldoutToken {
                     surface: t.surface.clone(),
                     reading: t.reading.clone(),
-                    is_content: grammar.pos_name(t.pos_id).is_some_and(is_content_word),
+                    is_content: grammar
+                        .known_pos_attr(t.pos_id)
+                        .is_some_and(|a| a.is_content()),
                 })
                 .collect(),
         })

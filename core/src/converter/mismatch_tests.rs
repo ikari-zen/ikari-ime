@@ -158,6 +158,23 @@ fn honorific_prefix_with_noun_is_exempt() {
     assert_eq!(mark(&system_only(&words, "おさけ"), "御酒"), None);
 }
 
+/// 左右の品詞が違う語（`左名>右名`）の、右の名前の先頭の欄も見る
+#[test]
+fn right_side_of_a_paired_pos_name_is_read() {
+    let paired = "動詞,自立,*,*,一段,連用形,*>名詞,接尾,一般,*,*,*,*";
+    let words = |pos| {
+        [
+            ("お", "御", "接頭詞,名詞接続,*,*,*,*,*"),
+            ("さけ", "酒", pos),
+            ("みき", "御酒", "名詞,一般,*,*,*,*,*"),
+        ]
+    };
+    assert_eq!(mark(&system_only(&words(paired), "おさけ"), "御酒"), None);
+    let verb = "動詞,自立,*,*,一段,連用形,*";
+    let conv = system_only(&words(verb), "おさけ");
+    assert_eq!(mark(&conv, "御酒"), Some(0..2));
+}
+
 /// 一般語との衝突だけに付ける。品詞の違う行があるときは、コストが最小の行で決める
 #[test]
 fn words_that_are_proper_nouns_are_exempt() {

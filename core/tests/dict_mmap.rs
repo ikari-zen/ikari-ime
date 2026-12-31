@@ -11,7 +11,7 @@ use ikari_core::{
 use ikari_dict_builder::{BuildConfig, build};
 use ikari_dict_format::{
     DICT_KIND_SYSTEM, DictEntryInput, DictSpec, FormatError, GRAMMAR_FILE_NAME, GrammarSpec,
-    MAX_READING_CHARS, PosRecord, SYSTEM_DICT_FILE_NAME, encode_dict, encode_grammar,
+    MAX_READING_CHARS, PosRecord, PosScheme, SYSTEM_DICT_FILE_NAME, encode_dict, encode_grammar,
     parse_dict_layout,
 };
 
@@ -93,6 +93,7 @@ fn write_grammar(dir: &Path, matrix_seed: i16) -> u64 {
         unk_right_id: 2,
         unk_pos_id: 1,
         unk_cost: 777,
+        pos_scheme: PosScheme::UniDic,
         matrix: &matrix,
         pos: &pos,
         conj: &[],

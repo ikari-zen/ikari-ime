@@ -81,6 +81,7 @@ scripts/fetch-data.sh --only webwords
 
 ## 関連
 
+- ABR（町字マスター、郵便番号変換表）の更新手順: [2026-12-30 の更新の記録](../eval/reports/data-refresh-20261230.md)の「次に更新するとき」
 - 設計: [ADR 0055](adr/0055-web-words-classify-and-build.md)（§5.1 がこの手順の元）
 - 実装: `xtask/src/webwords.rs`、`xtask/src/webwords/`（`measure`、`publish`）、`eval/scripts/webwords_sweep.sh`
 - 薄いスキル: `.claude/skills/webwords-update/SKILL.md`（流す順と止まる場所だけ。詳細はここ）

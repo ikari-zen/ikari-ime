@@ -523,7 +523,7 @@ impl LexAccumulator {
 }
 
 /// d2s の「読みの短い固有名詞」か。
-fn is_short_proper_noun(surface: &str, reading: &str) -> bool {
+pub(crate) fn is_short_proper_noun(surface: &str, reading: &str) -> bool {
     let reading_chars = reading.chars().count();
     reading_chars <= NOTCORE_SHORT_READING_CHARS
         || (reading_chars <= NOTCORE_SHORT_ASCII_READING_CHARS

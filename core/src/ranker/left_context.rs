@@ -13,6 +13,11 @@
 //!   連接表で有利なだけで上位に来ることが多い。
 //! - 連接コストの絶対値が `threshold` を超えた分だけ: 名詞どうしの細かな差を増やさない。
 //!
+//! Mozc の辞書（IPAdic の品詞体系）では、連接コストが 0 以上の値（確率の対数）で、よくつながる組でも数千になる。絶対値を
+//! 増幅すると、増幅しない名詞に対して、ほかの品詞がいつも負ける（職に + つく が 就く でなく 就 になる）。意味があるのは
+//! 同じ左文脈での候補どうしの差だけなので、候補の中の最小の連接を基準にして、そこからの差を増幅する。ただし、名詞のあとの助詞は
+//! 増幅しない（助詞は語のコストの分が連接に入っていて、名詞や接尾辞との差がそのまま比べられない。#902）。
+//!
 //! 複合語の加点（ADR 0007 §3）: 左文脈の最後の語（名詞）と 1語の候補をつないだ表記が、辞書の 1語
 //! （普通名詞か地名。ユーザー辞書の語は人名以外の固有名詞も）で、読みもつないだものと一致するとき
 //! （洗濯 + き → 洗濯機、自動 + か → 自動化）、その候補の差分を上限（`-max_total`）まで引き上げてから
@@ -28,37 +33,25 @@ use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
 use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin, Segment};
 use crate::dict::{Dictionary, Grammar, IME_EXCLUDED, SYSTEM_SLOT, WordEntry, WordId};
-use crate::pos::pos1;
-
-const POS1_NOUN: &str = "名詞";
-const POS1_SUFFIX: &str = "接尾辞";
-const POS2_NOUN_LIKE_SUFFIX: &str = "名詞的";
-/// 複合語の左の語に数える形状詞（ADR 0029 §2。最適、簡単、重要 など）。品詞1,品詞2 の前方一致。
-/// 形状詞,助動詞語幹（そう、よう、みたい）は入れない
-const COMPOUND_LEFT_ADJECTIVAL_PREFIXES: [&str; 2] = ["形状詞,一般", "形状詞,タリ"];
-/// 複合語として数える品詞（ADR 0007 §3.1 の条件 4。§12.1 Q2 で地名を含め、人名は含めない）
-const COMPOUND_POS_PREFIXES: [&str; 2] = ["名詞,普通名詞,", "名詞,固有名詞,地名,"];
-/// ユーザー辞書の語だけ、人名を除く固有名詞（簡略品詞の「固有名詞」「組織」）も数える（§12.1 Q4）
-const USER_COMPOUND_POS_PREFIX: &str = "名詞,固有名詞,";
-const PERSON_NAME_POS_PREFIX: &str = "名詞,固有名詞,人名,";
+use crate::pos::{PosClass, PosFlags, PosScheme, ProperKind};
 
 const CONFIG_PREFIX: &str = names::LEFT_CONTEXT;
-const CONFIG_KEYS: [&str; 5] = [
+const CONFIG_KEYS: [&str; 7] = [
     "weight",
     "threshold",
     "max_total",
     "compound_bonus",
     "numeral_counter",
+    "ipadic_weight",
+    "ipadic_threshold",
 ];
 
-/// 数詞の品詞2（ADR 0019 §2.2 の規則 C）
-const POS2_NUMERAL: &str = "数詞";
-/// 助数詞の品詞（名詞,普通名詞,助数詞可能 と 接尾辞,名詞的,助数詞）の品詞3 の前方一致
-const POS3_COUNTER_PREFIX: &str = "助数詞";
-const POS_FIELD_SEPARATOR: char = ',';
 /// `numeral_counter` の値: 0 で無効、それ以外で有効
 const NUMERAL_COUNTER_OFF: u8 = 0;
 const NUMERAL_COUNTER_ON: u8 = 1;
+
+/// か の助数詞の読み（か所、か月、か国）。か・ヶ・ケ・カ・箇 の表記ゆれがある
+const KA_COUNTER_READINGS: [&str; 3] = ["かしょ", "かげつ", "かこく"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LeftContextConfig {
@@ -73,6 +66,11 @@ pub struct LeftContextConfig {
     /// 左文脈の最後の語が数詞のとき、助数詞の名詞（時、分、円）も接尾辞（次、墳、園）と同じく増幅する
     /// （ADR 0019 §2.2 の規則 C）。false で無効
     pub numeral_counter: bool,
+    /// Mozc の辞書（IPAdic）で、候補の中の最小の連接との差に掛ける倍率（`weight` の代わり）。暫定値。
+    /// 選び方は `docs/mozc-trial-sweeps.md`「左文脈の連接と複合語」
+    pub ipadic_weight: f32,
+    /// Mozc の辞書（IPAdic）で、最小の連接との差のうち増幅しない分（`threshold` の代わり）。暫定値
+    pub ipadic_threshold: i32,
 }
 
 impl Default for LeftContextConfig {
@@ -83,6 +81,8 @@ impl Default for LeftContextConfig {
             max_total: 6000,
             compound_bonus: 3000,
             numeral_counter: true,
+            ipadic_weight: 1.0,
+            ipadic_threshold: 500,
         }
     }
 }
@@ -105,6 +105,8 @@ impl LeftContextConfig {
                     NUMERAL_COUNTER_OFF
                 },
             )? != NUMERAL_COUNTER_OFF,
+            ipadic_weight: scope.get_float("ipadic_weight", d.ipadic_weight)?,
+            ipadic_threshold: scope.get("ipadic_threshold", d.ipadic_threshold)?,
         })
     }
 }
@@ -126,7 +128,8 @@ impl LeftContextRanker {
     }
 
     /// 左文脈の最後の語から、1語の候補 `first` への連接の差分（ADR 0002 §22）。名詞の候補と接続禁止は 0。
-    fn connection_delta(&self, input: &RankInput<'_>, first: &Segment) -> i32 {
+    /// `base` は `connection_base` の値（IPAdic だけ）
+    fn connection_delta(&self, input: &RankInput<'_>, first: &Segment, base: Option<i32>) -> i32 {
         // 名詞で始まる候補は増幅しない。希少な名詞（聖核、製革）が左文脈の語との連接で偶然有利になり、
         // 同音異義語の名詞どうしの比較を乱すため。左文脈が文法で決めるのは、動詞、助動詞、副詞などの品詞。
         // 例外（規則 C）: 左文脈の最後の語が数詞なら、助数詞の名詞（時、分、円）も増幅する。
@@ -145,9 +148,48 @@ impl LeftContextRanker {
         if conn >= i32::from(i16::MAX) {
             return 0;
         }
-        let excess = (conn.abs() - self.cfg.threshold).max(0) * conn.signum();
-        let delta = (f64::from(self.cfg.weight) * f64::from(excess)).round() as i32;
-        delta.clamp(-self.cfg.max_total, self.cfg.max_total)
+        // Mozc の助詞は、語のコストが 0 で、その分が連接に入っている。連接の差を減点すると、減点のない名詞と接尾辞（化、歯科）に
+        // 負けやすい（鉛筆 + しか → 歯科）ので、名詞のあとの助詞は減点しない（#902）。加点もしない: LM ありで、辞書にある
+        // 複合語（慎重派）まで助詞に負ける（docs/mozc-trial-sweeps.md「名詞のあとの助詞」）
+        if is_ipadic_particle_after_noun(input, first) {
+            return 0;
+        }
+        let (weight, excess) = match base {
+            Some(base) if conn >= 0 => (
+                self.cfg.ipadic_weight,
+                (conn - base - self.cfg.ipadic_threshold).max(0),
+            ),
+            _ => (
+                self.cfg.weight,
+                (conn.abs() - self.cfg.threshold).max(0) * conn.signum(),
+            ),
+        };
+        let delta = (f64::from(weight) * f64::from(excess)).round() as i32;
+        // Mozc では、よく使う助数詞（時、回、階）が語彙ごとの ID を持ち、語のコスト（ほぼ 0）の分が連接に入っている。
+        // 連接だけを増幅すると、まれな助数詞（字、波）に負けるので、数詞のあとの助数詞は重くしない（#854）
+        let max = if input.grammar.pos_scheme() == PosScheme::IpaDic
+            && self.is_counter_after_numeral(input, first)
+        {
+            0
+        } else {
+            self.cfg.max_total
+        };
+        delta.clamp(-self.cfg.max_total, max)
+    }
+
+    /// IPAdic で、連接の罰の基準にする値: 1語の辞書の候補（名詞を含む）の中の、左文脈からの最小の連接コスト（0 以上）。
+    /// UniDic（連接が負にもなり、0 が目安になる）と、候補がないときは None
+    fn connection_base(input: &RankInput<'_>, cands: &[Candidate]) -> Option<i32> {
+        if input.grammar.pos_scheme() != PosScheme::IpaDic {
+            return None;
+        }
+        cands
+            .iter()
+            .filter_map(single_dictionary_word)
+            .map(|seg| input.analysis.connection_to(input.grammar, seg.left_id))
+            .filter(|&conn| conn < i32::from(i16::MAX))
+            .min()
+            .map(|conn| conn.max(0))
     }
 
     /// 規則 C: 左文脈の最後のトークンが 名詞,数詞 で、`first` の品詞が助数詞か
@@ -158,9 +200,10 @@ impl LeftContextRanker {
         let Some(left) = input.analysis.tokens.last() else {
             return false;
         };
-        pos_field(input.grammar, left.pos_id, 1) == Some(POS2_NUMERAL)
-            && pos_field(input.grammar, first.pos_id, 2)
-                .is_some_and(|f| f.starts_with(POS3_COUNTER_PREFIX))
+        let first = input.grammar.pos_attr(first.pos_id).head;
+        // 助数詞の品詞は、名詞（助数詞可能）と接尾辞（名詞的,助数詞）
+        is_numeral_left(input.grammar, left.pos_id)
+            && (first.has(PosFlags::COUNTER_NOUN) || first.has(PosFlags::COUNTER_SUFFIX))
     }
 
     /// 候補ごとに、複合語の加点を受けるか（ADR 0007 §3.1、§3.2）。どれも受けなければ空。
@@ -173,11 +216,21 @@ impl LeftContextRanker {
         let Some(left) = input.analysis.tokens.last() else {
             return Vec::new();
         };
-        if !is_compound_left(input.grammar, left.pos_id) {
-            return Vec::new();
-        }
         // 条件 5 の L: 左の語と同じ表記の項目の読みのどれでもよい（解析器が選んだ読み 1つに絞ると 日本 + ご が直らない）
-        let left_readings = readings_of_surface(input.dict, &left.surface);
+        // `counts` は、左の語に応じた条件 4（複合語として数える品詞）
+        let (left_readings, counts): (Vec<String>, CompoundPos) =
+            if is_compound_left(input.grammar, left.pos_id) {
+                (
+                    readings_of_surface(input.dict, &left.surface),
+                    is_compound_pos,
+                )
+            } else if is_counter_left(input.grammar, left.pos_id)
+                && !has_function_word(input.grammar, cands)
+            {
+                (counter_readings(input, &left.surface), is_counter_pos)
+            } else {
+                return Vec::new();
+            };
         if left_readings.is_empty() {
             return Vec::new();
         }
@@ -187,7 +240,8 @@ impl LeftContextRanker {
         let mut per_cand: Vec<Option<usize>> = Vec::with_capacity(cands.len());
         let mut joined = String::new();
         for cand in cands {
-            let Some(seg) = single_dictionary_word(cand) else {
+            let Some(seg) = single_dictionary_word(cand).filter(|seg| !skips_compound(input, seg))
+            else {
                 per_cand.push(None);
                 continue;
             };
@@ -203,7 +257,7 @@ impl LeftContextRanker {
             joined.clear();
             joined.push_str(&left.surface);
             joined.push_str(surface);
-            let hit = cheapest_compound(input, &joined, &left_readings, reading).map(|c| {
+            let hit = cheapest_compound(input, &joined, &left_readings, reading, counts).map(|c| {
                 compounds.push(c);
                 compounds.len() - 1
             });
@@ -221,35 +275,102 @@ impl LeftContextRanker {
     }
 }
 
+/// Mozc の辞書（IPAdic）で、左文脈の最後の語が名詞（形容動詞の語幹、名詞的な接尾辞を含む。よう などの助動詞の語幹は除く）で、
+/// `first` が助詞か。の や形容詞のあと（白い + は → 歯）では、助詞より名詞が続きやすいので含めない
+fn is_ipadic_particle_after_noun(input: &RankInput<'_>, first: &Segment) -> bool {
+    if input.grammar.pos_scheme() != PosScheme::IpaDic
+        || input.grammar.pos_attr(first.pos_id).head.class != PosClass::Particle
+    {
+        return false;
+    }
+    let Some(left) = input.analysis.tokens.last() else {
+        return false;
+    };
+    let left = input.grammar.pos_attr(left.pos_id).tail;
+    matches!(left.class, PosClass::Noun | PosClass::Pronoun)
+        || (left.class == PosClass::AdjectivalNoun && !left.has(PosFlags::AUX_STEM))
+        || left.has(PosFlags::NOMINAL_SUFFIX)
+}
+
 fn is_noun(grammar: &dyn Grammar, pos_id: u16) -> bool {
-    grammar
-        .pos_name(pos_id)
-        .is_some_and(|name| pos1(name) == POS1_NOUN)
+    grammar.pos_attr(pos_id).head.class == PosClass::Noun
 }
 
-/// 接尾辞,名詞的 で、助数詞でないもの（一般、サ変可能、副詞可能）
+/// 付いた全体が名詞になる接尾辞（名詞的）で、助数詞でないもの（一般、サ変可能、副詞可能）
 fn is_noun_like_suffix(grammar: &dyn Grammar, pos_id: u16) -> bool {
-    pos_field(grammar, pos_id, 0) == Some(POS1_SUFFIX)
-        && pos_field(grammar, pos_id, 1) == Some(POS2_NOUN_LIKE_SUFFIX)
-        && !pos_field(grammar, pos_id, 2).is_some_and(|f| f.starts_with(POS3_COUNTER_PREFIX))
+    let side = grammar.pos_attr(pos_id).head;
+    side.has(PosFlags::NOMINAL_SUFFIX) && !side.has(PosFlags::COUNTER_SUFFIX)
 }
 
-/// 条件 1: 複合語の左の語の品詞か（名詞、または 形状詞,一般 / 形状詞,タリ）
+/// 規則 C の左の語（数詞）か。次の語とのつながりなので、語の右側の品詞を見る（十一位 は接尾辞で終わるので数詞でない）
+fn is_numeral_left(grammar: &dyn Grammar, pos_id: u16) -> bool {
+    let side = grammar.pos_attr(pos_id).tail;
+    side.class == PosClass::Noun && side.has(PosFlags::NUMERAL)
+}
+
+/// 条件 1: 複合語の左の語の品詞か（名詞、または 形状詞の一般・タリ。助動詞の語幹のそう、よう、みたいは除く）。
+/// 次の語とのつながりなので、語の右側の品詞を見る。名詞的な接尾辞で終わる 1 語は、名詞・接頭詞・形状詞で始まるとき
+/// （障害物、五百円、未就学児）だけ含める。接尾辞だけの語（物、円）と、用言で始まる語（書き方）は含めない
 fn is_compound_left(grammar: &dyn Grammar, pos_id: u16) -> bool {
-    is_noun(grammar, pos_id)
-        || grammar.pos_name(pos_id).is_some_and(|name| {
-            COMPOUND_LEFT_ADJECTIVAL_PREFIXES
-                .iter()
-                .any(|p| name.starts_with(p))
-        })
+    let attr = grammar.pos_attr(pos_id);
+    let side = attr.tail;
+    side.class == PosClass::Noun
+        || (side.class == PosClass::AdjectivalNoun && !side.has(PosFlags::AUX_STEM))
+        || (side.has(PosFlags::NOMINAL_SUFFIX)
+            && matches!(
+                attr.head.class,
+                PosClass::Noun | PosClass::Prefix | PosClass::AdjectivalNoun
+            ))
 }
 
-/// 品詞名の `index` 番目の列（0 始まり）
-fn pos_field(grammar: &dyn Grammar, pos_id: u16, index: usize) -> Option<&str> {
-    grammar
-        .pos_name(pos_id)?
-        .split(POS_FIELD_SEPARATOR)
-        .nth(index)
+/// 助数詞の接尾辞と解析された左の語か（Mozc の 時、年。UniDic では 名詞,助数詞可能 なので `is_compound_left` に入る）
+fn is_counter_left(grammar: &dyn Grammar, pos_id: u16) -> bool {
+    grammar.pos_scheme() == PosScheme::IpaDic
+        && grammar.pos_attr(pos_id).tail.has(PosFlags::COUNTER_SUFFIX)
+}
+
+/// 1語の候補に助詞か助動詞があるか。数 + 助数詞のあとは助詞が続くことが多い（3円か、5年くらい）ので、助数詞との複合語の
+/// 加点（家、位）で助詞を負かさない
+fn has_function_word(grammar: &dyn Grammar, cands: &[Candidate]) -> bool {
+    cands.iter().filter_map(single_dictionary_word).any(|seg| {
+        matches!(
+            grammar.pos_attr(seg.pos_id).head.class,
+            PosClass::Particle | PosClass::AuxVerb
+        )
+    })
+}
+
+/// 助数詞 `surface` の、助数詞としての読み（年 は ねん だけで、とし は含めない）
+fn counter_readings(input: &RankInput<'_>, surface: &str) -> Vec<String> {
+    let mut readings: Vec<String> = Vec::new();
+    input
+        .dict
+        .common_prefix_search_surface(surface, &mut |len, e| {
+            if len != surface.len()
+                || e.penalty == IME_EXCLUDED
+                || !is_counter_pos(input.grammar, &e)
+            {
+                return;
+            }
+            if let Some(r) = input.dict.reading(e.id)
+                && !readings.iter().any(|x| x == r.as_ref())
+            {
+                readings.push(r.into_owned());
+            }
+        });
+    readings
+}
+
+/// か所・ヶ所・ケ所 などの助数詞か。地名（三ケ所）や一般名詞（数カ所）の表記との複合語に当てると、辞書の表記の方針
+/// （か所 を先に出す）と違う表記だけが加点される。表記の順は辞書に任せる（Mozc だけ。#854）
+fn skips_compound(input: &RankInput<'_>, seg: &Segment) -> bool {
+    input.grammar.pos_scheme() == PosScheme::IpaDic
+        && KA_COUNTER_READINGS.contains(&seg.reading.as_str())
+        && input
+            .grammar
+            .pos_attr(seg.pos_id)
+            .head
+            .has(PosFlags::COUNTER_SUFFIX)
 }
 
 /// 条件 2: 辞書の候補で、ちょうど 1つの辞書の語（未知語でない）でできている
@@ -279,17 +400,37 @@ fn readings_of_surface(dict: &dyn Dictionary, surface: &str) -> Vec<String> {
     readings
 }
 
+/// 複合語として数える品詞の判定
+type CompoundPos = fn(&dyn Grammar, &WordEntry<'_>) -> bool;
+
+/// 左の語が助数詞のときの条件 4: 行の左側の品詞が助数詞か（分間、年間）。右側は見ないので、一般の接尾辞で終わる行（回目、
+/// 年制）も数える。名詞で始まる行を数えると、助数詞を名詞の 1 字目に読み替えた語（分館、本線上、番宣）が当たる
+fn is_counter_pos(grammar: &dyn Grammar, e: &WordEntry<'_>) -> bool {
+    grammar
+        .pos_attr(e.pos_id)
+        .head
+        .has(PosFlags::COUNTER_SUFFIX)
+}
+
 /// 条件 4: 複合語として数える品詞か
 fn is_compound_pos(grammar: &dyn Grammar, e: &WordEntry<'_>) -> bool {
-    let Some(name) = grammar.pos_name(e.pos_id) else {
-        return false;
-    };
-    if COMPOUND_POS_PREFIXES.iter().any(|p| name.starts_with(p)) {
+    let attr = grammar.pos_attr(e.pos_id);
+    let side = attr.head;
+    // 普通名詞と地名（人名は含めない）
+    if side.is_common_noun() || side.proper == ProperKind::Place {
         return true;
     }
-    e.id.dict != SYSTEM_SLOT
-        && name.starts_with(USER_COMPOUND_POS_PREFIX)
-        && !name.starts_with(PERSON_NAME_POS_PREFIX)
+    // 形状詞で始まり名詞で終わる 1 語（最適解、安全性）は、全体が名詞。左右の品詞が同じ UniDic では当たらない
+    if side.class == PosClass::AdjectivalNoun
+        && !side.has(PosFlags::AUX_STEM)
+        && (attr.tail.is_common_noun()
+            || (attr.tail.has(PosFlags::NOMINAL_SUFFIX)
+                && !attr.tail.has(PosFlags::COUNTER_SUFFIX)))
+    {
+        return true;
+    }
+    // ユーザー辞書の語だけ、人名を除く固有名詞も数える
+    e.id.dict != SYSTEM_SLOT && !matches!(side.proper, ProperKind::None | ProperKind::Person)
 }
 
 /// 条件 5: `reading` が `left + cand` と一致する
@@ -303,6 +444,7 @@ fn cheapest_compound(
     joined: &str,
     left_readings: &[String],
     cand_reading: &str,
+    counts: CompoundPos,
 ) -> Option<Compound> {
     let mut best: Option<(i32, WordId)> = None;
     input
@@ -312,7 +454,7 @@ fn cheapest_compound(
                 return;
             }
             let cost = i32::from(e.cost) + i32::from(e.penalty);
-            if best.is_some_and(|(c, _)| c <= cost) || !is_compound_pos(input.grammar, &e) {
+            if best.is_some_and(|(c, _)| c <= cost) || !counts(input.grammar, &e) {
                 return;
             }
             let joined_reading: Option<Cow<'_, str>> = input.dict.reading(e.id);
@@ -343,6 +485,7 @@ impl Ranker for LeftContextRanker {
             return;
         }
         let hits = self.compound_hits(input, cands);
+        let base = Self::connection_base(input, cands);
         for (i, cand) in cands.iter_mut().enumerate() {
             if cand.origin != CandidateOrigin::Dictionary {
                 continue;
@@ -352,7 +495,7 @@ impl Ranker for LeftContextRanker {
             let [first] = cand.segments.as_slice() else {
                 continue;
             };
-            let conn = self.connection_delta(input, first);
+            let conn = self.connection_delta(input, first, base);
             let compound_hit = hits.get(i).copied().unwrap_or(false);
             if compound_hit {
                 cand.marks.insert(CandidateMarks::LEFT_COMPOUND);
@@ -1183,5 +1326,318 @@ mod compound_tests {
             .collect();
         assert!(!LeftContextConfig::from_kv(&kv).unwrap().numeral_counter);
         assert!(LeftContextConfig::default().numeral_counter);
+    }
+
+    const IPA_NUMERAL: &str = "名詞,数,漢数字,*,*,*,*";
+    const IPA_COUNTER: &str = "名詞,接尾,助数詞,*,*,*,*";
+    const IPA_PLACE: &str = "名詞,固有名詞,地域,一般,*,*,*";
+
+    fn ipadic_env() -> Env {
+        let mut env = Env::new();
+        env.grammar.set_pos_scheme(PosScheme::IpaDic);
+        for name in [IPA_NUMERAL, IPA_COUNTER, IPA_PLACE] {
+            env.grammar.add_pos(name);
+        }
+        env
+    }
+
+    #[test]
+    fn ipadic_counters_after_a_numeral_are_never_made_heavier() {
+        let env = ipadic_env();
+        let mut cands = vec![
+            env.cand("じ", "時", IPA_COUNTER, BAD_LEFT),
+            env.cand("じ", "字", IPA_COUNTER, SUFFIX_LEFT),
+        ];
+        assert_eq!(env.run("三", IPA_NUMERAL, &mut cands), vec![0, -CAP]);
+        // Sudachi（UniDic）では、今までどおり重くする
+        let env = Env::new();
+        let mut cands = vec![env.cand("じ", "時", COUNTER_NOUN, BAD_LEFT)];
+        assert_eq!(env.run("三", NUMERAL, &mut cands), vec![CAP]);
+    }
+
+    const IPA_NOUN: &str = "名詞,一般,*,*,*,*,*";
+    const IPA_VERB: &str = "動詞,自立,*,*,一段,基本形,*";
+    const IPA_PARTICLE: &str = "助詞,格助詞,一般,*,*,*,が";
+    const IPA_ADJECTIVAL_TO_NOUN: &str = "名詞,形容動詞語幹,*,*,*,*,*>名詞,サ変接続,*,*,*,*,*";
+    const IPA_SUFFIX: &str = "名詞,接尾,一般,*,*,*,*";
+    const IPA_AUX_STEM: &str = "名詞,非自立,助動詞語幹,*,*,*,よう";
+    const IPA_AUX_VERB: &str = "助動詞,*,*,*,特殊・ダ,基本形,だ";
+    const IPA_ADJECTIVAL: &str = "名詞,形容動詞語幹,*,*,*,*,*";
+
+    fn ipadic_env_with_words() -> Env {
+        let mut env = ipadic_env();
+        for name in [
+            IPA_NOUN,
+            IPA_VERB,
+            IPA_PARTICLE,
+            IPA_ADJECTIVAL_TO_NOUN,
+            IPA_ADJECTIVAL,
+        ] {
+            env.grammar.add_pos(name);
+        }
+        env
+    }
+
+    #[test]
+    fn ipadic_connections_are_measured_from_the_smallest_among_the_candidates() {
+        let mut env = ipadic_env_with_words();
+        env.grammar.set(LEFT_RIGHT_ID, NOUN_LEFT, 1300);
+        env.grammar.set(LEFT_RIGHT_ID, SUFFIX_LEFT, 2600);
+        env.grammar.set(LEFT_RIGHT_ID, WEAK_LEFT, 1700);
+        let mut cands = vec![
+            env.cand("つく", "就", IPA_NOUN, NOUN_LEFT),
+            env.cand("つく", "就く", IPA_VERB, SUFFIX_LEFT),
+            env.cand("つく", "付く", IPA_VERB, WEAK_LEFT),
+        ];
+        // 就く は 1300 との差 1300 から 500 を引いた 800。付く の差 400 は 500 以下なので 0
+        assert_eq!(env.run("に", IPA_PARTICLE, &mut cands), vec![0, 800, 0]);
+        // 動詞だけなら、それが基準になる
+        let mut env = ipadic_env_with_words();
+        env.grammar.set(LEFT_RIGHT_ID, SUFFIX_LEFT, 6000);
+        let mut cands = vec![env.cand("つく", "就く", IPA_VERB, SUFFIX_LEFT)];
+        assert_eq!(env.run("に", IPA_PARTICLE, &mut cands), vec![0]);
+    }
+
+    #[test]
+    fn ipadic_particles_after_a_noun_are_not_made_heavier() {
+        let run = |left: &str, pos: &str| {
+            let mut env = ipadic_env_with_words();
+            env.grammar.add_pos(IPA_AUX_STEM);
+            env.grammar.add_pos(IPA_SUFFIX);
+            env.grammar.set(LEFT_RIGHT_ID, NOUN_LEFT, 1300);
+            env.grammar.set(LEFT_RIGHT_ID, SUFFIX_LEFT, 3400);
+            let mut cands = vec![
+                env.cand("か", "課", IPA_NOUN, NOUN_LEFT),
+                env.cand("か", "化", IPA_SUFFIX, SUFFIX_LEFT),
+                env.cand("か", "か", IPA_PARTICLE, SUFFIX_LEFT),
+            ];
+            env.run(left, pos, &mut cands)
+        };
+        // 名詞、形容動詞の語幹、名詞的な接尾辞のあと
+        for (left, pos) in [
+            ("学生", IPA_NOUN),
+            ("簡単", IPA_ADJECTIVAL),
+            ("者", IPA_SUFFIX),
+        ] {
+            assert_eq!(run(left, pos), vec![0, 0, 0], "{left}");
+        }
+        // 助詞、よう などの助動詞の語幹のあとは、連接の差（3400 - 1300 - 500）のまま
+        for (left, pos) in [("の", IPA_PARTICLE), ("よう", IPA_AUX_STEM)] {
+            assert_eq!(run(left, pos), vec![0, 0, 1600], "{left}");
+        }
+    }
+
+    #[test]
+    fn ipadic_compounds_may_start_with_an_adjectival_noun() {
+        let mut env = ipadic_env_with_words();
+        env.add("さいてき", "最適", IPA_ADJECTIVAL, 2495);
+        env.add("さいてきかい", "最適解", IPA_ADJECTIVAL_TO_NOUN, 4689);
+        let mut cands = vec![
+            env.cand("かい", "会", IPA_NOUN, NOUN_LEFT),
+            env.cand("かい", "解", IPA_NOUN, NOUN_LEFT),
+        ];
+        assert_eq!(
+            env.run("最適", IPA_ADJECTIVAL, &mut cands),
+            vec![0, -CAP - BONUS]
+        );
+    }
+
+    #[test]
+    fn ipadic_adjectival_compounds_are_judged_by_both_sides() {
+        // (複合語の品詞, 当たるか)
+        let cases = [
+            // 安全性（形容動詞語幹で始まり、名詞的な接尾辞で終わる）
+            ("名詞,形容動詞語幹,*,*,*,*,*>名詞,接尾,一般,*,*,*,*", true),
+            // 助数詞で終わる
+            (
+                "名詞,形容動詞語幹,*,*,*,*,*>名詞,接尾,助数詞,*,*,*,*",
+                false,
+            ),
+            // 助動詞の語幹（よう）で始まる
+            (
+                "名詞,非自立,助動詞語幹,*,*,*,よう>名詞,一般,*,*,*,*,*",
+                false,
+            ),
+            // 全体が形容動詞語幹
+            (IPA_ADJECTIVAL, false),
+        ];
+        for (pos, hit) in cases {
+            let mut env = ipadic_env_with_words();
+            env.grammar.add_pos(pos);
+            env.add("あんぜん", "安全", IPA_ADJECTIVAL, 2495);
+            env.add("あんぜんせい", "安全性", pos, 4000);
+            let mut cands = vec![env.cand("せい", "性", IPA_NOUN, NOUN_LEFT)];
+            let expected = if hit { -CAP - BONUS } else { 0 };
+            assert_eq!(
+                env.run("安全", IPA_ADJECTIVAL, &mut cands),
+                vec![expected],
+                "{pos}"
+            );
+        }
+    }
+
+    /// 助数詞の接尾辞と解析される左の語（年、分、本）と、それで始まる語
+    fn ipadic_counters() -> Env {
+        let mut env = ipadic_env_with_words();
+        env.add("ねん", "年", IPA_COUNTER, 935);
+        env.add("とし", "年", IPA_NOUN, 296);
+        env.add("ねんかん", "年間", IPA_COUNTER, 2325);
+        env.add("ねんが", "年が", IPA_COUNTER, 2000);
+        env.add("としうえ", "年上", IPA_COUNTER, 4000);
+        env.add("ぶん", "分", IPA_COUNTER, 900);
+        env.add("ふん", "分", IPA_COUNTER, 900);
+        env.add("ふんかん", "分間", IPA_COUNTER, 3774);
+        env.add("ぶんかん", "分館", IPA_NOUN, 1000);
+        env.add("ほん", "本", IPA_COUNTER, 2447);
+        env.add("ほんせんじょう", "本線上", IPA_NOUN, 5000);
+        env
+    }
+
+    #[test]
+    fn ipadic_counters_make_a_compound_only_with_counters() {
+        let run = |left: &str, reading: &str, surfaces: &[&str]| {
+            let env = ipadic_counters();
+            let mut cands: Vec<Candidate> = surfaces
+                .iter()
+                .map(|s| env.cand(reading, s, IPA_NOUN, NOUN_LEFT))
+                .collect();
+            env.run(left, IPA_COUNTER, &mut cands)
+        };
+        assert_eq!(run("年", "かん", &["感", "間"]), vec![0, -CAP - BONUS]);
+        // 10分 + かん: 分館（名詞）の方が安くても、分間（助数詞）の 間 だけ
+        assert_eq!(
+            run("分", "かん", &["感", "館", "間"]),
+            vec![0, 0, -CAP - BONUS]
+        );
+        // 7本 + せんじょう: 名詞の 本線上 では当てない
+        assert_eq!(run("本", "せんじょう", &["洗浄", "線上"]), vec![0, 0]);
+        // 左の語は助数詞としての読み（ねん）だけ。とし + うえ は当てない
+        assert_eq!(run("年", "うえ", &["上"]), vec![0]);
+    }
+
+    #[test]
+    fn ipadic_counters_make_no_compound_when_a_function_word_is_a_candidate() {
+        // 5年 + が、3円 + だ: 加点した名詞に、助詞・助動詞が負けないようにする
+        for function_word in [IPA_PARTICLE, IPA_AUX_VERB] {
+            let mut env = ipadic_counters();
+            env.grammar.add_pos(IPA_AUX_VERB);
+            let mut cands = vec![
+                env.cand("が", "が", IPA_NOUN, NOUN_LEFT),
+                env.cand("が", "が", function_word, NOUN_LEFT),
+            ];
+            assert_eq!(
+                env.run("年", IPA_COUNTER, &mut cands),
+                vec![0, 0],
+                "{function_word}"
+            );
+        }
+    }
+
+    #[test]
+    fn excluded_counter_entries_are_not_used() {
+        // 左の語の行、複合語の行のどちらが除外されていても当てない
+        for excluded in ["年", "年間"] {
+            let mut env = ipadic_env_with_words();
+            let left = env.add("ねん", "年", IPA_COUNTER, 935);
+            let compound = env.add("ねんかん", "年間", IPA_COUNTER, 2325);
+            let id = if excluded == "年" { left } else { compound };
+            env.system.set_penalty(id, IME_EXCLUDED);
+            let mut cands = vec![env.cand("かん", "間", IPA_NOUN, NOUN_LEFT)];
+            assert_eq!(
+                env.run("年", IPA_COUNTER, &mut cands),
+                vec![0],
+                "{excluded}"
+            );
+        }
+    }
+
+    #[test]
+    fn unidic_counter_suffixes_are_not_the_left_word_of_a_compound() {
+        let mut env = Env::new();
+        env.add("ねん", "年", COUNTER_SUFFIX, 935);
+        env.add("ねんかん", "年間", COUNTER_SUFFIX, 2325);
+        let mut cands = vec![env.cand("かん", "間", COMMON_NOUN, NOUN_LEFT)];
+        assert_eq!(env.run("年", COUNTER_SUFFIX, &mut cands), vec![0]);
+    }
+
+    #[test]
+    fn ipadic_connection_base_ignores_candidates_of_several_words() {
+        let mut env = ipadic_env_with_words();
+        env.grammar.set(LEFT_RIGHT_ID, NOUN_LEFT, 100);
+        env.grammar.set(LEFT_RIGHT_ID, SUFFIX_LEFT, 2000);
+        env.grammar.set(LEFT_RIGHT_ID, WEAK_LEFT, 3000);
+        let mut two = env.cand("つく", "津区", IPA_NOUN, NOUN_LEFT);
+        two.segments.push(two.segments[0].clone());
+        let mut cands = vec![
+            two,
+            env.cand("つく", "付く", IPA_VERB, SUFFIX_LEFT),
+            env.cand("つく", "就く", IPA_VERB, WEAK_LEFT),
+        ];
+        // 基準は 2000（2 語の候補の 100 ではない）。3000 - 2000 - 500 = 500
+        assert_eq!(env.run("に", IPA_PARTICLE, &mut cands), vec![0, 0, 500]);
+    }
+
+    #[test]
+    fn ipadic_keys_are_read_from_the_config() {
+        let kv: BTreeMap<String, String> = [
+            ("left_context.ipadic_weight", "2"),
+            ("left_context.ipadic_threshold", "1000"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let cfg = LeftContextConfig::from_kv(&kv).unwrap();
+        assert_eq!((cfg.ipadic_weight, cfg.ipadic_threshold), (2.0, 1000));
+        assert_eq!(cfg.weight, LeftContextConfig::default().weight);
+    }
+
+    #[test]
+    fn ipadic_ka_counters_get_no_compound_bonus_from_a_place_name() {
+        // 三 + かしょ: 地名の 三ケ所 で ケ所 だけを加点しない。ほかの助数詞（条）は今までどおり
+        let run = |reading: &str, surface: &str, joined_reading: &str, joined: &str| {
+            let mut env = ipadic_env();
+            env.add("さん", "三", IPA_NUMERAL, 3000);
+            env.add(joined_reading, joined, IPA_PLACE, 6000);
+            let mut cands = vec![env.cand(reading, surface, IPA_COUNTER, NOUN_LEFT)];
+            env.run("三", IPA_NUMERAL, &mut cands)
+        };
+        assert_eq!(run("かしょ", "ケ所", "さんかしょ", "三ケ所"), vec![0]);
+        assert_eq!(
+            run("じょう", "条", "さんじょう", "三条"),
+            vec![-CAP - BONUS]
+        );
+    }
+
+    #[test]
+    fn left_words_are_judged_by_their_right_side() {
+        let mut g = crate::ranker::testutil::Env::new().grammar;
+        g.set_pos_scheme(crate::pos::PosScheme::IpaDic);
+        const KANJI_NUMERAL: &str = "名詞,数,漢数字,*,*,*,*";
+        const NOUN: &str = "名詞,一般,*,*,*,*,*";
+        const SUFFIX: &str = "名詞,接尾,助数詞,*,*,*,*";
+        let mut pair = |left: &str, right: &str| g.add_pos(&format!("{left}>{right}"));
+        // 十一位（数詞で始まり接尾辞で終わる）、五目釣り（数詞で始まり名詞で終わる）、第三（名詞で始まり数詞で終わる）
+        let (rank, fishing, third) = (
+            pair(KANJI_NUMERAL, SUFFIX),
+            pair(KANJI_NUMERAL, NOUN),
+            pair(NOUN, KANJI_NUMERAL),
+        );
+        let suffixed = pair(NOUN, SUFFIX);
+        let suffix_only = pair(SUFFIX, SUFFIX);
+        let prefixed = pair("接頭詞,名詞接続,*,*,*,*,*", SUFFIX);
+        let from_adjective = pair("形容詞,自立,*,*,形容詞・アウオ段,ガル接続,*", SUFFIX);
+        let from_verb = pair("動詞,自立,*,*,五段動詞,連用形,*", SUFFIX);
+        let with_particle = pair(NOUN, "助詞,格助詞,一般,*,*,*,に");
+        assert!(!is_numeral_left(&g, rank));
+        assert!(!is_numeral_left(&g, fishing));
+        assert!(is_numeral_left(&g, third));
+        assert!(is_compound_left(&g, fishing));
+        // 障害物（名詞で始まり名詞的な接尾辞で終わる）は全体が名詞。接尾辞だけの語と、助詞で終わる語は違う
+        assert!(is_compound_left(&g, suffixed));
+        assert!(is_compound_left(&g, prefixed));
+        assert!(!is_compound_left(&g, suffix_only));
+        assert!(!is_compound_left(&g, from_adjective));
+        assert!(!is_compound_left(&g, from_verb));
+        assert!(!is_compound_left(&g, with_particle));
     }
 }

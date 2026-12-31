@@ -40,5 +40,6 @@ sha2.workspace = true
 
 # 学習側との一致の試験（tests/golden.rs。実物のモデルと見本があるときだけ走る）が見本を読み、トークン化を比べるため
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+serde.workspace = true
 serde_json.workspace = true
 ikari-reranker-spm = { path = "../reranker-spm" }
