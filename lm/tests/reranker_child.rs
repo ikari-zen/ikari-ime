@@ -26,7 +26,7 @@ use ikari_lm::host::cage::ComputeUnits;
 use ikari_lm::host::proto::{
     FailKind, NotReadyReason, PROTOCOL_VERSION, Reply, Request, ScoreInput, read_frame, write_frame,
 };
-use ikari_resource::models::RERANKER_130M_R1_ID;
+use ikari_resource::models::PRODUCT_RERANKER_ID;
 
 const HOST: &str = env!("CARGO_BIN_EXE_ikari-lm-host");
 
@@ -59,11 +59,11 @@ impl Host {
         std::fs::create_dir_all(&models).unwrap();
         let exe = macos.join("ikari-lm-host");
         std::fs::copy(HOST, &exe).unwrap();
-        std::os::unix::fs::symlink(model, models.join(RERANKER_130M_R1_ID)).unwrap();
+        std::os::unix::fs::symlink(model, models.join(PRODUCT_RERANKER_ID)).unwrap();
         let mut child = Command::new(&exe)
             .args([
                 "--preset",
-                RERANKER_130M_R1_ID,
+                PRODUCT_RERANKER_ID,
                 "--compute",
                 compute,
                 "--form",
@@ -210,7 +210,7 @@ fn the_child_scores_a_packed_model_like_the_direct_call() {
     let cases = golden["cases"].as_array().unwrap();
     assert!(!cases.is_empty());
 
-    let spec = ikari_resource::model_by_id(RERANKER_130M_R1_ID).unwrap();
+    let spec = ikari_resource::model_by_id(PRODUCT_RERANKER_ID).unwrap();
     let opts = ikari_lm::reranker::load_options(spec, compute).unwrap();
     let (mut direct, _) =
         ikari_reranker::Reranker::load(model, &opts, Box::new(|r| r.unwrap())).unwrap();
