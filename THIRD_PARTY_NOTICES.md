@@ -414,7 +414,7 @@ SOFTWARE.
 - **適用対象**: `IkariLMCage.xpc/Contents/Resources/models/ikari-reranker-*/` の下のモデルのファイル。この節のライセンス条件はモデルのファイルにのみ適用され、ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません
 - **配布元（公式の置き場）**: https://github.com/ikari-zen/ikari-reranker （Release のアーカイブに `manifest.json`、`README.md`（モデルカード）、`LICENSE.txt`、`NOTICE.txt` を入れ、同じ物を `IkariLMCage.xpc/Contents/Resources/models/` の下にも入れます。公開の状態と 4 ファイルの確定した中身は確認中です）
 - **重みのライセンス**: CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/ / 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja ）
-- **元のモデル（初期値）**: `sbintuitions/modernbert-ja-130m`（MIT License。Copyright (c) 2025 SB Intuitions。全文は同梱の `licenses/MIT-MODERNBERT-JA.txt`、元ファイルは [docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt](docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt)）
+- **元のモデル（初期値）**: `sbintuitions/modernbert-ja-310m`（MIT License。Copyright (c) 2025 SB Intuitions。全文は同梱の `licenses/MIT-MODERNBERT-JA.txt`、元ファイルは [docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt](docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt)）
 - **教師のモデル**: zenz-small（Miwa-Keita 作。zenz の出力で学習した）。重みの出どころとして記します。教師の出力で学んだ重みの扱い（zenz の CC BY-SA 4.0 との関係）は確認中です
 - **学習データの出典とそのライセンス条件**: 確認中です（確認でき次第、この表示に反映します）
 - **加工**: 学習済みの重みを Core ML の形式に変換したもの（学習の重みのファイルは含みません）

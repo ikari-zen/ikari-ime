@@ -283,6 +283,10 @@ impl Tables {
         }
     }
 
+    pub(crate) fn dims(&self) -> &ModelDims {
+        &self.dims
+    }
+
     /// 表の位置の数
     pub fn positions(&self) -> usize {
         self.positions

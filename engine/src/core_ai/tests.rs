@@ -2,7 +2,7 @@ use std::io::Read;
 use std::sync::atomic::AtomicU32;
 
 use ikari_resource::model_by_id;
-use ikari_resource::models::{EmbeddingTable, ManifestPin, RERANKER_130M_R1_ID};
+use ikari_resource::models::{EmbeddingTable, ManifestPin, PRODUCT_RERANKER_ID};
 use ikari_stack::lm_cage::{
     CAGE_PROTOCOL_VERSION, CageChild, CageClient, CageLaunch, HelloAnswer, PeerCheck,
 };
@@ -34,7 +34,7 @@ fn models() -> &'static [ModelSpec] {
     };
     vec![ModelSpec {
         core_ai: vec![package].leak(),
-        ..*model_by_id(RERANKER_130M_R1_ID).unwrap()
+        ..*model_by_id(PRODUCT_RERANKER_ID).unwrap()
     }]
     .leak()
 }
@@ -80,7 +80,7 @@ impl CageClient for FakeCage {
         package: &'static CoreAiPackage,
         mut tar: File,
     ) -> io::Result<()> {
-        assert_eq!((model.id, package.arch), (RERANKER_130M_R1_ID, "h16g"));
+        assert_eq!((model.id, package.arch), (PRODUCT_RERANKER_ID, "h16g"));
         let mut body = Vec::new();
         tar.read_to_end(&mut body).unwrap();
         self.tars.lock().unwrap().push(body);
@@ -134,7 +134,7 @@ impl Rig {
     fn tar(&self) -> std::path::PathBuf {
         self.dir
             .path()
-            .join("inbox/core-ai.ikari-reranker-130m-r1.h16g.tar")
+            .join(format!("inbox/core-ai.{PRODUCT_RERANKER_ID}.h16g.tar"))
     }
 
     fn hello(&self) -> pb::HelloReply {
@@ -165,13 +165,13 @@ impl Rig {
     }
 
     fn install(&self) -> (pb::CoreAiState, pb::CoreAiFailure) {
-        self.start(install_body(RERANKER_130M_R1_ID, "h16g"));
+        self.start(install_body(PRODUCT_RERANKER_ID, "h16g"));
         self.finish()
     }
 
     fn remove(&self) -> (pb::CoreAiState, pb::CoreAiFailure) {
         self.start(envelope::Body::RemoveCoreAi(pb::CoreAiRemove {
-            id: RERANKER_130M_R1_ID.into(),
+            id: PRODUCT_RERANKER_ID.into(),
             arch: "h16g".into(),
         }));
         self.finish()
@@ -185,10 +185,10 @@ fn a_fetched_tar_goes_to_the_cage_and_the_state_follows() {
     std::fs::write(rig.tar(), TAR).unwrap();
     rig.engine.inner.lm_cage.notes().set_stale_package(true);
     rig.cage.hold.store(true, Ordering::Release);
-    rig.start(install_body(RERANKER_130M_R1_ID, "h16g"));
+    rig.start(install_body(PRODUCT_RERANKER_ID, "h16g"));
     assert_eq!(rig.hello().core_ai(), pb::CoreAiState::Installing);
     // 重ねては受けない
-    let again = send(&rig.engine, install_body(RERANKER_130M_R1_ID, "h16g"));
+    let again = send(&rig.engine, install_body(PRODUCT_RERANKER_ID, "h16g"));
     assert!(
         matches!(&again, envelope::Body::Error(e) if e.code() == ErrorCode::EngineNotReady),
         "{again:?}"
@@ -330,10 +330,10 @@ fn unknown_packages_and_other_connections_are_refused() {
     let rig = Rig::new(true);
     std::fs::write(rig.tar(), TAR).unwrap();
     for (id, arch) in [
-        (RERANKER_130M_R1_ID, "H16G"),
-        (RERANKER_130M_R1_ID, "h16"),
-        (RERANKER_130M_R1_ID, "../h16g"),
-        (RERANKER_130M_R1_ID, ""),
+        (PRODUCT_RERANKER_ID, "H16G"),
+        (PRODUCT_RERANKER_ID, "h16"),
+        (PRODUCT_RERANKER_ID, "../h16g"),
+        (PRODUCT_RERANKER_ID, ""),
         ("zenz-small", "h16g"),
         ("../x", "h16g"),
         ("", ""),
@@ -346,9 +346,9 @@ fn unknown_packages_and_other_connections_are_refused() {
     }
     let other = rig.engine.connect();
     for body in [
-        install_body(RERANKER_130M_R1_ID, "h16g"),
+        install_body(PRODUCT_RERANKER_ID, "h16g"),
         envelope::Body::RemoveCoreAi(pb::CoreAiRemove {
-            id: RERANKER_130M_R1_ID.into(),
+            id: PRODUCT_RERANKER_ID.into(),
             arch: "h16g".into(),
         }),
     ] {

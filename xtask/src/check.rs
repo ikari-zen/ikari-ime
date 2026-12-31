@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::XtaskError;
 use crate::data::consts::LibConsts;
+use crate::data::mozc;
 use crate::data::run::{
     Failure, capture, cargo, log, repo_root, run as exec, succeeds_quietly, warn,
 };
@@ -569,23 +570,35 @@ pub(crate) fn real_inputs(root: &Path, consts: &LibConsts) -> Result<RealInputs,
     Ok(RealInputs { dict, zenz, edge })
 }
 
-/// 実物の Mozc のテストが読む元データの場所。手元の既定の辞書は Sudachi 版なので、無ければ知らせて飛ばす。
-/// 環境変数で名指しされたときは、中身が足りなくても飛ばさない（テストが失敗する）
+/// 実物の Mozc のテストが読む元データの場所。製品の辞書は Sudachi 版なので、無ければ知らせて飛ばす。
+/// 既定の置き場所は、固定した版の sha256 と合うときだけ使う（取得の途中のものは、無いのと同じに扱う）。
+/// 環境変数で名指しされたときは照らさずに渡すので、中身が足りなければテストが失敗する。空文字は未設定とみなす
 pub(crate) fn mozc_raw(root: &Path) -> Option<PathBuf> {
-    let found = find_mozc_raw(std::env::var_os(MOZC_RAW_ENV), &root.join("data"));
-    if found.is_none() {
-        log(&format!(
-            "Mozc の元データがないので、実物の Mozc のテストを飛ばします（cargo xtask data fetch --only mozc で取るか、{MOZC_RAW_ENV} で指定する）"
-        ));
+    let env = std::env::var_os(MOZC_RAW_ENV);
+    let default = mozc::default_dir(&root.join("data"));
+    match find_mozc_raw(env, default, |dir| mozc::verify(dir, root)) {
+        Ok(dir) => Some(dir),
+        Err(failure) => {
+            log(&format!(
+                "実物の Mozc のテストを飛ばします（元データの場所は {MOZC_RAW_ENV} でも指定できる）。{}",
+                failure.message
+            ));
+            None
+        }
     }
-    found
 }
 
-fn find_mozc_raw(env: Option<std::ffi::OsString>, data: &Path) -> Option<PathBuf> {
-    env.map(PathBuf::from).or_else(|| {
-        let dir = crate::data::mozc::default_dir(data);
-        dir.is_dir().then_some(dir)
-    })
+/// 名指しされた場所か、`verify` に通った既定の場所
+fn find_mozc_raw(
+    env: Option<std::ffi::OsString>,
+    default: PathBuf,
+    verify: impl Fn(&Path) -> Result<(), Failure>,
+) -> Result<PathBuf, Failure> {
+    if let Some(named) = env.filter(|value| !value.is_empty()) {
+        return Ok(named.into());
+    }
+    verify(&default)?;
+    Ok(default)
 }
 
 /// 実データのテスト。前提（辞書、モデル）がなければ、黙って成功せずここで失敗させる
@@ -644,8 +657,38 @@ fn count_passed_tests(stdout: &str) -> u64 {
 }
 
 /// 実物の Mozc の `#[ignore]` テスト（`mozc_raw` があるときだけ流す）
-pub(crate) fn mozc_real_tests() -> [&'static [&'static str]; 2] {
+pub(crate) fn mozc_real_tests() -> [&'static [&'static str]; 5] {
     [
+        &[
+            "test",
+            "--release",
+            "-p",
+            "ikari-core",
+            "--lib",
+            "real_id_def",
+            "--",
+            "--ignored",
+        ],
+        &[
+            "test",
+            "--release",
+            "-p",
+            "ikari-core",
+            "--lib",
+            "real_dictionary_words",
+            "--",
+            "--ignored",
+        ],
+        &[
+            "test",
+            "--release",
+            "-p",
+            "ikari-dict-builder",
+            "--lib",
+            "real_lemma",
+            "--",
+            "--ignored",
+        ],
         &[
             "test",
             "--release",
@@ -819,19 +862,27 @@ fn perf(root: &Path) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod count_tests {
-    use super::{count_passed_tests, find_mozc_raw};
+    use std::path::Path;
+
+    use super::{Failure, count_passed_tests, find_mozc_raw};
 
     #[test]
-    fn mozc_tests_run_only_when_the_raw_files_are_there() {
-        let data = tempfile::tempdir().unwrap();
-        assert_eq!(find_mozc_raw(None, data.path()), None);
-        let dir = crate::data::mozc::default_dir(data.path());
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(find_mozc_raw(None, data.path()), Some(dir));
-        assert_eq!(
-            find_mozc_raw(Some("named".into()), data.path()),
-            Some("named".into())
-        );
+    fn mozc_raw_is_the_named_directory_or_the_verified_default() {
+        let find = |env: Option<&str>, valid: bool| {
+            let verify = |_: &Path| {
+                valid
+                    .then_some(())
+                    .ok_or_else(|| Failure::new("incomplete"))
+            };
+            find_mozc_raw(env.map(Into::into), "default".into(), verify).ok()
+        };
+        assert_eq!(find(None, true), Some("default".into()));
+        // 取得の途中のものは使わない
+        assert_eq!(find(None, false), None);
+        // 名指しは照らさない。空文字は未設定と同じ
+        assert_eq!(find(Some("named"), false), Some("named".into()));
+        assert_eq!(find(Some(""), true), Some("default".into()));
+        assert_eq!(find(Some(""), false), None);
     }
 
     #[test]

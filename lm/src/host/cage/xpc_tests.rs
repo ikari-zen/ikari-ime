@@ -244,7 +244,7 @@ fn a_preset_launch_is_busy_while_another_child_lives() {
         let m = message(wire::OP_LAUNCH, V);
         m.set_str(
             wire::KEY_PRESET,
-            ikari_resource::models::RERANKER_130M_R1_ID,
+            ikari_resource::models::PRODUCT_RERANKER_ID,
         );
         m.set_str(wire::KEY_COMPUTE, ComputeUnits::Cpu.word());
         m.set_str(wire::KEY_FORM, ModelFormKind::CoreMl.word());
@@ -419,7 +419,7 @@ fn unknown_words_are_bad_requests() {
 #[test]
 fn a_preset_launch_needs_a_known_form() {
     let rig = Rig::new("echo \"$@\"; exec /bin/cat");
-    let id = ikari_resource::models::RERANKER_130M_R1_ID;
+    let id = ikari_resource::models::PRODUCT_RERANKER_ID;
     let preset = |form: Option<&str>, arch: Option<&str>| {
         let (child_in, to_child) = io::pipe().unwrap();
         let (from_child, child_out) = io::pipe().unwrap();

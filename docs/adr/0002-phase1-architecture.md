@@ -943,4 +943,4 @@ Mozc の LICENSE は、辞書（`src/data/dictionary*`）に、本体の BSD 3 �
 
 Mozc 本体の BSD 3 条項の原文も、あわせて置く。
 
-Mozc の辞書を含む物を配るときは、[THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) と [NOTICE.txt](../dist-notices/NOTICE.txt) に取得元の URL、版、加工の内容を書き、原文を同梱する。0.1.0 の配布の辞書を Mozc 版にしたので（2026-12-30 ユーザー決定。ADR 0093）、どちらにも記入済み。原文は `docs/dist-notices/licenses/` の 4 つ（上の 3 つと、`boundary.def` の頭の BSD 3 条項）。版と sha256 が取得の表と合うことは `cargo xtask check` が確かめる。
+Mozc の辞書を含む物を配るときは、[THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) と [NOTICE.txt](../dist-notices/NOTICE.txt) の該当の節を有効にし、原文（`docs/dist-notices/licenses/` の 3 つ）を同梱する。どちらの節も今は「採用したときだけ」の条件つきで、取得元の URL、版、加工の内容が空いている。**埋まるまで配らない**（ADR 0093 §6.2、§10）。

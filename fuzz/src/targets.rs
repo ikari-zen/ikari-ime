@@ -23,7 +23,7 @@ use ikari_dict_format::{
 use ikari_input::RomajiTable;
 use ikari_lm::host::proto::{Reply as LmReply, Request as LmRequest};
 use ikari_pipe::frame::read_frame_limited;
-use ikari_resource::models::{EmbeddingTable, ManifestPin, RERANKER_130M_R1_ID};
+use ikari_resource::models::{EmbeddingTable, ManifestPin, PRODUCT_RERANKER_ID};
 use ikari_resource::sha256::sha256_reader;
 use ikari_resource::{
     Component, ComponentKind, CoreAiPackage, Created, FileEntry, Manifest, ModelSource, Origin,
@@ -266,7 +266,7 @@ fn core_ai_manifest(arch: &str) -> String {
         })
         .collect();
     format!(
-        r#"{{"format":"ikari-reranker-coreai{}","id":"{RERANKER_130M_R1_ID}","arch":"{arch}","min_macos":"27.0","table":{{"rows":1,"cols":1,"dtype":"fp16-le"}},"files":[{}]}}"#,
+        r#"{{"format":"ikari-reranker-coreai{}","id":"{PRODUCT_RERANKER_ID}","arch":"{arch}","min_macos":"27.0","table":{{"rows":1,"cols":1,"dtype":"fp16-le"}},"files":[{}]}}"#,
         "-manifest/1",
         files.join(",")
     )
@@ -389,7 +389,7 @@ pub fn fuzz_core_ai(data: &[u8]) {
     let _ = parse_core_ai(data);
     let _ = unpack_core_ai(data);
     // 見本の表のまま（manifest の照合で断るまで）
-    if let Some(spec) = model_by_id(RERANKER_130M_R1_ID) {
+    if let Some(spec) = model_by_id(PRODUCT_RERANKER_ID) {
         let package = core_ai_package_for(SHA_OF_A, 1);
         let sink = |_: &str| Ok(std::io::sink());
         let _ = core_ai::unpack_with(&mut &data[..], spec, &package, sink);
@@ -397,7 +397,7 @@ pub fn fuzz_core_ai(data: &[u8]) {
 }
 
 fn parse_core_ai(manifest: &[u8]) -> Option<usize> {
-    let spec = model_by_id(RERANKER_130M_R1_ID)?;
+    let spec = model_by_id(PRODUCT_RERANKER_ID)?;
     core_ai::parse_manifest(manifest, spec, &core_ai_package_for(SHA_OF_A, 1))
         .ok()
         .map(|files| files.len())
@@ -405,7 +405,7 @@ fn parse_core_ai(manifest: &[u8]) -> Option<usize> {
 
 fn unpack_core_ai(data: &[u8]) -> Option<usize> {
     const HEADER: usize = 512;
-    let spec = model_by_id(RERANKER_130M_R1_ID)?;
+    let spec = model_by_id(PRODUCT_RERANKER_ID)?;
     let size = ustar::first_entry_size(&mut &data[..], core_ai::MANIFEST_NAME).ok()?;
     let end = HEADER.checked_add(usize::try_from(size).ok()?)?;
     let manifest = data.get(HEADER..end)?;

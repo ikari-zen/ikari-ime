@@ -687,7 +687,7 @@ mod tests {
         for id in [
             "nope",
             ikari_resource::ZENZ_SMALL_ID,
-            ikari_resource::models::RERANKER_130M_R1_ID,
+            ikari_resource::models::PRODUCT_RERANKER_ID,
         ] {
             let mut out = Vec::new();
             let source = ModelSource::CoreAi {
@@ -703,12 +703,17 @@ mod tests {
         assert_eq!(fake.calls.get(), 0);
     }
 
-    const CORE_AI_NAME: &str = "core-ai.ikari-reranker-130m-r1.h16g.tar";
+    fn core_ai_name() -> String {
+        format!(
+            "core-ai.{}.h16g.tar",
+            ikari_resource::models::PRODUCT_RERANKER_ID
+        )
+    }
 
     /// 中身が `abc`（3 バイト）の tar を持つ、試験の中だけの表
     fn core_ai_models() -> &'static [ModelSpec] {
-        use ikari_resource::models::{EmbeddingTable, ManifestPin, RERANKER_130M_R1_ID};
-        let base = ikari_resource::model_by_id(RERANKER_130M_R1_ID).unwrap();
+        use ikari_resource::models::{EmbeddingTable, ManifestPin, PRODUCT_RERANKER_ID};
+        let base = ikari_resource::model_by_id(PRODUCT_RERANKER_ID).unwrap();
         let package = CoreAiPackage {
             arch: "h16g",
             source: ikari_resource::ModelSource::Tar {
@@ -736,7 +741,7 @@ mod tests {
 
     fn fetch_core_ai(dirs: &Dirs, fake: &Fake, arch: &str) -> (i32, Report) {
         let source = ModelSource::CoreAi {
-            id: ikari_resource::models::RERANKER_130M_R1_ID.into(),
+            id: ikari_resource::models::PRODUCT_RERANKER_ID.into(),
             arch: arch.into(),
         };
         let context = Context {
@@ -761,12 +766,12 @@ mod tests {
         assert_eq!(
             last,
             Report::Done {
-                name: CORE_AI_NAME.into(),
+                name: core_ai_name(),
                 sha256: ABC_SHA.into()
             }
         );
         assert_eq!(*fake.seen_url.borrow(), "https://example.com/h16g.tar");
-        assert_eq!(fs::read(dirs.inbox.join(CORE_AI_NAME)).unwrap(), b"abc");
+        assert_eq!(fs::read(dirs.inbox.join(core_ai_name())).unwrap(), b"abc");
         assert!(!dirs.inbox.join("core-ai.old.h15g.tar").exists());
         assert!(dirs.inbox.join("other.tar").exists());
         assert!(leftovers(&dirs).is_empty());
@@ -779,13 +784,13 @@ mod tests {
             let (code, last) = fetch_core_ai(&dirs, &Fake::serving(body), "h16g");
             assert_eq!(code, EXIT_ERROR);
             assert_eq!(last, Report::Error(FetchErrorCode::Checksum));
-            assert!(!dirs.inbox.join(CORE_AI_NAME).exists());
+            assert!(!dirs.inbox.join(core_ai_name()).exists());
             assert!(leftovers(&dirs).is_empty());
         }
         let (_tmp, dirs) = setup();
         let (_, last) = fetch_core_ai(&dirs, &Fake::serving(b"abcd"), "h16g");
         assert_eq!(last, Report::Error(FetchErrorCode::TooLarge));
-        assert!(!dirs.inbox.join(CORE_AI_NAME).exists());
+        assert!(!dirs.inbox.join(core_ai_name()).exists());
     }
 
     /// 機種の語は完全一致だけ。合わなければ通信しない
@@ -809,11 +814,11 @@ mod tests {
         fs::create_dir_all(&dirs.inbox).unwrap();
         let victim = tmp.path().join("victim");
         fs::write(&victim, "victim").unwrap();
-        std::os::unix::fs::symlink(&victim, dirs.inbox.join(CORE_AI_NAME)).unwrap();
+        std::os::unix::fs::symlink(&victim, dirs.inbox.join(core_ai_name())).unwrap();
         let (code, _) = fetch_core_ai(&dirs, &Fake::serving(b"abc"), "h16g");
         assert_eq!(code, EXIT_OK);
         assert_eq!(fs::read(&victim).unwrap(), b"victim");
-        let staged = fs::symlink_metadata(dirs.inbox.join(CORE_AI_NAME)).unwrap();
+        let staged = fs::symlink_metadata(dirs.inbox.join(core_ai_name())).unwrap();
         assert!(staged.is_file());
     }
 
