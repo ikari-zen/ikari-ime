@@ -19,7 +19,7 @@ use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
 use crate::candidate::{Candidate, CandidateMarks, CandidateOrigin};
 use crate::dict::Grammar;
-use crate::pos::{PosAttr, PosScheme};
+use crate::pos::{PosAttr, PosClass, PosScheme};
 use crate::user::features::UNCONDITIONAL_WEIGHT;
 use crate::user::is_rewriter_key;
 use crate::user::{
@@ -107,6 +107,12 @@ pub struct LearningConfig {
     pub recent_bonus: i32,
     /// 直前ボーナスが直線に 0 まで減る窓（秒）。`recent_bonus` が 0 の間は効かない
     pub recent_window_secs: u32,
+    /// 実験（#986。製品に入れない）: 助詞で始まる分割にも AC-03 の読み替えを使うか
+    pub exp_particle_ac03: bool,
+    /// 実験（#986）: 助詞で始まる分割の word の share にかける係数（1.0 で今と同じ）
+    pub exp_particle_factor: f32,
+    /// 実験（#986）: 上の 2 つを、左文脈が空のときだけ効かせる
+    pub exp_particle_empty_left_only: bool,
 }
 
 impl Default for LearningConfig {
@@ -129,6 +135,9 @@ impl Default for LearningConfig {
             top_refresh: DEFAULT_TOP_REFRESH,
             recent_bonus: DEFAULT_RECENT_BONUS,
             recent_window_secs: DEFAULT_RECENT_WINDOW_SECS,
+            exp_particle_ac03: true,
+            exp_particle_factor: 1.0,
+            exp_particle_empty_left_only: false,
         }
     }
 }
@@ -181,6 +190,11 @@ impl LearningConfig {
                 "top_refresh" => cfg.top_refresh = parse_value(key, value)?,
                 "recent_bonus" => cfg.recent_bonus = parse_value(key, value)?,
                 "recent_window_secs" => cfg.recent_window_secs = parse_value(key, value)?,
+                "exp_particle_ac03" => cfg.exp_particle_ac03 = parse_value(key, value)?,
+                "exp_particle_factor" => cfg.exp_particle_factor = parse_value(key, value)?,
+                "exp_particle_empty_left_only" => {
+                    cfg.exp_particle_empty_left_only = parse_value(key, value)?;
+                }
                 "unconditional_weight" => cfg.unconditional_weight = parse_value(key, value)?,
                 "unconditional_backoff_weight" => {
                     cfg.unconditional_backoff_weight = parse_value(key, value)?;
@@ -534,14 +548,17 @@ impl LearningRanker {
         let phrase_table =
             ShareTable::build(&phrase_hits, Unit::Phrase, &weights, &self.cfg, today, None);
         let phrase_uncond_weight = uncond_weight_of(&phrase_table);
-        let mut word_tables: HashMap<String, (ShareTable, f32)> = HashMap::new();
+        let mut word_tables: HashMap<(String, bool), (ShareTable, f32)> = HashMap::new();
         let input_word_table =
             ShareTable::build(&phrase_hits, Unit::Word, &weights, &self.cfg, today, None);
         let input_word_weight = uncond_weight_of(&input_word_table);
         word_tables.insert(
-            input.reading.to_string(),
+            (input.reading.to_string(), true),
             (input_word_table, input_word_weight),
         );
+        let trace = std::env::var_os("IKARI_EXP986_TRACE").is_some();
+        let exp_applies =
+            !self.cfg.exp_particle_empty_left_only || input.context.left_text.is_empty();
 
         // 候補の間で表記が分かれているセグメント（同じ読みに 2 通り以上の表記がある）だけに word の加点をする。
         // どの候補にも同じ表記で現れるセグメントは、順位を決めず、上限だけを歪めるため。
@@ -578,6 +595,16 @@ impl LearningRanker {
             );
             let mut word = Share::default();
             if !is_rewriter {
+                let particle_start = exp_applies
+                    && cand.segments.len() >= 2
+                    && pos_attr_of(input.grammar, cand.segments[0].pos_id)
+                        .is_some_and(|p| p.head.class == PosClass::Particle);
+                let use_ac03 = !particle_start || self.cfg.exp_particle_ac03;
+                let start_factor = if particle_start {
+                    self.cfg.exp_particle_factor
+                } else {
+                    1.0
+                };
                 let mut seg_start = 0;
                 for seg in &cand.segments {
                     let span = (seg_start, seg_start + seg.reading.len());
@@ -588,8 +615,9 @@ impl LearningRanker {
                     if !content || !contested {
                         continue;
                     }
-                    let (table, uncond_weight) =
-                        word_tables.entry(seg.reading.clone()).or_insert_with(|| {
+                    let (table, uncond_weight) = word_tables
+                        .entry((seg.reading.clone(), use_ac03))
+                        .or_insert_with(|| {
                             let hits = self.store.lookup(&seg.reading);
                             // 語の読みが入力の読みと違うときだけ、1 語の phrase の行も word として読む
                             let table = ShareTable::build(
@@ -598,7 +626,7 @@ impl LearningRanker {
                                 &weights,
                                 &self.cfg,
                                 today,
-                                Some(input.grammar.pos_scheme()),
+                                use_ac03.then(|| input.grammar.pos_scheme()),
                             );
                             let w = uncond_weight_of(&table);
                             (table, w)
@@ -614,6 +642,36 @@ impl LearningRanker {
                                 self.cfg.word_role_mismatch_factor,
                             )
                         });
+                    if trace {
+                        let hits = self.store.lookup(&seg.reading);
+                        let one = |scheme: Option<PosScheme>| {
+                            let t = ShareTable::build(
+                                &hits,
+                                Unit::Word,
+                                &weights,
+                                &self.cfg,
+                                today,
+                                scheme,
+                            );
+                            let w = uncond_weight_of(&t);
+                            let s = t.weighted_share(
+                                &seg.surface,
+                                &weights,
+                                &unconditional,
+                                w,
+                                self.cfg.prior_count,
+                            );
+                            let k = self.cfg.word_factor * role_factor * self.cfg.base_bonus as f32;
+                            (s.context * k, s.unconditional * k)
+                        };
+                        eprintln!(
+                            "  seg {}/{} role={role_factor} pstart={particle_start} word-only(ctx,unc)={:?} with-ac03={:?}",
+                            seg.surface,
+                            seg.reading,
+                            one(None),
+                            one(Some(input.grammar.pos_scheme()))
+                        );
+                    }
                     word.add(
                         table
                             .weighted_share(
@@ -623,11 +681,21 @@ impl LearningRanker {
                                 *uncond_weight,
                                 self.cfg.prior_count,
                             )
-                            .scaled(self.cfg.word_factor * role_factor),
+                            .scaled(self.cfg.word_factor * role_factor * start_factor),
                     );
                 }
             }
             let recent_bonus = self.recent_bonus_for(recent.as_ref(), &phrase_key);
+            if trace {
+                eprintln!(
+                    "cand {} score-before={} phrase(ctx,unc)=({:.0},{:.0}) word={:.0} recent={recent_bonus}",
+                    phrase_key,
+                    cand.score,
+                    phrase.context * self.cfg.base_bonus as f32,
+                    phrase.unconditional * self.cfg.base_bonus as f32,
+                    (word.context + word.unconditional) * self.cfg.base_bonus as f32,
+                );
+            }
             out.total[i] = (capped(phrase.context + phrase.unconditional)
                 + capped(word.context + word.unconditional)
                 + recent_bonus) as i32;
