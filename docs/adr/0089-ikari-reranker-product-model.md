@@ -43,7 +43,7 @@
 - `resource/src/models.rs`: 表は `MODEL_PRESETS` の 1 つで、行は zenz-v3.2 small だけ。形は「1 ファイル + 取得元 + profile」。同じ URL と sha256 が `xtask/src/data/fetch.rs` にもあり、`models.rs` の試験がソースの文字列で一致を見ている。xtask はすでに `ikari-resource` に依存している。
 - LM の子との取り決め（`lm/src/host/proto.rs`、版 2）: 標準入出力の枠（上限 1MiB）。親 → 子は `Score { id, prompt, candidates }` と `Cancel { id }`。子 → 親は最初に `Ready { version, device, gpu, devices }` か `Failed { kind: Load }`、以後は要求ごとに `Scores { id, nll }` か `Failed`。装置の語は `Unknown・Cpu・Gpu`。
 - 檻役との取り決め（`lm/src/host/cage.rs`）: モデルは**エンジンが開いた 1 つのファイルを fd 3** で子に渡す。子の引数は檻役が固定の語から組む（`--model /dev/fd/3`、GPU の扱いは `CageGpu`）。
-- 監督（`lm/src/host/scorer.rs`）: 準備の締め切り 60 秒、要求の締め切り 30 秒、連続 3 回の失敗で諦める。zenz の GPU の子が続けて落ちたら CPU だけの子で試し直す（開発用のまま）。**reranker では CPU の子に切り替えない**（§0 の 24）。
+- 監督（`lm/src/host/scorer.rs`）: 準備の締め切り 60 秒（既定。製品の reranker は表で 180 秒に上書き。§8.3）、要求の締め切り 30 秒、連続 3 回の失敗で諦める。zenz の GPU の子が続けて落ちたら CPU だけの子で試し直す（開発用のまま）。**reranker では CPU の子に切り替えない**（§0 の 24）。
 - `proto/ikari/engine/v1/engine.proto`: `LmState`（無効・読み込み中・準備済み・失敗）、`LmDevice`（未指定・CPU・GPU）。
 - `scan`: 同梱のデータの `models/` には表の zenz だけを許す。LM の子だけは llama.cpp の印を許す。`DEV_LM_MARKS`（`raw input is not supported` と `susanoo`）は実行ファイルにだけ当てる。
 - feature: `stack`・`engine`・`engine-ffi`・`eval`・`cli` の `lm` が zenz（llama.cpp）、`lm-metal`・`lm-vulkan` がその上。`ikari-lm` は `llama`・`metal`・`vulkan`。
@@ -54,7 +54,7 @@
 
 - ikari-reranker を**エンジンのプロセスの中で**読む（`stack/src/lm.rs` の分岐。別プロセスの指定では誤り）。モデルはエンジンの XPC の `Resources/susanoo/<run_id>/`。
 - 採点の crate は隣の非公開の場所を指す `path` 依存（ADR 0088 §4 で main には置けない）。
-- 実機の観察（基準機）: 読み込みは 3 つの形（M・L・XL）を順に温め、合わせて**数十秒**（準備の締め切り 60 秒に近い）。要求した装置は CPU と Neural Engine、ログの装置の語は CPU（要求と実際の表示が食い違う）。具体の値は公開の文書に書かない（ADR 0088 §3 の C）。
+- 実機の観察（基準機）: 読み込みは 3 つの形（M・L・XL）を順に温め、合わせて**数十秒**（当時の準備の締め切り 60 秒に近い。今は 180 秒）。要求した装置は CPU と Neural Engine、ログの装置の語は CPU（要求と実際の表示が食い違う）。具体の値は公開の文書に書かない（ADR 0088 §3 の C）。
 - 名前に susanoo が残る所: feature `lm-susanoo`・`susanoo`、`resource/src/susanoo.rs`、`engine/src/susanoo_model.rs`、設定の ID `susanoo-70m`・`susanoo-130m`、`Resources/susanoo/`、印 `.loading-susanoo`、ログの語、書き出しのファイル名と JSON の形式の識別子。
 
 ### 1.3 書き出しの中身
@@ -79,7 +79,7 @@
 - **`CFFIXED_USER_HOME` を檻役のコンテナの `Data` にするだけで、CPU・GPU・Neural Engine の 3 つとも檻の中で動いた。Sandbox の例外は要らない**（そのあとの拒否は 0 件）。檻役が渡しても、子が起動の直後に自分で置いても（`confstr` の一時の場所 `…/Data/tmp/` から求める）動く。束の中のモデルは読めた（§7 の推測 (2) を確認）。
 - Neural Engine はカーネルのログで子が Neural Engine の使い手として出た。GPU（MPSGraph）も動いた。**同じ装置どうしでは、檻の子と直の呼び出しで点がビットまで一致**。装置が違うと点は違う（1 例では順位は同じ。全セットは M9）。
 - コンパイルの結果の置き場: `<檻役のコンテナ>/Data/Library/Caches/<檻役の ID>/com.apple.e5rt.e5bundlecache/<macOS のビルド番号>/`。数回の試しで **3.0 GB** に増えた（CPU だけの 1 回で約 760 MB。古い物が消えるかは未確認）。子の起こし直しと、子の実行ファイルの差し替えでは残る。**モデルのファイルを写し直すと（mtime を保っても）毎回コンパイルし直し**。鍵はファイルの実体と推測し、ikari.app を入れ替える（install・更新）たびと macOS の更新のたびに、最初の 1 回は冷えた読み込みになる見込み（推測）。
-- 時間（参考値）: 冷えた Neural Engine は M 14〜24 秒、L 33〜47 秒、XL 27〜38 秒、全部で 80〜100 秒（今の準備の締め切り 60 秒を超える）。温まった Neural Engine は全部で 1 秒未満。GPU は毎回、形ごとの温めに約 3 秒かかり、全部で約 10 秒（コンパイルの結果が残る形にならない）。CPU は温まっていれば約 1.1 秒。1 回の採点（M）は Neural Engine 15ms、CPU 45〜60ms、GPU 約 50ms。
+- 時間（参考値）: 冷えた Neural Engine は M 14〜24 秒、L 33〜47 秒、XL 27〜38 秒、全部で 80〜100 秒（当時の準備の締め切り 60 秒を超える。今は 180 秒）。温まった Neural Engine は全部で 1 秒未満。GPU は毎回、形ごとの温めに約 3 秒かかり、全部で約 10 秒（コンパイルの結果が残る形にならない）。CPU は温まっていれば約 1.1 秒。1 回の採点（M）は Neural Engine 15ms、CPU 45〜60ms、GPU 約 50ms。
 - 試した例では、読みが約 240 字までは L で足り、それより長いと読みが長すぎる扱いで、**XL の形は一度も選ばれなかった**（XL が要る入力があるかは未確認）。
 - 実験のブランチの読み込み（`Reranker::load`）は「全部を読む → 全部を温める」の順で、同じスレッドでは L・XL の読み込みの間（30〜47 秒）採点を返せない（§8.2 の指摘を実測で裏づけた）。
 - 未確認（S1 の時点）: team の署名、OS の再起動のあと、Instruments での確認、静かなときの時間（静かなときの時間は §1.6 で測った）。
@@ -268,7 +268,7 @@ pub struct ModelSpec {
      - 採らない案: 親が 40 字に整えて送る（整えは reranker のコードで、エンジンに入れない）。親が切らずに送る（檻に入る文字が増える。§18）。
   2. `Ready` の装置を「**要求した装置**（`ComputeUnits`）と**実際の装置**（`LmDevice`: `Unknown・Cpu・Gpu・NeuralEngine`）」の 2 つにする（§0 の 16）。実際の装置は子が Core ML の計算の計画（`MLComputePlan`）の主な演算の割り当てで決め、判定できなければ `Unknown`。`gpu`（`GpuState`）は zenz の語として残す。
   - **`Reply::Loaded`（契約 PR #738 で足した）**: 全部の形（L まで）の読み込みが済んだ知らせ。`Ready` のあとに 1 回だけ、入力を待たずに来る。`Ready` のあとには **`Loaded` か `Failed { id: 0, kind: Load }` のどちらか 1 枚**が来る。入力に結び付かないので `id` の欄を持たない（**要求の `id` は 1 から。0 は入力に結び付かない知らせに使う**）。zenz の子は送らない（`Ready` の時点で全部済んでいる）。全部の読み込みの締め切り（§8.3 の (2)）は、親が `Loaded` を待って計る。
-  3. **`Ready` は「M の形の読み込みと温めが済んだ」時点で返す**（冷えた Neural Engine で約 12 秒（静かなとき。§1.6）。準備の締め切り 60 秒に収まる）。L は同じ子の中で M のあとに裏で読む。L が読み終わるまで、L が要る長さの入力は**失敗に数えない返事**（新しい種類 `NotReady`）で返し、エンジンはその変換を LM なし（辞書の順）で返す。M で代わりに採点はしない（M の入力の長さを超える入力は M に入らない）。susanoo 側の段の決定（§1.6）と同じ形。
+  3. **`Ready` は「M の形の読み込みと温めが済んだ」時点で返す**（冷えた Neural Engine で約 12 秒（静かなとき。§1.6）。当時の準備の締め切り 60 秒に収まる。今は 180 秒）。L は同じ子の中で M のあとに裏で読む。L が読み終わるまで、L が要る長さの入力は**失敗に数えない返事**（新しい種類 `NotReady`）で返し、エンジンはその変換を LM なし（辞書の順）で返す。M で代わりに採点はしない（M の入力の長さを超える入力は M に入らない）。susanoo 側の段の決定（§1.6）と同じ形。
   4. **XL は 0.1.0 では読まない**（susanoo 側では「指定したときだけ読む」。S1 の例では一度も選ばれなかった。§1.5）。XL が要る長さの入力は、今の「読みが長すぎる」と同じ扱い（辞書の順）。指定して読む口は製品に出さない（開発の検証で使う）。
   5. **読み手の誤りと返事の対応（契約 PR #738 で確定）**。学習側の読み手の誤りは `Fallback(ReadingTooLong)`・`Input`（候補が 33 個以上、空の読み・表記）・`CoreMl`・`NonFinite`、まだ読んでいない形は `NotReady { Loading | NotRequested | Failed }`。子はこれを次の返事にする。`NotReady` には理由 `NotReadyReason { Loading, TooLong, LoadFailed }` を付け、**どの理由も失敗に数えない**（辞書の順で返す）:
 
