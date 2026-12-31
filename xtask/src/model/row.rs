@@ -379,7 +379,10 @@ mod tests {
                 })
                 .collect(),
         };
-        let text = std::fs::read_to_string(repo_root().join(GENERATED)).unwrap();
+        // Windows の checkout は改行を CRLF にすることがある。中身の比較なので改行は揃える
+        let text = std::fs::read_to_string(repo_root().join(GENERATED))
+            .unwrap()
+            .replace("\r\n", "\n");
         assert_eq!(render(&row).unwrap(), text);
     }
 }
