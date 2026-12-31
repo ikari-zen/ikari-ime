@@ -137,6 +137,7 @@ fn steps(root: &Path, plan: &Plan) -> Result<(), Failure> {
     docs::leaks(root)?;
     docs::adr_status(root)?;
     notices::cpp_parts(root)?;
+    notices::dist_dictionary(root, &consts)?;
     supply::net_crates(root, supply::Edition::Normal)?;
     supply::net_crates(root, supply::Edition::Offline)?;
     supply::actions_pinned(root)?;

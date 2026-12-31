@@ -70,7 +70,7 @@ pub(crate) const DICTIONARY_FILES: [(&str, &str); 12] = [
 
 /// 文頭のペナルティの規則。取得せず、リポジトリの写し（builder に組み込まれる）を使う
 const BOUNDARY_DEF_PATH: &str = "dict-builder/third_party/mozc/boundary.def";
-const BOUNDARY_DEF_SHA256: &str =
+pub(crate) const BOUNDARY_DEF_SHA256: &str =
     "756608fa8359c9a8c0af5661522412db860939f32833a4cb75ff63219d8dbd14";
 
 /// 取得したものの置き場所。`data/raw/` には置かない

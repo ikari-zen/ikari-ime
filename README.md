@@ -363,7 +363,9 @@ ikari-ime のコードは [Apache License 2.0](LICENSE) です。著作者は「
 使っている外部のデータとソフトウェアのライセンスは、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にまとめてあります。
 辞書、モデル、地名のデータはこのリポジトリには含めません。ビルド済み配布物（[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md)）では、ビルド済み辞書と `ikari-reranker` のモデルをアプリ内に同梱し、データのそばに `NOTICE.txt` と `licenses/`（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）を置く方針です。`system.dict` に適用される CC BY-SA 4.0 は各データファイル単体のものであり、ikari-ime 本体（Apache License 2.0）には及びません。主なものは次のとおりです。
 
-- SudachiDict、chiVe: Apache License 2.0（`grammar.bin`・`vectors.bin`、および `system.dict` 内の元データ表示）
+- Mozc のオープンソース版の辞書: IPAdic（NAIST、ICOT Free Software）、Okinawa Dictionary（沖縄辞書）、Mozc 本体（BSD 3 条項）の 3 つの表示（`grammar.bin`、および `system.dict` 内の元データ表示）
+- chiVe: Apache License 2.0（`vectors.bin`）
+- SudachiDict: Apache License 2.0（UniDic の BSD 3 条項などの表示を含む）。テスト用の小さな辞書と、手元で Sudachi 版の辞書を作る場合に使い、0.1.0 の配布物の辞書には入れません
 - 町字マスター、郵便番号の変換表（デジタル庁）: 公共データ利用規約（PDL1.0）。ikari が加工して `system.dict`・`postal.tsv` に使い、元データ自体は配りません
 - Wikipedia 日本語版由来 外来語の一覧（`webwords`）およびそれを含む `system.dict`: CC BY-SA 4.0（`system.dict` ファイル単体としての表示。ikari 本体とは別ファイル）
 - zenz: Hugging Face のモデルページで CC BY-SA 4.0（2026-11-22 に再確認）。開発用で、macOS の配布物には入れません（ソースから作る構成では取得できます）
