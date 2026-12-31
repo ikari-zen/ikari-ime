@@ -56,10 +56,12 @@ const SHA_CHIVE_TXT: &str = "bd1807016d6bf1813021bc9f12b32e71a2ff1121b1fefe0b1b5
 /// 2026-10-18 に取得
 const SHA_EMOJI_JSON: &str = "8736d721991e48c41c57acc46b65e5d32258a45e4bcdebcc6012f420f81e775d";
 /// 2026-12-30 に取得（配信元の更新日時 2026-12-24。前の版は 2026-10-25 の 3593307e…。差と評価: eval/reports/data-refresh-20261230.md）
-pub(crate) const SHA_ABR_ZIP: &str = "8e851fd4965d0da911323d74da6175b5a221e060fbabb38fa3c1207d34e234f9";
+pub(crate) const SHA_ABR_ZIP: &str =
+    "8e851fd4965d0da911323d74da6175b5a221e060fbabb38fa3c1207d34e234f9";
 const SHA_ABR_CSV: &str = "8b5014bc86480ada66a4cb8cb4605f130670dc2938ba75f8c01d3d337a2005b6";
 /// 2026-12-30 に取得（郵便番号データ版 2611、更新日 2026-11-24）
-pub(crate) const SHA_POSTAL_ZIP: &str = "bf8db802dc08c4e93e9284e70af3011fc6a3ab0214059c95386d2ba4858dea71";
+pub(crate) const SHA_POSTAL_ZIP: &str =
+    "bf8db802dc08c4e93e9284e70af3011fc6a3ab0214059c95386d2ba4858dea71";
 const SHA_POSTAL_CSV: &str = "75659481eaf853ed0a315fe244854bf7e55dabd5a7eaddfc56cd3c9aef87ba3e";
 const SHA_AJIMEE_ITEMS: &str = "e9eb668fd6aa14b1e26436f429b5550108af0a1dfd443b8cea0bcb3ab3028fca";
 
