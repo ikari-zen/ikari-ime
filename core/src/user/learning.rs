@@ -109,6 +109,8 @@ const SAVE_CHUNK_ROWS: usize = 2048;
 /// ヘッダと列の見出しの行数
 const HEADER_LINES: usize = 2;
 const HEADER_NAME: &str = "#ikari-learning";
+/// ヘッダの、最後に保存したときの辞書の品詞体系の印（`pos=<PosScheme::name>`。ADR 0002 §8.2）
+const POS_SCHEME_KEY: &str = "pos";
 const COLUMNS: &str = "layer\tsource\tunit\treading\tsurface\tsegments\tfeature\tcount\tlast_day";
 const COLUMN_COUNT: usize = 9;
 const NO_SOURCE: &str = "-";
@@ -307,6 +309,9 @@ pub struct LearningStore {
     policy: RwLock<RecordPolicy>,
     path: PathBuf,
     salt: u64,
+    /// 開いたファイルにあった品詞体系の印（なければ None = 不明）。文法を結びつけずに保存するときに書き戻すだけで、
+    /// 今の辞書と違っても動きは変えない
+    file_pos_scheme: Option<String>,
     rows: RwLock<Rows>,
     grammar: OnceLock<Arc<dyn Grammar>>,
     /// 保存時の行数の上限（既定は `MAX_LEARNING_ROWS`。変えられるのは `dev-knobs` だけ）
@@ -335,14 +340,15 @@ impl LearningStore {
 
     /// `open` と同じで、直前の選択の時計を差し替える（eval とテスト用）。
     pub fn open_with_recent_clock(path: &Path, clock: RecentClock) -> Result<Self, UserDataError> {
-        let (salt, rows) = match read_optional(path)? {
+        let (header, rows) = match read_optional(path)? {
             Some(text) => parse(&text, path)?,
-            None => (new_salt(), Rows::new()),
+            None => (Header::new(new_salt()), Rows::new()),
         };
         Ok(Self {
             policy: RwLock::new(RecordPolicy::default()),
             path: path.to_path_buf(),
-            salt,
+            salt: header.salt,
+            file_pos_scheme: header.pos_scheme,
             rows: RwLock::new(rows),
             grammar: OnceLock::new(),
             max_rows: AtomicUsize::new(MAX_LEARNING_ROWS),
@@ -659,7 +665,7 @@ impl LearningStore {
     /// 読み取りロック、並べ替えはロックの外、削除は小分けの書き込みロックで行う。
     fn prune(&self, limits: SaveLimits) -> usize {
         self.prune_events.fetch_add(1, Ordering::Relaxed);
-        let victims = select_victims(self.rank_in_chunks(), limits, self.salt);
+        let victims = select_victims(self.rank_in_chunks(), limits, &self.header());
         self.remove_unchanged(&victims)
     }
 
@@ -844,7 +850,7 @@ impl LearningStore {
         out: &mut impl std::io::Write,
         limits: SaveLimits,
     ) -> std::io::Result<Option<(usize, usize)>> {
-        let mut buf = serialize_header(self.salt);
+        let mut buf = serialize_header(&self.header());
         let (mut rows, mut bytes) = (0, 0);
         let mut after = None;
         loop {
@@ -868,9 +874,20 @@ impl LearningStore {
         self.salt
     }
 
+    /// 保存するヘッダ。品詞体系の印は今の辞書のもの。文法がなければ、開いたファイルの印をそのまま残す
+    fn header(&self) -> Header {
+        Header {
+            salt: self.salt,
+            pos_scheme: match self.grammar() {
+                Some(g) => Some(g.pos_scheme().name().to_string()),
+                None => self.file_pos_scheme.clone(),
+            },
+        }
+    }
+
     /// ファイルの中身（ヘッダ付き）。
     pub fn to_text(&self) -> String {
-        serialize(self.salt, &self.read())
+        serialize(&self.header(), &self.read())
     }
 
     pub fn path(&self) -> &Path {
@@ -1007,8 +1024,8 @@ fn prune_row(k: &Key, v: &Stat) -> PruneRow {
 
 /// 上限に収めるために消す行を、`rank` の小さい順（同じ値ならキーの順）に選ぶ。上限以内なら空。
 /// 1 行だけで刈る先の大きさを超える行は残しようがないので、ほかの行を巻き込まないよう先に選ぶ。
-fn select_victims(mut ranked: Vec<Ranked>, limits: SaveLimits, salt: u64) -> Vec<Ranked> {
-    let header = serialize_header(salt).len();
+fn select_victims(mut ranked: Vec<Ranked>, limits: SaveLimits, header: &Header) -> Vec<Ranked> {
+    let header = serialize_header(header).len();
     let mut rows = ranked.len();
     let mut bytes = header + ranked.iter().map(|r| r.bytes).sum::<usize>();
     if limits.allows(rows, bytes) {
@@ -1053,8 +1070,29 @@ fn record_of(k: &Key, v: &Stat) -> LearningRecord {
     }
 }
 
-fn serialize_header(salt: u64) -> String {
-    format!("{HEADER_NAME}\tschema={LEARNING_SCHEMA}\tsalt={salt:016x}\n{COLUMNS}\n")
+/// ヘッダ行の中身（`schema` を除く）
+struct Header {
+    salt: u64,
+    /// 品詞体系の印。知らない名前もそのまま持つ
+    pos_scheme: Option<String>,
+}
+
+impl Header {
+    fn new(salt: u64) -> Self {
+        Self {
+            salt,
+            pos_scheme: None,
+        }
+    }
+}
+
+fn serialize_header(header: &Header) -> String {
+    let salt = header.salt;
+    let pos = header
+        .pos_scheme
+        .as_ref()
+        .map_or_else(String::new, |name| format!("\t{POS_SCHEME_KEY}={name}"));
+    format!("{HEADER_NAME}\tschema={LEARNING_SCHEMA}\tsalt={salt:016x}{pos}\n{COLUMNS}\n")
 }
 
 fn serialize_row(out: &mut String, k: &Key, v: &Stat) {
@@ -1078,8 +1116,8 @@ fn serialize_row(out: &mut String, k: &Key, v: &Stat) {
     );
 }
 
-fn serialize(salt: u64, rows: &Rows) -> String {
-    let mut out = serialize_header(salt);
+fn serialize(header: &Header, rows: &Rows) -> String {
+    let mut out = serialize_header(header);
     for (k, v) in rows {
         serialize_row(&mut out, k, v);
     }
@@ -1178,7 +1216,8 @@ fn list_quarantined(path: &Path) -> std::io::Result<Vec<(u64, PathBuf)>> {
     Ok(found)
 }
 
-fn parse(text: &str, file: &Path) -> Result<(u64, Rows), UserDataError> {
+/// ヘッダの知らないキーは無視する（あとの版が足した印を、前の版でも読めるように）。
+fn parse(text: &str, file: &Path) -> Result<(Header, Rows), UserDataError> {
     let mut lines = text.lines();
     let header = lines
         .next()
@@ -1192,6 +1231,10 @@ fn parse(text: &str, file: &Path) -> Result<(u64, Rows), UserDataError> {
         .map(|(_, v)| *v)
         .ok_or_else(|| parse_error(file, 1, "ヘッダに salt=<16桁の16進> がありません"))?;
     let salt = parse_hex64(salt_text).ok_or_else(|| parse_error(file, 1, "salt が不正です"))?;
+    let pos_scheme = kv
+        .iter()
+        .find(|(k, v)| *k == POS_SCHEME_KEY && !v.is_empty())
+        .map(|(_, v)| (*v).to_string());
     if lines.next() != Some(COLUMNS) {
         return Err(parse_error(file, 2, "列の見出し行が不正です"));
     }
@@ -1256,7 +1299,7 @@ fn parse(text: &str, file: &Path) -> Result<(u64, Rows), UserDataError> {
             return Err(parse_error(file, n, "同じキーの行が重複しています"));
         }
     }
-    Ok((salt, rows))
+    Ok((Header { salt, pos_scheme }, rows))
 }
 
 fn parse_hex64(s: &str) -> Option<u64> {
@@ -1660,7 +1703,7 @@ mod tests {
             format: 1,
         };
         store.record(&ev, None, 1);
-        let text = serialize(store.salt(), &store.read());
+        let text = store.to_text();
         assert!(text.contains("@rw:date:1"));
         assert!(!text.contains("2026/10/11"));
     }
@@ -2018,7 +2061,7 @@ mod tests {
                 let (k, v) = row(i, n);
                 rows.insert(k, v);
             }
-            let text = serialize(new_salt(), &rows);
+            let text = serialize(&Header::new(new_salt()), &rows);
             let max_line = text.lines().map(str::len).max().unwrap_or(0);
             eprintln!(
                 "{label}: rows={} max_line_bytes={max_line} file_bytes={} ({:.1} MiB)",
@@ -2275,6 +2318,74 @@ mod tests {
         assert_eq!((stats.rows, stats.bytes, stats.pruned), (3, want.len(), 0));
     }
 
+    fn header_line(store: &LearningStore) -> String {
+        store.save().unwrap();
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        text.lines().next().unwrap().to_string()
+    }
+
+    fn write_with_header(path: &Path, header: &str) {
+        let row = "usage\t-\tphrase\tきしゃ\t記者\t記者/きしゃ/名詞\t0000000000000000\t4\t20000";
+        std::fs::write(path, format!("{header}\n{COLUMNS}\n{row}\n")).unwrap();
+    }
+
+    fn grammar_of(scheme: PosScheme) -> Arc<dyn Grammar> {
+        let mut g = crate::lattice::testutil::grammar();
+        g.set_pos_scheme(scheme);
+        Arc::new(g)
+    }
+
+    /// 保存すると今の辞書の品詞体系の印が付く。開き直しても、文法なしで保存し直しても残る
+    #[test]
+    fn save_marks_the_pos_scheme_and_it_survives_reopening() {
+        const OLD: &str = "#ikari-learning\tschema=1\tsalt=00000000000000ab";
+        for (scheme, name) in [(PosScheme::UniDic, "unidic"), (PosScheme::IpaDic, "ipadic")] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("learning.tsv");
+            write_with_header(&path, OLD);
+            let marked = format!("{OLD}\tpos={name}");
+
+            let store = LearningStore::open(&path).unwrap();
+            store.attach_grammar(grammar_of(scheme));
+            assert_eq!(header_line(&store), marked);
+
+            let reopened = LearningStore::open(&path).unwrap();
+            assert_eq!(reopened.records(), store.records());
+            assert_eq!(header_line(&reopened), marked);
+        }
+    }
+
+    /// 印のないファイル（前の版）は、不明のまま今のとおり読める。文法なしで保存しても印を作らない
+    #[test]
+    fn file_without_the_pos_mark_stays_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("learning.tsv");
+        for tail in ["", "\tpos="] {
+            let header = "#ikari-learning\tschema=1\tsalt=00000000000000ab";
+            write_with_header(&path, &format!("{header}{tail}"));
+            let store = LearningStore::open(&path).unwrap();
+            assert_eq!((store.len(), store.salt()), (1, 0xab));
+            assert_eq!(header_line(&store), header);
+        }
+    }
+
+    /// 知らないキーと知らない体系の名前は、エラーにも退避にもしない。この性質が崩れると、
+    /// ヘッダに印を足した版のあとで前の版に戻したとき、学習が全部退避される
+    #[test]
+    fn unknown_header_keys_and_values_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("learning.tsv");
+        for header in [
+            "#ikari-learning\tschema=1\tsalt=00000000000000ab\tfuture=x=y",
+            "#ikari-learning\tfuture=\tschema=1\tpos=another\tsalt=00000000000000ab",
+        ] {
+            write_with_header(&path, header);
+            let (store, moved) = LearningStore::open_or_quarantine(&path).unwrap();
+            assert!(moved.is_none(), "{header}");
+            assert_eq!((store.len(), store.salt()), (1, 0xab), "{header}");
+        }
+    }
+
     /// 分割して書いても、1 回で直列化したものと同じバイト列になる（分割の境目の前後の行数で）
     #[test]
     fn save_in_chunks_writes_the_same_bytes_as_to_text() {
@@ -2402,7 +2513,7 @@ mod tests {
             bytes: usize::MAX,
             floor_percent: PERCENT_FULL,
         };
-        let victims = select_victims(store.rank_in_chunks(), limits, store.salt());
+        let victims = select_victims(store.rank_in_chunks(), limits, &store.header());
         assert_eq!(victims.len(), 3);
         // 選んだあと、消す前に、1 行は確定され、1 行は日付だけ新しくなり、1 行は先に消えている
         bump(&mut store.write(), test_key(0), "", 0, 1, false);
@@ -2508,7 +2619,7 @@ mod tests {
             None,
             1,
         );
-        let text = serialize(store.salt(), &store.read());
+        let text = store.to_text();
         assert!(!text.contains("極秘"));
         assert!(store.records().iter().any(|r| r.feature != 0));
     }
