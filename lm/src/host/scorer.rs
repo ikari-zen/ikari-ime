@@ -1975,7 +1975,7 @@ mod tests {
         let slot = Arc::new(CageSlot::default());
         slot.attach_unverified(client.clone()).unwrap();
         let model =
-            ikari_resource::models::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID)
+            ikari_resource::models::model_by_id(ikari_resource::models::PRODUCT_RERANKER_ID)
                 .unwrap();
         let spec = HostSpec {
             model: HostModel::Preset(model),

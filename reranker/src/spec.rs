@@ -30,6 +30,65 @@ pub const XL: Stage = Stage {
     c: 96,
 };
 
+/// 詰めた並び（[`crate::packed`]）の 1 つの枠。関数 1 つに当たる
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Frame {
+    /// 関数の名前
+    pub name: &'static str,
+    /// 列の長さ（トークン）
+    pub t: usize,
+}
+
+pub const T160: Frame = Frame {
+    name: "T160",
+    t: 160,
+};
+pub const T256: Frame = Frame {
+    name: "T256",
+    t: 256,
+};
+/// 既知の枠（短い順）
+pub const FRAMES: &[Frame] = &[T160, T256];
+
+/// 記述の `layout` の値と、`CallReport` の段の名前（詰めた並び）
+pub const LAYOUT_PACKED: &str = "packed";
+
+/// モデルの入力の並び
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Layout {
+    /// 段ごとに席が決まった並び（記述に `layout` が無い）
+    Stages,
+    /// 詰めた並び。使う枠（短い順、1 つ以上）
+    Packed(Vec<Frame>),
+}
+
+/// 関数 1 つの形
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Stage(Stage),
+    Frame(Frame),
+}
+
+impl Shape {
+    /// 関数の名前
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Stage(s) => s.name,
+            Self::Frame(f) => f.name,
+        }
+    }
+}
+
+impl Layout {
+    /// 並びが持つ関数の形（読む順）。`stages` は入力の仕様の段
+    pub fn shapes(&self, stages: &[Stage]) -> Vec<Shape> {
+        match self {
+            Self::Stages => stages.iter().copied().map(Shape::Stage).collect(),
+            Self::Packed(frames) => frames.iter().copied().map(Shape::Frame).collect(),
+        }
+    }
+}
+
 /// 入力の仕様の識別子の前置き（末尾が版の数。`ikari_resource::RerankerProfile::inputs_version` と照らす）
 pub const INPUTS_SPEC_PREFIX: &str = "ikari-reranker-inputs/";
 
@@ -56,6 +115,12 @@ pub const CORE_AI_GOLDEN_FILE: &str = "golden.json";
 pub fn core_ai_bundle(stage: &Stage) -> String {
     format!("compiled/{}.aimodelc", stage.name)
 }
+
+/// Core AI の詰めた並びの組の、全部の枠の関数（名前は [`Frame::name`]）が入った `.aimodelc`（組の置き場からの相対）
+pub const CORE_AI_PACKED_BUNDLE: &str = "compiled/packed.aimodelc";
+/// Core AI の詰めた並びの組の記述のファイル名と形式
+pub const CORE_AI_RECORD_FILE: &str = "ikari-reranker-coreai.json";
+pub const CORE_AI_RECORD_FORMAT: &str = "ikari-reranker-coreai/1";
 
 /// `inputs_spec` の段の組。知らない版なら `None`
 pub fn known_stages(inputs_spec: &str) -> Option<&'static [Stage]> {
