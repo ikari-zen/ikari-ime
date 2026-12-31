@@ -1317,6 +1317,32 @@ mod tests {
         ms.store(v, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// ヘッダの品詞体系の印は記録だけ。無くても、今の辞書と違っても、順位と点は変わらない
+    #[test]
+    fn pos_scheme_mark_does_not_change_scores() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir, &f);
+        store.record(&commit(&pool(&f)[1], work_context(&f)), None, TODAY);
+        store.save().unwrap();
+        let saved = std::fs::read_to_string(store.path()).unwrap();
+        assert!(saved.lines().next().unwrap().ends_with("\tpos=unidic"));
+
+        let ranked = |mark: &str| {
+            std::fs::write(store.path(), saved.replacen("\tpos=unidic", mark, 1)).unwrap();
+            let ranker = LearningRanker::new(open_store(&dir, &f), None, cfg());
+            rank(&ranker, &f, &work_context(&f), false, pool(&f))
+                .into_iter()
+                .map(|c| (c.surface, c.score))
+                .collect::<Vec<_>>()
+        };
+        let same = ranked("\tpos=unidic");
+        assert_eq!(same[0].0, "始めて知った");
+        for mark in ["", "\tpos=ipadic", "\tpos=mixed", "\tpos=another"] {
+            assert_eq!(ranked(mark), same, "{mark:?}");
+        }
+    }
+
     #[test]
     fn recent_bonus_shape_is_linear_and_zero_at_window_end() {
         let c = recent_cfg(2000, 100);
