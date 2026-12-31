@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn the_preset_form_needs_the_form_word() {
-        let id = ikari_resource::models::RERANKER_130M_R1_ID;
+        let id = ikari_resource::models::PRODUCT_RERANKER_ID;
         let base = ["--preset", id, "--compute", "gpu"];
         let with = |extra: &[&str]| parse(&[&base[..], extra].concat());
         assert_eq!(

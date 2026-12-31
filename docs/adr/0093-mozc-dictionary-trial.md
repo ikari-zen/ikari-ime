@@ -266,9 +266,9 @@ Sudachi 版の値は、尺度が違うのでそのまま使わない。規則ご
 - **入れていないもの**
   - 評価セットの変更（`counters.tsv` の 27 件、`verb-chain.tsv`、`segments.tsv` の正解の更新、`REVIEW.md`）。[mozc-trial-sweeps.md](../mozc-trial-sweeps.md) の件数は、これらを含む版で測ったもの。
 
-実物の Mozc のテスト（`mozc_real`、`mozc_user`）は、`IKARI_MOZC_RAW` か §12.2 の置き場所があるときだけ `scripts/check.sh --real` で流れる。
+実物の Mozc のテストは、`IKARI_MOZC_RAW` を指定したときか、§12.2 の置き場所のファイルが固定した sha256 と合うときだけ、`scripts/check.sh --real` で流れる。
 
-確かめたこと: Sudachi 版の `grammar.bin`・`system.dict`・`vectors.bin` は、入れる前の main で作ったものとバイト単位で同じで、`eval/scripts/snapshot.sh`（LM なし）の差分は 0。Mozc 版の辞書は、統合ブランチの `1c347970` で作ったものと sha256 が同じ。
+確かめたこと: Sudachi 版の `grammar.bin`・`system.dict`・`vectors.bin` は、入れる前の main で作ったものとバイト単位で同じで、`eval/scripts/snapshot.sh`（LM なし）の差分は 0。**例外はユーザー辞書**: 展開できない語があるときは、上のとおり Sudachi 版でも、残りの語が使われるように変わる（snapshot はユーザー辞書なしで測るので、差分に出ない）。Mozc 版の辞書は、統合ブランチの `1c347970` で作ったものと sha256 が同じ。
 
 ### 12.2 元データの固定と照合（Q5）
 
