@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ikari_resource::models::{RERANKER_130M_R1_ID, model_by_id};
+use ikari_resource::models::{PRODUCT_RERANKER_ID, model_by_id};
 use ikari_resource::{
     KNOWN_MODELS, ModelList, ModelPreset, ModelSpec, ResourceError, UserModelId, preset_by_id,
     verify_open_expected,
@@ -125,7 +125,7 @@ fn product_uses_reranker() -> bool {
 /// 表の reranker の行（LM を使わないときは None。ファイルは開かず、照合は檻役が行う）
 fn resolve_reranker(lm_requested: bool) -> ResolvedModel {
     let preset = lm_requested
-        .then(|| model_by_id(RERANKER_130M_R1_ID))
+        .then(|| model_by_id(PRODUCT_RERANKER_ID))
         .flatten();
     ResolvedModel {
         model: None,
@@ -606,7 +606,7 @@ mod reranker_tests {
     #[test]
     fn the_product_reranker_is_resolved_without_opening_a_file() {
         let r = resolve_reranker(true);
-        assert_eq!(r.preset.map(|p| p.id), Some(RERANKER_130M_R1_ID));
+        assert_eq!(r.preset.map(|p| p.id), Some(PRODUCT_RERANKER_ID));
         assert!(r.model.is_none());
         assert_eq!(r.origin, ModelOrigin::Preset);
         assert_eq!(cage_for(r.origin), HostCage::Standard);

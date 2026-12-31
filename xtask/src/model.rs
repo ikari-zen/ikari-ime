@@ -16,6 +16,7 @@ use crate::XtaskError;
 pub(crate) mod audit;
 pub(crate) mod fetch;
 pub(crate) mod pack;
+pub(crate) mod row;
 pub(crate) mod stage;
 pub(crate) mod sweep;
 pub(crate) mod ustar;
@@ -61,6 +62,9 @@ enum Command {
         #[arg(long)]
         id: Option<String>,
     },
+    /// 学習側の公開用の束（`bundle.json`・`files.tsv`・tar）から、表の製品の reranker の行の値を作る（通信しない。
+    /// docs/reranker-release-swap.md）
+    Row(row::Args),
     /// Core AI の tar を、檻役と同じ読み手と検査で一時の場所に展開し、表に貼る値を出す（ADR 0091 §6.3 の「表に入れる前の
     /// 確認」の 1。公開した asset を取り直した物に流す。通信しない）
     VerifyCoreai(verify_coreai::Args),
@@ -91,6 +95,7 @@ pub fn run(args: Args) -> Result<(), XtaskError> {
             }
             Ok(())
         }
+        Command::Row(args) => row::run(&args),
         Command::VerifyCoreai(args) => verify_coreai::run(&args),
         Command::AuditStrings(args) => audit::run_audit(args),
         Command::Sweep(args) => sweep::run(args),

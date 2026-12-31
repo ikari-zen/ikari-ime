@@ -115,7 +115,7 @@ ikari-ime 本体のソフトウェア（Apache License 2.0）には適用され�
   - 概要: https://creativecommons.org/licenses/by-sa/4.0/
   - 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja
   - 条文: https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt
-- 元のモデル（初期値）: sbintuitions/modernbert-ja-130m
+- 元のモデル（初期値）: sbintuitions/modernbert-ja-310m
   - ライセンス: MIT License（全文: licenses/MIT-MODERNBERT-JA.txt）
   - 著作権: Copyright (c) 2025 SB Intuitions
 - 教師のモデル: zenz-small（Miwa-Keita 作。zenz の出力で学習した）。重みの
@@ -150,4 +150,4 @@ licenses/ に同梱するライセンス原文ファイル
 - licenses/SUDACHIDICT-LEGAL.txt SudachiDict の LEGAL 原文（UniDic BSD-3-Clause / NEologd 出典を含む）
 - licenses/MIT-EMOJI-DATA.txt   iamcal/emoji-data の MIT License 全文
 - licenses/CPP-*.txt            上の 7. の C++ の部品の LICENSE 原文（固定版から無改変で写した）
-- licenses/MIT-MODERNBERT-JA.txt modernbert-ja-130m の MIT License 全文
+- licenses/MIT-MODERNBERT-JA.txt modernbert-ja-310m の MIT License 全文

@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn core_ai_options_come_from_the_table_and_need_the_neural_engine() {
         let spec =
-            ikari_resource::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID).unwrap();
+            ikari_resource::model_by_id(ikari_resource::models::PRODUCT_RERANKER_ID).unwrap();
         let o = core_ai_options(spec, &PACKAGE, ComputeUnits::NeuralEngine).unwrap();
         assert_eq!((o.rows, o.dim), (7, 5));
         assert_eq!(o.table_path, ikari_resource::core_ai::TABLE_FILE);
@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn a_missing_core_ai_package_is_a_load_failure() {
         let spec =
-            ikari_resource::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID).unwrap();
+            ikari_resource::model_by_id(ikari_resource::models::PRODUCT_RERANKER_ID).unwrap();
         let opts = core_ai_options(spec, &PACKAGE, ComputeUnits::NeuralEngine).unwrap();
         let e = CoreAiReranker::load(Path::new("/nonexistent"), &opts, Box::new(|_| {})).err();
         let e = core_ai_load_error(&e.expect("no package"));
@@ -457,7 +457,7 @@ mod tests {
     #[test]
     fn the_table_row_gives_the_load_options() {
         let spec =
-            ikari_resource::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID).unwrap();
+            ikari_resource::model_by_id(ikari_resource::models::PRODUCT_RERANKER_ID).unwrap();
         let o = load_options(spec, ComputeUnits::Gpu).unwrap();
         assert_eq!(o.units, Units::CpuAndGpu);
         assert!(!o.load_xl);

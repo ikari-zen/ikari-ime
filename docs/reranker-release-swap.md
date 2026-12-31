@@ -9,12 +9,15 @@
 
 ## 差し替えの手順
 
-1. （ユーザー）学習側の書き出し（`ikari-reranker-130m-YYYYMMDD-HHMM/`）を `cargo xtask model pack --from <親ディレクトリ> --out <出力>` で tar にし、標準出力の tar の sha256 と大きさを控える。
-2. （ユーザー）公開の `ikari-zen/ikari-reranker` に、タグ `130m-YYYYMMDD-HHMM` の Release を作り、tar を添える（公開の操作）。
-3. （リード）`resource/src/models.rs` の reranker の行を直す PR を作る。
-   - `RERANKER_130M_R1_ID` と URL を新しい版の名前へ（r1 の行は、実機の束と試験が使うので、消さずに残してよい）。
-   - `ModelSource::Tar` の `sha256` と `size` を、1 の値へ。
-   - 表示と出どころの 4 ファイル（`LICENSE.txt`、`NOTICE.txt`、`README.md`、`manifest.json`）の `sha256` と `size` を、`pack` の出力の値へ。
-   - `PROVISIONAL_SHA256` が表に残っていないこと（`the_reranker_row_is_well_formed_and_provisional_values_are_marked`）。
+表の行のうち、束から決まる値（ID、表示名、URL、tar とファイルごとの sha256・大きさ、入力の版）は `resource/src/models/product_reranker.rs`（生成物）にある。手で書き写さず、`cargo xtask model row` で束から作る。
+
+1. （学習側）公開用の束（`ikari-reranker-<大きさ>-YYYYMMDD-HHMM/`。中に `bundle.json`、`files.tsv`、`<版>-int8.tar`）を作る。
+2. （ユーザー）公開の `ikari-zen/ikari-reranker` に、タグ `<大きさ>-YYYYMMDD-HHMM` の Release を作り、束の tar を**そのまま**添える（公開の操作。詰め直すと sha256 が変わる）。
+3. （リード）表の行を直す PR を作る。
+   - `cargo xtask model row --bundle <束のディレクトリ> --write`（tar の実物を `bundle.json`・`files.tsv` と照らし、合ったときだけ書く。`--write` なしは標準出力に出すだけ）。
+   - `resource/src/models.rs` の `PRODUCT_RERANKER_ALPHA`（束に入っていない値）を確かめ、`PRODUCT_RERANKER_ALPHA_CHOSEN_FOR` を新しい版の名前へ。直すまで `alpha_was_chosen_for_the_product_reranker` が落ちる。
+   - 土台のモデルの大きさが変わるときは、`docs/dist-notices/NOTICE.txt` と `THIRD_PARTY_NOTICES.md` の「元のモデル」も直す。
 4. （リード）`cargo xtask data fetch --only reranker` で取れて、`macos/scripts/build.sh --stage-models ...` で束に写せること、`cargo test -p ikari-resource -p xtask` を確かめる。変換の質は ADR 0089 §8 の手順（snapshot の全セットで 1 位が悪化しない）。
 5. リリースの workflow が通ること（`release.yml` の取得と `--stage-models` は、2 のあと初めて通る）。
+
+**順番の注意**: 表に暫定の値が無くなると、`cargo xtask data fetch` の既定（全部）も reranker を取りに行く。2 の Release が無い間は、そこで失敗する。

@@ -10,13 +10,15 @@
 //! inbox が受けるモデルは、この表にあるものだけ（gguf の中身は llama.cpp のパーサに渡り、こちらは検査していない）。
 //! 取得元の URL と sha256 は、この表だけが持つ（xtask の取得もここから読む。ADR 0089 §5.2）。
 //!
-//! reranker の行（`ikari-reranker-130m-r1`）は、学習側の書き出し（E2）と `pack` の値が決まるまで**入れない**
-//! （ADR 0089 §17 の順）。型と検査（[`check_spec`]）だけを先に置く。
+//! 製品の reranker の行の、束から決まる値は `models/product_reranker.rs` にあり、`cargo xtask model row` が公開用の束から
+//! 作る（手で書き写さない。docs/reranker-release-swap.md）。
 //!
 //! 注意（ADR 0089 §9 の 3）: reranker の**形式の識別子**（`ikari-reranker-coreml/1` など）の文字列は、このファイルに
 //! 書かない。この crate はエンジンにリンクされ、配る束の検査が「エンジンに形式の識別子が無い」ことを見る。
 
 use crate::profile::{ModelProfile, ZENZ_V3_2_SMALL_PROFILE};
+
+mod product_reranker;
 
 /// 受けるモデル 1 件（`MODEL_PRESETS` から作る。入れるファイルの名前と sha256）。移行中の写し（モジュールの説明）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,7 +182,7 @@ pub struct CoreAiPackage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelSpec {
     /// 表の ID（設定、檻役への起動の要求 `Preset(ID)`、子の `--preset` の値、束とデータの `models/<ID>/`）。
-    /// reranker はモデル名と同じ（`ikari-reranker-130m-r1`。ADR 0089 §3）
+    /// reranker はモデル名と同じ（`ikari-reranker-<大きさ>-<版>`。ADR 0089 §3）
     pub id: &'static str,
     /// 設定画面とメニューの語（Rust が返し、Swift はそれを出す。ADR 0089 §14）
     pub display_name: &'static str,
@@ -244,80 +246,30 @@ const ZENZ_SMALL_FILES: &[ModelFile] = &[ModelFile {
     size: ZENZ_SMALL_SIZE,
 }];
 
-/// ikari-reranker の ID（モデル名と同じ。ADR 0089 §3）
-pub const RERANKER_130M_R1_ID: &str = "ikari-reranker-130m-r1";
+/// 製品が使う ikari-reranker の ID（モデル名と同じ。ADR 0089 §3）。使う側と試験は、版の名前を書かずにこれを引く
+pub const PRODUCT_RERANKER_ID: &str = product_reranker::ID;
 
-/// **暫定（ADR 0089 §11・§17。E2 の改名後の書き出しと `cargo xtask model pack` の値が決まるまで）**。
-/// 値が未確定の欄の印。正しい sha256 の形だが、どのバイト列とも合わないので、取得と束への配置は止まる
+/// 値が未確定の欄の印（ADR 0089 §11・§17。今の表には無い）。正しい sha256 の形だが、どのバイト列とも合わないので、取得と束への配置は止まる
 pub const PROVISIONAL_SHA256: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 /// 値が未確定の大きさの印（同上）
 pub const PROVISIONAL_SIZE: u64 = 1;
 
-/// ikari-reranker 130m（int8）のファイル。**暫定**: 子が読む 7 ファイル（[`RERANKER_MODEL_FILES`]）の値は、学習側の
-/// 書き出し（`ikari-reranker-130m-r1` の int8。2026-12-24）を測った値（改名の詰め替えで変わらない。ADR 0089 §1.3）。
-/// 残り（表示と出どころの 4 ファイル）は `pack` のあとに貼る
-const RERANKER_130M_R1_FILES: &[ModelFile] = &[
-    ModelFile {
-        path: "LICENSE.txt",
-        sha256: PROVISIONAL_SHA256,
-        size: PROVISIONAL_SIZE,
-    },
-    ModelFile {
-        path: "NOTICE.txt",
-        sha256: PROVISIONAL_SHA256,
-        size: PROVISIONAL_SIZE,
-    },
-    ModelFile {
-        path: "README.md",
-        sha256: PROVISIONAL_SHA256,
-        size: PROVISIONAL_SIZE,
-    },
-    ModelFile {
-        path: "compiled/ikari-reranker-int8.mlmodelc/analytics/coremldata.bin",
-        sha256: "e4914419c703452a219ebd68bb5cc00c68e9d93cd856d180dc6872aab01cbeb2",
-        size: 243,
-    },
-    ModelFile {
-        path: "compiled/ikari-reranker-int8.mlmodelc/coremldata.bin",
-        sha256: "64356c606d22d360a91cd0ca8be19b75cc36327c8384c1601cf8d7862876a68d",
-        size: 929,
-    },
-    ModelFile {
-        path: "compiled/ikari-reranker-int8.mlmodelc/model.mil",
-        sha256: "4bc5c94520ac30bf3fbe5a019be5dcd6c5a15f7d547b59e1d98e5c980b2c3e37",
-        size: 2_797_312,
-    },
-    ModelFile {
-        path: "compiled/ikari-reranker-int8.mlmodelc/weights/weight.bin",
-        sha256: "af3ba0f20bb2182e7e879b87c5e5fcb6bca70bd7f3e1fef1e71562b012638353",
-        size: 132_894_272,
-    },
-    ModelFile {
-        path: "ikari-reranker-coreml.json",
-        sha256: "0fa2b4aad3ea966445a1dbd646326fda8658f47a434f5abfc70d6ebde4122a64",
-        size: 5_014,
-    },
-    ModelFile {
-        path: "ikari-reranker-model.json",
-        sha256: "5a47773d23848d8f1f29eaa7a720b81d8d9927ed649ef4e75d81534dba87217a",
-        size: 1_827,
-    },
-    ModelFile {
-        path: "manifest.json",
-        sha256: PROVISIONAL_SHA256,
-        size: PROVISIONAL_SIZE,
-    },
-    ModelFile {
-        path: "tokenizer.model",
-        sha256: "008293028e1a9d9a1038d9b63d989a2319797dfeaa03f171093a57b33a3a8277",
-        size: 1_831_879,
-    },
-];
+/// 製品の reranker の加点の重み。束には入っていないので、ここに書く（[`RerankerProfile::alpha`]）。
+///
+/// 根拠: 学習側（susanoo）が 310m の valid で選んだ値（2026-12-30、辞書 1c347970。学習側からの連絡の値で、束にも
+/// このリポジトリにも測定の記録は無い）。Mozc の候補を足した辞書での確かめ直しは別の作業。重みか辞書を替えたら選び直す
+/// （ADR 0089 §11、§20 の 9。手順は docs/reranker-release-swap.md）
+const PRODUCT_RERANKER_ALPHA: f32 = 6.7272;
+
+/// [`PRODUCT_RERANKER_ALPHA`] を選んだ版。表を別の版に差し替えると試験が落ち、`alpha` の見直しを促す
+/// （同じ値を使い続けると決めたときも、確かめたうえでここを直す）
+#[cfg(test)]
+const PRODUCT_RERANKER_ALPHA_CHOSEN_FOR: &str = "ikari-reranker-310m-20261230-2240";
 
 /// reranker の ID（= モデル名 = 版の名前）の形の検査（ADR 0091 §0 の 6。ADR 0089 §0 の 8 の `<大きさ>-r<N>` を改めた）。
 /// `ikari-reranker-<大きさ>-r<N>`（r1、r2。変えない）か、12-31 の書き出しからの
-/// `ikari-reranker-<大きさ>-YYYYMMDD-HHMM`（JST。書き出しを始めた時刻）。大きさは小文字と数字（今は `130m`）。
+/// `ikari-reranker-<大きさ>-YYYYMMDD-HHMM`（JST。書き出しを始めた時刻）。大きさは小文字と数字（`130m`、`310m`）。
 /// 日付と時刻は桁数と範囲（月 1〜12、日 1〜31、時 0〜23、分 0〜59）まで見る
 pub fn check_reranker_id(id: &str) -> Result<(), &'static str> {
     const BAD: &str =
@@ -353,11 +305,8 @@ pub fn check_reranker_id(id: &str) -> Result<(), &'static str> {
     }
 }
 
-/// ikari-reranker 130m の Release の tar（ADR 0089 §4）。**暫定**（同上）
-const RERANKER_130M_R1_URL: &str = "https://github.com/ikari-zen/ikari-reranker/releases/download/130m-r1/ikari-reranker-130m-r1-int8.tar";
-
-/// reranker の行の Core AI の組（機種ごと。ADR 0091 §6.3）。12-31 に値を入れる PR がここを埋める。今は空
-const RERANKER_130M_R1_CORE_AI: &[CoreAiPackage] = &[];
+/// 製品の reranker の行の Core AI の組（機種ごと。ADR 0091 §6.3）。今は空（Core ML だけ）
+const PRODUCT_RERANKER_CORE_AI: &[CoreAiPackage] = &[];
 
 /// 行の Core AI の組を、`coreai` の feature があるときだけ載せる（ADR 0092 §3.2）。無いビルドでは空
 /// （取得のボタンも形の切り替えも出ない。エンジン、檻役、設定画面、取得の部品のどれから見ても同じ）。
@@ -367,8 +316,8 @@ const fn core_ai_rows(rows: &'static [CoreAiPackage]) -> &'static [CoreAiPackage
 }
 
 /// アプリに埋めたモデルの表（唯一。ADR 0060 §5、ADR 0089 §6）。足すときは評価してユーザーに聞く（CLAUDE.md）。
-/// reranker の行の値は**暫定**（ADR 0089 §11。表とコードの注記）: `alpha` 3.0、締め切りは今の値、sha256 と大きさは
-/// [`PROVISIONAL_SHA256`] の欄が `pack` のあとに決まる
+/// reranker の行のうち、束から決まる値（ID、sha256、大きさ、URL、入力の版）は `models/product_reranker.rs`（生成物）、
+/// `alpha` は [`PRODUCT_RERANKER_ALPHA`]。締め切りは**暫定**（ADR 0089 §11。310m では測っていない）
 pub const MODELS: &[ModelSpec] = &[
     ModelSpec {
         id: ZENZ_SMALL_ID,
@@ -383,25 +332,25 @@ pub const MODELS: &[ModelSpec] = &[
         core_ai: &[],
     },
     ModelSpec {
-        id: RERANKER_130M_R1_ID,
-        display_name: "ikari-reranker 130m",
+        id: PRODUCT_RERANKER_ID,
+        display_name: product_reranker::DISPLAY_NAME,
         format: ModelFormat::CoreMlReranker,
-        files: RERANKER_130M_R1_FILES,
+        files: product_reranker::FILES,
         source: Some(ModelSource::Tar {
-            url: RERANKER_130M_R1_URL,
+            url: product_reranker::TAR_URL,
             host: RERANKER_SOURCE_HOST,
-            sha256: PROVISIONAL_SHA256,
-            size: PROVISIONAL_SIZE,
+            sha256: product_reranker::TAR_SHA256,
+            size: product_reranker::TAR_SIZE,
         }),
         profile: ModelProfileKind::Reranker(RerankerProfile {
-            inputs_version: 2,
+            inputs_version: product_reranker::INPUTS_VERSION,
             max_candidates: RERANKER_MAX_CANDIDATES_LIMIT,
             left_send_chars: 128,
-            alpha: 3.0,
+            alpha: PRODUCT_RERANKER_ALPHA,
             ready_deadline_ms: 60_000,
             full_load_deadline_ms: 300_000,
         }),
-        core_ai: core_ai_rows(RERANKER_130M_R1_CORE_AI),
+        core_ai: core_ai_rows(PRODUCT_RERANKER_CORE_AI),
     },
 ];
 
@@ -764,20 +713,32 @@ mod tests {
         }
     }
 
-    /// 製品の LM の行は暫定の値で入っている（ADR 0089 §11）。値が決まったら [`PROVISIONAL_SHA256`] が表に無くなる
+    /// 製品の LM の行は、形が正しく、暫定の値を持たない（取得と束への配置が通る）
     #[test]
-    fn the_reranker_row_is_well_formed_and_provisional_values_are_marked() {
-        let row = model_by_id(RERANKER_130M_R1_ID).unwrap();
+    fn the_reranker_row_is_well_formed_and_has_no_provisional_value() {
+        let row = model_by_id(PRODUCT_RERANKER_ID).unwrap();
         check_spec(row).unwrap();
         assert_eq!(row.format, ModelFormat::CoreMlReranker);
         for f in row.files {
-            assert_eq!(
-                f.sha256 == PROVISIONAL_SHA256,
-                f.size == PROVISIONAL_SIZE,
-                "{}",
-                f.path
-            );
+            assert_ne!(f.sha256, PROVISIONAL_SHA256, "{}", f.path);
         }
+        let Some(ModelSource::Tar { url, sha256, .. }) = row.source else {
+            panic!("the reranker row has a tar source");
+        };
+        assert_ne!(sha256, PROVISIONAL_SHA256);
+        assert!(
+            url.ends_with(&format!("/{PRODUCT_RERANKER_ID}-int8.tar")),
+            "{url}"
+        );
+    }
+
+    /// 重みを差し替えたのに、前の重みで選んだ `alpha` を黙って使い続けない
+    #[test]
+    fn alpha_was_chosen_for_the_product_reranker() {
+        assert_eq!(
+            PRODUCT_RERANKER_ALPHA_CHOSEN_FOR, PRODUCT_RERANKER_ID,
+            "表の版が変わりました。PRODUCT_RERANKER_ALPHA を確かめてから、この版の名前を直してください"
+        );
     }
 
     #[test]

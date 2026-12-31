@@ -18,7 +18,7 @@ use crate::data::run::run as exec;
 const CURL_RETRY: &str = "3";
 /// curl の接続の待ちの上限（秒）
 const CURL_CONNECT_TIMEOUT_SECS: &str = "30";
-/// curl の 1 回の転送の上限（秒）。tar は約 150 MB なので、遅い回線でも足りる大きな値（止まったままにしないための上限）
+/// curl の 1 回の転送の上限（秒）。tar は約 400 MB（310m）なので、遅い回線でも足りる大きな値（止まったままにしないための上限）
 const CURL_MAX_TIME_SECS: &str = "3600";
 
 /// 取得の手段（URL・許す大きさ・書き先）。本番は [`curl`]、試験は差し替える
@@ -141,7 +141,7 @@ pub(crate) fn fetch_with(
     }
     if is_provisional(model) {
         return Err(err(format!(
-            "{}: 表の値が暫定です（`cargo xtask model pack` の値を resource/src/models.rs に貼ってください。ADR 0089 §17）",
+            "{}: 表の値が暫定です（`cargo xtask model row` で公開用の束の値を入れてください。docs/reranker-release-swap.md）",
             model.id
         )));
     }
@@ -420,12 +420,18 @@ mod tests {
     }
 
     #[test]
-    fn provisional_rows_are_refused_and_the_real_table_is_provisional_for_now() {
+    fn provisional_rows_are_refused_and_the_real_table_is_not_provisional() {
         let data = tempfile::tempdir().unwrap();
-        let row = ikari_resource::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID).unwrap();
-        assert!(is_provisional(row));
+        let row = ikari_resource::model_by_id(ikari_resource::models::PRODUCT_RERANKER_ID).unwrap();
+        assert!(!is_provisional(row));
+        let mut provisional = *row;
+        let Some(ModelSource::Tar { sha256, .. }) = &mut provisional.source else {
+            panic!("the reranker row has a tar source");
+        };
+        *sha256 = PROVISIONAL_SHA256;
+        assert!(is_provisional(&provisional));
         let never = |_: &str, _: u64, _: &Path| -> Result<(), XtaskError> { panic!("no network") };
-        let e = fetch_with(row, data.path(), &never).unwrap_err();
+        let e = fetch_with(&provisional, data.path(), &never).unwrap_err();
         assert!(e.to_string().contains("暫定"), "{e}");
     }
 
