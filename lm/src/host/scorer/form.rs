@@ -259,7 +259,7 @@ impl FormHealth {
 pub(super) mod tests {
     use super::*;
     use ikari_resource::core_ai::parse_macos;
-    use ikari_resource::models::{RERANKER_130M_R1_ID, model_by_id};
+    use ikari_resource::models::{PRODUCT_RERANKER_ID, model_by_id};
     use ikari_resource::{CoreAiPackage, EmbeddingTable, ManifestPin, ModelSource};
 
     pub(in crate::host::scorer) const V27_3: MacOsVersion = CORE_AI_MIN_MACOS;
@@ -279,7 +279,7 @@ pub(super) mod tests {
                 dim: 1,
             },
         };
-        let mut spec = *model_by_id(RERANKER_130M_R1_ID).unwrap();
+        let mut spec = *model_by_id(PRODUCT_RERANKER_ID).unwrap();
         spec.core_ai = &[PACKAGE];
         Box::leak(Box::new(spec))
     }
@@ -321,7 +321,7 @@ pub(super) mod tests {
     /// 並びが空（今の表）なら、機種の語を調べる子も起こさない
     #[test]
     fn an_empty_table_never_probes() {
-        let model = model_by_id(RERANKER_130M_R1_ID).unwrap();
+        let model = model_by_id(PRODUCT_RERANKER_ID).unwrap();
         let form = FormHealth::new(Some(V27_3));
         let got = form.pick(model, ComputeUnits::NeuralEngine, || panic!("probed"));
         assert_eq!(got, Ok(ModelForm::CoreMl));

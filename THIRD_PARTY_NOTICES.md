@@ -168,7 +168,7 @@ limitations under the License.
 ### アドレス・ベース・レジストリ 町字・郵便番号変換表（デジタル庁。元は日本郵便の郵便番号データ）
 
 - **ライセンス**: 公共データ利用規約（第1.0版。PDL1.0）。出典の記載と、編集・加工したことおよびその主体の記載が要る。変換表のメタデータ（licenseInfo）はアドレス・ベース・レジストリの利用規約（https://www.digital.go.jp/policies/base_registry_address_tos 、PDL1.0）を指し、説明文は郵便番号について日本郵便株式会社の「郵便番号データの説明」（https://www.post.japanpost.jp/service/search/zipcode/download/readme.html ）を参照している。日本郵便の同説明ページには「郵便番号データに限っては日本郵便株式会社は著作権を主張しません。自由に配布していただいて結構です。」と記載されている（2026-11-22 確認。再配布可能と整理し、参考情報・無保証の前提で扱う）
-- **出典**: 「アドレス・ベース・レジストリ 町字・郵便番号変換表」（デジタル庁）（カタログ https://dataset.address-br.digital.go.jp/ の項目 `1098a4f61dab4f52997839d04245132a`。取得は https://www.arcgis.com/sharing/rest/content/items/1098a4f61dab4f52997839d04245132a/data ）。取得日 2026-10-23（取得時点の郵便番号データの版 2609、更新日 2026-09-24。配信元のメタデータは随時上書き更新されるため、過去の版番号は後から配信元では追認できない）。利用規約: アドレス・ベース・レジストリの利用規約（デジタル庁。https://www.digital.go.jp/policies/base_registry_address_tos ）
+- **出典**: 「アドレス・ベース・レジストリ 町字・郵便番号変換表」（デジタル庁）（カタログ https://dataset.address-br.digital.go.jp/ の項目 `1098a4f61dab4f52997839d04245132a`。取得は https://www.arcgis.com/sharing/rest/content/items/1098a4f61dab4f52997839d04245132a/data ）。取得日 2026-12-30（取得時点の郵便番号データの版 2611、更新日 2026-11-24。配信元のメタデータは随時上書き更新されるため、過去の版番号は後から配信元では追認できない）。利用規約: アドレス・ベース・レジストリの利用規約（デジタル庁。https://www.digital.go.jp/policies/base_registry_address_tos ）
 - **加工**: 「アドレス・ベース・レジストリ 町字・郵便番号変換表」（デジタル庁。元は日本郵便の郵便番号データ）をもとに ikari-ime が加工して作成した。国や日本郵便が作成した未加工のデータではない。変換表の各行を町字マスターと (lg_code, machiaza_id) で結び、大字・町名に畳み（丁目と小字の違いは消える）、上の町字マスターと同じ方法で読みを付け、都道府県つき・郡つき、都道府県や郡を省いた形ごとに住所の表記と読み、郵便番号を並べた表（`postal.tsv`）にしている。廃止された町字の行は使わない。町名に畳めない行（表記に数字を含む町など）は表に入れない（ADR 0032）
 - **使用方法**: `scripts/fetch-data.sh --only postal` で `data/raw/abr/` に置き、dict-builder の `town` が `postal.tsv` を作る。変換表本体はリポジトリにも配布物にも含めない。ビルド済み配布物（ADR 0080。レーン 4〜6 未実装のため詳細は**未定**）ではビルド済みの `postal.tsv` をアプリ内に同梱する
 
@@ -224,7 +224,7 @@ SOFTWARE.
 - **適用対象**: `IkariLMCage.xpc/Contents/Resources/models/ikari-reranker-*/` の下のモデルのファイル。この節のライセンス条件はモデルのファイルにのみ適用され、ikari-ime 本体のソフトウェア（Apache License 2.0）には適用されません
 - **配布元（公式の置き場）**: https://github.com/ikari-zen/ikari-reranker （Release のアーカイブに `manifest.json`、`README.md`（モデルカード）、`LICENSE.txt`、`NOTICE.txt` が入り、同じ物を `IkariLMCage.xpc/Contents/Resources/models/` の下にも同梱する予定です）
 - **重みのライセンス**: CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/ / 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja ）
-- **元のモデル（初期値）**: `sbintuitions/modernbert-ja-130m`（MIT License。Copyright (c) 2025 SB Intuitions。全文は同梱の `licenses/MIT-MODERNBERT-JA.txt`、元ファイルは [docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt](docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt)）
+- **元のモデル（初期値）**: `sbintuitions/modernbert-ja-310m`（MIT License。Copyright (c) 2025 SB Intuitions。全文は同梱の `licenses/MIT-MODERNBERT-JA.txt`、元ファイルは [docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt](docs/dist-notices/licenses/MIT-MODERNBERT-JA.txt)）
 - **教師のモデル**: zenz-small（Miwa-Keita 作。zenz の出力で学習した）。重みの出どころとして記します。教師の出力で学んだ重みの扱い（zenz の CC BY-SA 4.0 との関係）は確認中です
 - **学習データの出典とそのライセンス条件**: 確認中です（確認でき次第、この表示に反映します）
 - **加工**: 学習済みの重みを Core ML の形式に変換したもの（学習の重みのファイルは含みません）
