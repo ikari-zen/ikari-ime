@@ -288,25 +288,6 @@ struct ConversionTab: View {
             PostalSection(model: model)
             UnicodeSection(model: model)
             WeekdayDatesSection(model: model)
-            Section("属性プロファイル（よく書く分野）") {
-                Text("文脈がまだ少ないときの手がかりとして、分野の語を少しだけ上位に出します。文法で決まる箇所は変えません。")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let message = model.profileMessage {
-                    MessageBanner(text: message, kind: .error, dismiss: nil)
-                }
-                ForEach(model.profile) { domain in
-                    Picker(
-                        domain.name,
-                        selection: .asyncSetter(
-                            get: { domain.weight }, set: { await model.setWeight($0, forDomain: domain.id) })
-                    ) {
-                        Text("使わない").tag(ProfileWeight.off)
-                        Text("たまに").tag(ProfileWeight.sometimes)
-                        Text("よく").tag(ProfileWeight.often)
-                    }
-                    .pickerStyle(.segmented)
-                }
-            }
             Section("開発者") {
                 Toggle(
                     "変換のときに LM の様子を表示する",

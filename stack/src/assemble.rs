@@ -316,7 +316,9 @@ pub(super) fn assemble_with(
             names.push("learning");
         }
     }
-    if full && (eval || profile.is_some()) {
+    // 0.1.0 では分野（属性プロファイル）の加点を止める（未検証。#1006）。`profile.tsv` は読むが積まない。
+    // eval だけは `--profile-ab` のために積む（プロファイルが無ければ何も足さない）
+    if full && eval {
         let profile_cfg =
             ProfileConfig::from_kv(&other_kv).map_err(|e| config_err("profile", e))?;
         rankers.push(Arc::new(ProfileRanker::new(vectors.clone(), profile_cfg)));

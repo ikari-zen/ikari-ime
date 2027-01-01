@@ -184,6 +184,54 @@ fn eval_full_keeps_the_ranker_order() {
 }
 
 #[test]
+fn runtime_ignores_profile_tsv_in_0_1_0() {
+    // 分野（属性プロファイル）の加点は 0.1.0 では止めている（未検証。#1006）。
+    // `profile.tsv` があっても、ranker を積まず、変換の結果も変わらず、エラーにもならない
+    let describe = |dir: &PathBuf| {
+        let (d, g) = mock();
+        let paths = StackPaths {
+            user_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+        let stack = assemble(StackInputs::new(d, g), &paths, &StackOptions::default()).unwrap();
+        let mut conv = stack.converter.convert("ひんし", &Context::new());
+        let page: Vec<String> = (0..2)
+            .filter_map(|i| {
+                conv.page(i).map(|p| {
+                    p.candidates
+                        .iter()
+                        .map(|c| format!("{c:?}"))
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+            })
+            .collect();
+        (stack.meta.description.clone(), page)
+    };
+    let without = temp_dir("profile-off-none");
+    let with = temp_dir("profile-off-some");
+    let user = ikari_core::UserDir::new(&with);
+    ikari_core::Profile::from_settings(&[("it".to_string(), ikari_core::ProfileWeight::OFTEN)])
+        .unwrap()
+        .save(&user)
+        .unwrap();
+    assert!(with.join("profile.tsv").exists());
+    let (desc_without, page_without) = describe(&without);
+    let (desc_with, page_with) = describe(&with);
+    assert!(!desc_with.contains("profile=Some"), "{desc_with}");
+    assert!(!desc_with.contains("profile,"), "{desc_with}");
+    // 読み込みは残る（profile=it）が、ranker は積まない。それ以外の記述は同じ
+    let strip = |d: &str| d.split(" profile=").next().unwrap().to_string();
+    assert_eq!(strip(&desc_with), strip(&desc_without));
+    assert_eq!(page_with, page_without);
+    // 壊れた profile.tsv でも起動できる
+    std::fs::write(with.join("profile.tsv"), "not a profile\n\x00").unwrap();
+    describe(&with);
+    let _ = std::fs::remove_dir_all(without);
+    let _ = std::fs::remove_dir_all(with);
+}
+
+#[test]
 fn runtime_without_an_index_skips_the_analyzer_rankers() {
     // モックの辞書は dict_id を持たない（表記の索引なし）
     let (d, g) = mock();
