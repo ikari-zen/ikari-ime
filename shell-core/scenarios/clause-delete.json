@@ -711,18 +711,24 @@
               ],
               "text": "今日は雨が降る",
               "type": "set_marked_text"
-            },
+            }
+          ]
+        },
+        {
+          "press": "down",
+          "expect": [
             {
+              "type": "show_candidates",
               "candidates": [
                 {
                   "surface": "今日は雨が降る"
                 }
               ],
               "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "selected": 0
             }
-          ]
+          ],
+          "engine": []
         },
         {
           "press": "option+backspace",
@@ -859,18 +865,24 @@
               ],
               "text": "今日は雨が降る",
               "type": "set_marked_text"
-            },
+            }
+          ]
+        },
+        {
+          "press": "down",
+          "expect": [
             {
+              "type": "show_candidates",
               "candidates": [
                 {
                   "surface": "今日は雨が降る"
                 }
               ],
               "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "selected": 0
             }
-          ]
+          ],
+          "engine": []
         },
         {
           "press": "left",
@@ -1353,18 +1365,24 @@
               ],
               "text": "今日は雨が降る",
               "type": "set_marked_text"
-            },
+            }
+          ]
+        },
+        {
+          "press": "down",
+          "expect": [
             {
+              "type": "show_candidates",
               "candidates": [
                 {
                   "surface": "今日は雨が降る"
                 }
               ],
               "reserved_rows": 1,
-              "selected": 0,
-              "type": "show_candidates"
+              "selected": 0
             }
-          ]
+          ],
+          "engine": []
         },
         {
           "press": "shift+option+backspace",
