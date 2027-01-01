@@ -208,12 +208,6 @@ pub fn all_specs() -> Vec<SettingSpec> {
         ),
         spec(KEY_PAGING_SIZE, int(&page_size), Sec::Candidate, Immediate),
         spec(
-            KEY_CANDIDATE_HIDE_WHEN_CONFIDENT,
-            SettingKind::Bool,
-            Sec::Candidate,
-            Immediate,
-        ),
-        spec(
             KEY_CLAUSE_MIN_CHARS,
             int(&CLAUSE_MIN_CHARS_RANGE),
             Sec::ClauseDelete,
