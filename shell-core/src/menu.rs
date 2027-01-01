@@ -93,8 +93,6 @@ mod title {
     pub const LM: &str = "LM で並べ替える";
     pub const LM_LOADING: &str = "（読み込み中）";
     pub const LM_UNAVAILABLE: &str = "（使えません）";
-    pub const DOMAIN_PREFIX: &str = "分野: ";
-    pub const DOMAIN_SOMETIMES: &str = "（たまに）";
     pub const USER_DICTIONARY: &str = "ユーザー辞書と学習…";
     pub const PREFERENCES: &str = "環境設定…";
 }
@@ -151,7 +149,7 @@ fn radio(group: MenuRadioGroup, title: &str, command: MenuCommand, checked: bool
     )
 }
 
-/// 分野が無いときの項目数（キー割り当て 3 + 入力方式 2 + LM 1 + 設定 2 + 区切り 3）。分野があるときは伸びる
+/// 項目数（キー割り当て 3 + 入力方式 2 + LM 1 + 設定 2 + 区切り 3）。分野の項目は 0.1.0 では出さない（#1006）
 const MENU_ITEM_CAPACITY: usize = 11;
 
 /// 入力メニューの項目（ADR 0005 §5.2 の順）。純関数: `state` が同じなら結果も同じ。
@@ -206,26 +204,7 @@ pub fn build(state: &InputMenuState) -> MenuModel {
     ));
     items.push(separator());
 
-    if let Some(domains) = state.profile.as_ref().filter(|domains| !domains.is_empty()) {
-        for domain in domains {
-            let included = domain.weight != ProfileWeight::Off;
-            let suffix = if domain.weight == ProfileWeight::Sometimes {
-                title::DOMAIN_SOMETIMES
-            } else {
-                ""
-            };
-            items.push(item(
-                MenuItemKind::Toggle,
-                format!("{}{}{}", title::DOMAIN_PREFIX, domain.name, suffix),
-                MenuCommand::SetProfileDomain {
-                    id: domain.id.clone(),
-                    included: !included,
-                },
-                included,
-            ));
-        }
-        items.push(separator());
-    }
+    // 分野（属性プロファイル）の項目は 0.1.0 では出さない（未検証。#1006）。`state.profile` は残す
 
     items.push(item(
         MenuItemKind::Action,
@@ -354,10 +333,6 @@ mod tests {
                 "",
                 "LM で並べ替える",
                 "",
-                "分野: IT・ソフトウェア",
-                "分野: インフラ・クラウド（たまに）",
-                "分野: 小説",
-                "",
                 "ユーザー辞書と学習…",
                 "環境設定…",
             ]
@@ -449,44 +424,17 @@ mod tests {
     }
 
     #[test]
-    fn domain_items_toggle_between_included_and_excluded() {
+    fn domain_items_are_not_shown_even_when_the_profile_is_known() {
+        // 0.1.0 では分野の項目を出さない（未検証。#1006）
         let mut s = default_state();
         s.profile = Some(domains());
         let model = build(&s);
-        let find = |prefix: &str| {
-            model
+        assert!(!model.items.iter().any(|i| i.title.starts_with("分野")));
+        assert!(
+            !model
                 .items
                 .iter()
-                .find(|i| i.title.starts_with(prefix))
-                .unwrap()
-        };
-        let it = find("分野: IT・ソフトウェア");
-        assert!(it.kind == MenuItemKind::Toggle && it.checked);
-        assert_eq!(
-            it.command,
-            Some(MenuCommand::SetProfileDomain {
-                id: "it".into(),
-                included: false
-            })
-        );
-        // sometimes はチェックを付けて名前に添える。選ぶと外す（3 状態を回さない）
-        let infra = find("分野: インフラ");
-        assert!(infra.checked);
-        assert_eq!(
-            infra.command,
-            Some(MenuCommand::SetProfileDomain {
-                id: "infra".into(),
-                included: false
-            })
-        );
-        let novel = find("分野: 小説");
-        assert!(!novel.checked);
-        assert_eq!(
-            novel.command,
-            Some(MenuCommand::SetProfileDomain {
-                id: "novel".into(),
-                included: true
-            })
+                .any(|i| matches!(i.command, Some(MenuCommand::SetProfileDomain { .. })))
         );
     }
 
