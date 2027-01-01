@@ -1690,7 +1690,6 @@ impl InputStateMachine {
                 whole_layout = Some(layout.clone());
             }
         }
-        let confident = page.confident;
         let mut converting = ConvertingState {
             reading: reading.clone(),
             conversion_id: page.conversion_id,
@@ -1707,14 +1706,10 @@ impl InputStateMachine {
             ..ConvertingState::default()
         };
         converting.sync_focused();
-        // 確信が高い読み全体の変換は、1 位だけを出す（#69）
-        if confident
-            && self.settings.candidate_hide_when_confident
-            && !self.session.secure
-            && !is_fallback
-            && converting.whole_layout.is_none()
-            && !converting.candidates.is_empty()
-        {
+        // 最初の Space は、確信度・文節数によらず 1 位だけを下線つきで出し、窓は出さない（#1002。
+        // ADR 0096 §3 の一部を先に実装。設定 `candidate.hide_when_confident` は効かない）。
+        // 安全入力、かな候補、候補が空のときは、今までどおり窓を出す
+        if !self.session.secure && !is_fallback && !converting.candidates.is_empty() {
             converting.candidates_hidden = true;
             let marked = marked_text(&converting);
             self.state = InputState::Converting(converting);
