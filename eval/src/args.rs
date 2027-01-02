@@ -30,6 +30,8 @@ pub(crate) enum Command {
     Segments(SegmentsArgs),
     /// 目標の表記に届くまでの打鍵数を、今の UI と文節の UI で数える（ADR 0006 §7.1-3）
     Ops(OpsArgs),
+    /// 「〜て＋補助の語」の区切りと Space の規則を、届く率・見る量・はみ出しなどで測る（ADR 0096 §6）
+    ClauseOps(ClauseOpsArgs),
     /// 再変換で推定した読みの一致率（既存のセットの表記と読みの組。ADR 0006 §7.1-5）
     Reading(ReadingArgs),
     /// 強制アラインメント: 読みと正解の表記から、正解に一致するラティスの最良の経路と 1 位の内訳を JSON Lines で出す
@@ -216,6 +218,21 @@ pub(crate) struct ReadingArgs {
     /// 一致しなかった組を先頭からこの件数まで表に出す
     #[arg(long, default_value_t = 30)]
     pub(crate) list: usize,
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct ClauseOpsArgs {
+    #[command(flatten)]
+    pub(crate) engine: EngineArgs,
+    /// 評価セット（te-aux.tsv の形式）
+    #[arg(long, default_value = "eval/sets/te-aux.tsv")]
+    pub(crate) set: PathBuf,
+    /// 1 目標 1 行の結果を TSV に保存する（あとで --baseline に渡せる）
+    #[arg(long)]
+    pub(crate) rows_out: Option<PathBuf>,
+    /// 前の結果（--rows-out の TSV）。打鍵数の増減を比べる
+    #[arg(long)]
+    pub(crate) baseline: Option<PathBuf>,
 }
 
 #[derive(clap::Args, Debug)]

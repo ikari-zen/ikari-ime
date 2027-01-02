@@ -9,6 +9,8 @@ pub mod ajimee;
 pub mod align;
 pub mod boundary;
 pub mod carry;
+pub mod clause_ops;
+pub mod clause_report;
 pub mod compare;
 pub mod gates;
 pub mod holdout;

@@ -152,28 +152,32 @@ struct State {
 }
 
 /// 区切りごとの作業（セッションと、そこまでの区切り直しの手順、作った候補の列）
-struct LayoutNode<S> {
-    session: S,
+pub(crate) struct LayoutNode<S> {
+    pub(crate) session: S,
     path: Vec<(usize, i32)>,
     lists: Vec<Option<Vec<String>>>,
 }
 
-struct Simulator<'a, E: SegmentEngine> {
+pub(crate) struct Simulator<'a, E: SegmentEngine> {
     engine: &'a E,
     case: &'a OpsCase,
     cfg: &'a OpsConfig,
-    nodes: HashMap<Vec<usize>, LayoutNode<E::Session>>,
+    pub(crate) nodes: HashMap<Vec<usize>, LayoutNode<E::Session>>,
     /// (区切り, フォーカス, delta) → 区切り直しのあとの区切り（変わらなければ None）
     transitions: HashMap<(Vec<usize>, usize, i32), Option<Vec<usize>>>,
 }
 
 /// 左の文節はすべて 0 番を選んだものとして渡す（モジュールの注意を参照）
-fn zero_left(seg: usize) -> Vec<SegmentChoice> {
+pub(crate) fn zero_left(seg: usize) -> Vec<SegmentChoice> {
     vec![SegmentChoice::Candidate(0); seg]
 }
 
 impl<'a, E: SegmentEngine> Simulator<'a, E> {
-    fn new(engine: &'a E, case: &'a OpsCase, cfg: &'a OpsConfig) -> Option<(Self, Vec<usize>)> {
+    pub(crate) fn new(
+        engine: &'a E,
+        case: &'a OpsCase,
+        cfg: &'a OpsConfig,
+    ) -> Option<(Self, Vec<usize>)> {
         let session = engine.open(&case.reading, &case.context).ok()?;
         let key = layout_key(engine, &session);
         let mut nodes = HashMap::new();
@@ -191,7 +195,7 @@ impl<'a, E: SegmentEngine> Simulator<'a, E> {
     }
 
     /// 区切り `layout` の文節 `seg` の候補の列（`max_rank` まで）
-    fn list(&mut self, layout: &[usize], seg: usize) -> &[String] {
+    pub(crate) fn list(&mut self, layout: &[usize], seg: usize) -> &[String] {
         let node = self.nodes.get_mut(layout).expect("layout node exists");
         if node.lists[seg].is_none() {
             let list = self
@@ -212,12 +216,17 @@ impl<'a, E: SegmentEngine> Simulator<'a, E> {
         Some(out)
     }
 
-    fn is_goal(&self, surface: &str) -> bool {
+    pub(crate) fn is_goal(&self, surface: &str) -> bool {
         self.case.goals.iter().any(|g| g == surface)
     }
 
     /// 区切り直しのあとの区切り。手順を最初から作り直して `resize` を呼ぶ（`Segmented` は複製できないため）
-    fn resized(&mut self, layout: &[usize], focus: usize, delta: i32) -> Option<Vec<usize>> {
+    pub(crate) fn resized(
+        &mut self,
+        layout: &[usize],
+        focus: usize,
+        delta: i32,
+    ) -> Option<Vec<usize>> {
         let cache_key = (layout.to_vec(), focus, delta);
         if let Some(t) = self.transitions.get(&cache_key) {
             return t.clone();
@@ -439,7 +448,7 @@ impl<'a, E: SegmentEngine> Simulator<'a, E> {
 
 /// 各文節の候補（`lists[i]`）から 1 つずつ選んでつなぐと `surface` になる組み合わせ（候補の位置の列）。
 /// 順位の小さいものを優先する（辞書順で最小）。作れなければ None
-fn decompose(lists: &[Vec<String>], surface: &str) -> Option<Vec<usize>> {
+pub(crate) fn decompose(lists: &[Vec<String>], surface: &str) -> Option<Vec<usize>> {
     fn search(lists: &[Vec<String>], rest: &str, picks: &mut Vec<usize>) -> bool {
         let Some((first, others)) = lists.split_first() else {
             return rest.is_empty();
@@ -467,7 +476,7 @@ fn new_node<S>(session: S, path: Vec<(usize, i32)>, segs: usize) -> LayoutNode<S
     }
 }
 
-fn layout_key<E: SegmentEngine>(engine: &E, session: &E::Session) -> Vec<usize> {
+pub(crate) fn layout_key<E: SegmentEngine>(engine: &E, session: &E::Session) -> Vec<usize> {
     boundaries_of(
         engine
             .layout(session)
