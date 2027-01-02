@@ -184,17 +184,33 @@ got=0; printf 'not json' | PATH="$FAKE_BIN:$PATH" "$FMT" 2>/dev/null || got=$?
 run_relops() { # run_relops <command>
   jq -n --arg c "$1" '{tool_input:{command:$c}}' | "$RELOPS" 2>/dev/null
 }
-for cmd in 'git tag v0.1.0' 'git tag -a v0.1.0 -m x' 'cd x && git tag v1' 'git -C /a tag foo' 'git tag -d v1' \
-  'git push --tags' 'git push origin v0.1.0' 'git push origin refs/tags/v1' 'gh release create v1' 'gh release upload v1 f' \
-  'gh release delete v1' 'gh api -X PUT repos/a/b/rulesets/1' 'gh api repos/a/b/immutable-releases -X DELETE' \
-  'gh api repos/a/b/releases -f tag_name=v1' 'gh repo edit --visibility private' 'jj tag set v1' 'jj git push --tag v1' \
-  'echo a; gh release delete v1' 'FOO=1 git tag v3'; do
+relops_stop=(
+  'git tag v0.1.0' 'git tag -a v0.1.0 -m x' 'cd x && git tag v1' 'git -C /a tag foo' 'git -C "/a b" tag x' 'git --no-pager tag x'
+  'git -c k=v tag x' 'git tag -d v1' 'git tag --sort=refname vS' 'git tag --column vCol' 'git tag --format=x -d v1' 'git tag -l -d v1'
+  'git push --tags' 'git push --tag' 'git push origin v0.1.0' 'git push origin +v1' 'git push origin "v0.1.0"'
+  'git push origin refs/tags/v1' 'git push origin HEAD:refs/tags/x' 'git push --delete origin v1'
+  'gh release create v1' 'gh release upload v1 f' 'gh release delete v1' 'gh  release   create v1' 'gh release -R a/b create v1'
+  $'gh release \\\n create v1' $'git \\\n tag v1' '/opt/homebrew/bin/gh release create v1' '/usr/bin/git tag v1'
+  'gh api -X PUT repos/a/b/rulesets/1' 'gh api -XPOST repos/a/b/releases' 'gh api --method=POST repos/a/b/releases'
+  'gh api repos/a/b/immutable-releases -X DELETE' 'gh api repos/a/b/releases -f tag_name=v1' 'gh api repos/a/b/releases -ftag_name=v1'
+  'gh api repos/a/b -X PATCH -f visibility=private' 'gh api graphql -f query=mutation{createRef}'
+  'gh repo edit --visibility private' 'gh repo unarchive a/b' 'gh secret set X' 'jj tag set v1' 'jj --no-pager tag set v1' 'jj tag forget v1'
+  'echo a; gh release delete v1' 'FOO=1 git tag v3' 'if true; then git tag v1; fi' 'for i in 1; do git tag v$i; done'
+  '{ git tag v1; }' '! git tag v1' 'time git tag v1' 'x=$(git tag v1)'
+)
+relops_pass=(
+  'git tag' 'git tag -l' 'git tag --list "v*"' 'git tag | head' 'git tag -l | tail -3'
+  'git push -u origin feat/758-agent-guard' 'git push origin feat/x' 'git push origin feat/x; gh pr create --title "release v0.1.0 の手順"'
+  'git rev-parse v0.1.0 && git push origin feat/x' 'git push origin feat/x && echo v1 done'
+  'gh release list' 'gh release download v1' 'gh release view v1' 'gh api repos/a/b/rulesets' 'gh api repos/a/b/pulls'
+  'gh api -X POST repos/a/b/issues/1/comments -f body="see /releases"' 'gh api repos/a/b/pulls/1 --jq .title'
+  'gh repo view' 'jj tag list' 'gh workflow run release.yml --ref main' 'git commit -m "gh release create のメモ"' 'gh pr view 1009'
+)
+for cmd in "${relops_stop[@]}"; do
   got=0; run_relops "$cmd" || got=$?
   [[ "$got" -eq 2 ]] || fail "release-ops: 止まるはずのコマンドが通った: $cmd"
 done
-for cmd in 'git tag' 'git tag -l' 'git tag --list "v*"' 'git push -u origin feat/758-agent-guard' 'git push origin feat/x' \
-  'gh release list' 'gh release download v1' 'gh api repos/a/b/rulesets' 'gh api repos/a/b/pulls' 'gh repo view' \
-  'jj tag list' 'gh workflow run release.yml --ref main' 'git commit -m "gh release create のメモ"'; do
+for cmd in "${relops_pass[@]}"; do
   run_relops "$cmd" || fail "release-ops: 通るはずのコマンドが止まった: $cmd"
 done
 

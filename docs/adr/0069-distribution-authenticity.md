@@ -70,7 +70,7 @@
 ### 4.3 リポジトリとアカウント
 - `docs/publish-checklist.md` §3 の未了の項目（main への直接の push の禁止、force push と削除の禁止、秘密の走査と push の保護、非公開の脆弱性の報告）を、ビルド済みを配る前に済ませる。
 - 作者のアカウントは、2 要素の認証を物理の鍵かパスキーにする。リポジトリに書ける長く有効なトークンを置かない。エージェントが使う資格情報では、タグと Release を作れないようにする（できる範囲で。GitHub の設定で絞れない分は、決まりとフックで守る）。
-  - 0.1.0 の前に入れたもの（#758）: Claude Code のフック（`.claude/hooks/guard-release-ops.sh`）と `permissions.deny` が、タグの作成・削除・push、`gh release` の書き込み、`gh repo` の設定の変更、ruleset・Release・タグ・保護の設定を書く `gh api` を止める。回避はできる（言い換え、スクリプト経由）ので、守りの本体とは見ない。本体は、GitHub の設定でエージェントの資格情報の権限を絞ること。これは 0.1.0 のあとに行う（#758 を開いたままにする）。
+  - 0.1.0 の前に入れたもの（#758）: Claude Code のフック（`.claude/hooks/guard-release-ops.sh`）と `permissions.deny` が、タグの作成・削除・push、`gh release` の書き込み、`gh repo` の設定の変更、ruleset・Release・タグ・保護の設定を書く `gh api` を止める。残りは #758。
 
 ## 5. 決定 3: 作者の鍵と、リソースの束の署名（ADR 0058 §6.2 の整理）
 
