@@ -72,11 +72,11 @@ gh attestation verify <ダウンロードしたファイル名> -R ikari-zen/ika
 
 GitHub アカウントや CI から独立して、作者本人が手元の鍵で `SHA256SUMS` を認めたことを確かめます。
 
-- **作者の公開鍵の置き場所と値**: 正は [README.md](../README.md) と [SECURITY.md](../SECURITY.md) に書いたものです。値は**未定**です（配布の開始までに書きます）。
+- **作者の公開鍵の置き場所と値**: 正は [README.md](../README.md) と [SECURITY.md](../SECURITY.md) に書いたものです。値は次のとおりです。公開鍵: RWTxcPhZmM747aCC6aNugy3lufa+7avHIOJamnxsjD18yvEVnygCoZmh 、鍵の ID: EDF8CE9859F870F1。
 - 公開鍵の公開後に確認するときのコマンド例（`minisign` が必要です）:
 
   ```sh
-  minisign -Vm SHA256SUMS -P <公開鍵の文字列>
+  minisign -Vm SHA256SUMS -P RWTxcPhZmM747aCC6aNugy3lufa+7avHIOJamnxsjD18yvEVnygCoZmh
   ```
 
   「Signature and comment signature verified」と出て、終了コードが 0 であることが合格の条件です。
