@@ -7,11 +7,10 @@
 //! 「その位置の直前に出た語」「近くに出た内容語の集合」へ戻せる。文章は復元できないが、
 //! 「近くに出た語の集合」は推測されうる。`Bag` は既定で有効（利用者の決定）にしてあるので、
 //! 気になる場合は学習ファイルとエクスポートの扱いに注意すること。
-//! `Unconditional` は固定値、`Topic` はクラスタ番号（64 通り）だけなので、ここからは何も戻せない。
+//! `Unconditional` は固定値、`Topic` はクラスタの中心の指紋（64 通り）だけなので、ここからは何も戻せない。
 
 use crate::analysis::{AnalyzedContext, ContextToken};
 use crate::dict::Grammar;
-use crate::pos::pos1;
 use crate::vectors::WordVectors;
 
 use super::util::{fnv1a64, fnv1a64_continue};
@@ -63,6 +62,11 @@ pub struct Feature {
 #[derive(Clone, Debug, Default)]
 pub struct ContextFeatures {
     pub features: Vec<Feature>,
+}
+
+/// `Topic` のハッシュの材料。クラスタの番号は辞書を作り直すと付け直されるので使わない（#721、ADR 0098 §4）。
+fn topic_body(fingerprint: u64) -> String {
+    format!("{fingerprint:016x}")
 }
 
 /// ソルト（little endian）を前置した FNV-1a 64。
@@ -138,11 +142,11 @@ pub fn extract_named(
     }
 
     if let Some(v) = vectors
-        && let Some(cluster) = topic_cluster(tokens, v)
+        && let Some(fingerprint) = topic_fingerprint(tokens, v)
     {
         features.push(Feature {
             kind: FeatureKind::Topic,
-            hash: salted_hash(salt, PREFIX_TOPIC, &cluster.to_string()),
+            hash: salted_hash(salt, PREFIX_TOPIC, &topic_body(fingerprint)),
             weight: TOPIC_WEIGHT,
         });
     }
@@ -151,14 +155,14 @@ pub fn extract_named(
 }
 
 fn pos_label(token: &ContextToken, grammar: Option<&dyn Grammar>) -> String {
-    match grammar.and_then(|g| g.pos_name(token.pos_id)) {
-        Some(name) => pos1(name).to_string(),
+    match grammar.and_then(|g| g.known_pos_attr(token.pos_id)) {
+        Some(attr) => attr.label().to_string(),
         None => format!("{UNKNOWN_POS_PREFIX}{}", token.pos_id),
     }
 }
 
-/// 最新の内容語のベクトルを `0.97^距離` で重み付けして平均し、最も近いクラスタの番号を返す。
-fn topic_cluster(tokens: &[ContextToken], vectors: &dyn WordVectors) -> Option<u16> {
+/// 最新の内容語のベクトルを `0.97^距離` で重み付けして平均し、最も近いクラスタの指紋を返す。
+fn topic_fingerprint(tokens: &[ContextToken], vectors: &dyn WordVectors) -> Option<u64> {
     let dims = vectors.dims();
     if dims == 0 {
         return None;
@@ -192,12 +196,13 @@ fn topic_cluster(tokens: &[ContextToken], vectors: &dyn WordVectors) -> Option<u
     for s in &mut sum {
         *s /= norm;
     }
-    vectors.nearest_cluster(&sum)
+    vectors.cluster_fingerprint(vectors.nearest_cluster(&sum)?)
 }
 
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+    use crate::vectors::centroid_fingerprint;
 
     pub fn token(lemma: &str, content: bool, pos_id: u16, lemma_id: Option<u32>) -> ContextToken {
         ContextToken {
@@ -224,28 +229,54 @@ pub(crate) mod test_support {
         }
     }
 
-    /// 2 次元、クラスタ 2 つ（x 軸に近ければ 0、y 軸に近ければ 1）。lemma_id 偶数が x、奇数が y
-    pub struct FakeVectors;
+    pub const X_AXIS: [i8; 2] = [127, 0];
+    pub const Y_AXIS: [i8; 2] = [0, 127];
+
+    /// 2 次元、クラスタ 2 つ。lemma_id 偶数が x、奇数が y。中心の並び（番号の付き方）と中身を選べる
+    pub struct FakeVectors {
+        pub centroids: [[i8; 2]; 2],
+    }
+
+    impl Default for FakeVectors {
+        fn default() -> Self {
+            Self {
+                centroids: [X_AXIS, Y_AXIS],
+            }
+        }
+    }
 
     impl WordVectors for FakeVectors {
         fn dims(&self) -> usize {
             2
         }
         fn vector(&self, lemma_id: u32) -> Option<&[i8]> {
-            static X: [i8; 2] = [127, 0];
-            static Y: [i8; 2] = [0, 127];
             if lemma_id.is_multiple_of(2) {
-                Some(&X)
+                Some(&X_AXIS)
             } else {
-                Some(&Y)
+                Some(&Y_AXIS)
             }
         }
         fn nearest_cluster(&self, v: &[f32]) -> Option<u16> {
-            Some(u16::from(v[1].abs() > v[0].abs()))
+            let dot = |c: &[i8; 2]| f32::from(c[0]) * v[0] + f32::from(c[1]) * v[1];
+            Some(u16::from(dot(&self.centroids[1]) > dot(&self.centroids[0])))
+        }
+        fn cluster_fingerprint(&self, cluster: u16) -> Option<u64> {
+            self.centroids
+                .get(usize::from(cluster))
+                .map(|c| centroid_fingerprint(c))
         }
         fn rank(&self, lemma_id: u32) -> Option<u32> {
             Some(lemma_id)
         }
+    }
+
+    /// x 軸の話題の文脈（内容語 3 つ）
+    pub fn x_topic() -> AnalyzedContext {
+        analysis(vec![
+            token("a", true, 1, Some(0)),
+            token("b", true, 1, Some(2)),
+            token("c", true, 1, Some(4)),
+        ])
     }
 }
 
@@ -274,7 +305,7 @@ mod tests {
             token("単語", true, 1, Some(4)),
             token("を", false, 2, None),
         ]);
-        let f = extract(&a, Some(&FakeVectors), 7);
+        let f = extract(&a, Some(&FakeVectors::default()), 7);
         let k = kinds(&f);
         assert!(k.contains(&FeatureKind::Prev));
         assert!(k.contains(&FeatureKind::PrevContent));
@@ -295,14 +326,19 @@ mod tests {
             token("a", true, 1, Some(0)),
             token("b", true, 1, Some(2)),
         ]);
-        assert!(!kinds(&extract(&few, Some(&FakeVectors), 1)).contains(&FeatureKind::Topic));
+        assert!(
+            !kinds(&extract(&few, Some(&FakeVectors::default()), 1)).contains(&FeatureKind::Topic)
+        );
         let enough = analysis(vec![
             token("a", true, 1, Some(0)),
             token("b", true, 1, Some(2)),
             token("c", true, 1, Some(4)),
         ]);
         assert!(!kinds(&extract(&enough, None, 1)).contains(&FeatureKind::Topic));
-        assert!(kinds(&extract(&enough, Some(&FakeVectors), 1)).contains(&FeatureKind::Topic));
+        assert!(
+            kinds(&extract(&enough, Some(&FakeVectors::default()), 1))
+                .contains(&FeatureKind::Topic)
+        );
     }
 
     #[test]
@@ -318,7 +354,7 @@ mod tests {
             token("c", true, 1, Some(5)),
         ]);
         let hash_of = |a: &AnalyzedContext| {
-            extract(a, Some(&FakeVectors), 1)
+            extract(a, Some(&FakeVectors::default()), 1)
                 .features
                 .into_iter()
                 .find(|f| f.kind == FeatureKind::Topic)
@@ -326,6 +362,33 @@ mod tests {
                 .hash
         };
         assert_ne!(hash_of(&x), hash_of(&y));
+    }
+
+    /// (Topic のハッシュ, それ以外の特徴量)
+    fn split_topic(centroids: [[i8; 2]; 2]) -> (u64, Vec<Feature>) {
+        let f = extract(&x_topic(), Some(&FakeVectors { centroids }), 1).features;
+        let (topic, rest): (Vec<_>, Vec<_>) =
+            f.into_iter().partition(|f| f.kind == FeatureKind::Topic);
+        assert_eq!(topic.len(), 1);
+        (topic[0].hash, rest)
+    }
+
+    /// 辞書を作り直すと番号だけが入れ替わる（#721、ADR 0098 §4）。中心が同じなら同じ話題とみなす
+    #[test]
+    fn topic_survives_renumbered_clusters() {
+        let (before, rest_before) = split_topic([X_AXIS, Y_AXIS]);
+        let (after, rest_after) = split_topic([Y_AXIS, X_AXIS]);
+        assert_eq!(before, after);
+        assert_eq!(rest_before, rest_after);
+    }
+
+    /// 番号が同じでも、中心が違えば別の話題
+    #[test]
+    fn topic_changes_when_the_centroid_changes() {
+        let (before, rest_before) = split_topic([X_AXIS, Y_AXIS]);
+        let (after, rest_after) = split_topic([[126, 13], Y_AXIS]);
+        assert_ne!(before, after);
+        assert_eq!(rest_before, rest_after);
     }
 
     #[test]

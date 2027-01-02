@@ -317,17 +317,17 @@ mod tests {
         let host = Host::new("0.0.0-test");
         let link = SettingsLink::open(host.client(), "test-app").unwrap();
         let before = link.effective().unwrap();
-        assert!(before.iter().any(|(k, v)| k == KEY_PAGING_SIZE && v == "3"));
+        assert!(before.iter().any(|(k, v)| k == KEY_PAGING_SIZE && v == "5"));
         let after = link
             .update(UpdateSettings {
                 set: vec![SettingEntry {
                     key: KEY_PAGING_SIZE.to_owned(),
-                    value: "5".to_owned(),
+                    value: "7".to_owned(),
                 }],
                 reset: Vec::new(),
             })
             .unwrap();
-        assert!(after.iter().any(|(k, v)| k == KEY_PAGING_SIZE && v == "5"));
+        assert!(after.iter().any(|(k, v)| k == KEY_PAGING_SIZE && v == "7"));
         // 不正な値は、キーの名前だけで断られる
         let refused = link.update(UpdateSettings {
             set: vec![SettingEntry {

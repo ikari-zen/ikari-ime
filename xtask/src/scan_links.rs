@@ -5,7 +5,8 @@
 //! - 強い読み込み（`LC_LOAD_DYLIB` など）は、`/usr/lib/` と `/System/Library/` の下（macOS 26 にある）か、束の中（`@rpath/` など）だけ
 //! - 名前に `CoreAI` を含むものは、弱い読み込み（`LC_LOAD_WEAK_DYLIB`）でなければならない。無いのは許す
 //!   （`coreai` を付けないビルド、または L1 の実装が入る前。`--require-core-ai` で「弱いリンクが 1 つある」ことを求める）
-//! - 最低の OS（`LC_BUILD_VERSION` の minos）は 26 以下
+//! - 最低の OS（`LC_BUILD_VERSION` の minos）は 26 以下。macOS 27 向けの dmg も同じ（Core AI を弱いリンクに保つため。27 向けを
+//!   26 で断るのは Info.plist の `LSMinimumSystemVersion` で、`scan-product --dmg` が見る。ADR 0092 §4.1）
 //!
 //! 判断の置き場所: Rust（ビルドの検査。シェルは呼ぶだけ）。
 
@@ -167,6 +168,27 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), XtaskError> {
         out.push(path.to_owned());
     }
     Ok(())
+}
+
+/// 束（またはファイル）の Core AI の弱いリンクの数（Mach-O を 1 つも読めなければ Err）。`scan-product --dmg` が使う
+pub(crate) fn core_ai_weak_links(path: &Path) -> Result<usize, XtaskError> {
+    let mut files = Vec::new();
+    collect(path, &mut files)?;
+    let (mut checked, mut weak_total) = (0, 0);
+    for file in files {
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let Some(slices) = parse(&bytes) else {
+            continue;
+        };
+        checked += 1;
+        weak_total += problems(&slices).1;
+    }
+    if checked == 0 {
+        return Err(XtaskError("Mach-O が 1 つも見つかりません".into()));
+    }
+    Ok(weak_total)
 }
 
 pub fn run(args: Args) -> Result<(), XtaskError> {

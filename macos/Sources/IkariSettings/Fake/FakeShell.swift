@@ -37,7 +37,7 @@ struct FakeState: Sendable {
         "input.method": "romaji",
         "keymap.preset": "macos",
         "paging.wrap": "true",
-        "paging.size": "3",
+        "paging.size": "5",
         "engine.lm": "on",
         "engine.idle_unload_secs": "300",
         "engine.lm_deadline_ms": "300",
@@ -51,7 +51,6 @@ struct FakeState: Sendable {
         "postal.te_prefix": "off",
         "unicode.notation": "off",
         "date.weekday_dates": "off",
-        "candidate.hide_when_confident": "on",
         "developer.lm_status": "off",
         "emoji.shortcode_exclude": SettingsValues.defaults.emojiShortcodeExclude.joined(separator: ","),
     ]

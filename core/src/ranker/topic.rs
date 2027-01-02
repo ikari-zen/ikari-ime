@@ -10,11 +10,11 @@ use super::common::{apply_bonus, content_segments, segment_lemma};
 use super::config::ScopedKv;
 use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
-use crate::candidate::Candidate;
+use crate::candidate::{Candidate, Segment};
 use crate::vectors::WordVectors;
 
 const CONFIG_PREFIX: &str = names::TOPIC;
-const CONFIG_KEYS: [&str; 8] = [
+const CONFIG_KEYS: [&str; 10] = [
     "weight",
     "tau",
     "max_total",
@@ -23,6 +23,8 @@ const CONFIG_KEYS: [&str; 8] = [
     "min_content",
     "carry_mult_empty",
     "carry_mult",
+    "multi_exp",
+    "borrow_kana",
 ];
 
 /// 倍率は 0.0 以上（負はエラー）
@@ -36,6 +38,48 @@ fn non_negative(name: &str, value: f32) -> Result<f32, RankerConfigError> {
         })
     }
 }
+
+/// 仮名だけで無ベクトルのセグメントが、同じ読み・同じ品詞でベクトルのある候補の加点を借りる方式
+/// （`topic.borrow_kana`。#895。掃引用）。Mozc 版では仮名の語と漢字の語が別のレンマで、
+/// ベクトルが漢字側だけにあるため、仮名の候補（いたす）だけが加点 0 になる
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BorrowKana {
+    /// 借りない（既定）
+    #[default]
+    Off,
+    /// 借りる候補の加点の最大
+    Max,
+    /// 借りる候補の加点の平均
+    Mean,
+    /// 最大の半分
+    Half,
+}
+
+impl BorrowKana {
+    fn parse(raw: &str) -> Result<Self, RankerConfigError> {
+        match raw {
+            "off" => Ok(Self::Off),
+            "max" => Ok(Self::Max),
+            "mean" => Ok(Self::Mean),
+            "half" => Ok(Self::Half),
+            _ => Err(RankerConfigError {
+                key: format!("{CONFIG_PREFIX}.borrow_kana"),
+                message: format!("`{raw}` is not one of: off, max, mean, half"),
+            }),
+        }
+    }
+}
+
+/// 同じ読み・同じ品詞のセグメントの加点の集計（最大、合計、個数）
+#[derive(Clone, Copy)]
+struct BorrowStat {
+    max: f32,
+    sum: f32,
+    n: u32,
+}
+
+/// (読み, 品詞 id) -> 集計
+type BorrowTable = BTreeMap<(String, u16), BorrowStat>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopicConfig {
@@ -54,6 +98,12 @@ pub struct TopicConfig {
     pub carry_mult_empty: f32,
     /// 元の左があるときの倍率（`topic.carry_mult`）。契約のコミットでは 1.0、統合で 0.5
     pub carry_mult: f32,
+    /// 内容語のセグメントが複数ある候補の加点を `セグメント数 ^ multi_exp` で割る（`topic.multi_exp`。#930）。
+    /// 0.0 なら割らない（合計。以前の動作）、1.0 なら平均。語をつないだ候補（際+こう）が、
+    /// セグメントの数だけ加点を重ねて 1 語の候補（最高）に勝つのを抑える
+    pub multi_exp: f32,
+    /// 仮名だけで無ベクトルのセグメントに、同じ読み・同じ品詞の候補の加点を借りる（`topic.borrow_kana`。#895）
+    pub borrow_kana: BorrowKana,
 }
 
 impl Default for TopicConfig {
@@ -66,6 +116,8 @@ impl Default for TopicConfig {
             decay: 0.8, // ADR 0047（#178）。掃引: eval/reports/topic-decay-sweep-2026-11-04.md
             min_content: 1,
             carry_mult_empty: 1.0,
+            multi_exp: 0.6, // #930。掃引: eval/reports/topic-multi-exp-sweep-2026-12-29.md
+            borrow_kana: BorrowKana::Off,
             carry_mult: 0.5, // ADR 0049（掃引: eval/reports/0046-fill-topic-sweep-2026-11-04.md）
         }
     }
@@ -89,6 +141,8 @@ impl TopicConfig {
                 scope.get_float("carry_mult_empty", d.carry_mult_empty)?,
             )?,
             carry_mult: non_negative("carry_mult", scope.get_float("carry_mult", d.carry_mult)?)?,
+            multi_exp: non_negative("multi_exp", scope.get_float("multi_exp", d.multi_exp)?)?,
+            borrow_kana: scope.get_enum("borrow_kana", d.borrow_kana, BorrowKana::parse)?,
         })
     }
 }
@@ -161,30 +215,93 @@ impl Part {
 type WeightedContext<'a> = (Option<&'a Vec<f32>>, f32);
 
 impl TopicRanker {
+    /// 1 セグメントの加点（文脈ごとの倍率をかけたあと）
+    fn segment_bonus(&self, v: &[i8], contexts: &[WeightedContext<'_>]) -> f32 {
+        let weight = self.cfg.weight as f32;
+        let mut total = 0.0f32;
+        for (ctx_vec, mult) in contexts {
+            let Some(ctx_vec) = ctx_vec else { continue };
+            if let Some(cos) = cosine(v, ctx_vec) {
+                total += mult * weight * (cos - self.cfg.tau).max(0.0);
+            }
+        }
+        total
+    }
+
+    /// ベクトルのあるセグメントの加点を、(読み, 品詞) ごとに集める（`borrow_kana` が on のときだけ）
+    fn borrow_table(
+        &self,
+        input: &RankInput<'_>,
+        cands: &[Candidate],
+        contexts: &[WeightedContext<'_>],
+    ) -> BorrowTable {
+        let mut table = BorrowTable::new();
+        for cand in cands {
+            for seg in content_segments(input.grammar, cand) {
+                let Some(v) = segment_lemma(input.dict, seg)
+                    .1
+                    .and_then(|id| self.vectors.vector(id))
+                else {
+                    continue;
+                };
+                let bonus = self.segment_bonus(v, contexts);
+                let stat = table
+                    .entry((seg.reading.clone(), seg.pos_id))
+                    .or_insert(BorrowStat {
+                        max: 0.0,
+                        sum: 0.0,
+                        n: 0,
+                    });
+                stat.max = stat.max.max(bonus);
+                stat.sum += bonus;
+                stat.n += 1;
+            }
+        }
+        table
+    }
+
+    /// 借りる加点。仮名だけの表記（surface が読みと同じ）で、借りる先があるときだけ Some
+    fn borrowed(&self, seg: &Segment, table: &BorrowTable) -> Option<f32> {
+        // 既定（Off）では、候補ごとの読みの複製と表引きをしない
+        if self.cfg.borrow_kana == BorrowKana::Off || table.is_empty() || seg.surface != seg.reading
+        {
+            return None;
+        }
+        let stat = table.get(&(seg.reading.clone(), seg.pos_id))?;
+        match self.cfg.borrow_kana {
+            BorrowKana::Off => None,
+            BorrowKana::Max => Some(stat.max),
+            BorrowKana::Mean => Some(stat.sum / stat.n as f32),
+            BorrowKana::Half => Some(stat.max * 0.5),
+        }
+    }
+
     /// 候補の内容語ごとの加点の合計（倍率をかけたあと。上限の前）
     fn candidate_total(
         &self,
         input: &RankInput<'_>,
         cand: &Candidate,
         contexts: &[WeightedContext<'_>],
+        table: &BorrowTable,
     ) -> f32 {
-        let weight = self.cfg.weight as f32;
         let mut total = 0.0f32;
+        let mut scored_segments = 0u32;
         for seg in content_segments(input.grammar, cand) {
-            let Some(v) = segment_lemma(input.dict, seg)
+            let vector = segment_lemma(input.dict, seg)
                 .1
-                .and_then(|id| self.vectors.vector(id))
-            else {
-                continue;
+                .and_then(|id| self.vectors.vector(id));
+            let bonus = match vector {
+                Some(v) => self.segment_bonus(v, contexts),
+                None => match self.borrowed(seg, table) {
+                    Some(b) => b,
+                    None => continue,
+                },
             };
-            for (ctx_vec, mult) in contexts {
-                let Some(ctx_vec) = ctx_vec else { continue };
-                if let Some(cos) = cosine(v, ctx_vec) {
-                    total += mult * weight * (cos - self.cfg.tau).max(0.0);
-                }
-            }
+            scored_segments += 1;
+            total += bonus;
         }
-        total
+        // 語をつないだ候補が、セグメントの数だけ加点を重ねて前に出ないようにする（#930）
+        total / (scored_segments.max(1) as f32).powf(self.cfg.multi_exp)
     }
 }
 
@@ -214,8 +331,13 @@ impl Ranker for TopicRanker {
         }
         let contexts: Vec<WeightedContext<'_>> =
             parts.iter().map(|(v, m)| (v.as_ref(), *m)).collect();
+        let table = if self.cfg.borrow_kana == BorrowKana::Off {
+            BorrowTable::new()
+        } else {
+            self.borrow_table(input, cands, &contexts)
+        };
         for cand in cands.iter_mut() {
-            let total = self.candidate_total(input, cand, &contexts);
+            let total = self.candidate_total(input, cand, &contexts, &table);
             apply_bonus(cand, (total.round() as i32).min(self.cfg.max_total));
         }
     }
@@ -505,6 +627,48 @@ mod tests {
         a
     }
 
+    #[test]
+    fn multi_segment_bonus_is_divided_by_count_to_the_exp() {
+        let mut env = Env::new();
+        let a = env.word("構成", "構成", Some(IT), POS_NOUN);
+        let b = env.word("構成2", "構成", Some(IT), POS_NOUN);
+        let bonus = |exp: f32, words: Vec<_>| {
+            let cfg = TopicConfig {
+                weight: 1000,
+                max_total: 100_000,
+                multi_exp: exp,
+                ..adr_config()
+            };
+            let mut cands = vec![cand(words, 10_000)];
+            env.rank(
+                &TopicRanker::new(vectors(), cfg),
+                &Context::new(),
+                &analysis_of(IT, 5),
+                &mut cands,
+            );
+            10_000 - cands[0].score
+        };
+        let one = bonus(1.0, vec![a.clone()]);
+        assert!(one > 0);
+        // 1 セグメントは割られない
+        assert_eq!(bonus(0.0, vec![a.clone()]), one);
+        // 0.0 は合計、1.0 は平均、0.6 はその間
+        let sum = bonus(0.0, vec![a.clone(), b.clone()]);
+        let mean = bonus(1.0, vec![a.clone(), b.clone()]);
+        let mid = bonus(0.6, vec![a, b]);
+        assert!((sum - 2 * one).abs() <= 1, "{sum} {one}");
+        assert!((mean - one).abs() <= 1, "{mean} {one}");
+        assert!(mean < mid && mid < sum, "{mean} {mid} {sum}");
+    }
+
+    #[test]
+    fn multi_exp_default_and_validation() {
+        assert_eq!(TopicConfig::default().multi_exp, 0.6);
+        let cfg = TopicConfig::from_kv(&kv(&[("topic.multi_exp", "1.0")])).unwrap();
+        assert_eq!(cfg.multi_exp, 1.0);
+        assert!(TopicConfig::from_kv(&kv(&[("topic.multi_exp", "-0.1")])).is_err());
+    }
+
     /// 上限に当たらない設定で IT 候補の加点を測る
     fn it_bonus(analysis: &AnalyzedContext, cfg: TopicConfig) -> i32 {
         let mut env = Env::new();
@@ -583,6 +747,9 @@ mod tests {
         fn nearest_cluster(&self, _v: &[f32]) -> Option<u16> {
             None
         }
+        fn cluster_fingerprint(&self, _cluster: u16) -> Option<u64> {
+            None
+        }
         fn rank(&self, _lemma_id: u32) -> Option<u32> {
             None
         }
@@ -649,5 +816,114 @@ mod tests {
             assert!(TopicConfig::from_kv(&kv(&[("topic.carry_mult_empty", bad)])).is_err());
         }
         assert!(TopicConfig::from_kv(&kv(&[("topic.carry_mul", "1")])).is_err());
+    }
+
+    // ---- borrow_kana（#895） ----
+
+    fn borrow_cfg(mode: BorrowKana) -> TopicConfig {
+        TopicConfig {
+            borrow_kana: mode,
+            max_total: 100_000,
+            multi_exp: 0.0,
+            ..adr_config()
+        }
+    }
+
+    /// 読み「いた」: 仮名（無ベクトル）、漢字（IT のベクトル）
+    fn kana_and_kanji(env: &mut Env) -> Vec<Candidate> {
+        let mut kana = env.word("いた", "いた", None, POS_NOUN);
+        kana.reading = "いた".to_owned();
+        let mut kanji = env.word("致", "致", Some(IT), POS_NOUN);
+        kanji.reading = "いた".to_owned();
+        vec![cand(vec![kana], 5000), cand(vec![kanji], 5000)]
+    }
+
+    fn bonuses(cfg: TopicConfig, mut cands: Vec<Candidate>, env: &Env) -> Vec<i32> {
+        let before: Vec<i32> = cands.iter().map(|c| c.score).collect();
+        env.rank(
+            &TopicRanker::new(vectors(), cfg),
+            &Context::new(),
+            &analysis_of(IT, 5),
+            &mut cands,
+        );
+        cands.iter().zip(before).map(|(c, b)| b - c.score).collect()
+    }
+
+    #[test]
+    fn borrow_kana_defaults_to_off_and_changes_nothing() {
+        assert_eq!(TopicConfig::default().borrow_kana, BorrowKana::Off);
+        let mut env = Env::new();
+        let cands = kana_and_kanji(&mut env);
+        let b = bonuses(borrow_cfg(BorrowKana::Off), cands, &env);
+        assert_eq!(b[0], 0);
+        assert!(b[1] > 0);
+    }
+
+    #[test]
+    fn borrow_kana_parses_and_rejects_unknown() {
+        for (raw, want) in [
+            ("off", BorrowKana::Off),
+            ("max", BorrowKana::Max),
+            ("mean", BorrowKana::Mean),
+            ("half", BorrowKana::Half),
+        ] {
+            let cfg = TopicConfig::from_kv(&kv(&[("topic.borrow_kana", raw)])).unwrap();
+            assert_eq!(cfg.borrow_kana, want);
+        }
+        assert!(TopicConfig::from_kv(&kv(&[("topic.borrow_kana", "x")])).is_err());
+    }
+
+    #[test]
+    fn borrow_kana_kana_segment_borrows_from_same_reading_and_pos() {
+        let mut env = Env::new();
+        let cands = kana_and_kanji(&mut env);
+        let max = bonuses(borrow_cfg(BorrowKana::Max), cands, &env);
+        assert_eq!(max[0], max[1]);
+        assert!(max[0] > 0);
+
+        let cands = kana_and_kanji(&mut env);
+        let half = bonuses(borrow_cfg(BorrowKana::Half), cands, &env);
+        assert!((half[0] * 2 - max[1]).abs() <= 1);
+    }
+
+    #[test]
+    fn borrow_kana_mean_averages_candidates() {
+        let mut env = Env::new();
+        let mut cands = kana_and_kanji(&mut env);
+        // 同じ読み・品詞で、話題に合わない（NOVEL。加点 0）漢字をもう 1 つ
+        let mut other = env.word("板", "板", Some(NOVEL), POS_NOUN);
+        other.reading = "いた".to_owned();
+        cands.push(cand(vec![other], 5000));
+        let b = bonuses(borrow_cfg(BorrowKana::Mean), cands, &env);
+        assert!((b[0] * 2 - b[1]).abs() <= 1, "{b:?}");
+        assert_eq!(b[2], 0);
+    }
+
+    #[test]
+    fn borrow_kana_does_not_equalize_kanji_homophones() {
+        let mut env = Env::new();
+        let mut a = env.word("橋", "橋", Some(IT), POS_NOUN);
+        a.reading = "はし".to_owned();
+        let mut b = env.word("箸", "箸", Some(NOVEL), POS_NOUN);
+        b.reading = "はし".to_owned();
+        let cands = vec![cand(vec![a], 5000), cand(vec![b], 5000)];
+        let got = bonuses(borrow_cfg(BorrowKana::Max), cands, &env);
+        assert!(got[0] > 0);
+        assert_eq!(got[1], 0);
+    }
+
+    #[test]
+    fn borrow_kana_needs_same_pos_and_a_lender() {
+        let mut env = Env::new();
+        let mut kana = env.word("いた", "いた", None, POS_NOUN);
+        kana.reading = "いた".to_owned();
+        // 品詞が違う（非自立可能。内容語ではないので借り元にならない）
+        let mut other_pos = env.word("致", "致", Some(IT), POS_NON_INDEPENDENT);
+        other_pos.reading = "いた".to_owned();
+        let cands = vec![cand(vec![kana.clone()], 5000), cand(vec![other_pos], 5000)];
+        assert_eq!(bonuses(borrow_cfg(BorrowKana::Max), cands, &env)[0], 0);
+        // 貸す候補がない
+        let cands = vec![cand(vec![kana], 5000)];
+        assert_eq!(bonuses(borrow_cfg(BorrowKana::Max), cands, &env), vec![0]);
     }
 }

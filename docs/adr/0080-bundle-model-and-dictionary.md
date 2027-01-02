@@ -2,6 +2,7 @@
 
 - 状態: 承認（2026-11-22 ユーザー。macOS の配布の形（dmg）と §12 の Q1〜Q3 もユーザーが決定済み）
 - 更新履歴: 2026-11-23 スパイクの結果を反映（C1・C2 は macOS、draft PR #589。C4 は Windows の VM、#578 のコメント）。決定の中身は変えていない
+- 更新履歴（2026-12-29）: zenz を同梱するという記述は、[ADR 0089](0089-ikari-reranker-product-model.md) §0 の 1（2026-12-24 ユーザー決定）で、製品の LM を ikari-reranker に改めた（macOS の配布物に zenz は入らない）。この ADR の本文は書き換えない。zenz は開発用だけ。置き場、表示、通常版の通信は 0089 §15 を見る
 - 日付: 2026-11-22
 - 対象: `engine`（辞書とモデルの解決）、`stack`、`ikari-resource`、`shell-core`・`shell-ffi`・`windows/settings`（版の機能の判断）、`xtask`（検査、辞書のビルド）、`macos/scripts/build.sh`、`windows/installer/`、`.github/workflows/release.yml`、`THIRD_PARTY_NOTICES.md`
 - 前提: ADR 0058（inbox と束）、0060（モデルの選択。更新 2026-11-19）、0066（前提。R1〜R6、通信しない）、0067（Windows の置き場所）、0069（真正性）、0070（更新）、0072（檻の段）、0076（ikari-data の契約）、0077（macOS の LM の檻）、0079（macOS の ikari-data）。調査は [license-redistribution-2026-11.md](../research/license-redistribution-2026-11.md)（#242）
@@ -105,11 +106,11 @@
 
 1. **`THIRD_PARTY_NOTICES.md`** を、同梱の実態に合わせて書き直す（調査 §6 の 1。zenz の節は調査 §2.2 の文面、辞書の各節の「含めない」「各自が生成」を改める、llama.cpp の節を `ikari-lm-host` に合わせる）。
 2. 配る物の中の置き場所:
-   - macOS: 今の `IkariSettings.app/Contents/Resources/THIRD_PARTY_NOTICES.md`（設定アプリの「このソフトについて」で表示）に加え、同梱の場所に `NOTICE.txt`（どのファイルがどのライセンスか、全文はどこか、の短い案内）と `licenses/`（Apache-2.0 の本文、SudachiDict の `LEGAL`、MIT の本文。CC BY-SA 4.0 と PDL1.0 は URI で足りる（調査 §2.2・§1）が、確かめやすさのため名前と URI を書く）。
+   - macOS: 今の `IkariSettings.app/Contents/Resources/THIRD_PARTY_NOTICES.md`（設定アプリの「このソフトについて」で表示）に加え、同梱の場所に `NOTICE.txt`（どのファイルがどのライセンスか、全文はどこか、の短い案内）と `licenses/`（Apache-2.0 の本文、IPAdic（NAIST、ICOT）・Okinawa Dictionary・Mozc の BSD 3 条項の原文、Mozc の `boundary.def` の頭の BSD 3 条項の原文、MIT の本文、推論の C++ の部品の原文。2026-12-30 に、0.1.0 の辞書を Mozc にしたのに合わせて直した。それまでは SudachiDict の `LEGAL`。[ADR 0093](0093-mozc-dictionary-trial.md)。CC BY-SA 4.0 と PDL1.0 は URI で足りる（調査 §2.2・§1）が、確かめやすさのため名前と URI を書く）。
    - Windows: `{app}\THIRD_PARTY_NOTICES.md` を `[Files]` に足す（今は無い）。`{app}\data\NOTICE.txt` と `{app}\data\licenses\`。設定画面の「このソフトについて」で表示する。
 3. データのファイルのそばに `NOTICE.txt` を置く理由: 辞書やモデルのファイルだけを写して持ち出す人にも表示が届くようにする（CC BY-SA 4.0 §3(a)(2) の「合理的な方法」の側に倒す）。
 4. Release のノートに、同梱したデータの一覧（名前、版、ライセンス、出典）を載せる（版を出す手順に足す）。
-5. **外来語の一覧を含む `system.dict` は、そのまま同梱し、`system.dict` のファイルを CC BY-SA 4.0（と SudachiDict・chiVe・ABR の各表示）として示す**（2026-11-22 ユーザー決定。§12 の Q2。調査 §3.2 の案 A）。本体（Apache-2.0）とは別のファイルで、本体には及ばない。`THIRD_PARTY_NOTICES.md` と `NOTICE.txt` にそう書く。
+5. **外来語の一覧を含む `system.dict` は、そのまま同梱し、`system.dict` のファイルを CC BY-SA 4.0（と SudachiDict・chiVe・ABR の各表示）として示す**（2026-11-22 ユーザー決定。§12 の Q2。調査 §3.2 の案 A）。本体（Apache-2.0）とは別のファイルで、本体には及ばない。`THIRD_PARTY_NOTICES.md` と `NOTICE.txt` にそう書く。0.1.0 の辞書は Mozc から作るので、元の各表示は Mozc（3 つの表示）・ABR になる。chiVe は `vectors.bin` だけに使う（2026-12-30 ユーザー決定。ADR 0093）。
 
 ## 5. 決定 3: macOS の配布の形は dmg（2026-11-22 ユーザー決定）
 
@@ -210,6 +211,7 @@
 3. キャッシュは読まない（ADR 0069 §4.1）。元データの取得先（SudachiDict、chiVe、Hugging Face、外来語の一覧と ABR の写しの Release）が落ちていると版を出せない。中身は sha256 で守られるが、取れるかどうかは外に依る（受け入れる）。**ただし ABR は例外**（2026-11-23 ユーザー決定）: 配信元が GitHub のランナーに 403 を返し（CloudFront。試しのビルドとスパイクで実測。User-Agent や再試行では変わらない）、配信元は版を持たず上書きされて固定の sha256 とも合わなくなっていたため、町字マスターと郵便番号変換表の zip は、このリポジトリの Release `abr-mirror-20261025`（固定の sha256 の中身そのもの。PDL1.0 で再配布できる）から取る（`xtask/src/data/fetch.rs`）。ABR を新しくするときは、zip を測り、新しい `abr-mirror-<日付>` の Release を作って表を直す。
 4. 辞書のビルドが同じ入力で同じバイト列になるか（再現性）は確かめていない（**未確認**。両 OS で同じ物を配るのは 1 の形で足り、再現性は要件にしない）。
 5. job の時間とディスクは測っていない（元データは合わせて約 2.6GB。`BUILD_INFO` の入力の大きさから）。ランナーに収まらなければ、job を分けるか元データの扱いを見直す（測って決める）。
+6. **2026-12-30 ユーザー決定（[ADR 0093](0093-mozc-dictionary-trial.md) §12.3）**: 作る辞書は Mozc 版（`cargo xtask dict --source mozc --require-extra`）。元データの取得先は、3 の SudachiDict に代えて google/mozc（コミット固定、sha256 照合）になる。chiVe、外来語の一覧、ABR の写し、絵文字は同じ。ABR の写しは `abr-mirror-20261230`。
 
 ## 10. 確かめ方
 

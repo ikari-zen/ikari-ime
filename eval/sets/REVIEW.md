@@ -1792,6 +1792,52 @@
 | [ ] | guard-read-kokugo | こくご | 国語 | 守る |
 - 期待にしていないもの: くなしり は クナシリ が 1 位（国後 は 2 位）で、この変更の前から同じ。国後（地名）の期待はユーザーの判断が要る
 
+## Mozc の表記の方針: 数の無い所の かこく・かしょ（counters.tsv の追加 3 行）の確認用リスト（全件）
+
+- 対象: `eval/sets/counters.tsv` の `guard-no-num-*`。Mozc 版の `official_ka_counter`（`dict-builder/policy/mozc.tsv`）が、数詞のあと以外に漏れないことの守り
+- 方針（ユーザー確認済み 2026-12-27）: 数字のあとは か所・か月 などのひらがな、数字の無い所は 箇所
+- **確認済み（2026-12-27）。Sudachi 版（ADR 0019 §17）は数字の無い所も か所 になり、この方針と合わない**。下の 箇所 の 2 件は、Sudachi 版では不正解（2 位）になる
+
+| 確認 | id | 文脈 | 読み | 期待 | Mozc 版の1位 | Sudachi 版の1位 |
+| --- | --- | --- | --- | --- | --- | --- |
+| [ ] | guard-no-num-kakoku | | かこく | 過酷 | 過酷 | 過酷 |
+| [x] | guard-no-num-kasho | | かしょ | 箇所 | 箇所 | か所 |
+| [x] | guard-no-num-shuusei-kasho | 修正 | かしょ | 箇所 | 箇所 | か所 |
+
+## #854: 確定した数字のあとの か所・か月・か国（counters.tsv の追加 24 行）の確認用リスト（全件）
+
+- 対象: `eval/sets/counters.tsv` の source が `issue854` の行。公開の例だけ
+- 方針（ユーザー確認済み 2026-12-27）: 数字のあとは か所・か月 などのひらがな、数字の無い所は 箇所
+- 個々の行の期待は**未確認**。`guard-no-num-*` の 箇所 の 4 件は、Sudachi 版では か所 が 1 位で不正解になる
+- 左文脈のある行は、解析器を使わない `--ranker cost` では直らない（`full` で見る）
+
+| 確認 | id | 文脈 | 読み | 期待 |
+| --- | --- | --- | --- | --- |
+| [ ] | left-a-3-kasho | 3 | かしょ | か所 |
+| [ ] | left-a-3-kagetsu | 3 | かげつ | か月 |
+| [ ] | left-a-3-kakoku | 3 | かこく | か国 |
+| [ ] | left-kan-san-kasho | 三 | かしょ | か所 |
+| [ ] | left-kan-san-kagetsu | 三 | かげつ | か月 |
+| [ ] | left-kan-san-kakoku | 三 | かこく | か国 |
+| [ ] | left-zen-3-kasho | ３ | かしょ | か所 |
+| [ ] | left-a-2026-kagetsu | 2026 | かげつ | か月 |
+| [ ] | left-kan-juu-kasho | 十 | かしょ | か所 |
+| [ ] | left-suu-kasho | 数 | かしょ | か所 |
+| [ ] | read-kan-suu-kasho |  | すうかしょ | 数か所 |
+| [ ] | read-kan-suu-kagetsu |  | すうかげつ | 数か月 |
+| [ ] | read-kan-san-kasho |  | さんかしょ | 三か所\|3か所 |
+| [ ] | read-kan-san-kagetsu |  | さんかげつ | 三か月\|3か月 |
+| [ ] | read-kan-ni-kasho |  | にかしょ | 二か所\|2か所 |
+| [ ] | read-kan-go-kasho |  | ごかしょ | 五か所\|5か所 |
+| [ ] | guard-read-sankakoku |  | さんかこく | 参加国\|三か国\|三カ国 |
+| [ ] | guard-no-num-gaitou-kasho | 該当 | かしょ | 箇所 |
+| [ ] | guard-no-num-mondaino-kasho | 問題の | かしょ | 箇所 |
+| [ ] | guard-no-num-mittsuno-kasho | 3つの | かしょ | 箇所 |
+| [ ] | guard-no-num-kasho-wo |  | かしょを | 箇所を |
+| [ ] | guard-left-3-ha | 3 | は | は |
+| [ ] | guard-left-3-ga | 3 | が | が |
+| [ ] | guard-left-3-ji | 3 | じ | 時\|次 |
+
 ## #203: 住所 ↔ 郵便番号（postal.tsv の追加行の確認用。全 39 行を型ごとにまとめる）
 
 - 対象: `eval/sets/postal.tsv`（公開の地名だけ。ADR 0032）。合格は「期待が N 位以内」（`eval/scripts/rank-within.sh`。tags の within-N）

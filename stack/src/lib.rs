@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// LM の推論の取り消しの印と、スレッドの範囲（ADR 0074。エンジンが先行計算のジョブに付ける）
 pub use ikari_lm::cancel as lm_cancel;
@@ -35,24 +35,28 @@ use ikari_core::user::{IT_PACK_ID, UserDictionary, UserDir, builtin_it_pack};
 use ikari_core::{
     CalculatorRewriter, Clock, CompositeRanker, ConvertOptions, Converter, CostRanker, DateOptions,
     DateRewriter, Dictionary, DictionarySet, DocumentCacheConfig, DocumentCacheRanker,
-    EmoticonRewriter, Grammar, GrammarFile, KanaStyleConfig, KanaStyleRanker, KanaStyleTable,
-    LatticeContextAnalyzer, LearningConfig, LearningRanker, LearningStore, LeftContextConfig,
-    LeftContextRanker, NullAnalyzer, NumberRewriter, POSTAL_TSV_FILE_NAME, PostalOptions,
-    PostalRewriter, PostalTable, Profile, ProfileConfig, ProfileRanker, ProfileWeight, Ranker,
-    Rewriter, SymbolRewriter, SystemDictionary, TopicConfig, TopicRanker, UnicodeOptions,
-    UnicodeRewriter, VECTORS_FILE_NAME, WeekdayRewriter, WordVectors, open_dir, open_vectors,
+    EmoticonRewriter, GRAMMAR_FILE_NAME, Grammar, GrammarFile, KanaStyleConfig, KanaStyleRanker,
+    KanaStyleTable, LatticeContextAnalyzer, LearningConfig, LearningRanker, LearningStore,
+    LeftContextConfig, LeftContextRanker, NullAnalyzer, NumberRewriter, POSTAL_TSV_FILE_NAME,
+    PostalOptions, PostalRewriter, PostalTable, Profile, ProfileConfig, ProfileRanker,
+    ProfileWeight, Ranker, Rewriter, SYSTEM_DICT_FILE_NAME, SymbolRewriter, SystemDictionary,
+    TopicConfig, TopicRanker, UnicodeOptions, UnicodeRewriter, VECTORS_FILE_NAME, WeekdayRewriter,
+    WordVectors, open_dir, open_vectors,
 };
 
 mod assemble;
 mod lm;
 #[cfg(feature = "dev-knobs")]
 pub use lm::parts_from_scorer;
+mod dict_files;
 mod load;
 #[cfg(test)]
 mod tests;
 
 use assemble::assemble_with;
 pub use assemble::{StackInputs, assemble};
+pub use dict_files::{DictFiles, FileStamp, file_stamp};
+use load::layer_opened;
 pub use load::{
     Layered, LoadOptions, LoadedSet, layer_dictionaries, load_dictionaries, load_dictionaries_with,
     load_vectors,
@@ -265,6 +269,9 @@ pub struct StackOptions {
     pub open_learning: bool,
     /// 学習データが空でも `LearningRanker` を入れる（セッションの途中で学習が増えるため。Runtime のみ）
     pub always_learning_ranker: bool,
+    /// `LearningConfig::backoff_full_match_weight` の差し替え（評価の掃引だけ。設定のキーにはしない。ADR 0098 §3.3）。
+    /// None なら既定
+    pub learning_backoff_full_match: Option<f32>,
     /// 学習ファイルが不正なとき、`.bad` へ退避して空で始める（常駐エンジン用。Runtime のみ）。
     /// false なら、不正なファイルはエラーのまま触らない（CLI、eval）
     pub quarantine_learning: bool,
@@ -299,6 +306,10 @@ impl fmt::Debug for StackOptions {
             .field("no_analyzer", &self.no_analyzer)
             .field("open_learning", &self.open_learning)
             .field("always_learning_ranker", &self.always_learning_ranker)
+            .field(
+                "learning_backoff_full_match",
+                &self.learning_backoff_full_match,
+            )
             .field("quarantine_learning", &self.quarantine_learning)
             .field("clock", &self.clock.is_some())
             .field("postal_tsv", &self.postal_tsv)
@@ -436,6 +447,8 @@ pub struct Stack {
     pub lm_ranker: Option<Arc<dyn Ranker>>,
     /// 住所 ↔ 郵便番号の表（組み立て直すときに使い回す。読み込みが重いので、ファイルが変わるまで読み直さない）
     pub postal: Option<Arc<PostalTable>>,
+    /// 開いた辞書の組（組み立て直すときに使い回す）。`build_stack_with` で開いたときだけ Some
+    pub dict_files: Option<DictFiles>,
 }
 
 #[derive(Debug)]
@@ -533,6 +546,8 @@ pub struct Reuse {
     pub lm: Option<LmParts>,
     /// 読み込み済みの郵便番号の表。`postal.tsv` が変わったときは None にして読み直させる
     pub postal: Option<Arc<PostalTable>>,
+    /// 開いてある辞書の組。使うのは、ファイルの印が開いたときと同じ間だけ（違えば開き直す）
+    pub dict_files: Option<DictFiles>,
 }
 
 impl Reuse {
@@ -542,10 +557,11 @@ impl Reuse {
             learning: stack.learning.clone(),
             lm: stack.lm_ranker.clone().zip(stack.lm.clone()),
             postal: stack.postal.clone(),
+            dict_files: stack.dict_files.clone(),
         }
     }
 
-    /// LM だけを使い回す。学習ストアはファイルから開き直す（インポートで学習ファイルを差し替えたあと、
+    /// 学習ストアのほかを使い回す。学習ストアはファイルから開き直す（インポートで学習ファイルを差し替えたあと、
     /// 古いメモリが次の保存でファイルを上書きしないように。ADR 0005 §8.3）。
     pub fn without_learning(stack: &Stack) -> Reuse {
         Reuse {
@@ -560,7 +576,7 @@ pub fn build_stack(paths: &StackPaths, opts: &StackOptions) -> Result<Stack, Sta
     build_stack_with(paths, opts, &Reuse::default())
 }
 
-/// `build_stack` の、学習ストアと LM を使い回す版（ユーザー辞書の更新で組み立て直すとき）。
+/// `build_stack` の、学習ストア、LM、辞書の組、郵便番号の表を使い回す版（ユーザー辞書の更新で組み立て直すとき）。
 pub fn build_stack_with(
     paths: &StackPaths,
     opts: &StackOptions,
@@ -570,11 +586,19 @@ pub fn build_stack_with(
     let load = LoadOptions {
         it_pack: !paths.no_packs,
     };
-    let set = load_dictionaries_with(&paths.dict_dir, user_dir.as_ref(), load)?;
+    let started = Instant::now();
+    let default_vectors = paths.dict_dir.join(VECTORS_FILE_NAME);
+    let vectors_path = paths.vectors.as_deref().unwrap_or(&default_vectors);
+    let mut files = match &reuse.dict_files {
+        Some(files) if files.is_current(&paths.dict_dir, vectors_path) => files.clone(),
+        _ => DictFiles::open(&paths.dict_dir, vectors_path)?,
+    };
+    let set = layer_opened(&files, user_dir.as_ref(), load, started)?;
     let inputs = StackInputs {
         dict: set.dict.clone(),
         grammar: set.grammar_dyn(),
-        default_vectors: Some(paths.dict_dir.join(VECTORS_FILE_NAME)),
+        opened_vectors: files.vectors.clone(),
+        default_vectors: Some(default_vectors),
         has_user_dict: set.has_user_dict,
         open_elapsed: set.open_elapsed,
         dict_label: dict_label(set.system.dict_id()),
@@ -585,7 +609,10 @@ pub fn build_stack_with(
     if opts.postal_tsv.is_none() {
         opts.postal_tsv = Some(paths.dict_dir.join(POSTAL_TSV_FILE_NAME));
     }
-    assemble_with(inputs, paths, &opts, reuse)
+    let mut stack = assemble_with(inputs, paths, &opts, reuse)?;
+    files.vectors = stack.vectors.clone();
+    stack.dict_files = Some(files);
+    Ok(stack)
 }
 
 /// 辞書の組（`grammar.bin`、`system.dict`、`vectors.bin`）を使えない理由（ADR 0080 §3.2）。ログに書く固定の語

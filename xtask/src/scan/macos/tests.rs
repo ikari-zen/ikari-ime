@@ -96,8 +96,18 @@ impl Fake {
     fn check(&self, edition: Edition) -> Result<Vec<String>, String> {
         let pinned = Pinned {
             require_cage_models: false,
+            check_layout: false,
         };
         check_with(&self.app(), edition, &pinned)
+    }
+
+    /// 置き場所の表の検査だけを入れた検査
+    fn layout_problems(&self) -> Vec<String> {
+        let pinned = Pinned {
+            require_cage_models: false,
+            check_layout: true,
+        };
+        check_with(&self.app(), Edition::Normal, &pinned).unwrap()
     }
 
     fn problems(&self, edition: Edition) -> Vec<String> {
@@ -125,6 +135,7 @@ fn a_distribution_bundle_without_the_reranker_fails() {
     let fake = Fake::new(Edition::Normal);
     let pinned = Pinned {
         require_cage_models: true,
+        check_layout: false,
     };
     let problems = check_with(&fake.app(), Edition::Normal, &pinned).unwrap();
     assert_one(&problems, "製品のモデルがありません");
@@ -323,6 +334,46 @@ fn a_normal_bundle_missing_a_mark_reports_a_stale_mark_table() {
         &fake.problems(Edition::Normal),
         "取得の印 `HTTPS_PROXY` がありません（印の表が古く",
     );
+}
+
+#[test]
+fn unexpected_files_and_symlinks_anywhere_in_the_bundle_fail() {
+    let fake = Fake::new(Edition::Normal);
+    // Mach-O でない余分なファイル（スクリプトなど）、表にない場所、拡張子違いの Resources の物
+    write(&fake.app(), "Contents/Resources/extra.sh", b"#!/bin/sh");
+    write(&fake.app(), "Contents/Helpers/tool.py", b"print(1)");
+    write(&fake.app(), "Contents/Resources/keymap/notes.txt", b"x");
+    let found = fake.layout_problems();
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(
+        found.iter().all(|p| p.contains("置く物ではありません")),
+        "{found:?}"
+    );
+    // 余分な Mach-O も、表にない場所なら落ちる
+    let fake = Fake::new(Edition::Normal);
+    write(&fake.app(), "Contents/MacOS/other", &exe(b"x"));
+    assert_one(&fake.layout_problems(), "置く物ではありません");
+    // データの場所の外のシンボリックリンク
+    #[cfg(unix)]
+    {
+        let fake = Fake::new(Edition::Normal);
+        std::os::unix::fs::symlink("/etc/hosts", at(&fake.app(), "Contents/Resources/link.tsv"))
+            .unwrap();
+        assert_one(&fake.layout_problems(), "シンボリックリンクを置かない");
+    }
+}
+
+#[test]
+fn the_allowed_file_table_lists_only_files_of_the_real_layout() {
+    // 表の各行は束からの相対で、重複が無く、専用の検査の場所と重ならない
+    let mut seen = std::collections::HashSet::new();
+    for rel in ALLOWED_FILES {
+        assert!(seen.insert(*rel), "重複: {rel}");
+        assert!(
+            SEPARATELY_CHECKED_DIRS.iter().all(|d| !rel.starts_with(d)),
+            "{rel}"
+        );
+    }
 }
 
 #[test]
@@ -599,6 +650,27 @@ fn an_engine_linking_core_ml_fails() {
     assert!(found[0].contains("IkariEngine"));
 }
 
+/// エンジンが Core AI をリンクしていたら落ちる（子は持ってよい）
+#[test]
+fn an_engine_linking_core_ai_fails() {
+    let fake = Fake::new(Edition::Offline);
+    let load = b"/System/Library/Frameworks/CoreAI.framework/Versions/A/CoreAI";
+    write(
+        &fake.app(),
+        LM_HOST_EXE,
+        &exe(&[RERANKER_HOST_BODY, &load[..]].concat()),
+    );
+    assert_eq!(fake.problems(Edition::Offline), Vec::<String>::new());
+    write(
+        &fake.app(),
+        ENGINE_EXE,
+        &exe(&[b"engine ", &load[..]].concat()),
+    );
+    let found = fake.problems(Edition::Offline);
+    assert_one(&found, "CoreAI.framework");
+    assert!(found[0].contains("IkariEngine"));
+}
+
 /// エンジンに形式を読むコードの印があったら落ち、子に無ければ（印が古い）落ちる
 #[test]
 fn the_reranker_reader_mark_is_absent_in_the_engine_and_present_in_the_host() {
@@ -617,4 +689,5 @@ fn build_sh_uses_the_same_reader_mark_and_checks_otool() {
     let script = std::fs::read_to_string(path).unwrap();
     assert!(script.contains(&format!("RERANKER_READER_MARK=\"{RERANKER_READER_MARK}\"")));
     assert!(script.contains("otool -L"));
+    assert!(script.contains("CoreAI.framework"));
 }

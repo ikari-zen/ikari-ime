@@ -37,6 +37,9 @@ impl WordVectors for Probe {
     fn nearest_cluster(&self, _: &[f32]) -> Option<u16> {
         None
     }
+    fn cluster_fingerprint(&self, _: u16) -> Option<u64> {
+        None
+    }
     fn rank(&self, _: u32) -> Option<u32> {
         None
     }

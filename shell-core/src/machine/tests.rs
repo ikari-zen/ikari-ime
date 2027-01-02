@@ -277,6 +277,7 @@ impl Harness {
             is_repeat: false,
             secure: false,
             layout_text: None,
+            sent_text: false,
         };
         self.machine.handle(&input, &mut self.text)
     }
@@ -638,17 +639,17 @@ fn reconfigure_applies_only_when_idle() {
     let mut h = Harness::new();
     h.type_text("hi");
     let settings = Arc::new(SettingsSnapshot {
-        page_size: 5,
+        page_size: 7,
         ..SettingsSnapshot::default()
     });
     assert!(
         !h.machine
             .reconfigure(Arc::clone(&settings), keymap("ms-ime"), None)
     );
-    assert_eq!(h.machine.settings().page_size, 3);
+    assert_eq!(h.machine.settings().page_size, 5);
     h.press(KeyKind::Enter);
     assert!(h.machine.reconfigure(settings, keymap("ms-ime"), None));
-    assert_eq!(h.machine.settings().page_size, 5);
+    assert_eq!(h.machine.settings().page_size, 7);
     // MS-IME 風の Ctrl+I は全角カタカナ
     h.type_text("hi");
     let actions = h.press_with(
@@ -1134,6 +1135,7 @@ fn english_mode_keys_reach_the_machine_only_for_clause_deletion_and_a_remembered
             is_repeat: false,
             secure: false,
             layout_text: None,
+            sent_text: false,
         })
     };
     assert!(reaches(&h, KeyKind::Backspace, option()));

@@ -443,6 +443,16 @@ fn vectors_roundtrip_and_dict_id_check() {
     distinct.sort();
     distinct.dedup();
     assert_eq!(distinct.len(), 5, "{groups:?}");
+    // 指紋はクラスタごとに違い、開き直しても同じ。無い番号は None
+    let prints: Vec<u64> = (0..5)
+        .map(|c| vectors.cluster_fingerprint(c).unwrap())
+        .collect();
+    let mut distinct = prints.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 5, "{prints:?}");
+    assert!(vectors.cluster_fingerprint(5).is_none());
+    assert!(vectors.cluster_fingerprint(u16::MAX).is_none());
     // 次元違い・零ベクトルは None
     assert!(vectors.nearest_cluster(&[1.0, 0.0]).is_none());
     assert!(vectors.nearest_cluster(&[0.0; 8]).is_none());
@@ -503,6 +513,9 @@ fn broken_vectors_files_never_panic() {
                 let _ = v.rank(id);
             }
             let _ = v.nearest_cluster(&vec![0.5; v.dims()]);
+            for cluster in [0, 1, 2, 3, u16::MAX] {
+                let _ = v.cluster_fingerprint(cluster);
+            }
         }
     };
     for len in 0..bytes.len() {

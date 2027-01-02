@@ -64,7 +64,7 @@ pub fn lm_compute_developer_choices() -> Vec<&'static str> {
 /// macOS は ikari-reranker、ほかは zenz（Windows は 0.2.0 まで zenz のまま）
 pub fn lm_display_name() -> &'static str {
     let id = if cfg!(target_vendor = "apple") {
-        ikari_resource::models::RERANKER_130M_R1_ID
+        ikari_resource::models::PRODUCT_RERANKER_ID
     } else {
         ikari_resource::models::ZENZ_SMALL_ID
     };
@@ -95,7 +95,7 @@ pub const LIST_SEPARATOR: char = ',';
 pub const PAGE_SIZE_MIN: u32 = 1;
 pub const PAGE_SIZE_MAX: u32 = 9;
 /// `paging.size` の既定。最初に見せる候補の数（ADR 0014 §9）
-pub const DEFAULT_PAGE_SIZE: u32 = 3;
+pub const DEFAULT_PAGE_SIZE: u32 = 5;
 /// エンジンに頼む 1 ページの件数（いつも上限。ADR 0014 §2.3 (c)）
 pub const ENGINE_PAGE_SIZE: u32 = PAGE_SIZE_MAX;
 pub const DEFAULT_ENGINE_IDLE_UNLOAD_SECS: u32 = 300;

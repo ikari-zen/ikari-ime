@@ -1306,6 +1306,41 @@ fn user_dictionary_words_with_small_kana_are_not_excluded() {
 }
 
 #[test]
+fn prolonged_mark_is_shown_only_when_reading_has_it() {
+    // 目的: 読みに無い長音「ー」を足す候補（下さーい・だーい好き）は出さない。読みに「ー」を打てば出る（#932）
+    let g = grammar();
+    let mut d = TestDict::new(g.grammar_id());
+    d.add("ください", "下さい", ID_NOUN, ID_NOUN, 1000, 0);
+    d.add("ください", "下さーい", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("だいすき", "大好き", ID_NOUN, ID_NOUN, 1000, 0);
+    d.add("だいすき", "だーい好き", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("すごーい", "すごーい", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("らーめん", "ラーメン", ID_NOUN, ID_NOUN, 500, 0);
+    d.add("こーひー", "コーヒー", ID_NOUN, ID_NOUN, 500, 0);
+    let c = builder_for(g, d).build().unwrap();
+    let has = |reading: &str, surface: &str| {
+        small_kana_surfaces(&c, reading).contains(&surface.to_owned())
+    };
+    assert!(has("ください", "下さい"));
+    assert!(!has("ください", "下さーい"));
+    assert!(!has("だいすき", "だーい好き"));
+    assert!(has("すごーい", "すごーい"));
+    assert!(has("らーめん", "ラーメン"));
+    assert!(has("こーひー", "コーヒー"));
+}
+
+#[test]
+fn adds_uninput_prolonged_mark_predicate() {
+    use super::conversion::adds_uninput_prolonged_mark as f;
+    assert!(f("下さーい", "ください"));
+    assert!(f("そーッと", "そっと"));
+    assert!(f("コーヒー", "こーひ"));
+    assert!(!f("ラーメン", "らーめん"));
+    assert!(!f("コーヒー", "こーひー"));
+    assert!(!f("寝る", "ねる"));
+}
+
+#[test]
 fn adds_uninput_small_kana_predicate() {
     use super::conversion::adds_uninput_small_kana as f;
     // 追加する（かなだけ。読みに小書きも大きい母音もない）
@@ -1858,4 +1893,43 @@ fn rescue_holds_after_pin_first_in_segment_mode() {
     assert_eq!(gen_[0].surface, "PIN");
     let (h, k) = (pos_of(gen_, "あ").unwrap(), pos_of(gen_, "ア").unwrap());
     assert_eq!((h.min(k), h.max(k)), (28, 29));
+}
+
+/// Mozc の辞書の値（語のコストと、数詞からの連接）で、3ごう の 1 位が 合 ではなく 号 になる
+#[test]
+fn gou_beats_the_counter_homophone_after_a_digit_with_the_ipadic_defaults() {
+    use crate::pos::PosScheme;
+    let top = |options: ConvertOptions| {
+        let mut g = grammar();
+        g.set_pos_scheme(PosScheme::IpaDic);
+        let numeral = g.add_pos("名詞,数,アラビア数字,*,*,*,*");
+        g.set_pos_info(
+            numeral,
+            crate::dict::PosInfo {
+                rep_left_id: ID_NOUN,
+                rep_right_id: ID_NOUN,
+                user_cost: 0,
+                rep_share_permille: 1000,
+            },
+        );
+        let suffix = g.add_pos("名詞,接尾,一般,*,*,*,*");
+        let counter = g.add_pos("名詞,接尾,助数詞,*,*,*,*");
+        // 数詞 → 接尾,一般 は 2147、数詞 → 助数詞 は 331
+        g.set(ID_NOUN, ID_VERB_SURU, 2147);
+        g.set(ID_NOUN, ID_PARTICLE, 331);
+        let mut d = TestDict::new(g.grammar_id());
+        d.add("ごう", "号", ID_VERB_SURU, ID_VERB_SURU, 2160, suffix);
+        d.add("ごう", "合", ID_PARTICLE, ID_PARTICLE, 3488, counter);
+        let c = builder_for(g, d).options(options).build().unwrap();
+        let mut conv = c.convert("3ごう", &Context::new());
+        conv.page(0).unwrap().candidates[0].surface.clone()
+    };
+    let ipadic = ConvertOptions::default().with_scheme_defaults(PosScheme::IpaDic);
+    assert_eq!(top(ipadic.clone()), "3号");
+    // 規則を止めると 合 が勝つ（この規則が効いていることの確認）
+    let off = ConvertOptions {
+        numeral_counter: NumeralCounterRule::disabled(),
+        ..ipadic
+    };
+    assert_eq!(top(off), "3合");
 }

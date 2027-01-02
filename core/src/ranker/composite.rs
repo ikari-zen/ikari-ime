@@ -3,22 +3,27 @@
 //!
 //! 共有の部品は `config.rs`（`ScopedKv`）と `common.rs`（候補のセグメントの扱い）にある。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use super::common::content_segments;
 use super::english_first;
 use super::guard::grammar::{
-    GrammarGuard, GrammarGuardConfig, PARTICLE_AUX_MARK, is_continuing_form,
-    is_particle_plus_auxiliary,
+    GRAMMAR_MARK, GrammarGuard, GrammarGuardConfig, is_continuing_form, is_particle_plus_auxiliary,
+    is_supported_verb_chain,
 };
 use super::guard::learning::{LearningGuard, LearningGuardConfig};
 use super::{RankInput, Ranker, names};
 use crate::candidate::Candidate;
+use crate::dict::Grammar;
 use crate::lattice::has_noun_suru_edge;
 
 /// 文法の差分を作る Ranker の名前（GrammarGuard が「文法候補」を見つけるのに使う）
 const GRAMMAR_RANKER: &str = names::LEFT_CONTEXT;
 /// 内容語に基づく差分を作る Ranker の名前（GrammarGuard が制限する対象）
 const CONTENT_RANKERS: [&str; 3] = [names::DOC_CACHE, names::PROFILE, names::TOPIC];
+/// 話題の Ranker の名前（LearningGuard の「文脈の証拠」から、かなつなぎの候補の分を除くのに使う）
+const TOPIC_RANKER: &str = names::TOPIC;
 /// 学習の Ranker の名前（LearningGuard が、文脈に依らない加点を取り出すのに使う）
 const LEARNING_RANKER: &str = names::LEARNING;
 /// 文脈・学習・表記の Ranker の名前。これ以外の最初の Ranker（LM）の直前が、B40 の段の「LM の前」
@@ -189,6 +194,8 @@ impl CompositeRanker {
         let mut grammar = vec![0i32; cands.len()];
         let mut content = vec![0i32; cands.len()];
         let mut free = vec![0i32; cands.len()];
+        // 話題の差分のうち、LearningGuard の「文脈の証拠」に数えない分（#786）
+        let mut topic_noise = vec![0i32; cands.len()];
         for (index, ranker) in self.rankers.iter().enumerate().take(guard_after + 1) {
             let name = ranker.name();
             let tracked = name == GRAMMAR_RANKER || CONTENT_RANKERS.contains(&name);
@@ -205,7 +212,11 @@ impl CompositeRanker {
                     &mut content
                 };
                 for (i, (c, b)) in cands.iter().zip(&before).enumerate() {
-                    sink[i] = sink[i].saturating_add(c.score.saturating_sub(*b));
+                    let delta = c.score.saturating_sub(*b);
+                    sink[i] = sink[i].saturating_add(delta);
+                    if name == TOPIC_RANKER && is_kana_joined(input.grammar, c) {
+                        topic_noise[i] = topic_noise[i].saturating_add(delta);
+                    }
                 }
             }
             if name == LEARNING_RANKER
@@ -221,8 +232,10 @@ impl CompositeRanker {
                 let evidence: Vec<i32> = grammar
                     .iter()
                     .zip(&content)
-                    .map(|(g, c)| g.saturating_add(*c))
+                    .zip(&topic_noise)
+                    .map(|((g, c), n)| g.saturating_add(*c).saturating_sub(*n))
                     .collect();
+                let max_diff = self.grammar_guard.config().verb_chain_max_diff;
                 // 連用形などの「続く形」は、左文脈との連接が良くても、その語で終わる単位としては
                 // 文法の根拠にならない（「ボスが」+ ひんし の 瀕し など）。文法候補から外す
                 for (g, c) in grammar.iter_mut().zip(cands.iter()) {
@@ -232,7 +245,13 @@ impl CompositeRanker {
                     // 「助詞 + 非自立の動詞」の候補（に + する など）も文法候補にする。内容語の加点が
                     // 受けられない候補なので、話題が希少な語（に擦る）で覆すのを防ぐ
                     if *g == 0 && is_particle_plus_auxiliary(input.grammar, c) {
-                        *g = PARTICLE_AUX_MARK;
+                        *g = GRAMMAR_MARK;
+                    }
+                    // Mozc の「しよう」は しよ + う の 2 語で、1 語だけを見る left_context の差分が付かない（#902）
+                    if *g == 0
+                        && is_supported_verb_chain(input.grammar, input.analysis, c, max_diff)
+                    {
+                        *g = GRAMMAR_MARK;
                     }
                 }
                 self.grammar_guard.apply(cands, &grammar, &content);
@@ -246,6 +265,24 @@ impl CompositeRanker {
             ranker.rank(input, cands);
         }
     }
+}
+
+/// 内容語が「漢字を含む語 + かなだけの語」に分かれた、部品つなぎの候補（木 + こう など）か。
+/// 助詞・助動詞（かなだけでも内容語ではない）は数えない。
+/// この種の候補の話題の加点は、読み全体の話題への一致ではなく、1 つの部品への一致なので、
+/// LearningGuard が「文脈の証拠」として、ユーザーが選んだ候補を戻す根拠にはしない（#786）。
+fn is_kana_joined(grammar: &dyn Grammar, cand: &Candidate) -> bool {
+    let is_kana_only =
+        |s: &str| !s.is_empty() && s.chars().all(|c| ('\u{3041}'..='\u{309F}').contains(&c));
+    let (mut kana, mut other) = (false, false);
+    for seg in content_segments(grammar, cand) {
+        if is_kana_only(&seg.surface) {
+            kana = true;
+        } else {
+            other = true;
+        }
+    }
+    kana && other
 }
 
 impl Ranker for CompositeRanker {
@@ -274,6 +311,13 @@ impl Ranker for CompositeRanker {
         self.english_first(input, cands);
     }
 
+    fn learned_surfaces(&self, input: &RankInput<'_>, known: &HashSet<String>) -> Vec<String> {
+        self.rankers
+            .iter()
+            .flat_map(|r| r.learned_surfaces(input, known))
+            .collect()
+    }
+
     fn name(&self) -> &str {
         names::COMPOSITE
     }
@@ -289,6 +333,7 @@ mod tests {
     use super::*;
     use crate::analysis::AnalyzedContext;
     use crate::context::Context;
+    use crate::pos::PosScheme;
 
     /// score を固定値だけ下げる Ranker（呼ばれた順の確認用）
     struct Shift {
@@ -502,6 +547,36 @@ mod tests {
     }
 
     #[test]
+    fn topic_bonus_of_a_kana_joined_candidate_is_not_context_evidence() {
+        // 木こう（木 + こう）は話題で 5000 加点されて 1 位だが、これは部品 1 つへの一致。
+        // 寄港 は学習で 600 加点された（文脈に依らない）。戻されずに 1 位になる（#786）
+        let learning: Arc<dyn Ranker> = Arc::new(FakeLearning {
+            bonus: &[("寄港", 600)],
+            free: &[("寄港", 600)],
+        });
+        let topic: Arc<dyn Ranker> = Arc::new(ByTable {
+            name: "topic",
+            deltas: &[("木こう", -5000)],
+        });
+        let composite = CompositeRanker::new(vec![learning, topic]);
+        let mut env = Env::new();
+        let mut joined = named_cand("木こう", 10890);
+        joined.segments = vec![
+            env.word("木", "木", None, POS_NOUN),
+            env.word("こう", "こう", None, POS_NOUN),
+        ];
+        let mut cands = vec![joined, named_cand("寄港", 6000)];
+        env.rank(
+            &composite,
+            &Context::new(),
+            &AnalyzedContext::default(),
+            &mut cands,
+        );
+        cands.sort_by_key(|c| c.score);
+        assert_eq!(cands[0].surface, "寄港");
+    }
+
+    #[test]
     fn context_free_learning_cannot_overturn_the_context_evidence() {
         // 品詞 は学習で 600 加点された（すべて文脈に依らない部分）。話題は 瀕死 を 300 支持している
         let r = learning_chain(&[("品詞", 600)], &[("品詞", 600)]);
@@ -589,6 +664,44 @@ mod tests {
         rank(&mut cands);
         assert_eq!(cands[0].score, 3001);
         assert_eq!(cands[1].score, 3000);
+    }
+
+    /// Mozc の「しよう」（しよ + う）と 使用。左文脈からの連接は しよ が `from_left`、文頭からは 4293。
+    /// 話題は 使用 を押し上げる。戻り値は (使用, しよう) の score
+    fn shiyou_after_context(scheme: PosScheme, from_left: i16) -> (i32, i32) {
+        const LEFT: u16 = 2;
+        const SHIYO_ID: u16 = 2;
+        let mut env = Env::new();
+        env.grammar.set_pos_scheme(scheme);
+        let verb = env
+            .grammar
+            .add_pos("動詞,自立,*,*,サ変・スル,未然ウ接続,する");
+        let aux = env.grammar.add_pos("助動詞,*,*,*,不変化型,基本形,う");
+        let noun = env.grammar.add_pos("名詞,サ変接続,*,*,*,*,*");
+        env.grammar.set(0, SHIYO_ID, 4293);
+        env.grammar.set(LEFT, SHIYO_ID, from_left);
+        let mut shiyo = env.word("しよ", "する", None, verb);
+        shiyo.left_id = SHIYO_ID;
+        let u = env.word("う", "う", None, aux);
+        let shiyou_noun = env.word("使用", "使用", None, noun);
+        let mut cands = vec![cand(vec![shiyou_noun], 5000), cand(vec![shiyo, u], 4800)];
+        let r = |name, deltas| -> Arc<dyn Ranker> { Arc::new(ByTable { name, deltas }) };
+        let composite =
+            CompositeRanker::new(vec![r("left_context", &[]), r("topic", &[("使用", -4500)])]);
+        let mut analysis = analysis(vec![token("再起動", "再起動", None, true, 0)]);
+        analysis.bos_right_id = LEFT;
+        env.rank(&composite, &Context::new(), &analysis, &mut cands);
+        (cands[0].score, cands[1].score)
+    }
+
+    #[test]
+    fn mozc_two_word_shiyou_is_a_grammar_candidate_after_a_supporting_context() {
+        // サーバーを再起動 + しよう: 話題で上がった 使用 は しよう のすぐ下に戻る
+        assert_eq!(shiyou_after_context(PosScheme::IpaDic, 3262), (4801, 4800));
+        // このソフトの + しよう: 左文脈が支持しないので、話題のとおり 使用
+        assert_eq!(shiyou_after_context(PosScheme::IpaDic, 6891), (500, 4800));
+        // Mozc 以外の品詞体系では働かない
+        assert_eq!(shiyou_after_context(PosScheme::UniDic, 3262), (500, 4800));
     }
 
     #[test]

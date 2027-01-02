@@ -43,6 +43,7 @@ const ERR_LM_REJECTED: &str = "lm_model_rejected";
 /// 設定の読み取りの注記（ADR 0089 §8.6）
 const KIND_SETTINGS: &str = "settings";
 const ERR_LM_COMPUTE_IGNORED: &str = "lm_compute_ignored";
+const ERR_SETTINGS_UNREADABLE: &str = "settings_unreadable";
 
 /// `lm_unload` の理由（ADR 0034 §4.3）
 #[derive(Clone, Copy)]
@@ -296,6 +297,17 @@ impl Inner {
             self.lm_state_name(),
             Some(ERR_LM_COMPUTE_IGNORED),
             None,
+        );
+    }
+
+    /// `settings err=settings_unreadable reason=<語>`。設定ファイルを読めず、既定値で続けた（ADR 0073 §5）
+    pub(crate) fn record_settings_unreadable(&self, failure: crate::settings::SettingsReadFailure) {
+        self.log.record_note(
+            KIND_SETTINGS,
+            0,
+            self.lm_state_name(),
+            Some(ERR_SETTINGS_UNREADABLE),
+            Some(&format!("reason={}", failure.as_word())),
         );
     }
 

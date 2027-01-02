@@ -3,6 +3,8 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use crate::pos::{PosAttr, PosIds, PosScheme, SpecialPos, numeral_pos_name};
+
 mod grammar_file;
 mod memory;
 #[cfg(feature = "dev-knobs")]
@@ -29,7 +31,9 @@ pub use word_key::{HintOutcome, KeyLookup, KeyResolution, WordKey};
 pub(crate) use word_key::{resolve_key, resolve_with_hint};
 
 /// `ime_penalty` がこの値のエントリは変換では使わない（解析には使う）。ラティスはノードにしない。
-pub use ikari_dict_format::{IME_EXCLUDED, VECTORS_FILE_NAME};
+pub use ikari_dict_format::{
+    GRAMMAR_FILE_NAME, IME_EXCLUDED, SYSTEM_DICT_FILE_NAME, VECTORS_FILE_NAME,
+};
 
 /// 単体の辞書は dict=0 で返し、DictionarySet が付け替える。永続化には使わない。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -153,6 +157,47 @@ pub trait Grammar: Send + Sync {
     /// 例: "名詞,普通名詞,一般,*,*,*"
     fn pos_name(&self, pos_id: u16) -> Option<&str>;
     fn grammar_id(&self) -> u64;
+
+    /// 品詞名の体系。既定は UniDic（Sudachi）
+    fn pos_scheme(&self) -> PosScheme {
+        PosScheme::UniDic
+    }
+
+    /// 品詞の属性。範囲外なら `PosAttr::UNKNOWN`（品詞名があるかどうかは `pos_name` で見る）。
+    /// 既定の実装は毎回分類する。変換に使う文法は、作るときに 1 回だけ分類した表から返す。
+    fn pos_attr(&self, pos_id: u16) -> PosAttr {
+        self.pos_name(pos_id).map_or(PosAttr::UNKNOWN, |name| {
+            PosAttr::classify(self.pos_scheme(), name)
+        })
+    }
+
+    /// 品詞名のある品詞の属性。範囲外・品詞名なしは None（使う側の「品詞が分かるときだけ」の判定をここに集める）
+    fn known_pos_attr(&self, pos_id: u16) -> Option<PosAttr> {
+        self.pos_name(pos_id).map(|_| self.pos_attr(pos_id))
+    }
+
+    /// 変換が名指しで使う品詞の左右 ID。品詞表に無ければ None。
+    fn special_pos(&self, which: SpecialPos) -> Option<PosIds> {
+        match which {
+            SpecialPos::Unknown => {
+                let unknown = self.unknown();
+                Some(PosIds {
+                    left_id: unknown.left_id,
+                    right_id: unknown.right_id,
+                    pos_id: unknown.pos_id,
+                })
+            }
+            SpecialPos::Numeral => {
+                let pos_id = self.pos_id(numeral_pos_name(self.pos_scheme())?)?;
+                let info = self.pos_info(pos_id)?;
+                Some(PosIds {
+                    left_id: info.rep_left_id,
+                    right_id: info.rep_right_id,
+                    pos_id,
+                })
+            }
+        }
+    }
 
     /// 品詞名から pos_id を引く。既定は None（v2 の品詞表を持たない文法）。
     fn pos_id(&self, name: &str) -> Option<u16> {

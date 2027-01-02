@@ -34,6 +34,7 @@ use crate::english::{InputMode, is_printable};
 use crate::host::{Clock, TextAccess};
 use crate::keymap::{KeyChord, Keymap, KeymapAction};
 use crate::panel::{AnchorSource, PanelSide};
+use crate::sent_text::is_kanji_text;
 use crate::settings::ENGINE_PAGE_SIZE;
 use crate::shortcode::{
     CANDIDATE_PAGE_SIZE, ShortcodeAfterCommit, ShortcodeChoosing, ShortcodeCommit,
@@ -616,9 +617,25 @@ impl InputStateMachine {
         self.episode.as_mut()
     }
 
+    /// ソフトが送った文字を、読みに入れるか（ADR 0095 §3）
+    fn takes_sent_text(&self, input: &KeyInput) -> bool {
+        let KeyKind::Character { text } = &input.key else {
+            return false;
+        };
+        let before = match &self.state {
+            InputState::Composing { .. } => self.composer_display(),
+            _ => String::new(),
+        };
+        is_kanji_text(text, &before)
+    }
+
     fn dispatch(&mut self, input: &KeyInput, text: &mut dyn TextAccess) -> Vec<ShellAction> {
         if self.delete_preview.is_some() {
             return self.handle_delete_preview(input, text);
+        }
+        // ソフトが送った文字は、漢字だけを読みに入れる。ほかは、順序が入れ替わらないように、今の表示を確定してから渡す
+        if input.sent_text && !self.takes_sent_text(input) {
+            return self.commit_display_then_pass();
         }
         if self.is_shortcode_state() {
             // ショートコードの間は、キー割り当てより先に機械へ渡す
@@ -1673,7 +1690,6 @@ impl InputStateMachine {
                 whole_layout = Some(layout.clone());
             }
         }
-        let confident = page.confident;
         let mut converting = ConvertingState {
             reading: reading.clone(),
             conversion_id: page.conversion_id,
@@ -1690,14 +1706,10 @@ impl InputStateMachine {
             ..ConvertingState::default()
         };
         converting.sync_focused();
-        // 確信が高い読み全体の変換は、1 位だけを出す（#69）
-        if confident
-            && self.settings.candidate_hide_when_confident
-            && !self.session.secure
-            && !is_fallback
-            && converting.whole_layout.is_none()
-            && !converting.candidates.is_empty()
-        {
+        // 最初の Space は、確信度・文節数によらず 1 位だけを下線つきで出し、窓は出さない（#1002。
+        // ADR 0096 §3 の一部を先に実装。設定 `candidate.hide_when_confident` は効かない）。
+        // 安全入力、かな候補、候補が空のときは、今までどおり窓を出す
+        if !self.session.secure && !is_fallback && !converting.candidates.is_empty() {
             converting.candidates_hidden = true;
             let marked = marked_text(&converting);
             self.state = InputState::Converting(converting);

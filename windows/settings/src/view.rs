@@ -131,7 +131,7 @@ mod tests {
         let tsv = view_tsv(&[
             (KEY_PAGING_WRAP.to_owned(), "false".to_owned()),
             (KEY_ENGINE_LM.to_owned(), "on".to_owned()),
-            (KEY_PAGING_SIZE.to_owned(), "5".to_owned()),
+            (KEY_PAGING_SIZE.to_owned(), "7".to_owned()),
         ]);
         assert_eq!(
             row(&tsv, KEY_PAGING_WRAP)[1..5],
@@ -142,7 +142,7 @@ mod tests {
         let size = row(&tsv, KEY_PAGING_SIZE);
         assert_eq!(
             size[1..7],
-            ["int", "candidate", "conversion", "5", "1", "9"]
+            ["int", "candidate", "conversion", "7", "1", "9"]
         );
         let method = row(&tsv, "input.method");
         assert_eq!(method[1], "choice");
@@ -153,6 +153,6 @@ mod tests {
     fn missing_values_fall_back_to_the_defaults() {
         let tsv = view_tsv(&[]);
         assert_eq!(row(&tsv, KEY_PAGING_WRAP)[4], "1");
-        assert_eq!(row(&tsv, KEY_PAGING_SIZE)[4], "3");
+        assert_eq!(row(&tsv, KEY_PAGING_SIZE)[4], "5");
     }
 }

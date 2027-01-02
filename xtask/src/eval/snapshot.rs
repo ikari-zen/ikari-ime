@@ -99,7 +99,7 @@ const FULL_SETS: [(&str, &str); 12] = [
 /// 上の構成のどれにも入っていない評価セット（`eval/sets/*.tsv` の残り）。名前は `<セット名>`。
 /// `<セット名>-full`（既定の ranker）と、参考の `<セット名>-cost`（`--ranker cost`）で流す。
 /// セットを足したらここにも足す（テスト `every_set_file_is_covered` が見張る）
-const OTHER_SETS: [&str; 25] = [
+const OTHER_SETS: [&str; 28] = [
     "abr-towns",
     "address-chain",
     "adverb-verbs",
@@ -122,7 +122,10 @@ const OTHER_SETS: [&str; 25] = [
     "postal",
     "rightctx",
     "small-kana",
+    "te-permission",
+    "topic-joined",
     "unicode",
+    "verb-chain",
     "webwords",
     "weekday",
 ];
@@ -754,7 +757,7 @@ impl Snapshot {
                 self.dict_dir.display()
             )));
         }
-        if !self.lm.is_empty() && !Path::new(&self.lm).is_file() {
+        if !self.lm.is_empty() && !lm_model_exists(Path::new(&self.lm)) {
             return Err(die(format!("LM のモデルがありません: {}", self.lm)));
         }
         if self.ajimee && !Path::new(AJIMEE_JSON).is_file() {
@@ -1344,9 +1347,24 @@ fn scenario_failures(line: &str) -> Option<String> {
         .then(|| count.to_owned())
 }
 
+/// `--lm` のモデルがあるか。zenz の gguf（ファイル）も ikari-reranker のモデルのディレクトリ（Core ML の束など）も受け付ける
+fn lm_model_exists(path: &Path) -> bool {
+    path.is_file() || path.is_dir()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lm_model_accepts_file_and_directory_but_not_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("model.gguf");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(lm_model_exists(&file));
+        assert!(lm_model_exists(dir.path()));
+        assert!(!lm_model_exists(&dir.path().join("none")));
+    }
 
     const REPORT: &str = "| 区分 | 件数 | 1位 | 3位以内 | 平均 | x |\n|---|---|---|---|---|---|\n| 全体 | 120 | 100 | 0.90 | 0.5 | 0.8 |\n| warm | 1 | 2 | 0.123 |\n- LM: 呼び出し 12 / 時間切れ 3 (budget)\n";
 

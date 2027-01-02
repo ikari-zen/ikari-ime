@@ -512,6 +512,7 @@ impl Step {
                     is_repeat: false,
                     secure,
                     layout_text: None,
+                    sent_text: false,
                 })
             })
             .collect())
@@ -533,12 +534,22 @@ impl Step {
     }
 }
 
+/// `press` の先頭に付けると、ソフトが送った文字になる
+const SENT_PREFIX: &str = "sent:";
+
 /// `press` の書式を読む。`修飾+…+キー`。
 ///
+/// - 先頭の `sent:`: ソフトが送った文字（`KeyInput::sent_text`。例: `sent:漢`）
 /// - 修飾: `shift`、`ctrl`（`control`）、`option`（`alt`）、`cmd`（`command`）
 /// - キー: `space`、`enter`、`escape`、`backspace`、`left`、`right`、`up`、`down`、`other`、`hankaku_zenkaku`、`f1`〜`f20`、
 ///   `jis:<番号>`、それ以外は 1 文字の `character`（`+` そのものは `+` か `shift++` のように最後に書く）
 pub fn parse_press(spec: &str) -> Result<KeyInput, ScenarioError> {
+    if let Some(rest) = spec.strip_prefix(SENT_PREFIX) {
+        return Ok(KeyInput {
+            sent_text: true,
+            ..parse_press(rest)?
+        });
+    }
     let (prefix, key) = match spec.strip_suffix("++") {
         Some(rest) => (Some(rest), "+"),
         None if spec == "+" => (None, "+"),
@@ -593,6 +604,7 @@ pub fn parse_press(spec: &str) -> Result<KeyInput, ScenarioError> {
         is_repeat: false,
         secure: false,
         layout_text: None,
+        sent_text: false,
     })
 }
 
@@ -695,6 +707,10 @@ mod tests {
             parse_press("shift++").unwrap().key,
             KeyKind::Character { text: "+".into() }
         );
+        let sent = parse_press("sent:漢").unwrap();
+        assert_eq!(sent.key, KeyKind::Character { text: "漢".into() });
+        assert!(sent.sent_text);
+        assert!(!parse_press("漢").unwrap().sent_text);
         assert!(parse_press("hyper+a").is_err());
         assert!(parse_press("f21").is_err());
         assert!(parse_press("ab").is_err());

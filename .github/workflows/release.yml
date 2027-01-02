@@ -13,14 +13,14 @@
 #   - リリースのビルドは、キャッシュを読まない（rust-cache などを使わない）。
 #   - cargo build --locked。ツールチェーンは rust-toolchain.toml の版。ビルド機のパスは --remap-path-prefix で成果物に残さない。
 #
-# 試しのビルド（workflow_dispatch）: タグを打たずに、ビルドの job だけを流す（辞書、Windows、macOS の 2 版。証明と下書きの Release は作らない）。
+# 試しのビルド（workflow_dispatch）: タグを打たずに、ビルドの job だけを流す（辞書、Windows、macOS の dmg（0.1.0 は 2 つ。27 向けは流さない）。証明と下書きの Release は作らない）。
 #   Windows は 0.1.x のタグでは流さない（配るのは macOS だけ。0.2.0 から含める。verify-tag の include_windows）が、試しのビルドでは流す。
-#   成果物は artifact（release-windows、release-macos-normal、release-macos-offline、7 日）に残る。Windows のインストーラの版は
+#   成果物は artifact（release-windows、release-macos-normal、release-macos-offline、7 日。27 向けは 0.1.0 では流さない。下の build-macos27）に残る。Windows のインストーラの版は
 #   DRY_RUN_VERSION（0.0.0）。macOS の dmg の名前の版は Cargo.toml の版（build.sh が決める）。
 #   dispatch はリポジトリに書ける者だけが起こせる。ビルドの job の権限はタグのときと同じ（contents: read）。
 #
 # 同梱のデータ（ADR 0080 §9）: build-dict の job が、元データとモデルを固定の sha256 で照らして取り（cargo xtask data fetch）、
-#   辞書を作り（cargo xtask dict）、1 つの成果物（bundle-data）にする。macOS と Windows の job は、それを受けて同梱する（版と OS の間で同じバイト列）。
+#   辞書を作り（cargo xtask dict。配る辞書は Mozc 版。ADR 0093 §12.3）、1 つの成果物（bundle-data）にする。macOS と Windows の job は、それを受けて同梱する（版と OS の間で同じバイト列）。
 #   元データの取得先が落ちていると、版を出せない（ADR 0080 §9 の 3）。ABR だけは、配信元が GitHub のランナーに 403 を返すので、リポジトリの Release の写しから取る。
 #
 # 未完了（この workflow の中身が、まだ仮の部分）:
@@ -153,11 +153,11 @@ jobs:
 
   # 同梱する辞書とモデル（ADR 0080 §9）。元データとモデルは、固定の sha256（xtask/src/data/fetch.rs。モデルは resource/src/models.rs と
   # テストで照らしてある）で照らして取る。キャッシュは読まない。出す物は `cargo xtask data install --src` と同じ並び
-  # （<data>/build/dict/、<data>/raw/zenz/）と、その sha256 の一覧。macOS の job が受けて一覧で照らす
+  # （<data>/build/dict/、<data>/raw/zenz/。Windows を作る版だけ）と、その sha256 の一覧。macOS の job が受けて一覧で照らす
   build-dict:
     needs: [verify-tag, source-checks]
     runs-on: ubuntu-latest
-    # 時間とディスクは測っていない（ADR 0080 §9 の 5。元データは合わせて約 2.6GB）。下の「ディスクの空き」を見て決め直す
+    # 時間とディスクは、ランナーでは測っていない（ADR 0080 §9 の 5）。下の「ディスクの空き」を見て決め直す
     timeout-minutes: 120
     permissions:
       contents: read
@@ -180,29 +180,40 @@ jobs:
       # 元データの取得（通信、時間がかかる）の前に分けて出すため（ADR 0069 §4.1）
       - name: 辞書の道具をビルドする（--locked）
         run: cargo build --release --locked -p ikari-dict-builder
-      # 通信はここだけ。照合に落ちた物は捨てて失敗する。AJIMEE（評価のデータ）は取らない
+      # 通信はここだけ。照合に落ちた物は捨てて失敗する。AJIMEE（評価のデータ）と、手元の Sudachi 版にだけ要る SudachiDict は取らない。
+      # chiVe は vectors.bin の元データ
       - name: 元データとモデルを取る（固定の sha256 で照らす）
         timeout-minutes: 60
+        env:
+          NEED_ZENZ: ${{ github.event_name != 'push' || needs.verify-tag.outputs.include_windows == 'true' }}
         run: |
           set -euo pipefail
-          cargo run --locked --release --quiet --package xtask -- data fetch --data "$DATA_DIR" \
-            --only sudachi --only chive --only zenz --only reranker --only emoji --only abr --only postal --only webwords
+          # zenz の gguf は Windows の束（build-windows）だけが使う。macOS の束には置かない（検査が、あれば止める）ので、
+          # Windows を作らないタグのビルドでは取らず、公開する data.sha256 にも入れない（試しのビルドと 0.2.0 以降は取る）
+          only=(--only mozc --only chive --only reranker --only emoji --only abr --only postal --only webwords)
+          if [ "$NEED_ZENZ" = "true" ]; then only+=(--only zenz); fi
+          cargo run --locked --release --quiet --package xtask -- data fetch --data "$DATA_DIR" "${only[@]}"
           df -h "$RUNNER_TEMP"
-      - name: 辞書を作る（cargo xtask dict）
+      # 配る辞書は Mozc 版（既定の Sudachi 版ではない）。--require-extra で、足す語彙・表・chiVe のどれかが無ければ失敗する。
+      # NOTICE.txt の出典と、ここで作る辞書が食い違わないことは、xtask check（xtask/src/check/notices.rs）が見る
+      - name: 辞書を作る（cargo xtask dict。Mozc 版）
         run: |
           set -euo pipefail
-          cargo run --locked --release --quiet --package xtask -- dict --data "$DATA_DIR"
-          cat "$DATA_DIR/build/dict/BUILD_INFO"
+          cargo run --locked --release --quiet --package xtask -- dict --data "$DATA_DIR" --source mozc --require-extra
+          cat "$DATA_DIR/build/dict-mozc/BUILD_INFO"
           df -h "$RUNNER_TEMP"
       # 同梱する物の元（辞書の出力とモデル）だけを並べ直す（元データは渡さない）。どのファイルを束に置くかは
-      # macos/scripts/lib-data.sh（足りなければ build.sh が止まる）と xtask/src/scan/macos.rs の表が決める（ここに一覧を重ねて持たない）
+      # macos/scripts/lib-data.sh（足りなければ build.sh が止まる）と xtask/src/scan/macos.rs の表が決める（ここに一覧を重ねて持たない）。
+      # Mozc 版（build/dict-mozc）は build/dict の名前で渡す。受ける側（build.sh、ikari.iss）とアプリは、辞書の出所を区別しない
       - name: 同梱する物を並べ、sha256 の一覧を作る
+        env:
+          NEED_ZENZ: ${{ github.event_name != 'push' || needs.verify-tag.outputs.include_windows == 'true' }}
         run: |
           set -euo pipefail
           out="$BUNDLE_DIR/data"
           mkdir -p "$out/build" "$out/raw"
-          cp -R "$DATA_DIR/build/dict" "$out/build/dict"
-          cp -R "$DATA_DIR/raw/zenz" "$out/raw/zenz"
+          cp -R "$DATA_DIR/build/dict-mozc" "$out/build/dict"
+          if [ "$NEED_ZENZ" = "true" ]; then cp -R "$DATA_DIR/raw/zenz" "$out/raw/zenz"; fi
           # 製品の reranker（ikari-reranker。ADR 0089 §5・§7）。取得に失敗していたら、ここまで来ない（--only で名指しした取得は
           # 表の値が暫定、または取得元が無いと失敗する）。無いまま先へ進まず、ここでも止める
           test -d "$DATA_DIR/raw/models" || { echo "reranker のモデルがありません（$DATA_DIR/raw/models）。リリースの取得元と表の sha256 を確かめる" >&2; exit 1; }
@@ -499,6 +510,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # 同じタグから同じ環境で作るため、Xcode の版を固定する（#609）。版はここの 1 か所だけ。
+      # macos-latest は版が替わりうる（直近の試しでは macos-26 の Xcode 26.6）。ランナー自体の固定は 0.1.x では行わない
+      - name: Xcode の版を固定する
+        env:
+          XCODE_VERSION: "26.6"
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          actual="$(xcodebuild -version | sed -n '1s/^Xcode //p')"
+          test "$actual" = "$XCODE_VERSION" || { echo "Xcode $actual is selected, expected $XCODE_VERSION" >&2; exit 1; }
       # 受け取る同梱のデータの場所（BUNDLE_DIR。job の env では runner の文脈を使えないので、ここで決める）
       - name: ツールの版を表示する
         run: |
@@ -557,7 +578,10 @@ jobs:
             "$app/Contents/Helpers/IkariSettings.app/Contents/MacOS/IkariSettings" \
             "$app/Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-cage")" || { echo "$scanned" >&2; exit 1; }
           echo "network.* entitlements: allowed only for ${allowed:-nothing} (scanned $scanned Mach-O files)"
-          cargo run --locked --quiet --package xtask -- scan-product --macos-app "$mnt/ikari.app" --edition "$EDITION"
+          cargo run --locked --quiet --package xtask -- scan-product --macos-app "$mnt/ikari.app" --edition "$EDITION" --dmg macos26
+          # Mach-O のリンクを直接読む（ADR 0092 §6）: 強いリンクは系統の中だけ、Core AI は弱いリンクだけ、最低の OS は 26 以下。
+          # この 2 つの dmg（26 以降向け、オフライン版）は Core AI なしなので --require-core-ai は付けない（27 向けの job だけが付ける）
+          cargo run --locked --quiet --package xtask -- scan-links "$mnt/ikari.app"
           mkdir -p out
           cp "$dmg" out/
           ls -l out
@@ -568,14 +592,136 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # macOS 27 向け（Core AI つき）の通常版の dmg（ADR 0092 §3）。ランナーと道具の固定が違うので、build-macos の matrix には足さない。
+  # この job が失敗しても、後ろの job は build-macos の 2 つの dmg で進む（provenance の条件）。欠けたことは下書きの説明の先頭に出る。
+  # 同梱のデータの照合と dmg の検査は build-macos と同じ手順（直すときは両方を直す）
+  #
+  # 0.1.0 では流さない（2026-12-31 ユーザー決定。0.1.0 は Core ML だけで出す。ADR 0091 §0-7 の追記、ADR 0092 §7）。
+  # `if: false` で止めてあり、結果は skipped になる。provenance と draft-release は「成功したときだけ足す」ので、そのまま動く。
+  # 0.1.x で戻すときは `if: false` を外す（外した job が失敗したときの扱いは上のとおり）。
+  build-macos27:
+    if: false
+    needs: [verify-tag, source-checks, build-dict]
+    runs-on: xcode-27
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # Xcode の版の固定。ランナーの既定は 27.1（SDK 27.0）で、Core AI の層を確かめた SDK は 27.3。イメージの更新で中身が
+      # 変わったら、下の「Xcode の版を確かめる」で止まる
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      XCODE_BUILD: "27C47"
+      MACOS_SDK: "27.3"
+      # CMake（SentencePiece のビルドに要る）。ランナーの Homebrew の cmake は macOS 27.2 以降を求め、27.0.1 のランナーで起動しない
+      # （actions/runner-images #15460）。直ったら、この 2 行と「CMake を入れる」の手順を消す。版はランナーの物と同じ。sha256 は
+      # Kitware の Release の cmake-<版>-SHA-256.txt の値で、取り直した物と一致することを確かめてある
+      CMAKE_VERSION: "4.5.1"
+      CMAKE_SHA256: "e1fb288543e4eb2a410e385ecebc64323bda51f0205782f2b094ccd5d572ca2d"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Xcode の版を確かめる
+        run: |
+          set -euo pipefail
+          sw_vers
+          ls -d /Applications/Xcode_27*.app
+          build="$(xcodebuild -version | sed -n 's/^Build version //p')"
+          sdk="$(xcrun --sdk macosx --show-sdk-version)"
+          echo "Xcode build $build, macOS SDK $sdk"
+          if [ "$build" != "$XCODE_BUILD" ] || [ "$sdk" != "$MACOS_SDK" ]; then
+            echo "expected Xcode build $XCODE_BUILD and macOS SDK $MACOS_SDK" >&2
+            exit 1
+          fi
+      - name: CMake を入れる（版を固定）
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          archive="cmake-${CMAKE_VERSION}-macos-universal.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/${archive}"
+          echo "$CMAKE_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
+          # 中は cmake-<版>-macos-universal/CMake.app/Contents/bin/cmake
+          mkdir -p "$RUNNER_TEMP/cmake"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/cmake" --strip-components=3
+          echo "$RUNNER_TEMP/cmake/bin" >> "$GITHUB_PATH"
+      # 受け取る同梱のデータの場所（build-macos と同じ）
+      - name: ツールの版を表示する
+        run: |
+          set -euo pipefail
+          echo "BUNDLE_DIR=$RUNNER_TEMP/bundle" >> "$GITHUB_ENV"
+          rustc --version
+          cargo --version
+          swift --version
+          command -v cmake
+          cmake --version
+      - name: ビルド機のパスを成果物に残さない設定
+        run: echo "RUSTFLAGS=--remap-path-prefix=${GITHUB_WORKSPACE}=/src --remap-path-prefix=${HOME}/.cargo=/cargo" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bundle-data
+          path: ${{ runner.temp }}/bundle
+      # 転送と破損への備え（改ざんへの備えではない。一覧も同じ artifact に入っている）。一覧の外の物とファイル以外の物があれば止める
+      - name: 同梱のデータを一覧で照らす
+        working-directory: ${{ runner.temp }}/bundle/data
+        run: |
+          set -euo pipefail
+          others="$(find . ! -type d ! -type f)"
+          test -z "$others" || { printf 'not a regular file:\n%s\n' "$others" >&2; exit 1; }
+          listed="$(sed 's/^[0-9a-f]\{64\}  //' "$BUNDLE_DIR/data.sha256" | LC_ALL=C sort)"
+          present="$(find . -type f | LC_ALL=C sort)"
+          test "$listed" = "$present" || { printf 'files differ from data.sha256:\n%s\n---\n%s\n' "$listed" "$present" >&2; exit 1; }
+          shasum -a 256 -c "$BUNDLE_DIR/data.sha256"
+      # 出力は target/macos/release-adhoc-dist-macos27/
+      - name: ikari.app をビルドして dmg にする（ad-hoc、配布用、Core AI つき）
+        run: macos/scripts/build.sh --signing adhoc --release --distribution --edition normal --core-ai --data-dir "$BUNDLE_DIR/data" --stage-models --dmg
+      # 配る物（dmg）の中の束を、読み取り専用でマウントして調べる: 署名の検証と、版ごとの中身の検査（cargo xtask scan-product
+      # --macos-app。xtask/src/scan/macos.rs。Smoke が無い、取得の部品と取得の印の有無、開発用の文字列、同梱のデータ）
+      - name: dmg の中の束を検査する
+        run: |
+          set -euo pipefail
+          # macos/scripts/lib.sh の workspace_version と同じ式
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p;}' Cargo.toml | head -1)"
+          dmg="target/macos/release-adhoc-dist-macos27/ikari-${version}-macos27-arm64-adhoc.dmg"
+          test -s "$dmg" || { echo "dmg not found: $dmg" >&2; exit 1; }
+          mnt="$RUNNER_TEMP/dmg-mnt"
+          mkdir -p "$mnt"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mnt" "$dmg" >/dev/null
+          trap 'hdiutil detach "$mnt" -quiet || hdiutil detach "$mnt" -force -quiet || true' EXIT
+          codesign --verify --deep --strict --verbose=2 "$mnt/ikari.app"
+          # 束の全 Mach-O の entitlement に network.* が無い（通常版は ikari-data だけに許す）。build.sh の検査と同じ関数を、
+          # 配る物（dmg の中の束）にかけ直す（lib-data.sh の network_entitlement_error。外れ方は test-package.sh が見ている）
+          source macos/scripts/lib.sh
+          source macos/scripts/lib-data.sh
+          app="$mnt/ikari.app"
+          allowed="$app/Contents/Helpers/ikari-data"
+          scanned="$(network_entitlement_error "$app" "$allowed" "$app/Contents/MacOS/ikari" \
+            "$app/Contents/XPCServices/IkariEngine.xpc/Contents/MacOS/IkariEngine" \
+            "$app/Contents/Helpers/IkariSettings.app/Contents/MacOS/IkariSettings" \
+            "$app/Contents/XPCServices/IkariLMCage.xpc/Contents/MacOS/ikari-lm-cage")" || { echo "$scanned" >&2; exit 1; }
+          echo "network.* entitlements: allowed only for $allowed (scanned $scanned Mach-O files)"
+          cargo run --locked --quiet --package xtask -- scan-product --macos-app "$mnt/ikari.app" --edition normal --dmg macos27
+          # Mach-O のリンクを直接読む（ADR 0092 §6）。27 向けは、Core AI の弱いリンクがあることも求める
+          cargo run --locked --quiet --package xtask -- scan-links --require-core-ai "$mnt/ikari.app"
+          mkdir -p out
+          cp "$dmg" out/
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-macos27-normal
+          path: out
+          if-no-files-found: error
+          retention-days: 7
+
   # SHA256SUMS を作り、成果物の証明（attestation）を付ける。権限が要るのはこの job だけ（id-token、attestations）。
-  # 対象は macOS の 2 版。Windows は、タグの版が 0.2.0 以上のときだけ（verify-tag の include_windows。0.1.x では流さず含めない）。
-  # build-windows がスキップされても動けるよう !failure() を使い、必要な build の成功は条件で明示する
+  # 対象は macOS の 2 版と、作れていれば macOS 27 向け。Windows は、タグの版が 0.2.0 以上のときだけ（verify-tag の include_windows。
+  # 0.1.x では流さず含めない）。build-windows のスキップと build-macos27 の失敗で止まらないよう、!failure() は使わず、
+  # 必要な build の成功を名指しする（build-macos27 は終わるのを待つだけ。ADR 0092 §3.1）
   provenance:
-    needs: [verify-tag, build-windows, build-macos]
+    needs: [verify-tag, build-windows, build-macos, build-macos27]
     # 証明と下書きの Release は、タグのビルドにだけ作る（試しのビルドでは作らない）
     if: >-
-      github.event_name == 'push' && !failure() && !cancelled()
+      github.event_name == 'push' && !cancelled()
+      && needs.verify-tag.result == 'success'
       && needs.build-macos.result == 'success'
       && (needs.verify-tag.outputs.include_windows != 'true' || needs.build-windows.result == 'success')
     runs-on: ubuntu-latest
@@ -584,6 +730,10 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    outputs:
+      # 27 向けを配る物に含めたか（SHA256SUMS に入れたかと同じ判断を、draft-release に渡す）と、その job の結果
+      include_macos27: ${{ needs.build-macos27.result == 'success' }}
+      macos27_result: ${{ needs.build-macos27.result }}
     steps:
       # actions/download-artifact v8.0.2（コミットの SHA で固定）。pattern の一括ではなく、必要な名前を明示して取る
       # （artifact の名前の衝突や、ほかの job の成果物の混入を避ける）
@@ -595,20 +745,35 @@ jobs:
         with:
           name: release-macos-offline
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.build-macos27.result == 'success'
+        with:
+          name: release-macos27-normal
+          path: dist
       # Windows は 0.2.0 以降のタグだけ（レーン 5、#584 のあと。Windows の通常版・オフライン版が揃ってから）
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: needs.verify-tag.outputs.include_windows == 'true'
         with:
           name: release-windows
           path: dist
+      # 同梱した辞書とモデルの sha256 の一覧（build-dict が作る data.sha256）。Release の資産に足し、SHA256SUMS と証明の対象にする（#760）。
+      # 取るのは 1 つの名前の成果物だけ。dist の外に置き、下の「期待のファイルだけ」の検査のあとに dist へ写す
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bundle-data
+          path: ${{ runner.temp }}/bundle
       - name: 取り込んだ成果物が期待のファイルだけであることを確かめる
         working-directory: dist
         env:
           TAG: ${{ github.ref_name }}
           INCLUDE_WINDOWS: ${{ needs.verify-tag.outputs.include_windows }}
+          INCLUDE_MACOS27: ${{ needs.build-macos27.result == 'success' }}
         run: |
           set -euo pipefail
           files=("ikari-${TAG#v}-macos-arm64-adhoc.dmg" "ikari-${TAG#v}-macos-arm64-adhoc-offline.dmg")
+          if [ "$INCLUDE_MACOS27" = "true" ]; then
+            files+=("ikari-${TAG#v}-macos27-arm64-adhoc.dmg")
+          fi
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
             files+=("ikari-ime-${TAG#v}-windows-x64-setup.exe")
           fi
@@ -618,6 +783,15 @@ jobs:
             printf 'unexpected release files:\n%s\nexpected:\n%s\n' "$actual" "$expected" >&2
             exit 1
           fi
+      - name: 同梱データの sha256 の一覧を足す
+        working-directory: dist
+        env:
+          TAG: ${{ github.ref_name }}
+          BUNDLE_DIR: ${{ runner.temp }}/bundle
+        run: |
+          set -euo pipefail
+          test -s "$BUNDLE_DIR/data.sha256" || { echo "data.sha256 がありません" >&2; exit 1; }
+          cp "$BUNDLE_DIR/data.sha256" "ikari-${TAG#v}-data.sha256"
       - name: SHA256SUMS を作る
         working-directory: dist
         run: |
@@ -640,7 +814,12 @@ jobs:
   # 下書きの Release を作る。公開はしない（ユーザーが、中身を見て、鍵の署名を足してから公開する）
   draft-release:
     needs: [verify-tag, provenance]
-    if: github.event_name == 'push'
+    # 状態の関数を書かないと、暗黙の success() が前の前の job（スキップした build-windows、失敗した build-macos27）まで見て、
+    # この job がスキップされる。!cancelled() を書き、要る job の成功を名指しする
+    if: >-
+      github.event_name == 'push' && !cancelled()
+      && needs.verify-tag.result == 'success'
+      && needs.provenance.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -648,6 +827,9 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
       INCLUDE_WINDOWS: ${{ needs.verify-tag.outputs.include_windows }}
+      INCLUDE_MACOS27: ${{ needs.provenance.outputs.include_macos27 }}
+      MACOS27_RESULT: ${{ needs.provenance.outputs.macos27_result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -661,7 +843,10 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          files=("ikari-${TAG#v}-macos-arm64-adhoc.dmg" "ikari-${TAG#v}-macos-arm64-adhoc-offline.dmg")
+          files=("ikari-${TAG#v}-macos-arm64-adhoc.dmg" "ikari-${TAG#v}-macos-arm64-adhoc-offline.dmg" "ikari-${TAG#v}-data.sha256")
+          if [ "$INCLUDE_MACOS27" = "true" ]; then
+            files+=("ikari-${TAG#v}-macos27-arm64-adhoc.dmg")
+          fi
           if [ "$INCLUDE_WINDOWS" = "true" ]; then
             files+=("ikari-ime-${TAG#v}-windows-x64-setup.exe")
           fi
@@ -693,5 +878,12 @@ jobs:
           2. 手元で SHA256SUMS に作者の鍵で署名し（minisign）、SHA256SUMS.minisig をこの下書きに足す（ADR 0069 §3・§5）。
           3. 確かめ方（sha256、--signer-workflow と --source-ref を付けた gh attestation verify、minisign）を README のとおりに試す。
           4. 公開する（公開した Release は変えられない設定にしてある）。"
+          # 27 向けが欠けたことを黙って通さない（ADR 0092 §3.1）。公開するかは、作者が下書きを見て決める
+          # 流さない指定（skipped。0.1.0 はこれ）のときは、欠けたのではないので書かない
+          if [ "$INCLUDE_MACOS27" != "true" ] && [ "$MACOS27_RESULT" != "skipped" ]; then
+            notes="**macOS 27 向けの dmg は入っていません。** job build-macos27 の結果が ${MACOS27_RESULT} でした（${RUN_URL}）。
+
+          ${notes}"
+          fi
           assets=(dist/SHA256SUMS dist/ikari-*)
           gh release create "$TAG" "${assets[@]}" --draft --verify-tag --title "$TAG" --notes "$notes"

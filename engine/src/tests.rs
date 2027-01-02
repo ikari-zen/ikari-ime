@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 
-use ikari_core::user::UserDictionary;
+use ikari_core::user::{RecordPolicy, UserDictionary};
 use ikari_core::{
     Candidate, Converter, DenseGrammar, Dictionary, Grammar, InMemoryDictionary, LearningStore,
     RankInput, Ranker, UnknownParams,
@@ -273,6 +273,11 @@ fn mock_stack(mock: &Arc<MockLm>, learning_path: Option<&Path>) -> Stack {
         .unwrap();
     let learning = learning_path.map(|p| {
         let store = LearningStore::open(p).unwrap();
+        // 製品の既定は 1 位の確定を学習しない（#931）。ここでは確定の記録の流れを見るので、1 位の確定も数える
+        store.set_record_policy(RecordPolicy {
+            top_weight: 1,
+            ..store.record_policy()
+        });
         store.attach_grammar(grammar.clone());
         Arc::new(store)
     });
@@ -291,6 +296,7 @@ fn mock_stack(mock: &Arc<MockLm>, learning_path: Option<&Path>) -> Stack {
         grammar,
         lm_ranker: None,
         postal: None,
+        dict_files: None,
     }
 }
 
@@ -796,7 +802,8 @@ fn commit_first(e: &Engine, session: u64, reading: &str) {
         e,
         envelope::Body::Commit(pb::Commit {
             conversion_id: conv.conversion_id,
-            candidate_index: 0,
+            // 1 位以外を選ぶ（1 位のままの確定は学習しない。#931）
+            candidate_index: 1,
         }),
     );
     assert!(matches!(r, envelope::Body::Ack(_)), "{r:?}");
@@ -980,6 +987,8 @@ mod model_check;
 mod postal;
 mod protocol;
 mod real;
+mod reuse;
 mod rewarm;
 mod segments;
 mod session;
+mod settings_file;

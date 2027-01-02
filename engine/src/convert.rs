@@ -651,8 +651,10 @@ impl Inner {
             note = diag::rewriter_note(std::iter::once(&event.candidate.origin));
             let stack = self.stack();
             if let Some(store) = &stack.learning {
-                store.record(&event, stack.vectors.as_deref(), today_unix_day());
-                lock_mutex(&self.save).dirty = true;
+                // 保存される内容が変わったときだけ dirty にする（変わらない確定で 5 秒ごとに全書きしない）
+                if store.record(&event, stack.vectors.as_deref(), today_unix_day()) {
+                    lock_mutex(&self.save).dirty = true;
+                }
             }
             lock_mutex(&self.ctx_trace).note_commit(session, &surface);
             self.push_history(session, reading, surface);

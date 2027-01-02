@@ -7,6 +7,8 @@
 //! - `phrase`: 読みと同じ全ひらがなの候補（接続詞、一部の副詞、複合助詞）に、文脈によらず加点する。
 //! - `formal_noun`: 形式名詞は、直前が連体修飾のときだけひらがなに加点する。それ以外は漢字（時、物、所、訳）に加点する。
 //! - `aux_verb`: 補助動詞は、直前が「て／で」のときだけひらがなに加点する。それ以外の本動詞は漢字に加点する。
+//! - `te_permission`: 許可・容認の「〜てよい」「〜てもよい」は、動詞・助動詞＋「て／で」（＋「も」）の直後の「よい」のひらがなに加点する（#849）。
+//!   形容詞のあとの「て」（安くて良い）や、「て」のない「良い」は対象にしない。
 //!
 //! 規則は候補のすべての語を見る（`phrase` は候補全体）。
 //!
@@ -31,7 +33,7 @@ use super::config::ScopedKv;
 use super::names;
 use super::{RankInput, Ranker, RankerConfigError};
 use crate::candidate::{Candidate, CandidateOrigin, Segment};
-use crate::pos::pos1;
+use crate::pos::{ConjForm, PosAttr, PosClass, PosFlags, PosScheme};
 
 const BUNDLED_TABLE: &str = include_str!("../../assets/kana_style.tsv");
 const COMMENT_PREFIX: char = '#';
@@ -41,36 +43,36 @@ const CLASS_PHRASE: &str = "phrase";
 const CLASS_FORMAL_NOUN: &str = "formal_noun";
 const CLASS_AUX_VERB: &str = "aux_verb";
 const CLASS_AUX_VERB_TE_ONLY: &str = "aux_verb_te_only";
+/// IPAdic（Mozc）の語彙（かな書きが多い）だけに足す行。Sudachi 版（UniDic）の表引きには使わない
+const CLASS_AUX_VERB_IPADIC: &str = "aux_verb@ipadic";
+const CLASS_AUX_VERB_TE_ONLY_IPADIC: &str = "aux_verb_te_only@ipadic";
 const CLASS_ANIMAL_KANA: &str = "animal_kana";
+const CLASS_TE_PERMISSION: &str = "te_permission";
 const CONFIG_PREFIX: &str = names::KANA_STYLE;
-const CONFIG_KEYS: [&str; 7] = [
+const CONFIG_KEYS: [&str; 8] = [
     "phrase_bonus",
     "formal_bonus",
     "formal_kanji_bonus",
     "aux_bonus",
     "aux_kanji_bonus",
     "animal_kana_bonus",
+    "te_permission_bonus",
     "max_total",
 ];
 /// 「て／で」（接続助詞）
 const TE_FORMS: [&str; 2] = ["て", "で"];
-const POS1_VERB: &str = "動詞";
-const POS1_ADJECTIVE: &str = "形容詞";
-const POS1_AUXILIARY: &str = "助動詞";
-const POS1_ADNOMINAL: &str = "連体詞";
-const POS1_PARTICLE: &str = "助詞";
-const POS1_NOUN: &str = "名詞";
-const POS1_PREFIX: &str = "接頭辞";
-/// 形式名詞のすぐあとに続くと、形式名詞として完結していない品詞1
-const CONTENT_POS1: [&str; 4] = [POS1_NOUN, POS1_VERB, POS1_ADJECTIVE, POS1_PREFIX];
-const POS2_NUMERAL: &str = "数詞";
-const POS2_NON_INDEPENDENT: &str = "非自立可能";
-const POS_SEPARATOR: char = ',';
+/// 「してもよい」の「も」（「て」と許可の用言のあいだに入れてよい係助詞）
+const PERMISSION_MO: &str = "も";
+/// 許可の判定で見る、左文脈の末尾の語数（動詞 + て + も）
+const PERMISSION_LOOKBACK: usize = 3;
+/// 形式名詞のすぐあとに続くと、形式名詞として完結していない大分類
+const CONTENT_CLASSES: [PosClass; 4] = [
+    PosClass::Noun,
+    PosClass::Verb,
+    PosClass::Adjective,
+    PosClass::Prefix,
+];
 const ATTRIBUTIVE_NO: &str = "の";
-const CONJ_FORM_FIELD: usize = 5;
-const FORM_CONTINUATIVE: &str = "連用形";
-const FORM_ATTRIBUTIVE: &str = "連体形";
-const FORM_TERMINAL: &str = "終止形";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct KanaStyleParseError {
@@ -96,8 +98,14 @@ pub struct KanaStyleTable {
     aux_verbs: HashSet<String>,
     /// 「て／で」の直後だけひらがなを優先する lemma
     aux_verbs_te_only: HashSet<String>,
+    /// `aux_verbs` に足す、IPAdic（Mozc）の語彙のかな形
+    aux_verbs_ipadic: HashSet<String>,
+    /// `aux_verbs_te_only` に足す、IPAdic（Mozc）の語彙のかな形
+    aux_verbs_te_only_ipadic: HashSet<String>,
     /// ひらがな -> 常用漢字表にない動物名の漢字（lemma。ひらがなを優先する）
     animal_kana: HashMap<String, String>,
+    /// 許可・容認の「〜てよい」の用言の読み（動詞の「て／で」（と「も」）の直後でだけ、ひらがなを優先する）
+    te_permission: HashSet<String>,
 }
 
 impl KanaStyleTable {
@@ -154,6 +162,15 @@ impl KanaStyleTable {
                 CLASS_AUX_VERB_TE_ONLY => table
                     .aux_verbs_te_only
                     .extend(items.iter().map(|s| (*s).to_owned())),
+                CLASS_AUX_VERB_IPADIC => table
+                    .aux_verbs_ipadic
+                    .extend(items.iter().map(|s| (*s).to_owned())),
+                CLASS_AUX_VERB_TE_ONLY_IPADIC => table
+                    .aux_verbs_te_only_ipadic
+                    .extend(items.iter().map(|s| (*s).to_owned())),
+                CLASS_TE_PERMISSION => table
+                    .te_permission
+                    .extend(items.iter().map(|s| (*s).to_owned())),
                 CLASS_ANIMAL_KANA => {
                     for item in items {
                         match item.split_once(KANJI_SEPARATOR) {
@@ -188,6 +205,8 @@ pub struct KanaStyleConfig {
     pub aux_kanji_bonus: i32,
     /// 常用漢字表にない動物名のひらがな（同じ lemma）への加点（同じ形の候補の中だけ）
     pub animal_kana_bonus: i32,
+    /// 許可・容認の「〜てよい」のひらがなへの加点（#849）
+    pub te_permission_bonus: i32,
     /// 1候補あたりの加点の上限
     pub max_total: i32,
 }
@@ -201,6 +220,7 @@ impl Default for KanaStyleConfig {
             aux_bonus: 4000,
             aux_kanji_bonus: 3500,
             animal_kana_bonus: 4000,
+            te_permission_bonus: 5000,
             max_total: 6000,
         }
     }
@@ -218,6 +238,7 @@ impl KanaStyleConfig {
             aux_bonus: scope.get("aux_bonus", d.aux_bonus)?,
             aux_kanji_bonus: scope.get("aux_kanji_bonus", d.aux_kanji_bonus)?,
             animal_kana_bonus: scope.get("animal_kana_bonus", d.animal_kana_bonus)?,
+            te_permission_bonus: scope.get("te_permission_bonus", d.te_permission_bonus)?,
             max_total: scope.get("max_total", d.max_total)?,
         })
     }
@@ -280,7 +301,7 @@ impl KanaStyleRanker {
     fn before_context(&self, input: &RankInput<'_>) -> Before {
         match input.analysis.tokens.last() {
             None => Before::Nothing,
-            Some(last) => classify(input.grammar.pos_name(last.pos_id), &last.surface),
+            Some(last) => classify(input.grammar.pos_attr(last.pos_id), &last.surface),
         }
     }
 
@@ -301,11 +322,23 @@ impl KanaStyleRanker {
         }
         // 語ごとに、直前の語（先頭は左文脈の最後のトークン）との関係で見る
         let mut before = context;
+        // 許可の「〜てよい」の判定用に、左文脈の末尾と、ここまでの語の（品詞, 表記）を持つ
+        let tokens = &input.analysis.tokens;
+        let mut history: Vec<(PosAttr, &str)> = tokens
+            [tokens.len().saturating_sub(PERMISSION_LOOKBACK)..]
+            .iter()
+            .map(|t| (input.grammar.pos_attr(t.pos_id), t.surface.as_str()))
+            .collect();
         for (i, seg) in cand.segments.iter().enumerate() {
             let next = cand.segments.get(i + 1);
-            let b = self.segment_bonus(input, before, seg, next);
+            let mut b = self.segment_bonus(input, before, seg, next);
+            if self.is_te_permission(seg, &history) {
+                b.general += cfg.te_permission_bonus;
+            }
             total.add(b);
-            before = classify(input.grammar.pos_name(seg.pos_id), &seg.surface);
+            let attr = input.grammar.pos_attr(seg.pos_id);
+            before = classify(attr, &seg.surface);
+            history.push((attr, seg.surface.as_str()));
         }
         total
     }
@@ -349,35 +382,53 @@ impl KanaStyleRanker {
         total
     }
 
+    /// 許可・容認の「〜てよい」（「〜てもよい」）のひらがな。直前が「て／で」（と「も」）で、その前が動詞・助動詞のときだけ。
+    /// 「安くてよい」のように形容詞のあとの「て」は本来の形容詞なので対象にしない（漢字の「良い」を妨げない）。
+    /// 公用文の書き表し方で、補助的な用法の「よい」は仮名（#849）
+    fn is_te_permission(&self, seg: &Segment, history: &[(PosAttr, &str)]) -> bool {
+        if seg.surface != seg.reading || !self.table.te_permission.contains(seg.reading.as_str()) {
+            return false;
+        }
+        let mut it = history.iter().rev();
+        let mut prev = it.next();
+        if prev.is_some_and(|&(_, s)| s == PERMISSION_MO) {
+            prev = it.next();
+        }
+        if !prev.is_some_and(|&(attr, s)| classify(attr, s) == Before::Te) {
+            return false;
+        }
+        // 「て」へのつながりは、語の右側の品詞で決まる
+        it.next()
+            .is_some_and(|(attr, _)| matches!(attr.tail.class, PosClass::Verb | PosClass::AuxVerb))
+    }
+
     /// 表にある動物名のひらがなで、辞書の lemma が表の漢字か読み自身（Sudachi は かたつむり のように lemma が仮名のものがある）。
     /// 動詞の仮名書き（さる = 去る など）は lemma が合わないので対象にしない
     fn is_animal_kana(&self, input: &RankInput<'_>, seg: &Segment) -> bool {
         let Some(kanji) = self.table.animal_kana.get(seg.reading.as_str()) else {
             return false;
         };
-        seg.word
-            .and_then(|w| input.dict.lemma(w))
-            .is_some_and(|l| l.text == kanji || l.text == seg.reading)
+        // UniDic の lemma は動詞の仮名書きでは表の漢字にも読みにも合わない。IPAdic（Mozc）の語彙は表記そのままの
+        // ことがあり、読み自身の枝が動詞（さる）にも当たるので、名詞に限る
+        let class_ok = input.grammar.pos_scheme() == PosScheme::UniDic
+            || input.grammar.pos_attr(seg.pos_id).head.class == PosClass::Noun;
+        class_ok
+            && seg
+                .word
+                .and_then(|w| input.dict.lemma(w))
+                .is_some_and(|l| l.text == kanji || l.text == seg.reading)
     }
 
     /// 次の語が名詞、動詞、形容詞、接頭辞（形式名詞は、助詞や助動詞が続くか、末尾で終わるのが普通）
     fn is_followed_by_content_word(&self, input: &RankInput<'_>, next: Option<&Segment>) -> bool {
-        next.is_some_and(|n| {
-            input
-                .grammar
-                .pos_name(n.pos_id)
-                .is_some_and(|p| CONTENT_POS1.contains(&pos1(p)))
-        })
+        next.is_some_and(|n| CONTENT_CLASSES.contains(&input.grammar.pos_attr(n.pos_id).head.class))
     }
 
     /// 次の語が助詞で、「の」ではない（「の」は物の怪、時の間のように熟語の中にも現れる）
     fn is_separating_particle(&self, input: &RankInput<'_>, next: Option<&Segment>) -> bool {
         next.is_some_and(|n| {
             n.surface != ATTRIBUTIVE_NO
-                && input
-                    .grammar
-                    .pos_name(n.pos_id)
-                    .is_some_and(|p| pos1(p) == POS1_PARTICLE)
+                && input.grammar.pos_attr(n.pos_id).head.class == PosClass::Particle
         })
     }
 
@@ -398,23 +449,28 @@ impl KanaStyleRanker {
             Some(l) => l.text,
             None => return Bonus::default(),
         };
-        let listed = self.table.aux_verbs.contains(lemma);
-        if !listed && !self.table.aux_verbs_te_only.contains(lemma) {
+        // Sudachi 版（UniDic）は従来の表だけを引く。IPAdic（Mozc）は、かな形の行も足して引く
+        let ipadic = input.grammar.pos_scheme() == PosScheme::IpaDic;
+        let table = &self.table;
+        let listed =
+            table.aux_verbs.contains(lemma) || (ipadic && table.aux_verbs_ipadic.contains(lemma));
+        if !listed
+            && !table.aux_verbs_te_only.contains(lemma)
+            && !(ipadic && table.aux_verbs_te_only_ipadic.contains(lemma))
+        {
             return Bonus::default();
         }
         match before {
             Before::Te => {
-                let pos = input.grammar.pos_name(seg.pos_id).unwrap_or("");
-                let non_independent = pos1(pos) == POS1_VERB && pos.contains(POS2_NON_INDEPENDENT);
+                let attr = input.grammar.pos_attr(seg.pos_id);
+                let non_independent =
+                    attr.head.class == PosClass::Verb && attr.head.has(PosFlags::DEPENDENT);
                 // 連用形の補助動詞（「いる」の「い」など）は、助動詞か「て／で」が続くときだけ。
                 // 末尾（「こう+て+い」）や「し」「が」が続く候補は、補助動詞として完結していない
-                let complete = !is_continuative(pos)
+                let complete = attr.tail.form != ConjForm::Continuative
                     || next.is_some_and(|n| {
                         TE_FORMS.contains(&n.surface.as_str())
-                            || input
-                                .grammar
-                                .pos_name(n.pos_id)
-                                .is_some_and(|p| pos1(p) == POS1_AUXILIARY)
+                            || input.grammar.pos_attr(n.pos_id).head.class == PosClass::AuxVerb
                     });
                 if is_kana && non_independent && complete {
                     general(cfg.aux_bonus)
@@ -432,30 +488,23 @@ impl KanaStyleRanker {
     }
 }
 
-/// 品詞名の6列目（活用形）
-fn conjugation_form(pos: &str) -> &str {
-    pos.split(POS_SEPARATOR).nth(CONJ_FORM_FIELD).unwrap_or("")
-}
-
-fn is_continuative(pos: &str) -> bool {
-    conjugation_form(pos).starts_with(FORM_CONTINUATIVE)
-}
-
 /// 直前の語の品詞と表記から、次の語へのつながりを分類する。
 /// 連体修飾になるのは、終止形・連体形（連用形や未然形ではない）の動詞、形容詞、助動詞
-fn classify(pos_name: Option<&str>, surface: &str) -> Before {
-    let pos = pos_name.unwrap_or("");
-    let mut fields = pos.split(POS_SEPARATOR);
-    let (p1, p2) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
-    if p1 == POS1_PARTICLE && TE_FORMS.contains(&surface) {
+fn classify(attr: PosAttr, surface: &str) -> Before {
+    // 次の語へのつながりは、語の右側の品詞で決まる
+    let side = attr.tail;
+    let class = side.class;
+    if class == PosClass::Particle && TE_FORMS.contains(&surface) {
         return Before::Te;
     }
-    let form = conjugation_form(pos);
-    let attributive_form = form.starts_with(FORM_ATTRIBUTIVE) || form.starts_with(FORM_TERMINAL);
-    let modifier = (matches!(p1, POS1_VERB | POS1_ADJECTIVE | POS1_AUXILIARY) && attributive_form)
-        || p1 == POS1_ADNOMINAL
-        || (p1 == POS1_PARTICLE && surface == ATTRIBUTIVE_NO)
-        || (p1 == POS1_NOUN && p2 == POS2_NUMERAL);
+    let attributive_form = side.form == ConjForm::Terminal;
+    let modifier = (matches!(
+        class,
+        PosClass::Verb | PosClass::Adjective | PosClass::AuxVerb
+    ) && attributive_form)
+        || class == PosClass::Adnominal
+        || (class == PosClass::Particle && surface == ATTRIBUTIVE_NO)
+        || (class == PosClass::Noun && side.has(PosFlags::NUMERAL));
     if modifier {
         Before::Modifier
     } else {
@@ -528,8 +577,8 @@ fn shape(input: &RankInput<'_>, cand: &Candidate) -> Shape {
     cand.segments
         .iter()
         .map(|seg| {
-            let pos = input.grammar.pos_name(seg.pos_id).unwrap_or("");
-            (seg.reading.clone(), pos1(pos).to_owned())
+            let attr = input.grammar.pos_attr(seg.pos_id);
+            (seg.reading.clone(), attr.label().to_owned())
         })
         .collect()
 }
@@ -758,6 +807,186 @@ mod tests {
         let mut c = make();
         f.rank(None, "みる", &mut c);
         assert_eq!(scores(&c), vec![5000, 5000]);
+    }
+
+    // --- IPAdic（Mozc）の語彙（かな書きの lemma）---
+
+    const IPADIC_TE: &str = "助詞,接続助詞,*,*,*,*,て";
+    const IPADIC_WO: &str = "助詞,格助詞,一般,*,*,*,を";
+    const IPADIC_VERB_AUX: &str = "動詞,非自立,*,*,一段,基本形,*";
+    const IPADIC_VERB_MAIN: &str = "動詞,自立,*,*,一段,基本形,*";
+    const IPADIC_ADJ_AUX: &str = "形容詞,非自立,*,*,形容詞・アウオ段,基本形,*";
+
+    struct IpaFx {
+        fx: Fx,
+        te: u16,
+        wo: u16,
+        verb_aux: u16,
+        verb_main: u16,
+        adj_aux: u16,
+    }
+
+    fn ipadic_fx() -> IpaFx {
+        let mut fx = fx();
+        fx.env.grammar.set_pos_scheme(PosScheme::IpaDic);
+        let te = fx.env.grammar.add_pos(IPADIC_TE);
+        let wo = fx.env.grammar.add_pos(IPADIC_WO);
+        let verb_aux = fx.env.grammar.add_pos(IPADIC_VERB_AUX);
+        let verb_main = fx.env.grammar.add_pos(IPADIC_VERB_MAIN);
+        let adj_aux = fx.env.grammar.add_pos(IPADIC_ADJ_AUX);
+        IpaFx {
+            fx,
+            te,
+            wo,
+            verb_aux,
+            verb_main,
+            adj_aux,
+        }
+    }
+
+    /// 漢字の表記は、同じ形の組の比較のために、かな形の読みに別の漢字を当てる（lemma は Mozc のかな書き）
+    fn ipadic_pair(f: &mut IpaFx, lemma: &str, pos: u16) -> (Segment, Segment) {
+        let kana = f.fx.seg(lemma, lemma, lemma, pos);
+        let kanji = f.fx.seg(lemma, "漢", lemma, pos);
+        (kana, kanji)
+    }
+
+    #[test]
+    fn ipadic_kana_lemmas_get_the_aux_verb_rules() {
+        let table = KanaStyleTable::builtin();
+        let mut f = ipadic_fx();
+        for lemma in &table.aux_verbs_ipadic {
+            let is_adjective = lemma == "ほしい";
+            let pos = if is_adjective { f.adj_aux } else { f.verb_aux };
+            let (kana, kanji) = ipadic_pair(&mut f, lemma, pos);
+            let make = || {
+                vec![
+                    cand(vec![kana.clone()], 5000),
+                    cand(vec![kanji.clone()], 5000),
+                ]
+            };
+            if !is_adjective {
+                // 直前が「て」: ひらがなに加点
+                let mut c = make();
+                f.fx.rank(Some(("て", f.te)), lemma, &mut c);
+                assert_eq!(scores(&c), vec![5000 - 4000, 5000], "after te: {lemma}");
+            }
+            // 直前が「を」: 本動詞なので漢字に加点
+            let mut c = make();
+            f.fx.rank(Some(("を", f.wo)), lemma, &mut c);
+            assert_eq!(scores(&c), vec![5000 + 3500, 5000], "main verb: {lemma}");
+        }
+        assert!(!table.aux_verbs_ipadic.is_empty());
+    }
+
+    #[test]
+    fn ipadic_te_only_lemmas_are_kana_after_te_and_untouched_as_main_verbs() {
+        let table = KanaStyleTable::builtin();
+        let mut f = ipadic_fx();
+        for lemma in &table.aux_verbs_te_only_ipadic {
+            let verb_aux = f.verb_aux;
+            let (kana, kanji) = ipadic_pair(&mut f, lemma, verb_aux);
+            let make = || {
+                vec![
+                    cand(vec![kana.clone()], 5000),
+                    cand(vec![kanji.clone()], 5000),
+                ]
+            };
+            let mut c = make();
+            f.fx.rank(Some(("て", f.te)), lemma, &mut c);
+            assert_eq!(scores(&c), vec![5000 - 4000, 5000], "after te: {lemma}");
+            // 本動詞の「いる」「ある」（直前が「て」でない）は、自立でも非自立でも何もしない
+            for pos in [f.verb_aux, f.verb_main] {
+                let (kana, kanji) = ipadic_pair(&mut f, lemma, pos);
+                let mut c = vec![cand(vec![kana], 5000), cand(vec![kanji], 5000)];
+                f.fx.rank(Some(("を", f.wo)), lemma, &mut c);
+                assert_eq!(scores(&c), vec![5000, 5000], "main verb: {lemma}");
+                f.fx.rank(None, lemma, &mut c);
+                assert_eq!(scores(&c), vec![5000, 5000], "no context: {lemma}");
+            }
+        }
+        assert!(!table.aux_verbs_te_only_ipadic.is_empty());
+    }
+
+    #[test]
+    fn ipadic_rows_do_not_change_the_unidic_behaviour() {
+        // UniDic の体系では、かな形の lemma（みる、いる）は表に当たらない
+        let mut f = fx();
+        let kana = f.seg("みる", "みる", "みる", f.verb_aux_end);
+        let kanji = f.seg("みる", "漢", "みる", f.verb_aux_end);
+        let mut c = vec![cand(vec![kana], 5000), cand(vec![kanji], 5000)];
+        f.rank(Some(("て", f.conj_particle)), "みる", &mut c);
+        assert_eq!(scores(&c), vec![5000, 5000]);
+    }
+
+    #[test]
+    fn te_permission_yoi_is_kana_only_after_a_verb_and_te() {
+        let mut f = fx();
+        let adj = f
+            .env
+            .grammar
+            .add_pos("形容詞,非自立可能,*,*,形容詞,終止形-一般");
+        let yatsu = f.seg("やっ", "やっ", "やる", f.verb_end);
+        let te = f.seg("て", "て", "て", f.conj_particle);
+        let mo = f.seg("も", "も", "も", f.conj_particle);
+        let yoi_kana = f.seg("よい", "よい", "よい", adj);
+        let yoi_kanji = f.seg("よい", "良い", "良い", adj);
+        let make = |mid: &[Segment]| {
+            let mk = |last: &Segment| {
+                let mut segs = vec![yatsu.clone()];
+                segs.extend_from_slice(mid);
+                segs.push(last.clone());
+                cand(segs, 5000)
+            };
+            vec![mk(&yoi_kana), mk(&yoi_kanji)]
+        };
+        // 動詞 + て + よい、動詞 + て + も + よい: ひらがなに加点
+        for mid in [vec![te.clone()], vec![te.clone(), mo.clone()]] {
+            let mut c = make(&mid);
+            f.rank(None, "やってよい", &mut c);
+            assert_eq!(scores(&c), vec![5000 - 5000, 5000]);
+        }
+        // 「て」がない（動詞 + よい）、動詞でないもの + て は対象にしない
+        let mut c = make(&[]);
+        f.rank(None, "やよい", &mut c);
+        assert_eq!(scores(&c), vec![5000, 5000]);
+        let yasu = f.seg("やすく", "安く", "安い", adj);
+        let mut c = vec![
+            cand(vec![yasu.clone(), te.clone(), yoi_kana.clone()], 5000),
+            cand(vec![yasu, te, yoi_kanji.clone()], 5000),
+        ];
+        f.rank(None, "やすくてよい", &mut c);
+        assert_eq!(scores(&c), vec![5000, 5000]);
+    }
+
+    #[test]
+    fn ipadic_te_permission_looks_at_the_right_side_of_the_word_before_te() {
+        let mut f = ipadic_fx();
+        let verb =
+            f.fx.env
+                .grammar
+                .add_pos("動詞,自立,*,*,五段・ラ行,連用タ接続,*");
+        let adj =
+            f.fx.env
+                .grammar
+                .add_pos("形容詞,自立,*,*,形容詞・アウオ段,連用テ接続,*");
+        let noun_verb =
+            f.fx.env
+                .grammar
+                .add_pos("名詞,サ変接続,*,*,*,*,*>動詞,自立,*,*,サ変・スル,連用形,*");
+        let (te_pos, adj_aux) = (f.te, f.adj_aux);
+        let te = f.fx.seg("て", "て", "て", te_pos);
+        let yoi_kana = f.fx.seg("よい", "よい", "よい", adj_aux);
+        let yoi_kanji = f.fx.seg("よい", "良い", "良い", adj_aux);
+        for (pos, bonus) in [(verb, 5000), (noun_verb, 5000), (adj, 0)] {
+            let word = f.fx.seg("か", "か", "か", pos);
+            let mut c = vec![
+                cand(vec![word.clone(), te.clone(), yoi_kana.clone()], 5000),
+                cand(vec![word, te.clone(), yoi_kanji.clone()], 5000),
+            ];
+            f.fx.rank(None, "かてよい", &mut c);
+            assert_eq!(scores(&c), vec![5000 - bonus, 5000]);
+        }
     }
 
     #[test]
@@ -1022,5 +1251,40 @@ mod tests {
             .into_iter()
             .collect();
         assert!(KanaStyleConfig::from_kv(&bad).is_err());
+    }
+
+    #[test]
+    fn a_previous_word_is_classified_by_its_right_side() {
+        // 意地が悪い（名詞で始まり形容詞の終止形で終わる）は連体修飾になり、悪さ（形容詞で始まり名詞で終わる）はならない
+        const NOUN: &str = "名詞,一般,*,*,*,*,*";
+        const ADJECTIVE: &str = "形容詞,自立,*,*,形容詞・アウオ段,基本形,*";
+        let of = |left: &str, right: &str| {
+            PosAttr::classify(PosScheme::IpaDic, &format!("{left}>{right}"))
+        };
+        assert_eq!(
+            classify(of(NOUN, ADJECTIVE), "意地が悪い"),
+            Before::Modifier
+        );
+        assert_eq!(classify(of(ADJECTIVE, NOUN), "悪さ"), Before::Other);
+        // 数詞で始まり名詞で終わる語（五目釣り）は、数詞の直後として扱わない
+        let numeral = "名詞,数,漢数字,*,*,*,*";
+        assert_eq!(classify(of(numeral, NOUN), "五目釣り"), Before::Other);
+        assert_eq!(classify(of(NOUN, numeral), "第三"), Before::Modifier);
+        // 助詞の て で終わる語（について）の次は、補助動詞の位置ではない（表記で見分ける）
+        assert_eq!(classify(of(NOUN, IPADIC_TE), "て"), Before::Te);
+    }
+
+    #[test]
+    fn ipadic_animal_kana_is_limited_to_nouns() {
+        let mut f = ipadic_fx();
+        let noun = f.fx.env.grammar.add_pos("名詞,一般,*,*,*,*,*");
+        for (pos, expected) in [(noun, 7999), (f.verb_main, 10000)] {
+            // lemma は表記そのまま（かな）
+            let kana = f.fx.seg("うさぎ", "うさぎ", "うさぎ", pos);
+            let kanji = f.fx.seg("うさぎ", "兎", "兎", pos);
+            let mut c = vec![cand(vec![kanji], 8000), cand(vec![kana], 10000)];
+            f.fx.rank(None, "うさぎ", &mut c);
+            assert_eq!(scores(&c), vec![8000, expected]);
+        }
     }
 }

@@ -3,6 +3,7 @@
 #   deny    ubuntu。cargo-deny（脆弱性、取得元、ライセンス、通信の crate の禁止。必須ではない。ADR 0069 §4.2）
 #   windows windows-latest。cargo test --workspace（LM なし。必須ではない。#316）と、候補窓（核の DLL と WinUI 3 の画面。ADR 0062）のビルド
 #   windows-artifact windows-latest。実機（VM）に持ち込む release ビルド（LM は Vulkan。ADR 0059）と、NPU の測定ツール（ADR 0075）を artifact に保存する（必須ではない）
+#   reranker macOS。製品の LM の子（ikari-reranker。Core ML、SentencePiece の C++）の clippy と test（モデル無し。必須ではない。#745）
 #   check macOS。XCFramework のビルド、鮮度の検査、swift test、ikari-data の entitlement の検査（--swift-only。署名は要らない、plutil だけ。#266）。Swift は Linux では作れない
 # Ruleset「protect main」の必須チェックは check と rust（strict。最新の main の取り込みを要求）。deny、windows、windows-artifact は必須外（2026-11-23 時点の Ruleset の設定。job の名前を変えない）。
 # 公開リポジトリでは GitHub ホストのランナーが無料。macOS は混むので、macOS で流すものを Swift だけに絞る。
@@ -25,6 +26,8 @@ jobs:
     steps:
       # actions/checkout v7（コミットの SHA で固定）
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: ツールの版を表示する
         run: |
           rustc --version
@@ -75,6 +78,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         id: deny-cache
         with:
@@ -97,6 +102,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: ツールの版を表示する
         run: |
           rustc --version
@@ -179,6 +186,8 @@ jobs:
       CARGO_TARGET_DIR: D:\t
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Vulkan SDK のキャッシュ
         id: vulkan-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -443,6 +452,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: ツールの版を表示する
         run: |
           rustc --version
@@ -461,3 +472,38 @@ jobs:
         run: macos/scripts/build.sh --signing adhoc --release --frameworks-only
       - name: scripts/check.sh --swift-only
         run: scripts/check.sh --swift-only
+
+  # 製品の LM の子（ikari-reranker。Core ML。SentencePiece の C++。feature ikari-lm/reranker。ADR 0089。#745）の clippy と test。
+  # cargo xtask check の rust_reranker と同じコマンド。実物のモデルが要る試験は環境変数が無いので走らない（モデルは取らない）。
+  # 必須ではない（macOS のランナーが混むため、check と同じ扱い）。必須に戻す条件はユーザーが決める（#745）
+  reranker:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: ツールの版を表示する
+        run: |
+          rustc --version
+          cargo --version
+          cmake --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          prefix-key: v1-macos-reranker
+      # SentencePiece の C++ のソース（固定した archive。sha256 は fetch.sh が照合する）。固定の一覧が変わるまで覚える
+      - name: SentencePiece のソースのキャッシュ
+        id: spm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/ikari-ime-build/spm-0.2.3
+          key: spm-src-${{ runner.os }}-${{ hashFiles('reranker-spm/cpp/sources.tsv', 'reranker-spm/fetch.sh') }}
+      - name: SentencePiece のソースを取る
+        if: steps.spm-cache.outputs.cache-hit != 'true'
+        run: reranker-spm/fetch.sh
+      - name: clippy（ikari-reranker つき）
+        run: cargo clippy -p ikari-lm -p ikari-reranker --features ikari-lm/reranker --all-targets -- -D warnings
+      - name: test（ikari-reranker つき。モデル無し）
+        env:
+          IKARI_TEST_TIME_SCALE: "5"
+        run: cargo test -p ikari-lm -p ikari-reranker --features ikari-lm/reranker

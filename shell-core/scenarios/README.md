@@ -65,7 +65,7 @@
 | 欄 | 中身 |
 | --- | --- |
 | `event` | `ShellEvent` をそのまま（例: `{"type": "key", "key": {"kind": "space"}, "modifiers": {"shift": true}}`）。Swift の実行器はキーだけを扱う |
-| `press` | キー 1 つ。`修飾+…+キー`。修飾は `shift`、`ctrl`、`option`、`cmd`。キーは `space`、`enter`、`escape`、`backspace`、`left`、`right`、`up`、`down`、`other`、`f1`〜`f20`、`jis:<番号>`、それ以外は 1 文字（例: `shift+A`、`cmd+c`、`ctrl+;`、`2`） |
+| `press` | キー 1 つ。`修飾+…+キー`。修飾は `shift`、`ctrl`、`option`、`cmd`。キーは `space`、`enter`、`escape`、`backspace`、`left`、`right`、`up`、`down`、`other`、`f1`〜`f20`、`jis:<番号>`、それ以外は 1 文字（例: `shift+A`、`cmd+c`、`ctrl+;`、`2`）。先頭に `sent:` を付けると、ソフトが送った文字（`KeyInput::sent_text`。Windows の `VK_PACKET`。例: `sent:漢`） |
 | `type_text` | 文字ごとに、修飾なしの文字のキーを打つ |
 | `surrounding` | この手順から先の周辺テキスト（次に書くまで続く） |
 | `selection` | この手順だけの選択範囲 `{"range": {"location", "length"}, "text"}`（省けば選択なし） |
@@ -109,7 +109,7 @@ Swift の替え玉が本物と違うもの（かな入力の合成器が文字�
 | `keymap-presets.json` | キー割り当てのプリセット | 2 |
 | `segments.json` | 文節の移動、区切り直し、文節ごとの選択と確定（ADR 0006 §8.2、§16） | 32 |
 | `reconversion.json` | 再変換と、Esc で元に戻す（ADR 0006 §9、§16.3）。1 件は `rust_only` | 27 |
-| `candidate-window.json` | ↑↓、3 件から 9 件への展開、番号キー、上に出たときの向き（ADR 0014） | 15 |
+| `candidate-window.json` | ↑↓、最初の 5 件（既定）から 9 件への展開、番号キー、上に出たときの向き（ADR 0014） | 15 |
 | `confident.json` | 確信が高い変換の 1 位だけの表示（#69） | 11 |
 | `trailing-n.json` | 末尾の n を「ん」にする（FR-07） | 6 |
 | `shortcode.json` | 日本語のモードの絵文字のショートコード（ADR 0027）。1 件は `rust_only` | 10 |

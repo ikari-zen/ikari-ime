@@ -219,9 +219,22 @@ final class BridgeServer: @unchecked Sendable {
         return (info.st_mode & S_IFMT) == S_IFDIR && info.st_uid == getuid()
     }
 
-    /// `run/` を用意する。使えなければログに残して false
+    /// 無いか、`isOwnedRealDirectory` を満たす（作る前の確かめ。あとで作られる）
+    static func isAbsentOrOwnedRealDirectory(_ path: String) -> Bool {
+        var info = stat()
+        if lstat(path, &info) != 0 { return errno == ENOENT }
+        return isOwnedRealDirectory(path)
+    }
+
+    /// `run/` を用意する。使えなければログに残して false。`run/` の親（ユーザーデータのフォルダ）も、
+    /// あるなら同じ確かめを通す（作る前と作ったあと）
     private func prepareDirectory() -> Bool {
         let directory = socketURL.deletingLastPathComponent()
+        let parent = directory.deletingLastPathComponent()
+        guard Self.isAbsentOrOwnedRealDirectory(parent.path) else {
+            AppContext.log.error("bridge: the parent of the run directory is not a plain directory owned by this user")
+            return false
+        }
         do {
             try FileManager.default.createDirectory(
                 at: directory, withIntermediateDirectories: true,
@@ -231,7 +244,7 @@ final class BridgeServer: @unchecked Sendable {
             return false
         }
         // 作ったあとに lstat で確かめる(シンボリックリンクを辿って chmod しない)
-        guard Self.isOwnedRealDirectory(directory.path) else {
+        guard Self.isOwnedRealDirectory(parent.path), Self.isOwnedRealDirectory(directory.path) else {
             AppContext.log.error("bridge: the run directory is not a plain directory owned by this user")
             return false
         }
