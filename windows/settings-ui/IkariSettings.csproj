@@ -20,6 +20,8 @@
     <SelfContained>true</SelfContained>
     <EnableMsixTooling>true</EnableMsixTooling>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- exe のアイコン（エクスプローラー、タスクバー）。windows/assets/README.md -->
+    <ApplicationIcon>..\assets\ikari.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- .NET の起動のフック（環境変数で別のコードを読み込ませる口）を切る -->
