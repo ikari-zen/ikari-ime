@@ -614,6 +614,7 @@ dependencies = [
  "bzip2",
  "clap",
  "flate2",
+ "ikari-core",
  "ikari-dict-format",
  "ikari-textfile",
  "regex",
@@ -684,6 +685,7 @@ name = "ikari-eval"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "dhat",
  "ikari-core",
  "ikari-dict-builder",
  "ikari-dict-format",
@@ -738,6 +740,7 @@ dependencies = [
  "ikari-testtime",
  "libc",
  "llama-cpp-2",
+ "serde_json",
  "tempfile",
  "windows-sys 0.101.0",
 ]

@@ -334,10 +334,6 @@ pub fn effective_entries(settings: &SettingsSnapshot) -> Vec<(String, String)> {
                 KEY_DATE_WEEKDAY_DATES,
                 switch_value(settings.date_weekday_dates).into(),
             ),
-            (
-                KEY_CANDIDATE_HIDE_WHEN_CONFIDENT,
-                switch_value(settings.candidate_hide_when_confident).into(),
-            ),
             (KEY_CLAUSE_MIN_CHARS, settings.clause_min_chars.to_string()),
             (
                 KEY_DEVELOPER_LM_STATUS,
@@ -388,7 +384,7 @@ mod tests {
         let d = default_snapshot();
         assert_eq!(d.keymap_preset, KeymapPreset::Macos);
         assert!(d.paging_wrap);
-        assert_eq!(d.page_size, 3);
+        assert_eq!(d.page_size, 5);
         assert_eq!(d.input_method, InputMethodKind::Romaji);
     }
 
@@ -441,7 +437,7 @@ mod tests {
     fn page_size_out_of_range_is_rejected() {
         for value in ["0", "-1", "abc", "", "9.5", "１", "10"] {
             let result = parse(&format!("paging.size\t{value}"));
-            assert_eq!(result.snapshot.page_size, 3, "{value:?}");
+            assert_eq!(result.snapshot.page_size, 5, "{value:?}");
             assert_eq!(result.issues.len(), 1, "{value:?}");
         }
         for (value, size) in [("1", 1), ("9", 9)] {
@@ -693,7 +689,6 @@ mod tests {
             "postal.te_prefix=off".into(),
             "unicode.notation=off".into(),
             "date.weekday_dates=off".into(),
-            "candidate.hide_when_confident=on".into(),
             "clause.min_chars=3".into(),
             "developer.lm_status=off".into(),
         ];
@@ -820,6 +815,18 @@ mod tests {
             let bad = parse(&format!("{key}\ttrue"));
             assert_eq!(bad.snapshot, default_snapshot(), "{key}");
             assert_eq!(bad.issues.len(), 1, "{key}");
+        }
+    }
+
+    /// 設定画面から外した鍵。古い設定ファイルに行が残っていても、エラーにせず読める（#1004）
+    #[test]
+    fn retired_hide_when_confident_line_is_accepted_without_issue() {
+        for value in ["on", "off"] {
+            let parsed = parse(&format!(
+                "candidate.hide_when_confident\t{value}\npaging.size\t7"
+            ));
+            assert!(parsed.issues.is_empty(), "{value}");
+            assert_eq!(parsed.snapshot.page_size, 7, "{value}");
         }
     }
 

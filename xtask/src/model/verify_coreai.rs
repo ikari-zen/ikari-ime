@@ -8,17 +8,13 @@ use std::path::PathBuf;
 use ikari_resource::core_ai::{
     MANIFEST_NAME, MAX_MANIFEST_BYTES, PackedFile, TABLE_FILE, is_arch_word, unpack,
 };
-use ikari_resource::models::RERANKER_130M_R1_ID;
+use ikari_resource::models::PRODUCT_RERANKER_ID;
 use ikari_resource::ustar::{first_entry_size, read_first};
 use ikari_resource::{
     CoreAiPackage, EmbeddingTable, ManifestPin, ModelSource, ModelSpec, model_by_id, sha256_reader,
 };
 
 use crate::XtaskError;
-
-/// 埋め込みの表の行数と列数（ADR 0091 §6.2）
-const TABLE_ROWS: usize = 102_400;
-const TABLE_DIM: usize = 512;
 
 /// `verify-coreai` の引数
 #[derive(Debug, clap::Args)]
@@ -32,10 +28,12 @@ pub struct Args {
     /// 機種の語（表の行に書くもの）
     #[arg(long)]
     arch: String,
-    #[arg(long, default_value_t = TABLE_ROWS)]
-    rows: usize,
-    #[arg(long, default_value_t = TABLE_DIM)]
-    dim: usize,
+    /// 埋め込みの表の行数。省略すると tar の manifest の値（大きさはモデルで違う: 130m は 102400×512、310m は 102400×768）
+    #[arg(long)]
+    rows: Option<usize>,
+    /// 埋め込みの表の列数（省略時は同上）
+    #[arg(long)]
+    dim: Option<usize>,
     /// 展開した物を残す場所（無いか、空のディレクトリ。省略すると一時の場所に展開して消す）
     #[arg(long)]
     out: Option<PathBuf>,
@@ -48,20 +46,29 @@ struct Verified {
     tar_size: u64,
     manifest_sha256: String,
     manifest_size: u64,
+    rows: usize,
+    dim: usize,
     files: Vec<PackedFile>,
+}
+
+/// manifest の `table` の行数と列数。表のファイルの大きさとの一致は、このあと `unpack` が見る
+fn table_shape(manifest: &[u8]) -> Result<(usize, usize), XtaskError> {
+    let bad = || XtaskError("manifest の table の rows・cols を読めません".to_owned());
+    let json: serde_json::Value = serde_json::from_slice(manifest).map_err(|_| bad())?;
+    let get = |key: &str| {
+        json["table"][key]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(bad)
+    };
+    Ok((get("rows")?, get("cols")?))
 }
 
 pub fn run(args: &Args) -> Result<(), XtaskError> {
     let v = verify(args)?;
     println!(
         "arch: \"{}\"\nsource: sha256: \"{}\", size: {}\nmanifest: ManifestPin {{ sha256: \"{}\", size: {} }}\ntable: EmbeddingTable {{ path: \"{TABLE_FILE}\", rows: {}, dim: {} }}\npaths:",
-        args.arch,
-        v.tar_sha256,
-        v.tar_size,
-        v.manifest_sha256,
-        v.manifest_size,
-        args.rows,
-        args.dim
+        args.arch, v.tar_sha256, v.tar_size, v.manifest_sha256, v.manifest_size, v.rows, v.dim
     );
     for f in &v.files {
         println!("  {} ({})", f.path, f.size);
@@ -85,8 +92,10 @@ fn verify(args: &Args) -> Result<Verified, XtaskError> {
     file.rewind().map_err(io)?;
     let manifest = read_first(&mut file, MANIFEST_NAME, manifest_size)?;
     let manifest_sha256 = sha256_reader(manifest.as_slice()).map_err(io)?;
+    let (rows, dim) = table_shape(&manifest)?;
+    let (rows, dim) = (args.rows.unwrap_or(rows), args.dim.unwrap_or(dim));
     // 表の行の形を借りる（`unpack` が見るのは ID と組だけ）。表の値は 'static なので、この 1 回の分だけ漏らす
-    let base = model_by_id(RERANKER_130M_R1_ID)
+    let base = model_by_id(PRODUCT_RERANKER_ID)
         .ok_or_else(|| XtaskError("表に reranker の行がありません".to_owned()))?;
     let spec = ModelSpec {
         id: args.id.clone().leak(),
@@ -101,8 +110,8 @@ fn verify(args: &Args) -> Result<Verified, XtaskError> {
         },
         table: EmbeddingTable {
             path: TABLE_FILE,
-            rows: args.rows,
-            dim: args.dim,
+            rows,
+            dim,
         },
     };
     let scratch = std::env::temp_dir().join(format!("ikari-verify-coreai-{}", std::process::id()));
@@ -123,6 +132,8 @@ fn verify(args: &Args) -> Result<Verified, XtaskError> {
         tar_size,
         manifest_sha256,
         manifest_size,
+        rows,
+        dim,
         files: files?,
     })
 }
@@ -137,8 +148,8 @@ mod tests {
             tar,
             id: "ikari-reranker-test".to_owned(),
             arch: arch.to_owned(),
-            rows: 3,
-            dim: 2,
+            rows: None,
+            dim: None,
             out: None,
         }
     }
@@ -180,6 +191,13 @@ mod tests {
         assert_eq!(v.manifest_size, manifest.len() as u64);
         assert_eq!(v.tar_size, std::fs::metadata(&tar).unwrap().len());
         assert_eq!(v.files.len(), 2);
+        // 表の大きさは manifest から読む。明示した値が違えば断る
+        assert_eq!((v.rows, v.dim), (3, 2));
+        let other_dim = Args {
+            dim: Some(3),
+            ..args(tar.clone(), "h16g")
+        };
+        assert!(verify(&other_dim).is_err());
         // 別の機種の行に貼ろうとしている
         assert!(verify(&args(tar, "h17g")).is_err());
     }

@@ -7,7 +7,7 @@
 //! [user_dict]
 //! …
 //! [learning]
-//! …（ソルトのヘッダを含む）…
+//! …（ソルトと品詞体系の印のヘッダを含む）…
 //! [ingest_sources]
 //! …
 //! ```
@@ -201,7 +201,7 @@ fn validate_tagged(
     let profile = Profile::parse_settings(&bodies[0]).map_err(tag(0))?;
     let user_dict = UserDictionary::parse(&bodies[1]).map_err(tag(1))?;
     if let Some(grammar) = grammar {
-        // 展開できない辞書を取り込むと、ユーザー辞書全体が使われなくなる（組み立て直しで警告になるだけ）
+        // 展開できない語は、取り込んでも変換に使われない（組み立て直しで警告になるだけ）ので、ここで知らせる
         user_dict.build(grammar).map_err(tag(1))?;
     }
     if purpose == Purpose::Import {
@@ -434,6 +434,25 @@ mod tests {
                     .path,
                 "a.jsonl"
             );
+        }
+    }
+
+    /// 学習の品詞体系の印（知らない名前も）は、学習のセクションのヘッダとして往復する
+    #[test]
+    fn export_and_import_keep_the_pos_scheme_mark() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let (da, db) = (UserDir::new(a.path()), UserDir::new(b.path()));
+        populated(&da);
+        let plain = fs::read_to_string(da.learning_tsv()).unwrap();
+        let (header, rest) = plain.split_once('\n').unwrap();
+        for name in ["ipadic", "mixed", "another"] {
+            let marked = format!("{header}\tpos={name}\n{rest}");
+            fs::write(da.learning_tsv(), &marked).unwrap();
+            let text = export_text(&da).unwrap();
+            assert!(text.contains(&format!("[learning]\n{marked}")), "{text}");
+            import_text(&db, &text).unwrap();
+            assert_eq!(fs::read_to_string(db.learning_tsv()).unwrap(), marked);
         }
     }
 

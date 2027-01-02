@@ -29,6 +29,7 @@ ikari-ime（日本語入力メソッド）の文書の索引です。文書は�
 | [user-feedback.md](user-feedback.md) | ユーザーの指摘と、それを受けた決定（具体例つき） |
 | [learning-retention-tools.md](learning-retention-tools.md) | 学習の保持（上限での刈り込み）の測定の道具の使い方（`ikari-eval retention`。#782。値は決めていない） |
 | [unmeasured-values.md](unmeasured-values.md) | 計測なしの値が残っている場所の一覧（計測で決めたら消していく） |
+| [mozc-trial-sweeps.md](mozc-trial-sweeps.md) | Mozc の辞書での、ラティスの辺の規則と、足す語彙のコストの掃引の表と、選んだ値の理由 |
 | [history/README.md](history/README.md) | 検討の経緯（試したこと、やめた案とその理由） |
 | [../CLAUDE.md](../CLAUDE.md) | AI エージェント向けの指示。作者の開発の運用も含みます |
 | [../eval/reports/README.md](../eval/reports/README.md) | 評価の結果の索引 |

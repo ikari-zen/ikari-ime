@@ -180,7 +180,7 @@ private struct Rig {
         let snap = try #require(recv(c))
         #expect(snap.requestID == 7)
         guard case .settings(let s)? = snap.body else { Issue.record("no snapshot"); return }
-        #expect(s.effective.contains { $0.key == "paging.size" && $0.value == "3" })
+        #expect(s.effective.contains { $0.key == "paging.size" && $0.value == "5" })
 
         var update = Ikari_Bridge_V1_UpdateSettings()
         var e = Ikari_Bridge_V1_SettingEntry(); e.key = "paging.size"; e.value = "4"
@@ -503,6 +503,19 @@ final class LockedBox<T: Sendable>: @unchecked Sendable {
         FileManager.default.createFile(atPath: file.path, contents: Data())
         #expect(!BridgeServer.isOwnedRealDirectory(file.path))
         #expect(!BridgeServer.isOwnedRealDirectory(root.appendingPathComponent("none").path))
+    }
+
+    @Test func absentOrOwnedAcceptsMissingButNotLinkOrFile() throws {
+        let root = try makeTemp()
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(BridgeServer.isAbsentOrOwnedRealDirectory(root.path))
+        #expect(BridgeServer.isAbsentOrOwnedRealDirectory(root.appendingPathComponent("none").path))
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+        #expect(!BridgeServer.isAbsentOrOwnedRealDirectory(link.path))
+        let file = root.appendingPathComponent("file")
+        FileManager.default.createFile(atPath: file.path, contents: Data())
+        #expect(!BridgeServer.isAbsentOrOwnedRealDirectory(file.path))
     }
 }
 

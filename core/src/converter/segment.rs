@@ -19,9 +19,7 @@ use crate::context::{Commit, Context};
 use crate::dict::Grammar;
 use crate::lattice;
 use crate::nbest::NBest;
-use crate::pos::{
-    ClauseWord, SegmentRole, clause_starts, closes_phrase, joins_following_noun, segment_role,
-};
+use crate::pos::{ClauseWord, SegmentRole, clause_starts};
 
 /// 文節 1 つ。位置は読みの文字位置（表記ではなく読みで持つので、候補を選び直しても動かない）
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,14 +109,13 @@ pub(super) fn group_words(words: &[Segment], grammar: &dyn Grammar) -> Vec<Range
                     role: SegmentRole::Compound,
                     joins_following_noun: true,
                     closes_phrase: false,
+                    te_conjunction: false,
+                    predicate: false,
                 };
             }
-            let pos = grammar.pos_name(w.pos_id).unwrap_or("");
-            ClauseWord {
-                role: segment_role(pos),
-                joins_following_noun: joins_following_noun(pos),
-                closes_phrase: closes_phrase(pos),
-            }
+            grammar
+                .pos_attr(w.pos_id)
+                .clause_word(grammar.pos_scheme(), &w.reading)
         })
         .collect();
     let mut groups: Vec<Range<usize>> = Vec::new();
@@ -505,6 +502,7 @@ impl Segmented {
                     candidate: chosen[0].clone(),
                     analysis: Arc::clone(&self.whole.analysis),
                     explicit: any_changed,
+                    phrase_only: false,
                 });
             }
             return events;
@@ -524,6 +522,8 @@ impl Segmented {
                 candidate,
                 analysis: Arc::clone(&self.whole.analysis),
                 explicit: any_changed,
+                // 語は、変えた文節の事象だけが覚える（ADR 0098 §3.2 AC-11）
+                phrase_only: true,
             });
         }
         // 変えた文節。左文脈は、確定する左の文節の語
@@ -538,6 +538,7 @@ impl Segmented {
                     candidate: candidate.clone(),
                     analysis,
                     explicit: true,
+                    phrase_only: false,
                 });
             }
             left_words.extend(candidate.segments.iter().cloned());

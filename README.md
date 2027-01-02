@@ -6,7 +6,7 @@ ikari-ime は、文脈に応じて同音異義語を選び分ける日本語の�
 
 このリポジトリはソースを公開しています。**ビルド済みのアプリは、まだ配っていません。** 使うには、Mac でソースからビルドしてください。
 
-0.x の版から、未署名のビルド済み配布物を GitHub Releases で配る予定です（最初の公開は 0.1.0 の予定。[ロードマップ](docs/roadmap.md)）。[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md) に基づき、公式のままの `zenz-v3.2-small` と辞書を同梱した**通常版**と、通信の部品を持たない**オフライン版**の 2 種を配ります。対象は Apple Silicon の Mac で、macOS 26.0 以上です。0.1.0 の配布物の名前は `ikari-0.1.0-macos-arm64-adhoc.dmg`（通常版）、`ikari-0.1.0-macos-arm64-adhoc-offline.dmg`（オフライン版）、`SHA256SUMS`、`SHA256SUMS.minisig` の予定です。dmg のショートカットと案内の形、未署名の警告の越え方は、実機確認待ちのため**未定**です（公開のときに、実機で確認した手順を足します）。
+0.x の版から、未署名のビルド済み配布物を GitHub Releases で配る予定です（最初の公開は 0.1.0 の予定。[ロードマップ](docs/roadmap.md)）。[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md) と [ADR 0089](docs/adr/0089-ikari-reranker-product-model.md)（zenz の同梱は 0089 で改めた。zenz は開発用だけで、配る物には入りません）に基づき、辞書と、自作の並べ替えモデル `ikari-reranker` を同梱した**通常版**と、通信の部品を持たない**オフライン版**の 2 種を配ります。0.1.0 の通常版は Core ML だけで動く macOS 26 以降向けの 1 つで、macOS 27 向け（Core AI つき）の dmg は 0.1.0 にはありません。次の版で出す予定です（[ADR 0092](docs/adr/0092-macos-dmg-per-os.md) §7）。対象は Apple Silicon の Mac で、macOS 26.0 以上です。0.1.0 の配布物の名前は `ikari-0.1.0-macos-arm64-adhoc.dmg`（通常版、macOS 26 以降向け）、`ikari-0.1.0-macos-arm64-adhoc-offline.dmg`（オフライン版）、`SHA256SUMS`、`SHA256SUMS.minisig` の予定です。dmg のショートカットと案内の形、未署名の警告の越え方は、実機確認待ちのため**未定**です（公開のときに、実機で確認した手順を足します）。
 
 **0.x の間は、設定の形式、学習データ、プロセス間の取り決め（パイプの命令）などを、予告なく壊すことがあります。** 互換を約束するのは 1.0.0 からです。
 
@@ -35,7 +35,7 @@ ikari-ime は、文脈に応じて同音異義語を選び分ける日本語の�
 - **英語のモード**: 打鍵をそのままアプリに渡します。英字を入れるときに切り替えます。
 - **ユーザー辞書と学習**: 単語を登録できます。学習は、ユーザーの選択を候補の順位づけに使うための支援で、候補を決めるものではありません。
 - **設定アプリ「ikari 設定」**: 入力、変換、ユーザー辞書、学習とデータ（エクスポート、インポート、リセット）を管理します。
-- **LM による並べ替え**: zenz（小型の日本語モデル）を使います。`--no-lm` で使わない構成にもできます。
+- **LM による並べ替え**: macOS の配布物では、自作の `ikari-reranker`（[ADR 0089](docs/adr/0089-ikari-reranker-product-model.md)）を使います。ソースから作る構成と Windows では、今は zenz（小型の日本語モデル）を使います（zenz は開発用で、macOS の配布物には入りません）。`--no-lm` で使わない構成にもできます。
 
 機能の一覧（実装済み、一部、予定）は [docs/features.md](docs/features.md) にあります。
 
@@ -108,13 +108,13 @@ macOS の入力メソッドは、署名されたアプリとして入ります�
 ```sh
 git clone <リポジトリの URL>
 cd ikari-ime
-scripts/fetch-data.sh --only sudachi --only chive --only zenz   # 1. 元データの取得（通信します）
+scripts/fetch-data.sh --only sudachi --only chive --only reranker   # 1. 元データと ikari-reranker のモデルの取得（通信します）
 scripts/build-dict.sh                                           # 2. 辞書のビルド（data/build/dict/）
 macos/scripts/build.sh --signing adhoc --release                # 3. アプリのビルド（target/macos/release-adhoc/ikari.app）
 scripts/check.sh                                                # 4. 検証（fmt、clippy、テスト、文書のリンク）
 ```
 
-3 は `make build` でも同じです。4 のあと、`CHECK_EXIT=0` と出れば成功です。LM を使わないなら、1 から `--only zenz` を外し、3 に `--no-lm` を付けます（cmake が要りません）。
+3 は `make build` でも同じです。4 のあと、`CHECK_EXIT=0` と出れば成功です。3 の LM の子の既定は ikari-reranker（Core ML）だけです。ビルドには SentencePiece の C++ のソースが要り、無ければ `reranker-spm/fetch.sh` が取ります。モデルをアプリの束に入れるには、3 に `--stage-models --data-dir <data のディレクトリ>` を付けます（元は `<data>/raw/models/<ID>/` で、1 の `--only reranker` が取ります）。開発用の zenz も試すときは、1 に `--only zenz` を足し、3 に `--lm-zenz` を付けます（llama.cpp をビルドするので cmake が要ります。zenz のモデルは束に入らず、データの置き場に置きます）。LM を使わないなら、1 から `--only reranker` を外し、3 に `--no-lm` を付けます。
 
 注意: `make setup` や `scripts/setup.sh`（`--no-install` を付けたときも）は、データの配置の段で `~/Library/Application Support/ikari-ime/` に辞書とモデルを書き込みます。それを避けたいときは、上の手順を使ってください。
 
@@ -200,7 +200,7 @@ smoke は、インストールしたアプリに変換や学習の試験を流�
 2. ikari を使っていたアプリを閉じ、ログアウトしてログインし直す。
 3. アプリを消す: `rm -rf "$HOME/Library/Input Methods/ikari.app"`
 4. 学習とユーザー辞書を残すかを決める。`~/Library/Application Support/ikari-ime/` には、学習（`learning.tsv`）、ユーザー辞書（`user_dict.tsv`）、辞書とモデル（`dict/`、`models/`）、ログ（`logs/`）、バックアップが入っています。消すときは、先に設定アプリ「ikari 設定」の「学習とデータ」からエクスポートしてください。消すなら `rm -rf "$HOME/Library/Application Support/ikari-ime"` を使います。
-5. （任意）Core AI を取得していたなら、先に設定画面の「Core AI を削除」で消すと、ディスクが空きます（消さずに次の手順へ進んでも、コンテナを消せば同じです）。モデルの写しと取得したモデルは、LM を動かす檻役のサンドボックス用のコンテナ（`~/Library/Containers/` の下の、檻役の bundle ID のフォルダ。モデルの写しとコンパイルの結果、取得した Core AI のファイルが入ります。利用者の入力は置きません）にあります。消してよく、次に使うときに写し直し（Core AI は取り直し）になります。
+5. （任意。0.1.0 では Core AI の取得はありません。後の版で取得していたなら）先に設定画面の「Core AI を削除」で消すと、ディスクが空きます（消さずに次の手順へ進んでも、コンテナを消せば同じです）。モデルの写しと取得したモデルは、LM を動かす檻役のサンドボックス用のコンテナ（`~/Library/Containers/` の下の、檻役の bundle ID のフォルダ。モデルの写しとコンパイルの結果、取得した Core AI のファイルが入ります。利用者の入力は置きません）にあります。消してよく、次に使うときに写し直し（Core AI は取り直し）になります。
 5b. （任意）エンジンのサンドボックス用のコンテナを消す: `~/Library/Containers/io.github.ikari-zen.inputmethod.ikari.engine`。Finder の「フォルダへ移動」から開いて消します（`IKARI_ID_PREFIX` を変えていたら、その頭に合わせます）。
 6. （任意）アクセシビリティで許可していたなら、一覧から ikari を消す。
 7. （任意）ビルドの生成物を消すなら、リポジトリで `make clean` を流す。`data/` は、要らなければ手で消します。
@@ -221,23 +221,23 @@ IKARI_ID_PREFIX=io.github.<名前> TEAM_ID=<自分のチームID> make setup SIG
 
 ### 辞書とモデルは再配布していません
 
-辞書の元データ（SudachiDict、chiVe）と言語モデル（zenz）は、このリポジトリに入っていません。
+辞書の元データ（SudachiDict、chiVe）と言語モデル（製品の ikari-reranker と、開発用の zenz）は、このリポジトリに入っていません。
 `scripts/fetch-data.sh` が配布元から取得し、sha256 を確かめます。配布元と取得の方法は、スクリプトの先頭に書いてあります。
 
 ```sh
-scripts/fetch-data.sh --only sudachi --only chive --only zenz --check   # 通信せずに、足りないものを確かめる
-scripts/fetch-data.sh --only sudachi --only chive --only zenz           # 足りないものを取得する
+scripts/fetch-data.sh --only sudachi --only chive --only reranker --check   # 通信せずに、足りないものを確かめる
+scripts/fetch-data.sh --only sudachi --only chive --only reranker           # 足りないものを取得する
 ```
 
 認証つきのプロキシの下では、`https_proxy` などの環境変数を設定して流します（取得は curl です）。手順と、確かめたこと・未確認のことは [docs/proxy-download.md](docs/proxy-download.md) にあります。
 
-`--only` を付けないと、評価用の AJIMEE（使わなくてよいもの）も取ります。LM を使わない構成では `--only zenz` を外します。地名の町字マスターと郵便番号の表（任意）は `--only abr --only postal` で取れます。`scripts/setup.sh --fetch` は、この 3 つと、abr と postal をまとめて取ります。
+`--only` を付けないと、評価用の AJIMEE（使わなくてよいもの）も取ります。LM を使わない構成では `--only reranker` を外します。開発用の zenz は `--only zenz` で取ります。地名の町字マスターと郵便番号の表（任意）は `--only abr --only postal` で取れます。`scripts/setup.sh --fetch` は、この 3 つと、abr と postal をまとめて取ります。
 
 各段は単独でも呼べます。引数の細かい仕様は各スクリプトの `--help` が正です。次の順に流します。
 
 | 順 | 段 | コマンド |
 | --- | --- | --- |
-| 1 | 元データの取得 | `scripts/fetch-data.sh --only sudachi --only chive --only zenz`（`--check` で通信せずに確認） |
+| 1 | 元データの取得 | `scripts/fetch-data.sh --only sudachi --only chive --only reranker`（`--check` で通信せずに確認） |
 | 2 | 辞書のビルド（`data/build/dict/`） | `scripts/build-dict.sh` |
 | 3 | アプリのビルドと署名 | `macos/scripts/build.sh --signing team\|adhoc`（`--release` で最適化したビルド） |
 | 4 | 検証 | `scripts/check.sh` |
@@ -301,8 +301,8 @@ AI にビルドや入れ替えを任せるときは、次の点を確かめて�
 ## 7. プライバシー
 
 - **IME は、利用者の操作なしに外部と通信しません。** 変換の本体は App Sandbox の中で動き、ネットワークの権限を持ちません。ビルドのときに、この設定を検査しています。
-- **macOS 版で通信するのは、ソースからビルドするときの取得の段階と、設定画面の「Core AI を取得」のボタンを押したときだけです。** ビルドのときの取得は、元データの取得（`--fetch`）、Cargo と Swift の依存パッケージの取得、初回のビルドです。
-- **「Core AI を取得」（通常版だけ。この Mac に合う版があるときだけ出ます）。** 押すと、通常版の `ikari.app` に入っている取得の部品 `ikari-data` が、この Mac の機種に合うモデルのファイル（機種ごとに 1 つ。約 265 MB の見込み）を GitHub の配信元から取ります。**配信元には、この Mac の IP アドレスと、取るファイルの URL（機種ごとに違うので、機種が分かります）が伝わります。入力した文字は送りません。** 通信するのは、ボタンを押した間だけです。自動では取りません。アプリの更新でモデルが替わると、取ったものは使えなくなり、もう一度ボタンを押すまで Core ML で動きます（自動の更新はしません）。取ったものは、設定画面の「Core AI を削除」で消せます。取らなくても、変換は今までどおり（Core ML）動きます。初回の同意の画面はありません。新しい版は、GitHub の Releases を見てください。
+- **macOS 版で通信するのは、ソースからビルドするときの取得の段階と、設定画面の「Core AI を取得」のボタンを押したときだけです（0.1.0 では、このボタンは出ません。後の版で足します）。** ビルドのときの取得は、元データの取得（`--fetch`）、Cargo と Swift の依存パッケージの取得、初回のビルドです。
+- **「Core AI を取得」（通常版だけ。この Mac に合う版があるときだけ出ます。0.1.0 は Core ML だけで出すので、出ません。後の版の説明です）。** 押すと、通常版の `ikari.app` に入っている取得の部品 `ikari-data` が、この Mac の機種に合うモデルのファイル（機種ごとに 1 つ。約 265 MB の見込み）を GitHub の配信元から取ります。**配信元には、この Mac の IP アドレスと、取るファイルの URL（機種ごとに違うので、機種が分かります）が伝わります。入力した文字は送りません。** 通信するのは、ボタンを押した間だけです。自動では取りません。アプリの更新でモデルが替わると、取ったものは使えなくなり、もう一度ボタンを押すまで Core ML で動きます（自動の更新はしません）。取ったものは、設定画面の「Core AI を削除」で消せます。取らなくても、変換は今までどおり（Core ML）動きます。初回の同意の画面はありません。新しい版は、GitHub の Releases を見てください。
 - **オフライン版は、通信しません。** 取得の部品も、通信ライブラリも、「Core AI を取得」のボタンも持たず、Core AI は使いません（Core ML で動きます）。（[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md)、[ADR 0091](docs/adr/0091-core-ai-loader.md)、[SECURITY.md](SECURITY.md)）。
 - **学習の記録とユーザー辞書は、自分の Mac に置きます。** 場所は `~/Library/Application Support/ikari-ime/` です。設定アプリで、エクスポート、インポート、リセットができます。エクスポートのファイルには、学習、ユーザー辞書の語、取り込んだファイルの名前が入ります。Issue などに添付しないでください。
 - **ログに入力の中身は書きません。** エンジンのログには、時刻と種類、処理にかかった時間などを書きます。読みや候補、文脈は書きません。
@@ -323,7 +323,9 @@ flowchart LR
 ikari-ime/
   core/          変換の本体（辞書引き、順位づけ、学習、ユーザーデータ）
   input/         ローマ字、JIS かな、字種変換（辞書に依存しない）
-  lm/            言語モデル（zenz。llama.cpp は feature で切り替える）
+  lm/            言語モデルの採点と、推論を別プロセスに頼む口（開発用の zenz は llama.cpp を feature で切り替える）
+  reranker/      製品の並べ替えモデル ikari-reranker（Core ML）の読み込みと採点
+  reranker-spm/  reranker が使う SentencePiece（C++）の口（macOS だけ）
   stack/         変換器、順位づけ、LM の組み立て
   engine/        常駐エンジン（殻からの要求を受ける）
   engine-ffi/    エンジンの C の口（XPC サービスから呼ぶ）
@@ -337,6 +339,7 @@ ikari-ime/
   runmark/       起動中の印と、前回の終わり方の判定
   textfile/      テキストファイル形式の共通部分
   testtime/      時間に依存するテストの倍率
+  fuzz/          版を出す前のパーサの fuzz（配らない）
   pipe/          Windows の TIP とエンジンをつなぐ枠つきの流れ
   fetch/         取得の部品 ikari-data（通信してよい唯一の crate）
   windows/       Windows 版（TIP、常駐のエンジン、候補窓、設定画面、インストーラ）
@@ -358,12 +361,15 @@ ikari-ime/
 ikari-ime のコードは [Apache License 2.0](LICENSE) です。著作者は「The ikari-ime authors」です（[NOTICE](NOTICE)）。
 
 使っている外部のデータとソフトウェアのライセンスは、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にまとめてあります。
-辞書、モデル、地名のデータはこのリポジトリには含めません。ビルド済み配布物（[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md)）では、ビルド済み辞書と無改変のモデルをアプリ内に同梱し、データのそばに `NOTICE.txt` と `licenses/`（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）を置く方針です。`system.dict` と `zenz-v3.2-small` に適用される CC BY-SA 4.0 は各データファイル単体のものであり、ikari-ime 本体（Apache License 2.0）には及びません。主なものは次のとおりです。
+辞書、モデル、地名のデータはこのリポジトリには含めません。ビルド済み配布物（[ADR 0080](docs/adr/0080-bundle-model-and-dictionary.md)）では、ビルド済み辞書と `ikari-reranker` のモデルをアプリ内に同梱し、データのそばに `NOTICE.txt` と `licenses/`（元ファイルは [docs/dist-notices/](docs/dist-notices/NOTICE.txt)）を置く方針です。`system.dict` に適用される CC BY-SA 4.0 は各データファイル単体のものであり、ikari-ime 本体（Apache License 2.0）には及びません。主なものは次のとおりです。
 
-- SudachiDict、chiVe: Apache License 2.0（`grammar.bin`・`vectors.bin`、および `system.dict` 内の元データ表示）
+- Mozc のオープンソース版の辞書: IPAdic（NAIST、ICOT Free Software）、Okinawa Dictionary（沖縄辞書）、Mozc 本体（BSD 3 条項）の 3 つの表示（`grammar.bin`、および `system.dict` 内の元データ表示）
+- chiVe: Apache License 2.0（`vectors.bin`）
+- SudachiDict: Apache License 2.0（UniDic の BSD 3 条項などの表示を含む）。テスト用の小さな辞書と、手元で Sudachi 版の辞書を作る場合に使い、0.1.0 の配布物の辞書には入れません
 - 町字マスター、郵便番号の変換表（デジタル庁）: 公共データ利用規約（PDL1.0）。ikari が加工して `system.dict`・`postal.tsv` に使い、元データ自体は配りません
 - Wikipedia 日本語版由来 外来語の一覧（`webwords`）およびそれを含む `system.dict`: CC BY-SA 4.0（`system.dict` ファイル単体としての表示。ikari 本体とは別ファイル）
-- zenz: Hugging Face のモデルページで CC BY-SA 4.0（2026-11-22 に再確認）。配布物には公式ファイルを無改変のまま同梱する予定です
+- zenz: Hugging Face のモデルページで CC BY-SA 4.0（2026-11-22 に再確認）。開発用で、macOS の配布物には入れません（ソースから作る構成では取得できます）
+- ikari-reranker（配布物に同梱するモデル）: ライセンスと帰属の表示は [ADR 0089 §13](docs/adr/0089-ikari-reranker-product-model.md) で確認中のため、ここにはまだ書きません。確定したら `NOTICE.txt` とあわせて足します
 - Rust、Swift、.NET / Windows App SDK の依存パッケージ: 各パッケージのライセンス（[THIRD_PARTY_LICENSES_RUST.md](THIRD_PARTY_LICENSES_RUST.md)、[THIRD_PARTY_LICENSES_RUST_WINDOWS.md](THIRD_PARTY_LICENSES_RUST_WINDOWS.md)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
 
 ## 10. 貢献の方針

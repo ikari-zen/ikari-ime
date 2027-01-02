@@ -7,6 +7,7 @@
 //!   受け付けを始める。高い権限で動いているときは始めない（ADR 0068 §5）。ほかの OS では始めない（null）。
 
 use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use prost::Message;
 
@@ -23,7 +24,7 @@ pub const ABI_VERSION: u32 = 1;
 pub const IKARI_CANDIDATE_OK: i32 = 0;
 /// まだ実装されていない（スタブ。今は使わない。ヘッダとの互換のために残す）
 pub const IKARI_CANDIDATE_NOT_IMPLEMENTED: i32 = -1;
-/// 止めるときに受け付けのスレッドが誤りで終わっていた
+/// 止める途中の失敗（受け付けのスレッドが誤りで終わっていた、境界で panic を止めた、を含む）。panic 専用のコードは持たない（#969。コードを返せる入口は `stop` だけで、C# は返り値を使わない）
 pub const IKARI_CANDIDATE_ERROR: i32 = -2;
 
 /// `ikari_candidate_vertical_origin` の `side` の値（proto の `PanelSide` と同じ番号）
@@ -58,10 +59,16 @@ impl Callback {
     }
 }
 
+/// 境界で panic を止める（C# へ展開させない。`settings` の `guarded`、`tip` の `guard` と同じ作法）。
+/// panic したら `fallback` を返す。フックが標準エラーに 1 行書くだけで、GUI のアプリでは実機に残らない見込み（記録先を作るのは別の話）。
+fn guarded<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn ikari_candidate_abi_version() -> u32 {
     ikari_runmark::install_panic_hook_once();
-    ABI_VERSION
+    guarded(0, || ABI_VERSION)
 }
 
 /// 核を起動する（パイプの受け手を始める）。失敗は null。戻り値は `ikari_candidate_stop` で必ず解放する。
@@ -75,11 +82,13 @@ pub extern "C" fn ikari_candidate_start(
         f: callback,
         user_data,
     };
-    let sink: RenderSink = std::sync::Arc::new(move |state: &RenderState| callback.call(state));
-    match start_platform(sink) {
+    // 知らせは核のスレッドで呼ばれる。Rust 側（符号化）の panic はここで止める（C# 側の例外は C# が出さない約束）。
+    let sink: RenderSink =
+        std::sync::Arc::new(move |state: &RenderState| guarded((), || callback.call(state)));
+    guarded(std::ptr::null_mut(), || match start_platform(sink) {
         Some(running) => Box::into_raw(Box::new(CandidateCore { running })),
         None => std::ptr::null_mut(),
-    }
+    })
 }
 
 #[cfg(windows)]
@@ -115,10 +124,10 @@ pub unsafe extern "C" fn ikari_candidate_stop(core: *mut CandidateCore) -> i32 {
     }
     // SAFETY: `core` は `ikari_candidate_start` が `Box::into_raw` で返したもので、C# はこれを 1 回だけ渡す（ABI の約束）。
     let core = unsafe { Box::from_raw(core) };
-    match core.running.stop() {
+    guarded(IKARI_CANDIDATE_ERROR, || match core.running.stop() {
         Ok(()) => IKARI_CANDIDATE_OK,
         Err(_) => IKARI_CANDIDATE_ERROR,
-    }
+    })
 }
 
 /// パネル全体の高さ（DIP）。`metrics::panel_height_dip` の C 版。
@@ -129,10 +138,12 @@ pub extern "C" fn ikari_candidate_panel_height_dip(
     has_developer_note: bool,
 ) -> f64 {
     ikari_runmark::install_panic_hook_once();
-    panel_height_dip(PanelRows {
-        candidate_rows,
-        has_annotation,
-        has_developer_note,
+    guarded(0.0, || {
+        panel_height_dip(PanelRows {
+            candidate_rows,
+            has_annotation,
+            has_developer_note,
+        })
     })
 }
 
@@ -145,9 +156,11 @@ pub extern "C" fn ikari_candidate_horizontal_origin(
     work_width: f64,
 ) -> f64 {
     ikari_runmark::install_panic_hook_once();
-    let anchor = Rect::new(anchor_x, 0.0, 0.0, 0.0);
-    let work_area = Rect::new(work_x, 0.0, work_width, 0.0);
-    horizontal_origin(&anchor, panel_width, &work_area)
+    guarded(anchor_x, || {
+        let anchor = Rect::new(anchor_x, 0.0, 0.0, 0.0);
+        let work_area = Rect::new(work_x, 0.0, work_width, 0.0);
+        horizontal_origin(&anchor, panel_width, &work_area)
+    })
 }
 
 /// 窓の上端の y（物理のピクセル。y は下向き）。`placement::vertical_origin` の C 版。
@@ -162,14 +175,16 @@ pub extern "C" fn ikari_candidate_vertical_origin(
     work_height: f64,
 ) -> f64 {
     ikari_runmark::install_panic_hook_once();
-    let anchor = Rect::new(0.0, anchor_y, 0.0, anchor_height);
-    let work_area = Rect::new(0.0, work_y, 0.0, work_height);
-    let side = if side == IKARI_CANDIDATE_SIDE_ABOVE {
-        PanelSide::Above
-    } else {
-        PanelSide::Below
-    };
-    vertical_origin(&anchor, panel_height, side, &work_area)
+    guarded(anchor_y, || {
+        let anchor = Rect::new(0.0, anchor_y, 0.0, anchor_height);
+        let work_area = Rect::new(0.0, work_y, 0.0, work_height);
+        let side = if side == IKARI_CANDIDATE_SIDE_ABOVE {
+            PanelSide::Above
+        } else {
+            PanelSide::Below
+        };
+        vertical_origin(&anchor, panel_height, side, &work_area)
+    })
 }
 
 #[cfg(test)]
@@ -192,6 +207,13 @@ mod tests {
     fn start_is_null_outside_windows() {
         extern "C" fn ignore(_state: *const u8, _len: usize, _user_data: *mut c_void) {}
         assert!(ikari_candidate_start(ignore, std::ptr::null_mut()).is_null());
+    }
+
+    #[test]
+    fn guarded_returns_fallback_on_panic() {
+        assert_eq!(guarded(-2, || panic!("試験の panic")), -2);
+        assert_eq!(guarded(0, || 5), 5);
+        assert!(guarded(std::ptr::null_mut::<u8>(), || panic!("試験")).is_null());
     }
 
     #[test]

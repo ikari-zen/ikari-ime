@@ -4,9 +4,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use ikari_dict_format::reading::normalize_key;
-use ikari_dict_format::{Fnv1a64, MAX_READING_CHARS};
+use ikari_dict_format::{Fnv1a64, MAX_READING_CHARS, pos_pair_name};
 
 use super::{ConjRule, Dictionary, Grammar, Lemma, PosInfo, UnknownParams, WordEntry, WordId};
+use crate::pos::{PosAttr, PosScheme};
 
 const BOS_EOS_ID: u16 = 0;
 
@@ -233,7 +234,10 @@ pub struct DenseGrammar {
     /// `matrix[next_left * prev_right_size + prev_right]`（本番の grammar.bin と同じ並び）
     matrix: Vec<i16>,
     unknown: UnknownParams,
+    pos_scheme: PosScheme,
     pos_names: Vec<String>,
+    /// `pos_names` と同じ並びの属性
+    pos_attrs: Vec<PosAttr>,
     pos_infos: BTreeMap<u16, PosInfo>,
     conj_rules: Vec<ConjRule>,
 }
@@ -252,10 +256,22 @@ impl DenseGrammar {
             next_left_size,
             matrix: vec![default_cost; len],
             unknown,
+            pos_scheme: PosScheme::UniDic,
             pos_names: Vec::new(),
+            pos_attrs: Vec::new(),
             pos_infos: BTreeMap::new(),
             conj_rules: Vec::new(),
         }
+    }
+
+    /// 品詞名の体系を変える（既定は UniDic）。登録済みの品詞も分類し直す。`grammar_id` は変えない。
+    pub fn set_pos_scheme(&mut self, scheme: PosScheme) {
+        self.pos_scheme = scheme;
+        self.pos_attrs = self
+            .pos_names
+            .iter()
+            .map(|name| PosAttr::classify(scheme, name))
+            .collect();
     }
 
     /// 品詞の代表左右IDとユーザー辞書のコストを設定する（`Grammar::pos_info` が返す）。
@@ -290,6 +306,31 @@ impl DenseGrammar {
         let id =
             u16::try_from(self.pos_names.len()).expect("DenseGrammar: too many parts of speech");
         self.pos_names.push(name.to_owned());
+        self.pos_attrs
+            .push(PosAttr::classify(self.pos_scheme, name));
+        id
+    }
+
+    /// (左 ID, 右 ID) の組の品詞を登録して pos_id を返す（`PosScheme::IpaDic` の品詞表の形）。
+    /// 名前は `pos_pair_name`、代表の左右 ID はその組にする。`left` と `right` は (ID, 品詞名)。
+    ///
+    /// 1 つの名前には 1 組の ID だけ（別の組の ID を持つ同じ名前は、テストコードの誤りなのでパニックする）。
+    pub fn add_pos_pair(&mut self, left: (u16, &str), right: (u16, &str), user_cost: i16) -> u16 {
+        const ALL_ROWS_PERMILLE: u16 = 1000;
+        let info = PosInfo {
+            rep_left_id: left.0,
+            rep_right_id: right.0,
+            user_cost,
+            rep_share_permille: ALL_ROWS_PERMILLE,
+        };
+        let id = self.add_pos(&pos_pair_name(left.1, right.1));
+        let stored = *self.pos_infos.entry(id).or_insert(info);
+        assert_eq!(
+            (stored.rep_left_id, stored.rep_right_id),
+            (left.0, right.0),
+            "DenseGrammar::add_pos_pair: {:?} is already registered with other ids",
+            self.pos_names[usize::from(id)]
+        );
         id
     }
 }
@@ -314,6 +355,17 @@ impl Grammar for DenseGrammar {
 
     fn pos_name(&self, pos_id: u16) -> Option<&str> {
         self.pos_names.get(usize::from(pos_id)).map(String::as_str)
+    }
+
+    fn pos_scheme(&self) -> PosScheme {
+        self.pos_scheme
+    }
+
+    fn pos_attr(&self, pos_id: u16) -> PosAttr {
+        self.pos_attrs
+            .get(usize::from(pos_id))
+            .copied()
+            .unwrap_or(PosAttr::UNKNOWN)
     }
 
     fn pos_id(&self, name: &str) -> Option<u16> {
@@ -467,6 +519,63 @@ mod tests {
         let id = g.grammar_id();
         g.set(1, 1, 5);
         assert_ne!(g.grammar_id(), id);
+    }
+
+    #[test]
+    fn dense_grammar_registers_pos_by_id_pair() {
+        let (noun, suffix) = ("名詞,一般,*,*,*,*,*", "名詞,接尾,一般,*,*,*,*");
+        let mut g = DenseGrammar::new(4, 4, 0, unk());
+        g.set_pos_scheme(PosScheme::IpaDic);
+        let same = g.add_pos_pair((1, noun), (1, noun), 100);
+        let pair = g.add_pos_pair((1, noun), (3, suffix), 200);
+        assert_ne!(same, pair);
+        assert_eq!(g.add_pos_pair((1, noun), (3, suffix), 200), pair);
+        assert_eq!(g.pos_name(same), Some(noun));
+        assert_eq!(g.pos_name(pair), Some(format!("{noun}>{suffix}").as_str()));
+        let info = g.pos_info(pair).unwrap();
+        assert_eq!((info.rep_left_id, info.rep_right_id), (1, 3));
+    }
+
+    #[test]
+    fn dense_grammar_pos_attr_and_special_pos() {
+        use crate::pos::{PosClass, PosIds, SpecialPos};
+
+        let mut g = DenseGrammar::new(4, 4, 0, unk());
+        assert_eq!(g.special_pos(SpecialPos::Numeral), None);
+        let numeral = g.add_pos("名詞,数詞,*,*,*,*");
+        assert_eq!(g.pos_attr(numeral).head.class, PosClass::Noun);
+        assert_eq!(g.pos_attr(numeral + 1), PosAttr::UNKNOWN);
+        g.set_pos_info(
+            numeral,
+            PosInfo {
+                rep_left_id: 2,
+                rep_right_id: 3,
+                user_cost: 0,
+                rep_share_permille: 1000,
+            },
+        );
+        assert_eq!(
+            g.special_pos(SpecialPos::Numeral),
+            Some(PosIds {
+                left_id: 2,
+                right_id: 3,
+                pos_id: numeral,
+            })
+        );
+        assert_eq!(
+            g.special_pos(SpecialPos::Unknown),
+            Some(PosIds {
+                left_id: 1,
+                right_id: 1,
+                pos_id: 0,
+            })
+        );
+        // 体系を変えると、登録済みの品詞も分類し直す
+        g.set_pos_scheme(PosScheme::IpaDic);
+        assert_eq!(
+            g.pos_attr(numeral),
+            PosAttr::classify(PosScheme::IpaDic, "名詞,数詞,*,*,*,*")
+        );
     }
 
     /// `grammar_id` は辞書側の値と照合されうるので、計算の式が変わってはいけない（現行の値の固定）。

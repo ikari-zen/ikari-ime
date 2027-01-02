@@ -126,6 +126,7 @@ fn key(kind: KeyKind) -> ShellEvent {
         is_repeat: false,
         secure: false,
         layout_text: None,
+        sent_text: false,
     })
 }
 
@@ -190,7 +191,7 @@ fn a_hand_edit_is_picked_up_on_settings_file_changed_and_on_activate() {
     let path = dir.0.join("settings.tsv");
     let mut shell = shell(SettingsSource::File(path.clone()), resources());
     activate(&mut shell);
-    assert_eq!(shell.settings().page_size, 3);
+    assert_eq!(shell.settings().page_size, 5);
     std::fs::write(&path, "paging.size\t7\n").unwrap();
     shell.dispatch(ShellEvent::SettingsFileChanged, &mut NoText);
     assert_eq!(shell.settings().page_size, 7);
@@ -334,6 +335,7 @@ fn mode_requests_are_taken_once_and_a_switch_back_by_the_os_is_recorded() {
             is_repeat: false,
             secure: false,
             layout_text: None,
+            sent_text: false,
         }),
         &mut NoText,
     );
@@ -366,6 +368,7 @@ fn mode_switch_keys_pass_through_when_secure() {
             is_repeat: false,
             secure: true,
             layout_text: None,
+            sent_text: false,
         }),
         &mut NoText,
     );
@@ -390,6 +393,7 @@ fn english_mode_reads_jis_keys_by_their_ascii_legend() {
         is_repeat: false,
         secure: false,
         layout_text: None,
+        sent_text: false,
     };
     let text = |input: KeyInput| match english_key(&input).key {
         KeyKind::Character { text } => text,
@@ -543,7 +547,7 @@ mod lane_e {
             snapshot
                 .effective
                 .iter()
-                .any(|e| e.key == "paging.size" && e.value == "3")
+                .any(|e| e.key == "paging.size" && e.value == "5")
         );
 
         let update = UpdateSettings {

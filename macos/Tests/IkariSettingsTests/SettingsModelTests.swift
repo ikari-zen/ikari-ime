@@ -53,7 +53,7 @@ func makeSettingsModel(_ harness: Harness) async -> SettingsModel {
         await model.setInputMethod(.kana)
         await model.setKeymapPreset(.msIme)
         await model.setPagingWrap(false)
-        await model.setPageSize(5)
+        await model.setPageSize(7)
         await model.setLMEnabled(false)
         await model.setIdleUnloadSecs(0)
 
@@ -61,14 +61,14 @@ func makeSettingsModel(_ harness: Harness) async -> SettingsModel {
         #expect(model.values.inputMethod == .kana)
         #expect(model.values.keymapPreset == .msIme)
         #expect(!model.values.pagingWrap)
-        #expect(model.values.pageSize == 5)
+        #expect(model.values.pageSize == 7)
         #expect(!model.values.lmEnabled)
         #expect(model.values.idleUnloadSecs == 0)
         let stored = harness.shell.state.snapshot.settings
         #expect(stored["input.method"] == "kana")
         #expect(stored["keymap.preset"] == "ms-ime")
         #expect(stored["paging.wrap"] == "false")
-        #expect(stored["paging.size"] == "5")
+        #expect(stored["paging.size"] == "7")
         #expect(stored["engine.lm"] == "off")
         #expect(stored["engine.idle_unload_secs"] == "0")
     }

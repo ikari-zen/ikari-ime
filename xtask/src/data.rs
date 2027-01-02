@@ -9,6 +9,7 @@ use crate::XtaskError;
 pub(crate) mod consts;
 pub(crate) mod fetch;
 pub(crate) mod install;
+pub(crate) mod mozc;
 pub(crate) mod run;
 pub(crate) mod sha256;
 

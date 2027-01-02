@@ -8,7 +8,8 @@ ikari-ime 本体のソースコード・バイナリ（Apache License 2.0）と�
   データファイル単体にのみ適用され、ikari-ime 本体のソフトウェア
   （Apache License 2.0）には及びません。
 - macOS 版が同梱する言語モデルは ikari-reranker（LM の子の束
-  IkariLMCage.xpc の Contents/Resources/models/ikari-reranker-*/）だけです（ほかの言語モデルの重みと推論エンジンは同梱しません）。
+  IkariLMCage.xpc の Contents/Resources/models/ikari-reranker-*/）だけです
+  （ほかの言語モデルの重みと推論エンジンは同梱しません）。
 - 各ファイルの詳細な出典・著作権表示・加工内容・依存パッケージの一覧は、
   アプリ本体に同梱する THIRD_PARTY_NOTICES.md も参照してください。
 
@@ -25,41 +26,105 @@ ikari-ime 本体のソースコード・バイナリ（Apache License 2.0）と�
   - 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja
   - 条文: https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt
 - 組み込み元と各表示:
-  1) SudachiDict Full（small_lex / core_lex / notcore_lex、20261015）
-     - ライセンス: Apache License 2.0（licenses/APACHE-2.0.txt）
-     - 著作権: Copyright (c) 2017-2023 Works Applications Co., Ltd.
-     - 出典: http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw/
-     - 含まれる表示（UniDic BSD-3-Clause・NEologd Apache-2.0 と出典一覧）:
-       licenses/SUDACHIDICT-LEGAL.txt
-     - 加工: コスト調整およびバイナリ辞書形式への変換
-  2) chiVe 1.3 mc90（語彙頻度順位）
-     - ライセンス: Apache License 2.0（licenses/APACHE-2.0.txt）
-     - 著作権: Copyright (c) 2024 Works Applications Co., Ltd. All rights reserved.
-     - 出典: https://sudachi.s3-ap-northeast-1.amazonaws.com/chive/chive-1.3-mc90.tar.gz
-     - 加工: 頻度順位の辞書構築への利用
-  3) アドレス・ベース・レジストリ 町字マスター（デジタル庁）
+  1) Mozc（Google）のオープンソース版の辞書
+     - 表示（Mozc の LICENSE は `Files: src/data/dictionary*` として IPAdic と
+       Okinawa Dictionary の 2 つの表示を示す。どのファイルがどの条件に当たるかは
+       LICENSE から読み取れないため、Mozc 本体の表示を足した 3 つをすべて付ける）:
+       - IPAdic（mecab-ipadic-2.7.0-20070801。NAIST、ICOT Free Software）:
+         licenses/IPADIC-NAIST-ICOT.txt
+         Copyright 2000, 2001, 2002, 2003 Nara Institute of Science
+         and Technology.  All Rights Reserved.
+       - Okinawa Dictionary（沖縄辞書。http://sourceforge.jp/projects/o-dic/）:
+         licenses/OKINAWA-DICT.txt
+       - Mozc 本体（BSD 3 条項）: licenses/MOZC-BSD-3-CLAUSE.txt
+         Copyright 2010-2018, Google Inc.
+     - 出典: https://github.com/google/mozc
+       コミット 83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb
+       の src/data/dictionary_oss/
+       （sha256 を照合した日: 2026-12-30）
+     - 使ったファイルと sha256（id.def は 2. を参照）:
+       dictionary00.txt
+         5b81c3daccdb4cd61606d61f136ed1f553df64ffde3f3ebcb586e389fb298f83
+       dictionary01.txt
+         1cc98c17fb138adacfa380074519923b3509fa6b153eb2bb71ca0889e090c80a
+       dictionary02.txt
+         5541d559213a80dfd63c81b1e6976f20d5321342103cdb1e3b8aeb727fb4f99f
+       dictionary03.txt
+         2f40116c3fc09edea0989f2856f556a34d25f1cc239b56e7243e175c30290a8f
+       dictionary04.txt
+         1b08889c527afc3dad403f89452d1fc60187fed8131eb1101ffadb0ecb82bc9a
+       dictionary05.txt
+         614b4b8246173e68d80bfaae897dfb4990eac3ee9c8bb2eedc3c1f2a3d681d00
+       dictionary06.txt
+         f22dd6184e46e49ec302b42746626af3d4e0ecd269b3b96316e57343af777c34
+       dictionary07.txt
+         d05ecfb3d4e4ae721637dba56ff63057255ebb8e350b0e2996796df9323a5755
+       dictionary08.txt
+         b5446c22b68efed2f8b070abd8b127d352a74c21398e59ab40dbf5b4f8ae8906
+       dictionary09.txt
+         1258bf824c44186917a6501884f336b7c04aad1983e7d7e60573800ef39aa886
+     - 加工: 読みに無い文字を足した・替えた表記の行、読みに数字がある行、誤った
+       読みを直すための行、飾りの記号を含む行などの除外、重複の整理、月・日・
+       個数の語での漢数字と算用数字のコストの入れ替え、ikari の表記の方針に
+       よる調整値と辞書形（見出し）の付与、バイナリ辞書形式への変換
+     - 注記（Mozc の src/data/dictionary_oss/README.txt による）: Google 日本語
+       入力に使われる、Web のコーパスから作った大規模な語彙は含まれません。
+       Web のデータから集めたカタカナ語と複合語は含まれます。
+  2) アドレス・ベース・レジストリ 町字マスター（デジタル庁）
      - ライセンス: 公共データ利用規約（第1.0版。PDL1.0）
        利用規約: https://www.digital.go.jp/policies/base_registry_address_tos
        PDL1.0 原文: https://www.digital.go.jp/resources/open_data/public_data_license_v1.0
      - 出典: https://data.address-br.digital.go.jp/mt_town/mt_town_all.csv.zip
+       （取得日 2026-12-30。zip の sha256:
+       8e851fd4965d0da911323d74da6175b5a221e060fbabb38fa3c1207d34e234f9）
      - 加工: デジタル庁「アドレス・ベース・レジストリ 町字マスター」をもとに
-       ikari-ime が加工して作成（国等が作成した未加工データではありません）
-  4) Wikipedia 日本語版由来 外来語の一覧（webwords）
+       ikari-ime が加工して作成（国等が作成した未加工データではありません）。
+       Mozc の辞書に無い町名と、都道府県・市区町村・町名をつないだ住所の、
+       表記と読みを加えています
+  3) Wikipedia 日本語版由来 外来語の一覧（webwords-20261201）
      - ライセンス: CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/deed.ja）
      - 出典: ウィキペディア日本語版（https://ja.wikipedia.org/）の執筆者
-       各記事の執筆者は各記事の履歴を参照。使用ダンプ版は各 Release ノートに記載
+       各記事の執筆者は各記事の履歴を参照。使用したダンプは jawiki-20261201
+       （https://dumps.wikimedia.org/jawiki/20261201/）
+     - 一覧の置き場:
+       https://github.com/ikari-zen/ikari-ime/releases/tag/webwords-20261201
+       （webwords-20261201.tsv.xz の sha256:
+       76dadd48011aea1a79ff41a11ec256d0629ccb029480ad47de89e25b4f931061）
      - 加工: ikari-ime がダンプの記事本文から片仮名の連なりと出現回数・記事数・
-       品詞区分のみを抽出（記事本文・文・記事名・カテゴリ名は含みません）
+       品詞区分のみを抽出（記事本文・文・記事名・カテゴリ名は含みません）。
+       一覧の作成では、SudachiDict（20261015）にある片仮名だけの表記を
+       除き、固有名詞の判定の手がかりにも SudachiDict の固有名詞の表記を
+       使いました。SudachiDict の行は、一覧にも system.dict にも
+       写していません。この一覧から Mozc の辞書に無い語などを選び、読みと
+       コストを付けて加えています
 
 ----------------------------------------------------------------------
 2. dict/grammar.bin（連接表・文法テーブル）
 ----------------------------------------------------------------------
-- ライセンス: Apache License 2.0（licenses/APACHE-2.0.txt）
-  （UniDic 由来の表示を含む: licenses/SUDACHIDICT-LEGAL.txt）
-- 著作権: Copyright (c) 2017-2023 Works Applications Co., Ltd.
-- 出典: SudachiDict Full 20261015（matrix.def）
-  http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict-raw/
-- 加工: コスト調整およびバイナリ形式への変換
+- 元データ: Mozc（Google）のオープンソース版の連接表、品詞の定義、文節の
+  境界の規則
+- 表示: 1 の 1) と同じ 3 つ（licenses/IPADIC-NAIST-ICOT.txt、
+  licenses/OKINAWA-DICT.txt、licenses/MOZC-BSD-3-CLAUSE.txt）と、
+  boundary.def の頭にある BSD 3 条項の表示
+  （licenses/MOZC-BOUNDARY-DEF-BSD-3-CLAUSE.txt）。
+  boundary.def は LICENSE の `Files: src/data/dictionary*` の外にあり、頭の表示は
+  Mozc の LICENSE の BSD 3 条項と著作権の年が違います:
+  Copyright 2010-2021, Google Inc.
+- 出典: https://github.com/google/mozc
+  コミット 83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb
+  （sha256 を照合した日: 2026-12-30。boundary.def の取得日: 2026-12-27）
+- 使ったファイルと sha256:
+     src/data/dictionary_oss/
+       id.def
+         07a05a268c3783b7e02b36e4aa591555a2dd19a1f3c93891576740761c154f2d
+       connection_single_column.txt
+         07aa59453223ecbff74739b5219da7bfdc6a3691a6f8a13a56fc2d4d509432c5
+     src/data/rules/
+       boundary.def
+         756608fa8359c9a8c0af5661522412db860939f32833a4cb75ff63219d8dbd14
+- 加工: 連接表の並べ替え（行と列の入れ替え）、係助詞以外の助詞と助動詞に
+  ついての boundary.def の PREFIX の値の 70% を文頭の行に加算、品詞表の
+  作成、利用者の単語のための活用の規則と品詞の別名の追加、バイナリ形式への変換
 
 ----------------------------------------------------------------------
 3. dict/vectors.bin（話題の手がかり用 単語ベクトル）
@@ -83,9 +148,10 @@ ikari-ime 本体のソースコード・バイナリ（Apache License 2.0）と�
 - 出典:
   - アドレス・ベース・レジストリ 町字・郵便番号変換表（デジタル庁）
     https://dataset.address-br.digital.go.jp/
-    （項目 1098a4f61dab4f52997839d04245132a。取得日 2026-10-23、取得時点の
-    郵便番号データの版 2609・更新日 2026-09-24。配信元のメタデータは随時上書き
-    更新されるため、過去の版番号は後から配信元では追認できない）
+    （項目 1098a4f61dab4f52997839d04245132a。取得日 2026-12-30、取得時点の
+    郵便番号データの版 2611・更新日 2026-11-24。配信元のメタデータは随時上書き
+    更新されるため、過去の版番号は後から配信元では追認できない。zip の sha256:
+    bf8db802dc08c4e93e9284e70af3011fc6a3ab0214059c95386d2ba4858dea71）
   - 日本郵便株式会社 郵便番号データ
 - 加工: デジタル庁「アドレス・ベース・レジストリ 町字・郵便番号変換表」（元は
   日本郵便の郵便番号データ）をもとに ikari-ime が加工して作成（国や日本郵便が
@@ -98,6 +164,8 @@ ikari-ime 本体のソースコード・バイナリ（Apache License 2.0）と�
 - 著作権: Copyright (c) 2013 Cal Henderson
 - 出典: iamcal/emoji-data（commit 13ee711e222ea17fe537bfea953c687866f16411）
   https://github.com/iamcal/emoji-data
+  （取得日 2026-10-18。emoji.json の sha256:
+  8736d721991e48c41c57acc46b65e5d32258a45e4bcdebcc6012f420f81e775d）
 - 加工: emoji.json からショートコードと文字のみを抽出（画像は含みません）
 
 ----------------------------------------------------------------------
@@ -108,14 +176,14 @@ ikari-ime 本体のソフトウェア（Apache License 2.0）には適用され�
 
 - 配布元（公式の置き場）: https://github.com/ikari-zen/ikari-reranker
   （Release のアーカイブに、manifest.json、README.md（モデルカード）、
-  LICENSE.txt、NOTICE.txt が入っています。同じ物をこのアプリの
+  LICENSE.txt、NOTICE.txt を入れ、同じ物をこのアプリの
   IkariLMCage.xpc/Contents/Resources/models/ikari-reranker-*/ の下にも
-  同梱する予定です）
+  入れます。公開の状態と 4 ファイルの確定した中身は確認中です）
 - 重みのライセンス: クリエイティブ・コモンズ 表示-継承 4.0 国際（CC BY-SA 4.0）
   - 概要: https://creativecommons.org/licenses/by-sa/4.0/
   - 日本語: https://creativecommons.org/licenses/by-sa/4.0/deed.ja
   - 条文: https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt
-- 元のモデル（初期値）: sbintuitions/modernbert-ja-130m
+- 元のモデル（初期値）: sbintuitions/modernbert-ja-310m
   - ライセンス: MIT License（全文: licenses/MIT-MODERNBERT-JA.txt）
   - 著作権: Copyright (c) 2025 SB Intuitions
 - 教師のモデル: zenz-small（Miwa-Keita 作。zenz の出力で学習した）。重みの
@@ -129,9 +197,28 @@ ikari-ime 本体のソフトウェア（Apache License 2.0）には適用され�
   ほか）のライセンス表示は THIRD_PARTY_NOTICES.md を参照してください。
 
 ----------------------------------------------------------------------
+7. 推論に静的に入る C++ の部品（ikari-reranker。ikari-lm-host）
+----------------------------------------------------------------------
+- SentencePiece v0.2.3（Apache License 2.0）
+  Copyright 2018 Google Inc.（licenses/CPP-SENTENCEPIECE-APACHE-2.0.txt）
+- abseil-cpp 20260817.0（Apache License 2.0）
+  Copyright 2017 The Abseil Authors（licenses/CPP-ABSEIL-APACHE-2.0.txt）
+- protobuf v36.2 の protobuf-lite（BSD-3-Clause）
+  Copyright 2008 Google Inc.（licenses/CPP-PROTOBUF-BSD-3-CLAUSE.txt）
+- utf8_range（MIT License）
+  Copyright (c) 2019 Yibo Cai（licenses/CPP-UTF8-RANGE-MIT.txt）
+- darts_clone（BSD-3-Clause）
+  Copyright (c) 2008-2011, Susumu Yata（licenses/CPP-DARTS-CLONE-BSD-3-CLAUSE.txt）
+- 取得元・版・コミット・sha256 は THIRD_PARTY_NOTICES.md の同名の節を参照。
+
+----------------------------------------------------------------------
 licenses/ に同梱するライセンス原文ファイル
 ----------------------------------------------------------------------
 - licenses/APACHE-2.0.txt       Apache License 2.0 全文
-- licenses/SUDACHIDICT-LEGAL.txt SudachiDict の LEGAL 原文（UniDic BSD-3-Clause / NEologd 出典を含む）
+- licenses/IPADIC-NAIST-ICOT.txt IPAdic（NAIST、ICOT Free Software）の表示の全文（Mozc の LICENSE から無改変で写した）
+- licenses/OKINAWA-DICT.txt     Okinawa Dictionary（沖縄辞書）の表示の全文（同上）
+- licenses/MOZC-BSD-3-CLAUSE.txt Mozc 本体の BSD 3 条項の全文（同上）
+- licenses/MOZC-BOUNDARY-DEF-BSD-3-CLAUSE.txt Mozc の boundary.def の頭の BSD 3 条項の全文（boundary.def から無改変で写した）
 - licenses/MIT-EMOJI-DATA.txt   iamcal/emoji-data の MIT License 全文
-- licenses/MIT-MODERNBERT-JA.txt modernbert-ja-130m の MIT License 全文
+- licenses/CPP-*.txt            上の 7. の C++ の部品の LICENSE 原文（固定版から無改変で写した）
+- licenses/MIT-MODERNBERT-JA.txt modernbert-ja-310m の MIT License 全文

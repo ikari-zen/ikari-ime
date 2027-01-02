@@ -107,7 +107,11 @@ impl DataLocations {
     /// 上から順に、普通のファイルがあり、`valid`（実際に読んで検査する）に通った最初の場所（ADR 0080 §3.2）。
     /// 検査に落とした場所は `rejects` に入れる（呼び出し側が固定の語でログに書く。パスは書かない）。
     /// どこにも通る物が無ければ利用者のデータの場所（読めば空の表。今と同じ）
-    pub fn select_table(&self, file_name: &str, valid: impl Fn(&Path) -> bool) -> TableChoice {
+    pub fn select_table(
+        &self,
+        file_name: &str,
+        mut valid: impl FnMut(&Path) -> bool,
+    ) -> TableChoice {
         let mut rejects = Vec::new();
         for loc in self.iter() {
             let path = loc.dict_dir().join(file_name);

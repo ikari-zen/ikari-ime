@@ -17,13 +17,15 @@ pub const LEGACY_CONFIG_PREFIX: &str = "zenz.";
 /// 待ちの上限。実際の待ちは変換1回の締め切り（ADR 0004 §3.4。30ms〜300ms）が決める
 const DEFAULT_BUDGET_MS: u64 = 300;
 const DEFAULT_IDLE_UNLOAD_SECS: u64 = 300; // NFR-11
-/// 既定の上限。無制限のとき、NLL が非有限の候補の加算の最後の拠り所にも使う
+/// 上限なしのとき、NLL が非有限の候補の加算の最後の拠り所に使う値（既定の上限ではない。既定は `MaxTotal::Unlimited`。2026-12-29 ユーザー決定）
 pub const DEFAULT_MAX_TOTAL: i32 = 6000;
-/// 例外の上限の既定。`lm.max_total` と同じ 6000 なので、2 つの上限の小さいほうは今と変わらない（ADR 0090 §3.4）
+/// 例外の上限の既定。印のある候補だけを止める（`lm.max_total` の既定は上限なし。ADR 0090 §3.3）
 pub const DEFAULT_MARKED_MAX_TOTAL: i32 = 6000;
 /// 止める印の既定（ADR 0090 §3.3）
 pub const DEFAULT_MARKED_CAP_MARKS: CandidateMarks =
     CandidateMarks::LEARNED.union(CandidateMarks::LEFT_COMPOUND);
+/// 読みに合わない部品つなぎを加算の基準から外すか。既定は無効（出力を変えない。#917）
+const DEFAULT_MISMATCH_BASELINE: bool = false;
 const DEFAULT_TOPIC_WORDS: usize = 3;
 const DEFAULT_MAX_CANDIDATES: usize = 32;
 const DEFAULT_LOAD_RETRY_SECS: u64 = 10;
@@ -37,7 +39,7 @@ pub const MAX_TOTAL_UNLIMITED: &str = "unlimited";
 pub enum MaxTotal {
     /// この値で頭打ちにする（0 は「加点 0」＝ LM を実質使わない）
     Capped(i32),
-    /// 頭打ちにしない（下限 0 は残る）。既定は未決（alpha 未定）で、いまの既定は `Capped(6000)`
+    /// 頭打ちにしない（下限 0 は残る）。既定（2026-12-29 ユーザー決定。ADR 0090 §0 の追記）
     Unlimited,
 }
 
@@ -81,6 +83,10 @@ pub struct LmRankerConfig {
     pub marked_max_total: i32,
     /// 例外の上限で止める印（`lm.marked_cap_marks` にカンマ区切りの名前で書く。評価で 1 つずつ外して比べる）
     pub marked_cap_marks: CandidateMarks,
+    /// 加算の基準（`min NLL`）を、読みに合わない部品つなぎ（`RankInput::reading_mismatch`。#917）でない候補から取る。
+    /// 部品つなぎの候補が基準より良くても加算は 0 で止まるので、基準の候補より有利にならない
+    /// （辞書の点の差は残るので、1 位にならない保証ではない）
+    pub mismatch_baseline: bool,
     /// プロンプトに入れる左文脈の末尾の文字数
     pub context_chars: usize,
     /// プロンプトに入れる右文脈の先頭の文字数（0 = 渡さない。#270）
@@ -122,9 +128,10 @@ impl LmRankerConfig {
             idle_unload: Duration::from_secs(DEFAULT_IDLE_UNLOAD_SECS),
             idle_unload_gpu: None,
             alpha: profile.alpha,
-            max_total: MaxTotal::Capped(DEFAULT_MAX_TOTAL),
+            max_total: MaxTotal::Unlimited,
             marked_max_total: DEFAULT_MARKED_MAX_TOTAL,
             marked_cap_marks: DEFAULT_MARKED_CAP_MARKS,
+            mismatch_baseline: DEFAULT_MISMATCH_BASELINE,
             context_chars: profile.limits.context_chars,
             right_context_chars: profile.limits.right_context_chars,
             topic_words: DEFAULT_TOPIC_WORDS,
@@ -144,7 +151,8 @@ impl LmRankerConfig {
     /// 未知の `lm.*` キーと、読めない値はエラー。古い `zenz.*` は、別名で受けずに「`lm.*` に改めた」と言って止める。
     ///
     /// キー: `lm.alpha`、`lm.max_total`（整数、または `unlimited` で上限なし。0 は加点 0）、
-    /// `lm.marked_max_total`（例外の上限。整数）、`lm.marked_cap_marks`（止める印の名前のカンマ区切り。空は止める印なし）、`lm.budget_ms`、`lm.idle_unload_secs`、
+    /// `lm.marked_max_total`（例外の上限。整数）、`lm.marked_cap_marks`（止める印の名前のカンマ区切り。空は止める印なし）、
+    /// `lm.mismatch_baseline`（`true` / `false`。#917）、`lm.budget_ms`、`lm.idle_unload_secs`、
     /// `lm.context_chars`、`lm.right_context_chars`、`lm.topic_words`、`lm.max_candidates`、`lm.load_retry_secs`、
     /// `lm.compute`（`neural-engine` / `gpu` / `cpu`。この経路（zenz）では `cpu` だけが GPU を使わない）、
     /// `lm.host_ready_ms`、`lm.host_request_ms`、`lm.host_max_failures`（別プロセスのとき。掃引用）
@@ -193,6 +201,12 @@ impl LmRankerConfig {
                 }
                 "marked_cap_marks" => {
                     cfg.marked_cap_marks = parse_marks(value).map_err(bad)?;
+                }
+                "mismatch_baseline" => {
+                    cfg.mismatch_baseline = value
+                        .trim()
+                        .parse()
+                        .map_err(|_| bad("expected `true` or `false`"))?;
                 }
                 "budget_ms" => {
                     cfg.budget = Duration::from_millis(
@@ -329,10 +343,7 @@ mod tests {
     fn max_total_reads_integer_unlimited_and_keeps_zero_as_a_cap() {
         let get =
             |v: &str| LmRankerConfig::from_kv(&kv(&[("lm.max_total", v)])).map(|c| c.max_total);
-        assert_eq!(
-            LmRankerConfig::default().max_total,
-            MaxTotal::Capped(DEFAULT_MAX_TOTAL)
-        );
+        assert_eq!(LmRankerConfig::default().max_total, MaxTotal::Unlimited);
         assert_eq!(get("1500").unwrap(), MaxTotal::Capped(1500));
         assert_eq!(get(" 12000 ").unwrap(), MaxTotal::Capped(12000));
         // 0 は今までどおり「加点 0」。無制限ではない
@@ -439,7 +450,7 @@ mod tests {
     fn marked_cap_defaults_to_the_current_cap_and_learned_and_left_compound() {
         let c = LmRankerConfig::default();
         assert_eq!(c.marked_max_total, 6000);
-        assert_eq!(c.marked_max_total, DEFAULT_MAX_TOTAL);
+        assert_eq!(DEFAULT_MARKED_MAX_TOTAL, DEFAULT_MAX_TOTAL);
         assert_eq!(
             c.marked_cap_marks,
             CandidateMarks::LEARNED | CandidateMarks::LEFT_COMPOUND
@@ -473,6 +484,20 @@ mod tests {
                 .marked_max_total,
             0
         );
+    }
+
+    #[test]
+    fn mismatch_baseline_is_off_by_default_and_reads_true_or_false() {
+        assert!(!LmRankerConfig::default().mismatch_baseline);
+        let get = |v: &str| {
+            LmRankerConfig::from_kv(&kv(&[("lm.mismatch_baseline", v)]))
+                .map(|c| c.mismatch_baseline)
+        };
+        assert!(get(" true ").unwrap());
+        assert!(!get("false").unwrap());
+        for bad in ["", "1", "on", "True"] {
+            assert!(get(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

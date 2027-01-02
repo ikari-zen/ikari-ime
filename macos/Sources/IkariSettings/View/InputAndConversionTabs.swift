@@ -224,12 +224,6 @@ struct ConversionTab: View {
                     ForEach(Array(SettingsValues.pageSizeRange), id: \.self) { Text("\($0) 件").tag($0) }
                 }
                 .pickerStyle(.menu)
-                Toggle(
-                    "確信が高い変換では候補一覧を出さない",
-                    isOn: .asyncSetter(
-                        get: { model.values.candidateHideWhenConfident }, set: model.setCandidateHideWhenConfident))
-                Text("最初の Space で 1 位だけを出します。もう一度 Space か ↓ で一覧を出します。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("文節ごとの削除") {
                 Stepper(
@@ -294,25 +288,6 @@ struct ConversionTab: View {
             PostalSection(model: model)
             UnicodeSection(model: model)
             WeekdayDatesSection(model: model)
-            Section("属性プロファイル（よく書く分野）") {
-                Text("文脈がまだ少ないときの手がかりとして、分野の語を少しだけ上位に出します。文法で決まる箇所は変えません。")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let message = model.profileMessage {
-                    MessageBanner(text: message, kind: .error, dismiss: nil)
-                }
-                ForEach(model.profile) { domain in
-                    Picker(
-                        domain.name,
-                        selection: .asyncSetter(
-                            get: { domain.weight }, set: { await model.setWeight($0, forDomain: domain.id) })
-                    ) {
-                        Text("使わない").tag(ProfileWeight.off)
-                        Text("たまに").tag(ProfileWeight.sometimes)
-                        Text("よく").tag(ProfileWeight.often)
-                    }
-                    .pickerStyle(.segmented)
-                }
-            }
             Section("開発者") {
                 Toggle(
                     "変換のときに LM の様子を表示する",

@@ -521,7 +521,7 @@ pub(crate) mod tests {
             });
         }
         let base =
-            ikari_resource::model_by_id(ikari_resource::models::RERANKER_130M_R1_ID).unwrap();
+            ikari_resource::model_by_id(ikari_resource::models::PRODUCT_RERANKER_ID).unwrap();
         let ModelProfileKind::Reranker(profile) = base.profile else {
             unreachable!()
         };

@@ -6,7 +6,7 @@
 //!   キャッシュに置く。`Convert` はキャッシュに当たればすぐ返し、計算中なら締め切りまで待ち、
 //!   間に合わなければ LM を使わずにその場で変換する。
 //! - 返したページは差し替えない（NFR-05。`Conversion` の性質のまま）。
-//! - 学習はメモリに記録し、5 秒ごとと `Shutdown`、`Drop` で保存する。`EndSession` は見回りのスレッドに保存を頼む。
+//! - 学習はメモリに記録し、5 秒ごとと `Shutdown`、`Drop` で保存する。5 秒ごとの分と `EndSession` の分は、保存だけのスレッドが書く（見回りを止めない）。
 //! - データのディレクトリは `engine.lock` を OS のファイルロック（Unix は flock、Windows は `LockFileExW`）で持つ（CLI の学習ファイルの書き込みとの排他）。
 //! - 管理の要求（ユーザー辞書、学習、エクスポート／インポート、プロファイル。ADR 0005 §8）は `admin.rs`。
 //!
@@ -54,11 +54,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use ikari_core::user::{UserDir, today_unix_day};
 use ikari_core::{
-    CandidateOrigin, Context, ConvertOptions, DateOptions, LmBudget, PostalOptions, UnicodeOptions,
+    CandidateOrigin, Context, ConvertOptions, DateOptions, LmBudget, PostalOptions, PostalTable,
+    UnicodeOptions,
 };
 use ikari_proto::SCHEMA_VERSION;
 use ikari_proto::v1 as pb;
@@ -67,8 +68,7 @@ use ikari_runmark::RunMark;
 use ikari_stack::lm_cage::{CageSlot, ComputeUnits};
 use ikari_stack::{
     DictSetReject, LmIsolation, LmOverrides, ProfileSel, RankerSet, Reuse, Stack, StackError,
-    StackOptions, StackPaths, build_stack, build_stack_with, check_dictionary_set,
-    lm_host_exe_name,
+    StackOptions, StackPaths, build_stack_with, check_dictionary_set, lm_host_exe_name,
 };
 use prost::Message;
 
@@ -80,7 +80,8 @@ use crate::connection::{ConnectionIds, SessionKey};
 use crate::context_limits::ContextLimits;
 use crate::convert::candidate_kind;
 use crate::data::{
-    DataWatch, JanitorSignal, SaveState, emoji_table_valid, load_emoji_reply, postal_table_valid,
+    DataWatch, JanitorSignal, SaveState, emoji_table_valid, load_emoji_reply, postal_for_rebuild,
+    select_postal_table,
 };
 use crate::data_location::{DataLocations, DataStatus, LocationKind, TableChoice};
 use crate::log::{EngineLog, LOG_DIR_NAME, RUN_MARK_FILE_NAME};
@@ -298,7 +299,7 @@ impl Engine {
         }
         secure_data_dir(&data_dir);
         let locations = DataLocations::new(&data_dir, bundled);
-        let settings = settings::load(&data_dir);
+        let (settings, settings_failure) = settings::load(&data_dir);
         let lm_requested = settings.lm.unwrap_or(cfg.enable_lm);
 
         let lock = EngineLock::acquire(&data_dir).map_err(|e| EngineError::Open(e.to_string()))?;
@@ -382,20 +383,21 @@ impl Engine {
         opts.date = DateOptions {
             weekday_dates: settings.date_weekday_dates_or_default(),
         };
-        // 郵便番号の表も、上から順に置かれている最初の場所（§3.2）。組み立て直すたびに選び直す
-        // （利用者が後から置いた・消した表に合わせる）
-        let postal = locations.select_table(ikari_core::POSTAL_TSV_FILE_NAME, postal_table_valid);
+        // 郵便番号の表も、上から順に置かれている最初の場所（§3.2）。組み立て直しでは、表のファイルが
+        // 変わったときだけ選び直す（利用者が後から置いた・消した表に合わせる）
+        let (postal, postal_table) = select_postal_table(&locations, PostalTable::load);
         opts.postal_tsv = Some(postal.path.clone());
-        let stack = build_stack(&paths, &opts).map_err(|e| EngineError::Open(e.to_string()))?;
+        let first = Reuse {
+            postal: postal_table,
+            ..Reuse::default()
+        };
+        let stack = build_stack_with(&paths, &opts, &first)
+            .map_err(|e| EngineError::Open(e.to_string()))?;
         let rebuild_locations = locations.clone();
         let rebuild: StackBuilder = Box::new(move |reuse| {
             let mut opts = opts.clone();
-            opts.postal_tsv = Some(
-                rebuild_locations
-                    .select_table(ikari_core::POSTAL_TSV_FILE_NAME, postal_table_valid)
-                    .path,
-            );
-            build_stack_with(&paths, &opts, reuse)
+            let reuse = postal_for_rebuild(&rebuild_locations, &mut opts, reuse, PostalTable::load);
+            build_stack_with(&paths, &opts, &reuse)
         });
         let status = DataStatus {
             dict: dict.kind,
@@ -432,6 +434,10 @@ impl Engine {
         }
         for (file_name, reason) in &resolved.rejects {
             engine.inner.record_lm_reject(file_name, *reason);
+        }
+        // 設定ファイルを読めなかったときは既定値で続け、1 行だけ残す（理由の種類だけ。ADR 0073 §5）
+        if let Some(failure) = settings_failure {
+            engine.inner.record_settings_unreadable(failure);
         }
         // 使えない `engine.lm_compute` は既定に倒し、1 行だけ残す（値は書かない。ADR 0089 §8.6）
         if settings.lm_compute_ignored {
@@ -537,6 +543,8 @@ impl Engine {
             #[cfg(test)]
             after_reset_backup: Mutex::new(None),
             #[cfg(test)]
+            after_save_write: Mutex::new(None),
+            #[cfg(test)]
             fail_next_rebuild: AtomicBool::new(false),
             #[cfg(test)]
             fail_all_rebuilds: AtomicBool::new(false),
@@ -563,6 +571,7 @@ impl Engine {
             ("ikari-prefetch", Inner::prefetch_loop as fn(&Inner)),
             ("ikari-lookahead", Inner::lookahead_loop as fn(&Inner)),
             ("ikari-janitor", Inner::janitor_loop as fn(&Inner)),
+            ("ikari-saver", Inner::saver_loop as fn(&Inner)),
         ] {
             let inner = Arc::clone(&inner);
             if let Ok(handle) = std::thread::Builder::new()
@@ -778,7 +787,7 @@ struct Inner {
     /// 文節の先読み（ADR 0006 §3.4）
     lookahead: LookaheadQueue,
     save: Mutex<SaveState>,
-    /// 見回りのスレッドへの合図（停止、保存の依頼）
+    /// 見回りと保存のスレッドへの合図（停止、保存の依頼）
     janitor: (Mutex<JanitorSignal>, Condvar),
     next_conversion: AtomicU64,
     /// 接続の番号の払い出し（ADR 0064 §4）
@@ -804,6 +813,9 @@ struct Inner {
     /// テストだけ: リセットのバックアップを書いた直後（錠を取る前）に 1 回走らせる処理。Stack の差し替えを作る（#798）
     #[cfg(test)]
     after_reset_backup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// テストだけ: `save_now` がファイルを書いた直後（`save_io` を持ち、状態を直す前）に 1 回呼ぶ
+    #[cfg(test)]
+    after_save_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// テストだけ: 次の Stack の組み立て直しを 1 回失敗させる（#799）
     #[cfg(test)]
     fail_next_rebuild: AtomicBool,

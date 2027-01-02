@@ -2,7 +2,7 @@
 # ikari.app をビルドして署名する（ADR 0004 §9.2）。
 #
 #   macos/scripts/build.sh [--signing team|adhoc] [--release|--debug] [--edition normal|offline] [--data-dir <data>] [--dmg]
-#                          [--no-lm] [--lm-zenz] [--skip-rust] [--allow-stub] [--frameworks-only] [--distribution]
+#                          [--no-lm] [--lm-zenz] [--core-ai] [--skip-rust] [--allow-stub] [--frameworks-only] [--distribution]
 #
 #   --signing team   Apple Development 証明書（チームID（`lib.sh` の `TEAM_ID`））で署名する。既定
 #   --signing adhoc  ad-hoc 署名（署名要件は identifier の一致だけになる）
@@ -11,6 +11,9 @@
 #   --lm-zenz        LM の子に、製品の ikari-reranker（Core ML）に加えて、開発用の zenz（llama.cpp、Metal）も入れる（ADR 0089 §0 の 1）。
 #                    付けなければ、子は ikari-reranker だけ（llama.cpp なし）。reranker の子は SentencePiece の C++ のソースが要る
 #                    （無ければ reranker-spm/fetch.sh で取る。場所は IKARI_SPM_SRC、既定は ~/Library/Caches/ikari-ime-build/spm-0.2.3/src）
+#   --core-ai        macOS 27 向けの束（ADR 0092）。LM の子に Core AI の読み手を入れ、束の中の Rust のすべてに表の Core AI の組を載せ、
+#                    最低の OS（5 つの Info.plist の LSMinimumSystemVersion）を 27.0 にする。macOS 27 以降の SDK が要る（無ければ reranker/build.rs が止める）。
+#                    --edition offline、--no-lm とは一緒に使えない。出力先は <…>-macos27/、dmg の名前は ikari-<版>-macos27-arm64-adhoc.dmg
 #   --skip-rust      cargo と XCFramework の作成を飛ばし、macos/Frameworks/ にあるものを使う（ikari-data は target/data/ のビルド済みを使う）
 #   --allow-stub     XCFramework がなくてもビルドする（FFI なしのスタブのエンジンになる。インストールしてはいけない）。
 #                    檻役の bin（ikari-lm-cage）が無いときは、これを付けても失敗する（--no-lm を付けるか、--skip-rust を外す）
@@ -48,12 +51,13 @@ DATA_DIR=""
 MODELS_DATA=""
 STAGE_MODELS=0
 LM_ZENZ=0
+CORE_AI=0
 MAKE_DMG=0
 # 値を取るオプションに値が無いときは、使い方を出して 64（EX_USAGE）で終わる（shift で黙って終わらせない）
 need_value() {
   if [[ $# -lt 2 || -z "$2" ]]; then
     printf 'error: %s に値がありません\n' "$1" >&2
-    sed -n '2,26p' "${BASH_SOURCE[0]}" >&2
+    sed -n '2,34p' "${BASH_SOURCE[0]}" >&2
     exit 64
   fi
 }
@@ -73,8 +77,9 @@ while [[ $# -gt 0 ]]; do
     --models-data) need_value "$@"; MODELS_DATA="$2"; shift ;;
     --stage-models) STAGE_MODELS=1 ;;
     --lm-zenz) LM_ZENZ=1 ;;
+    --core-ai) CORE_AI=1 ;;
     --dmg) MAKE_DMG=1 ;;
-    -h | --help) sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h | --help) sed -n '2,34p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) parse_common_flag "$1" || die "不明な引数: $1" ;;
   esac
   shift
@@ -85,6 +90,9 @@ case "$EDITION" in
   *) die "--edition は normal か offline です: $EDITION" ;;
 esac
 [[ "$MAKE_DMG" -eq 0 || "$DISTRIBUTION" -eq 1 ]] || die "--dmg は --distribution と一緒に使います（dmg は配る物。Smoke の無い束だけを入れる。ADR 0069 §6）"
+# Core AI は取得して使うので、通信の部品の無いオフライン版には入れない（ADR 0092 §3）。読むのは LM の子
+[[ "$CORE_AI" -eq 0 || "$EDITION" == normal ]] || die "--core-ai は --edition offline と一緒に使えません（オフライン版は Core ML だけ。ADR 0092 §3）"
+[[ "$CORE_AI" -eq 0 || "$WITH_LM" -eq 1 ]] || die "--core-ai は --no-lm と一緒に使えません（Core AI を読むのは LM の子）"
 # モデルを写す元（--data-dir があればそちら、無ければ --models-data）
 STAGE_DATA="${DATA_DIR:-$MODELS_DATA}"
 [[ "$STAGE_MODELS" -eq 0 || -n "$STAGE_DATA" ]] || die "--stage-models は --data-dir か --models-data が要ります（元は <data>/raw/models/）"
@@ -116,6 +124,13 @@ OUT="$(bundle_out_dir)"
 EDITION_SUFFIX=""
 [[ "$EDITION" == normal ]] || EDITION_SUFFIX="-$EDITION"
 OUT="$OUT$EDITION_SUFFIX"
+# macOS 27 向け（--core-ai。ADR 0092）も別の場所に作る
+DMG_OS=macos
+[[ "$CORE_AI" -eq 0 ]] || { DMG_OS=macos27; OUT="$OUT-$DMG_OS"; }
+# 27 向けの束の LSMinimumSystemVersion（ADR 0092 §4。ほかの束は templates/ の 26.0 のまま）
+readonly CORE_AI_MIN_OS="27.0"
+# Core AI 入りの LM の子のリンクの対象の OS。Core AI を弱リンクにする（reranker/build.rs の DEPLOYMENT_TARGET と同じ値。違えばそこで止まる）
+readonly CORE_AI_DEPLOYMENT_TARGET="26.0"
 # エンジンの許可リストに Smoke を含めるか（配布用は含めない）
 SHELL_REQ_TARGET=shell
 [[ "$DISTRIBUTION" -eq 0 ]] || SHELL_REQ_TARGET=shell-distribution
@@ -154,6 +169,9 @@ BUNDLED_DATA_DEST="$APP/$BUNDLED_DATA_REL"
 BUNDLED_DATA_LIST="$OUT/bundled-data.sha256"
 # どの版の Rust でビルドした XCFramework か（--skip-rust で別の版の物を使わないための印）
 FRAMEWORKS_EDITION_MARK="$FRAMEWORKS/.edition"
+# 印の中身。Core AI の組を載せた XCFramework を、26 以降向けの束に（その逆も）使わない
+FRAMEWORKS_BUILD="$EDITION"
+[[ "$CORE_AI" -eq 0 ]] || FRAMEWORKS_BUILD="$EDITION+core-ai"
 VERSION="$(workspace_version)"
 [[ -n "$VERSION" ]] || die "Cargo.toml から版を読めません"
 
@@ -222,11 +240,19 @@ make_xcframework() { # <.a> <ヘッダのディレクトリ> <ヘッダ名> <モ
   xcodebuild -create-xcframework -library "$1" -headers "$staged" -output "$5" >/dev/null
 }
 
+# 27 向けの束だけ、Info.plist の最低の OS を上げる（ADR 0092 §4）
+set_min_os() { # <Info.plist>
+  [[ "$CORE_AI" -eq 0 ]] || plist_set_string "$1" LSMinimumSystemVersion "$CORE_AI_MIN_OS"
+}
+
 # 檻役の bin（llama.cpp なし。ADR 0077 §3.4）。LM の子と feature が違うので、target のディレクトリを分ける
 build_cage() {
-  log "cargo build: ${LM_CAGE_NAME}（llama.cpp なし）"
+  # 表の Core AI の組だけを載せる（ikari-lm の coreai は reranker も入れるので、檻役には使わない）
+  local features=()
+  [[ "$CORE_AI" -eq 0 ]] || features=(--features ikari-resource/coreai)
+  log "cargo build: ${LM_CAGE_NAME}（llama.cpp なし${features[*]:+, ${features[*]}}）"
   (cd "$IKARI_ROOT" && CARGO_TARGET_DIR="$IKARI_ROOT/target/lm-cage" cargo build --release --locked \
-    --target "$RUST_TARGET" -p ikari-lm --bin "$LM_CAGE_NAME") || die "$LM_CAGE_NAME をビルドできません"
+    --target "$RUST_TARGET" -p ikari-lm --bin "$LM_CAGE_NAME" ${features[@]+"${features[@]}"}) || die "$LM_CAGE_NAME をビルドできません"
   [[ -x "$LM_CAGE_BUILT" ]] || die "$LM_CAGE_BUILT がありません"
 }
 
@@ -239,11 +265,14 @@ build_data() {
   render_identity "$plist"
   plist_set_string "$plist" CFBundleShortVersionString "$VERSION"
   plist_set_string "$plist" CFBundleVersion "$VERSION"
+  set_min_os "$plist"
   [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == "$DATA_ID" ]] \
     || die "$plist の CFBundleIdentifier が $DATA_ID ではありません（templates/$DATA_NAME.Info.plist と lib.sh の DATA_ID を揃える）"
-  log "cargo rustc: ${DATA_NAME}（Info.plist を埋め込む）"
+  local features=()
+  [[ "$CORE_AI" -eq 0 ]] || features=(--features ikari-resource/coreai)
+  log "cargo rustc: ${DATA_NAME}（Info.plist を埋め込む${features[*]:+, ${features[*]}}）"
   (cd "$IKARI_ROOT" && CARGO_TARGET_DIR="$IKARI_ROOT/target/data" cargo rustc --release --locked \
-    --target "$RUST_TARGET" -p ikari-data --bin "$DATA_NAME" -- \
+    --target "$RUST_TARGET" -p ikari-data --bin "$DATA_NAME" ${features[@]+"${features[@]}"} -- \
     -C "link-arg=-Wl,-sectcreate,__TEXT,__info_plist,$plist") || die "$DATA_NAME をビルドできません"
   [[ -x "$DATA_BUILT" ]] || die "$DATA_BUILT がありません"
 }
@@ -254,13 +283,19 @@ build_rust() {
   # 通常版は取得の核を持つ（online。ADR 0080 §7.1）。オフライン版は付けない（付け忘れも通信の少ない側に倒れる）
   local shell_features=()
   [[ "$EDITION" == offline ]] || shell_features=(--features online)
-  log "cargo build: ikari-shell-ffi (edition: $EDITION${shell_features[*]:+, features: online})"
+  # 27 向けは、表の Core AI の組を束の中のすべてに載せる（ADR 0092 §3.2。殻と設定、エンジン、LM の子、檻役、取得の部品）
+  local engine_features=()
+  if [[ "$CORE_AI" -eq 1 ]]; then
+    shell_features+=(--features coreai)
+    engine_features=(--features ikari-engine/coreai)
+  fi
+  log "cargo build: ikari-shell-ffi (edition: $EDITION${shell_features[*]:+, ${shell_features[*]}})"
   (cd "$IKARI_ROOT" && cargo build --release --locked --target "$RUST_TARGET" -p ikari-shell-ffi ${shell_features[@]+"${shell_features[@]}"})
 
-  log "cargo rustc: ikari-engine-ffi（llama.cpp なし）"
+  log "cargo rustc: ikari-engine-ffi（llama.cpp なし${engine_features[*]:+, ${engine_features[*]}}）"
   local output
   output="$(cd "$IKARI_ROOT" && CARGO_TARGET_DIR="$IKARI_ROOT/target/lm" cargo rustc --release --locked \
-    --target "$RUST_TARGET" -p ikari-engine-ffi \
+    --target "$RUST_TARGET" -p ikari-engine-ffi ${engine_features[@]+"${engine_features[@]}"} \
     --lib --crate-type staticlib -- --print native-static-libs 2>&1)" || { printf '%s\n' "$output" >&2; die "cargo rustc が失敗しました"; }
   printf '%s\n' "$output" | tail -3
   local reported
@@ -272,6 +307,11 @@ build_rust() {
     # 製品の子は ikari-reranker だけ（llama.cpp なし。ADR 0089 §0 の 1）。--lm-zenz のときだけ zenz（Metal）も入れる
     local lm_features=reranker
     [[ "$LM_ZENZ" == 0 ]] || lm_features=reranker,metal
+    local lm_env=(CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE)
+    if [[ "$CORE_AI" -eq 1 ]]; then
+      lm_features="$lm_features,coreai"
+      lm_env+=("MACOSX_DEPLOYMENT_TARGET=$CORE_AI_DEPLOYMENT_TARGET")
+    fi
     # SentencePiece の C++ のソース（ikari-reranker-spm の build.rs はビルド中に通信しない）。無いときだけ取る
     # （取り直すと展開し直すので、C++ を組み直さないよう、あるときは触らない）
     local spm_src="${IKARI_SPM_SRC:-$HOME/Library/Caches/ikari-ime-build/spm-0.2.3/src}"
@@ -293,7 +333,7 @@ build_rust() {
     # （モデルは自分で読む）ので、OpenSSL を探させない。探させると、ランナーのイメージの更新で OpenSSL の版が変わったとき、
     # CMake のキャッシュに残った古い絶対パスのせいで `OpenSSL::SSL` が作られず落ちる（2026-12-18 の PR #717 の CI）。
     # `CMAKE_` で始まる環境変数は llama-cpp-sys-2 の build.rs が CMake に渡す。
-    (cd "$IKARI_ROOT" && CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE CARGO_TARGET_DIR="$IKARI_ROOT/target/lm" cargo build --release --locked \
+    (cd "$IKARI_ROOT" && env "${lm_env[@]}" CARGO_TARGET_DIR="$IKARI_ROOT/target/lm" cargo build --release --locked \
       --target "$RUST_TARGET" -p ikari-lm --bin "$LM_HOST_NAME" --features "$lm_features")
     [[ -x "$LM_HOST_BUILT" ]] || die "$LM_HOST_BUILT がありません"
   fi
@@ -308,7 +348,7 @@ build_rust() {
     "$IKARI_ROOT/engine-ffi/include" ikari_engine.h IkariEngineFFI "$FRAMEWORKS/IkariEngineFFI.xcframework"
   # 作り終えた印。check の鮮度の検査が、Cargo.toml だけの変更（cargo が作り直さないもの）を誤検知しないために使う（#296）
   touch "$FRAMEWORKS/.built"
-  printf '%s\n' "$EDITION" >"$FRAMEWORKS_EDITION_MARK"
+  printf '%s\n' "$FRAMEWORKS_BUILD" >"$FRAMEWORKS_EDITION_MARK"
 }
 
 # ---------------------------------------------------------------- Swift とバンドル
@@ -344,6 +384,7 @@ assemble_settings_app() {
   render_identity "$SETTINGS/Contents/Info.plist"
   plist_set_string "$SETTINGS/Contents/Info.plist" CFBundleShortVersionString "$VERSION"
   plist_set_string "$SETTINGS/Contents/Info.plist" CFBundleVersion "$VERSION"
+  set_min_os "$SETTINGS/Contents/Info.plist"
   plist_set_string "$SETTINGS/Contents/Info.plist" IkariSigningMode "$SIGNING"
   local icon="$IKARI_MACOS_DIR/Resources/settings/AppIcon.icns"
   [[ -f "$icon" ]] || die "$icon がありません（macos/Resources/settings/app-icon-src/README.md の手順で作る）"
@@ -402,6 +443,7 @@ assemble_bundle() {
   render_identity "$APP/Contents/Info.plist"
   plist_set_string "$APP/Contents/Info.plist" CFBundleShortVersionString "$VERSION"
   plist_set_string "$APP/Contents/Info.plist" CFBundleVersion "$VERSION"
+  set_min_os "$APP/Contents/Info.plist"
   plist_set_string "$APP/Contents/Info.plist" IkariSigningMode "$SIGNING"
 
   # XPC サービスが相手に求める署名要件は、IkariXPC の SigningRequirements が唯一の出どころ
@@ -412,6 +454,7 @@ assemble_bundle() {
   render_identity "$XPC/Contents/Info.plist"
   plist_set_string "$XPC/Contents/Info.plist" CFBundleShortVersionString "$VERSION"
   plist_set_string "$XPC/Contents/Info.plist" CFBundleVersion "$VERSION"
+  set_min_os "$XPC/Contents/Info.plist"
   plist_set_string "$XPC/Contents/Info.plist" IkariSigningMode "$SIGNING"
   plist_set_string "$XPC/Contents/Info.plist" IkariPeerRequirement "$peer"
   plist_set_string "$XPC/Contents/Info.plist" IkariCagePeerRequirement "$("$BIN_DIR/ikari-smoke" --print-requirement lm-cage "$SIGNING")"
@@ -422,6 +465,7 @@ assemble_bundle() {
     render_identity "$CAGE/Contents/Info.plist"
     plist_set_string "$CAGE/Contents/Info.plist" CFBundleShortVersionString "$VERSION"
     plist_set_string "$CAGE/Contents/Info.plist" CFBundleVersion "$VERSION"
+    set_min_os "$CAGE/Contents/Info.plist"
     plist_set_string "$CAGE/Contents/Info.plist" IkariSigningMode "$SIGNING"
     plist_set_string "$CAGE/Contents/Info.plist" IkariPeerRequirement "$peer"
     plist_set_string "$CAGE/Contents/Info.plist" IkariCageEnginePeerRequirement "$("$BIN_DIR/ikari-smoke" --print-requirement engine "$SIGNING")"
@@ -517,6 +561,8 @@ verify_bundle() {
   [[ "$engine_links" == *"/usr/lib/"* ]] || die "エンジンのリンクの一覧が空です（Core ML の有無を確かめられない）"
   [[ "$engine_links" != *CoreML.framework* ]] \
     || die "エンジン（IkariEngine）が CoreML.framework をリンクしています（推論は子だけが持つ。ADR 0089 §9）"
+  [[ "$engine_links" != *CoreAI.framework* ]] \
+    || die "エンジン（IkariEngine）が CoreAI.framework をリンクしています（推論は子だけが持つ。ADR 0089 §9、ADR 0091 §4）"
   if grep -aqF -- "$RERANKER_READER_MARK" "$XPC/Contents/MacOS/IkariEngine"; then
     die "エンジン（IkariEngine）に reranker の形式を読むコードの印 ${RERANKER_READER_MARK} があります（ADR 0089 §9）"
   fi
@@ -776,7 +822,7 @@ if [[ "$SKIP_RUST" -eq 0 ]]; then
 else
   # XCFramework の版が違うと、オフライン版に通信の核が入る（逆なら通常版に入らない）。作ったときの印と合わせる。印が無くても止める
   if [[ -d "$FRAMEWORKS/IkariShellFFI.xcframework" ]]; then
-    problem="$(frameworks_edition_error "$FRAMEWORKS_EDITION_MARK" "$EDITION")" || die "--skip-rust ですが、${problem}。--skip-rust を外してください"
+    problem="$(frameworks_edition_error "$FRAMEWORKS_EDITION_MARK" "$FRAMEWORKS_BUILD")" || die "--skip-rust ですが、${problem}。--skip-rust を外してください"
   fi
   # XCFramework がないと Package.swift が FFI なしの形になり、動かない「スタブのエンジン」の ikari.app ができる
   for framework in IkariShellFFI IkariEngineFFI; do
@@ -797,7 +843,7 @@ verify_bundle
 verify_settings_app
 if [[ "$EDITION" == normal ]]; then verify_data; else verify_offline; fi
 verify_bundled_data
-log "完了: ${APP}（edition: ${EDITION}）"
+log "完了: ${APP}（edition: ${FRAMEWORKS_BUILD}）"
 if [[ "$MAKE_DMG" -eq 1 ]]; then
-  "$IKARI_SCRIPTS_DIR/make-dmg.sh" --app "$APP" --out "$OUT/ikari-$VERSION-macos-arm64-$SIGNING$EDITION_SUFFIX.dmg"
+  "$IKARI_SCRIPTS_DIR/make-dmg.sh" --app "$APP" --out "$OUT/ikari-$VERSION-$DMG_OS-arm64-$SIGNING$EDITION_SUFFIX.dmg"
 fi

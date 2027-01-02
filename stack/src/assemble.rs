@@ -51,6 +51,8 @@ fn build_lm_kv(
 pub struct StackInputs {
     pub dict: Arc<dyn Dictionary>,
     pub grammar: Arc<dyn Grammar>,
+    /// 開いてある vectors.bin（辞書の組を使い回すとき）。None なら `StackPaths::vectors` か `default_vectors` を開く
+    pub opened_vectors: Option<Arc<dyn WordVectors>>,
     /// 明示の vectors がないときに試す vectors.bin（なければ使わない）
     pub default_vectors: Option<PathBuf>,
     pub has_user_dict: bool,
@@ -66,6 +68,7 @@ impl StackInputs {
             dict_label: dict_label(dict.dict_id()),
             dict,
             grammar,
+            opened_vectors: None,
             default_vectors: None,
             has_user_dict: false,
             open_elapsed: Duration::ZERO,
@@ -92,6 +95,7 @@ pub(super) fn assemble_with(
     let StackInputs {
         dict,
         grammar,
+        opened_vectors,
         default_vectors,
         has_user_dict,
         open_elapsed,
@@ -117,6 +121,7 @@ pub(super) fn assemble_with(
     let mut convert = opts
         .convert
         .clone()
+        .with_scheme_defaults(grammar.pos_scheme())
         .with_pool_kv(&opts.ranker_config)
         .map_err(|e| config_err("convert", e))?
         .with_date_anchor_kv(&opts.ranker_config)
@@ -194,6 +199,7 @@ pub(super) fn assemble_with(
             grammar,
             lm_ranker: None,
             postal: None,
+            dict_files: None,
         });
     }
 
@@ -216,13 +222,16 @@ pub(super) fn assemble_with(
         .collect();
 
     let vectors = if full || (eval && !cost) {
-        load_vectors(
-            dict_id,
-            paths.vectors.as_deref(),
-            default_vectors.as_deref(),
-            opts.mode,
-            &mut warnings,
-        )?
+        match opened_vectors {
+            Some(vectors) => Some(vectors),
+            None => load_vectors(
+                dict_id,
+                paths.vectors.as_deref(),
+                default_vectors.as_deref(),
+                opts.mode,
+                &mut warnings,
+            )?,
+        }
     } else {
         None
     };
@@ -290,8 +299,11 @@ pub(super) fn assemble_with(
     }
     if full && let Some(store) = &learning {
         let wanted = eval || opts.always_learning_ranker || !store.is_empty();
-        let learn_cfg =
+        let mut learn_cfg =
             LearningConfig::from_kv(&other_kv).map_err(|e| config_err("learning", e))?;
+        if let Some(m) = opts.learning_backoff_full_match {
+            learn_cfg.backoff_full_match_weight = m;
+        }
         // 記録の重み（1 位以外を選んだ確定を強く、1 位のままの確定を弱く。ADR 0057）。
         // ranker を足さないとき（記録が空）も、これからの確定の記録に効かせる
         store.set_record_policy(learn_cfg.record_policy());
@@ -304,7 +316,9 @@ pub(super) fn assemble_with(
             names.push("learning");
         }
     }
-    if full && (eval || profile.is_some()) {
+    // 0.1.0 では分野（属性プロファイル）の加点を止める（未検証。#1006）。`profile.tsv` は読むが積まない。
+    // eval だけは `--profile-ab` のために積む（プロファイルが無ければ何も足さない）
+    if full && eval {
         let profile_cfg =
             ProfileConfig::from_kv(&other_kv).map_err(|e| config_err("profile", e))?;
         rankers.push(Arc::new(ProfileRanker::new(vectors.clone(), profile_cfg)));
@@ -436,6 +450,7 @@ pub(super) fn assemble_with(
         grammar,
         lm_ranker,
         postal: Some(postal),
+        dict_files: None,
     })
 }
 
