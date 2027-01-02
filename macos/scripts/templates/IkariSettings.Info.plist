@@ -5,7 +5,7 @@
      版（CFBundleShortVersionString、CFBundleVersion）と IkariSigningMode は build.sh が PlistBuddy で埋める。
      識別子は docs/phase2-contract.md §1 と揃える（IkariIdentifiers.settings）。
      LSUIElement と LSBackgroundOnly は付けない: 普通のアプリとして Dock に出て、前面に出る。
-     CFBundleIconFile の AppIcon は Resources/AppIcon.icns（錨。macos/tools/make-app-icon.swift が作り、build.sh が置く）。 -->
+     CFBundleIconFile の AppIcon は Resources/AppIcon.icns（紺の地に白い錨。app-icon-src/icon.svg から作った生成物を build.sh が置く）。 -->
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>

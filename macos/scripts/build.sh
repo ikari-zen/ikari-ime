@@ -387,7 +387,7 @@ assemble_settings_app() {
   set_min_os "$SETTINGS/Contents/Info.plist"
   plist_set_string "$SETTINGS/Contents/Info.plist" IkariSigningMode "$SIGNING"
   local icon="$IKARI_MACOS_DIR/Resources/settings/AppIcon.icns"
-  [[ -f "$icon" ]] || die "$icon がありません（swift macos/tools/make-app-icon.swift で作る）"
+  [[ -f "$icon" ]] || die "$icon がありません（macos/Resources/settings/app-icon-src/README.md の手順で作る）"
   cp "$icon" "$resources/AppIcon.icns"
   [[ -f "$IKARI_ROOT/THIRD_PARTY_NOTICES.md" ]] || die "THIRD_PARTY_NOTICES.md がありません"
   # 「ライセンス」画面は THIRD_PARTY_NOTICES を 1 つ表示するので、Rust 依存の一覧（cargo xtask licenses の生成物）を後ろにつないで置く（#242）
