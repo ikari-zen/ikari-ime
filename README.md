@@ -276,8 +276,8 @@ scripts/check.sh --real       # 実データを使うテスト（辞書とモデ
 2. **作られた経過の証明**（GitHub CLI の `gh` が必要です）: `gh attestation verify <dmg のファイル名> -R ikari-zen/ikari-ime --signer-workflow ikari-zen/ikari-ime/.github/workflows/release.yml --source-ref refs/tags/<その版のタグ。例: v0.1.0>`。成功して終了コードが 0 になることが合格の条件です。
 3. **作者の署名**（`minisign` が必要です。Release の `SHA256SUMS.minisig` も取ります）: `minisign -Vm SHA256SUMS -P <作者の公開鍵の文字列>`。「Signature and comment signature verified」と出ることが合格の条件です。
 
-作者の公開鍵: （未定。配布の開始までに、ここと [SECURITY.md](SECURITY.md) に書きます。この 2 か所が正です）
-作者の鍵の ID: （未定）
+作者の公開鍵（Ed25519。この 2 か所、ここと [SECURITY.md](SECURITY.md) が正です）: RWTxcPhZmM747aCC6aNugy3lufa+7avHIOJamnxsjD18yvEVnygCoZmh
+作者の鍵の ID: EDF8CE9859F870F1
 
 1 つでも失敗したら、そのファイルは開かないでください。公開の Issue には書かず、[SECURITY.md](SECURITY.md) の方法で非公開で知らせてください。公開鍵も GitHub の中に置くので、GitHub のアカウントが乗っ取られた場合の限界があります（[SECURITY.md](SECURITY.md) の「約束しないこと」）。鍵 ID を控えておくと、鍵が替わったときに気づけます。
 

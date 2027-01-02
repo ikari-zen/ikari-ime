@@ -153,7 +153,7 @@
 - [ ] Release を作れるアカウント（作者）に、2 要素認証（パスキーか物理キー）を設定したこと。SMS や認証アプリだけにしない（ADR 0076 §18.2。アカウントを取られると、偽の版を「新しい版」として勧めうるため）。**未確認**。
 - [x] タグを守る ruleset を入れたこと（Settings → Rules → Rulesets、対象はタグ）。対象は `v*`（アプリ）と `webwords-*`（データ）。作れる者を絞り、付け替え（force push）と削除を禁じる。（2026-11-23 確認: Ruleset「protect tags」が active。禁じるのは creation、update、non_fast_forward、deletion。バイパスは Admin のロールだけ。「protect main」と違ってバイパスがあるのは、作成を絞るとき作者自身が作れなくなるのを避けるため。なお `abr-mirror-*` が対象に含まれているかは**未確認**。）
 - [x] Releases を immutable（公開したら資産とタグを変えられない）にしたこと。Settings → General で有効にした（2026-11-23 確認: `GET /immutable-releases` が `enabled: true`）。公開した Release から効く。すでに公開したものには遡らない。
-- [ ] 作者のリリースの鍵（minisign。Ed25519）を手元で作成・保管し、公開鍵と鍵 ID を、正である [README.md](../README.md) と [SECURITY.md](../SECURITY.md) に書き、写しの [リリースノート](release-notes/0.1.0.md)・[antivirus-false-positive.md](antivirus-false-positive.md) にもそろえて記載したこと（ADR 0069 §5。秘密鍵は CI に置かない）。鍵の作成と公開鍵の配置先は**未確認**（未作成）。
+- [ ] 作者のリリースの鍵（minisign。Ed25519）を手元で作成・保管し、公開鍵と鍵 ID を、正である [README.md](../README.md) と [SECURITY.md](../SECURITY.md) に書き、写しの [リリースノート](release-notes/0.1.0.md)・[antivirus-false-positive.md](antivirus-false-positive.md) にもそろえて記載したこと（ADR 0069 §5。秘密鍵は CI に置かない）。2027-01-02 に作成。公開鍵と鍵 ID は README・SECURITY.md に記載。秘密鍵の保管（バックアップ 1 か所確認済み）。署名の操作（§4.6）は**未確認**。
 
 #### 実機確認が前提の項目（確認は作者／リード。すべて未確認）
 
