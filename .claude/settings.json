@@ -8,6 +8,11 @@
             "type": "command",
             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-pr-merge.sh",
             "args": []
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-release-ops.sh",
+            "args": []
           }
         ]
       }
@@ -23,6 +28,22 @@
           }
         ]
       }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Bash(git push --tags*)",
+      "Bash(git push --follow-tags*)",
+      "Bash(git push --mirror*)",
+      "Bash(gh release create*)",
+      "Bash(gh release edit*)",
+      "Bash(gh release upload*)",
+      "Bash(gh release delete*)",
+      "Bash(gh repo edit*)",
+      "Bash(gh repo delete*)",
+      "Bash(gh repo archive*)",
+      "Bash(jj tag set*)",
+      "Bash(jj tag delete*)"
     ]
   }
 }

@@ -10,6 +10,7 @@ cd "$IKARI_ROOT"
 command -v jq >/dev/null || die "jq がありません（brew install jq）"
 
 readonly GUARD="$IKARI_ROOT/.claude/hooks/guard-pr-merge.sh"
+readonly RELOPS="$IKARI_ROOT/.claude/hooks/guard-release-ops.sh"
 readonly FMT="$IKARI_ROOT/.claude/hooks/fmt-rust.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -179,10 +180,30 @@ FAKE_CARGO_FAIL=1 run_fmt "$TMP/ws/src/lib.rs" || fail "fmt: cargo が失敗し�
 got=0; printf 'not json' | PATH="$FAKE_BIN:$PATH" "$FMT" 2>/dev/null || got=$?
 [[ "$got" -eq 0 ]] || fail "fmt: JSON でない入力で失敗した"
 
+# ---- guard-release-ops.sh（タグ・Release・設定の変更を止める。issue #758）
+run_relops() { # run_relops <command>
+  jq -n --arg c "$1" '{tool_input:{command:$c}}' | "$RELOPS" 2>/dev/null
+}
+for cmd in 'git tag v0.1.0' 'git tag -a v0.1.0 -m x' 'cd x && git tag v1' 'git -C /a tag foo' 'git tag -d v1' \
+  'git push --tags' 'git push origin v0.1.0' 'git push origin refs/tags/v1' 'gh release create v1' 'gh release upload v1 f' \
+  'gh release delete v1' 'gh api -X PUT repos/a/b/rulesets/1' 'gh api repos/a/b/immutable-releases -X DELETE' \
+  'gh api repos/a/b/releases -f tag_name=v1' 'gh repo edit --visibility private' 'jj tag set v1' 'jj git push --tag v1' \
+  'echo a; gh release delete v1' 'FOO=1 git tag v3'; do
+  got=0; run_relops "$cmd" || got=$?
+  [[ "$got" -eq 2 ]] || fail "release-ops: 止まるはずのコマンドが通った: $cmd"
+done
+for cmd in 'git tag' 'git tag -l' 'git tag --list "v*"' 'git push -u origin feat/758-agent-guard' 'git push origin feat/x' \
+  'gh release list' 'gh release download v1' 'gh api repos/a/b/rulesets' 'gh api repos/a/b/pulls' 'gh repo view' \
+  'jj tag list' 'gh workflow run release.yml --ref main' 'git commit -m "gh release create のメモ"'; do
+  run_relops "$cmd" || fail "release-ops: 通るはずのコマンドが止まった: $cmd"
+done
+
 # ---- settings.json と実行権限
 jq -e '.hooks.PreToolUse[0].hooks[0].command and .hooks.PostToolUse[0].hooks[0].command' .claude/settings.json >/dev/null \
   || fail ".claude/settings.json が壊れている"
-for hook in "$GUARD" "$FMT"; do
+jq -e '.hooks.PreToolUse[0].hooks | map(.command) | any(endswith("guard-release-ops.sh"))' .claude/settings.json >/dev/null \
+  || fail ".claude/settings.json に guard-release-ops.sh が登録されていない"
+for hook in "$GUARD" "$RELOPS" "$FMT"; do
   [[ -x "$hook" ]] || fail "$hook に実行権限がありません"
 done
 
